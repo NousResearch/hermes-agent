@@ -401,7 +401,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             if authority.sessions.get(ref.session_id) is live:
                 authority._publish_pending(ref)
                 from gateway.session_chat_messages import turn_settled
-                await turn_settled(authority, ref, captured, response, outcome)
+                await turn_settled(authority, ref)
         except Exception:
             logger.exception(
                 'Settlement or publication of admission %s failed', admission_id)

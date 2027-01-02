@@ -30,9 +30,13 @@ INBOX_MAX = 50
 WAIT_MAX_SECONDS = 300
 _WAITS = "waits.json"
 
-# Record ``status``: unread, handed to the chat's input queue as a turn of its own, or an ask the chat has read
-# and not answered. A ``watch`` record stays ``QUEUED`` until the chat it sits in goes idle.
-QUEUED, WOKEN, READ = "queued", "woken", "read"
+# Record ``status``: unread, or handed to the chat's input queue as a turn of its own. Only a ``message``, an
+# ``answer`` or a ``notice`` is read by a turn that runs for something else (``_READABLE``). An ``ask`` always gets
+# its own turn, so that turn's reply answers it and nothing else; a ``watch`` is never shown to the chat it is about.
+QUEUED, WOKEN = "queued", "woken"
+_READABLE = frozenset({"message", "answer", "notice"})
+# How much of a question comes back with an answer the asking chat no longer waits for.
+_QUESTION_CHARS = 500
 
 PRIVATE_SOURCES = frozenset({"local", "cli", "tui", "gui", "desktop"})
 PRIVATE_SURFACES = frozenset({"cli", "tui", "gui", "desktop"})
@@ -157,15 +161,14 @@ def would_deadlock(base: Path, asking: str, target: str) -> bool:
     return False
 
 
-def take_reply(home: Path | str, chat: str, other: str, since: float) -> Optional[dict[str, Any]]:
-    """The first message *other* sent the waiting *chat* after it asked, removed with the wait it ends."""
+def take_answer(home: Path | str, chat: str, ask_id: str) -> Optional[dict[str, Any]]:
+    """The answer to *ask_id*, removed from the waiting *chat*'s mailbox with the wait it ends."""
     with locked(home) as base:
-        reply = next((r for r in records(base, chat)
-                      if r["from"] == other and r["sent_at"] >= since and r["status"] == QUEUED and r["kind"] != "watch"), None)
-        if reply is not None:
-            remove(base, reply)
+        answer = next((r for r in records(base, chat) if r.get("answers") == ask_id and r["status"] == QUEUED), None)
+        if answer is not None:
+            remove(base, answer)
             set_wait(base, chat, None)
-        return reply
+        return answer
 
 
 def end_wait(home: Path | str, chat: str) -> None:
@@ -182,6 +185,9 @@ def peer_message(record: dict[str, Any]):
     if record["kind"] == "ask":
         body += ("\n\n(That chat asked you this. Your final reply of this turn is sent back to it as the answer, "
                  "so answer it there.)")
+    elif question := record.get("question"):
+        more = "..." if len(question) > _QUESTION_CHARS else ""
+        body = f"Answer to your earlier question \"{question[:_QUESTION_CHARS]}{more}\":\n\n{body}"
     return PeerMessage(record["id"], f"chat \"{record['from_title']}\"", body)
 
 
@@ -203,23 +209,19 @@ def _unread(agent: Any) -> tuple[Optional[Path], list[dict[str, Any]]]:
     if not _box(root(home), chat).is_dir():
         return None, []
     with locked(home) as base:
-        unread = [r for r in records(base, chat) if r["status"] == QUEUED and r["kind"] != "watch"]
+        unread = [r for r in records(base, chat) if r["status"] == QUEUED and r["kind"] in _READABLE]
     return (home, unread) if unread and enabled() and is_private_chat(agent) else (None, [])
 
 
 def settle_read(agent: Any, messages: list) -> None:
-    """The transcript holds these rows now: an ask waits for this turn's reply, anything else is finished."""
+    """The transcript holds these rows now, so their files are finished."""
     taken, agent._chat_messages_taken = getattr(agent, "_chat_messages_taken", None) or [], []
     if not taken:
         return
     home = Path(agent.persistence.scope.profile_dir)
     with locked(home) as base:
         for record in taken:
-            if not _landed(messages, record["id"]):
-                continue
-            if record["kind"] == "ask":
-                write(base, {**record, "status": READ})
-            else:
+            if _landed(messages, record["id"]):
                 remove(base, record)
 
 

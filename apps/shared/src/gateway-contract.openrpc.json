@@ -9487,7 +9487,7 @@
       },
       "CanonicalChatMessageResult": {
         "additionalProperties": false,
-        "description": "``filed_as`` is ``answer`` when the target had asked the sender and this is the reply it is owed; ``state``\nis the target's (``idle``, ``working``, ``waiting_approval``, ``waiting_clarify``, ``paused``); ``woke``: a\nturn was started for it.",
+        "description": "``state`` is the target's (``idle``, ``working``, ``waiting_approval``, ``waiting_clarify``, ``paused``);\n``woke``: a turn was started for it.",
         "properties": {
           "chat": {
             "title": "Chat",
@@ -9495,16 +9495,6 @@
           },
           "title": {
             "title": "Title",
-            "type": "string"
-          },
-          "filed_as": {
-            "enum": [
-              "message",
-              "ask",
-              "watch",
-              "answer"
-            ],
-            "title": "Filed As",
             "type": "string"
           },
           "state": {
@@ -9519,7 +9509,6 @@
         "required": [
           "chat",
           "title",
-          "filed_as",
           "state",
           "woke"
         ],

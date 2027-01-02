@@ -35,9 +35,11 @@ class Model(BaseHTTPRequestHandler):
             self.server.held.set()
             self.server.release.wait(60)
             step = {"chat": "nobody", "message": "a tool call, so the turn has one more step"}
+        tool, arguments = ("message_agent", step) if isinstance(step, dict) and "tool" not in step else (
+            (step["tool"], step["args"]) if isinstance(step, dict) else ("", {}))
         message = {"role": "assistant", "content": step} if isinstance(step, str) else {
             "role": "assistant", "content": None, "tool_calls": [{"id": f"c{len(messages)}", "index": 0, "type": "function",
-            "function": {"name": "message_agent", "arguments": json.dumps(step)}}]}
+            "function": {"name": tool, "arguments": json.dumps(arguments)}}]}
         end = "stop" if isinstance(step, str) else "tool_calls"
         usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
         if body.get("stream"):
@@ -66,6 +68,7 @@ class Chats:
         (self.home / "config.yaml").write_text(json.dumps({
             "gateway": {"multiplex_profiles": False, "chat_messages": True},
             "model": {"provider": "custom", "default": "m", "base_url": self.url},
+            "delegation": {"gateway_mode": "background"},
             "auxiliary": {"title_generation": {"enabled": False}}, "platform_toolsets": {"cli": []}}))
         self.env = child_env()
         self.env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(self.home), PYTHONPATH=str(self.root),
@@ -86,9 +89,9 @@ class Chats:
     def receipts(self, name):
         return [json.loads(content) for role, content, _kind in self.rows(name) if role == "tool"]
 
-    async def open(self, ws, name):
+    async def open(self, ws, name, *toolsets):
         made = await rpc(ws, "session.create", request_id=name, source="tui", cwd=str(self.home), model="m",
-                         provider="custom", toolsets=[])
+                         provider="custom", toolsets=list(toolsets))
         self.ids[name] = made["result"]["session_id"]
         await self.say(ws, name, "hello")
         self.sql("UPDATE sessions SET title=? WHERE id=?", name, self.ids[name])
@@ -100,6 +103,13 @@ class Chats:
         assert "result" in sent, sent
         if settle:
             await self.quiet()
+
+    async def hold(self, ws, name, *after):
+        """Start a turn in *name* that stays in its first model call until ``model.release``."""
+        self.model.held.clear()
+        self.model.release.clear()
+        await self.say(ws, name, "HOLD", *after, settle=False)
+        await asyncio.to_thread(self.model.held.wait, 30)
 
     async def quiet(self):
         """No chat has a turn queued or running, and no message waits to start one."""
@@ -134,8 +144,7 @@ def test_a_message_reaches_a_running_chat_mid_turn_and_an_idle_one_as_asked(chat
         async with websocket(chats.home, desc) as ws:
             await chats.open(ws, "Alpha")
             await chats.open(ws, "Release")
-            await chats.say(ws, "Release", "HOLD", "done", settle=False)
-            await asyncio.to_thread(chats.model.held.wait, 30)
+            await chats.hold(ws, "Release", "done")
             await chats.say(ws, "Alpha", {"chat": "release", "message": "api is v2"}, "told", settle=False)
             await async_wait_until(lambda: chats.receipts("Alpha"), timeout=30, interval=.1, what="the sender's receipt")
             chats.model.release.set()
@@ -165,16 +174,15 @@ def test_asking_watching_and_a_bounce_all_end(chats):
             await chats.open(ws, "Release")
             await chats.say(ws, "Alpha", {"chat": "Release", "message": 'port? PLAY:["8443"]', "wait_seconds": 30}, "ok")
             answer = chats.receipts("Alpha")[-1]
-            assert answer["status"] == "answer" and answer["answer"].endswith("8443")
+            assert answer["status"] == "answer" and "8443" in answer["answer"]
 
-            # The asked chat asks back: that is its answer, so neither waits on the other.
-            back = json.dumps([{"chat": "Alpha", "message": "yours first", "wait_seconds": 30}, "ok"])
+            # The asked chat asks back: refused, and its reply is still the answer, so neither waits on the other.
+            back = json.dumps([{"chat": "Alpha", "message": "yours first", "wait_seconds": 30}, "9000"])
             await chats.say(ws, "Alpha", {"chat": "Release", "message": "mine? PLAY:" + back, "wait_seconds": 30}, "ok")
-            assert chats.receipts("Alpha")[-1]["answer"].endswith("yours first")
-            assert chats.receipts("Release")[-1]["status"] == "answered"
+            assert "9000" in chats.receipts("Alpha")[-1]["answer"]
+            assert "wait forever" in chats.receipts("Release")[-1]["error"]
 
-            await chats.say(ws, "Release", "HOLD", "done", settle=False)
-            await asyncio.to_thread(chats.model.held.wait, 30)
+            await chats.hold(ws, "Release", "done")
             await chats.say(ws, "Alpha", {"chat": "Release", "notify_when_done": True}, "ok", settle=False)
             await async_wait_until(lambda: chats.receipts("Alpha")[-1]["status"] == "watching", timeout=30, interval=.1,
                                    what="the watch to be placed")
@@ -191,6 +199,82 @@ def test_asking_watching_and_a_bounce_all_end(chats):
             await chats.say(ws, "Alpha", *bounce(0))
             refused = [r for name in chats.ids for r in chats.receipts(name) if "max_hops" in r.get("error", "")]
             assert len(refused) == 1
+    with chats.gateway() as (_owner, desc):
+        asyncio.run(run(desc))
+
+
+def test_each_question_to_a_busy_chat_gets_a_turn_and_an_answer_of_its_own(chats):
+    async def run(desc):
+        async with websocket(chats.home, desc) as ws:
+            for name in ("Alpha", "Beta", "Release"):
+                await chats.open(ws, name)
+            await chats.hold(ws, "Release", "47 passed")
+            await chats.say(ws, "Alpha", {"chat": "Release", "message": 'port? PLAY:["8443"]', "wait_seconds": 60}, "ok", settle=False)
+            await chats.say(ws, "Beta", {"chat": "Release", "message": 'host? PLAY:["example"]', "wait_seconds": 60}, "ok", settle=False)
+            await async_wait_until(lambda: len(list((chats.home / "runtime").glob("chat_messages/*/*.json"))) == 2, timeout=30,
+                                   interval=.1, what="both questions to be filed")
+            chats.model.release.set()
+            await chats.quiet()
+            rows = chats.rows("Release")[2:]
+            # The user's own turn keeps its own reply; then one question per turn.
+            assert [(role, content) for role, content, _kind in rows if role == "assistant" and content] == [
+                ("assistant", "47 passed"), ("assistant", "8443"), ("assistant", "example")]
+            assert _labelled(rows, "port?") == [len(rows) - 4] and _labelled(rows, "host?") == [len(rows) - 2]
+            for name, mine, other in (("Alpha", "8443", "example"), ("Beta", "example", "8443")):
+                answer = chats.receipts(name)[-1]
+                assert answer["status"] == "answer" and mine in answer["answer"]
+                assert other not in answer["answer"] and "47 passed" not in answer["answer"]
+    with chats.gateway() as (_owner, desc):
+        asyncio.run(run(desc))
+
+
+def test_a_late_answer_names_its_own_question_and_never_answers_the_next(chats):
+    async def run(desc):
+        async with websocket(chats.home, desc) as ws:
+            await chats.open(ws, "Alpha")
+            await chats.open(ws, "Release")
+            await chats.hold(ws, "Release", "47 passed")
+            await chats.say(ws, "Alpha", {"chat": "Release", "message": 'Which file? PLAY:["config.yaml"]', "wait_seconds": 1},
+                            {"chat": "Release", "message": 'Which port? PLAY:["8443"]', "wait_seconds": 60}, "ok", settle=False)
+            await async_wait_until(lambda: chats.receipts("Alpha"), timeout=30, interval=.1, what="the first bound to pass")
+            await async_wait_until(lambda: len(list((chats.home / "runtime").glob("chat_messages/*/*.json"))) == 2, timeout=30,
+                                   interval=.1, what="the second question to be filed")
+            chats.model.release.set()
+            await chats.quiet()
+            second = chats.receipts("Alpha")[1]
+            assert second["status"] == "answer" and "8443" in second["answer"] and "config.yaml" not in second["answer"]
+            rows = chats.rows("Alpha")
+            [at] = _labelled(rows, "config.yaml")
+            assert "Which file?" in rows[at][1]
+            late = chats.receipts("Alpha")[0]
+            assert late["status"] == "no_answer_yet" and "busy" in late["detail"] and "answers this next" in late["detail"]
+    with chats.gateway() as (_owner, desc):
+        asyncio.run(run(desc))
+
+
+@pytest.mark.parametrize("work", [
+    {"tool": "delegate_task", "args": {"tasks": [{"goal": 'Study it. PLAY:["HOLD", "studied"]'}]}},
+    {"tool": "terminal", "args": {"command": "while [ ! -e go ]; do sleep 0.2; done", "background": True, "notify": True}},
+], ids=["subagent", "background command"])
+def test_a_chat_is_not_done_while_its_background_work_will_wake_it(chats, work):
+    async def run(desc):
+        async with websocket(chats.home, desc) as ws:
+            await chats.open(ws, "Alpha")
+            await chats.open(ws, "Release", "terminal", "delegation")
+            await chats.say(ws, "Release", work, "I started.")
+            await chats.say(ws, "Alpha", {"chat": "Release", "notify_when_done": True}, "ok", settle=False)
+            await async_wait_until(lambda: chats.receipts("Alpha"), timeout=30, interval=.1, what="the watch to be answered")
+            assert chats.receipts("Alpha")[-1]["status"] == "watching"
+            await chats.say(ws, "Release", "hello", settle=False)  # a turn in between is not the end of that work
+            await async_wait_until(lambda: chats.rows("Release")[-1][:2] == ("assistant", "ACK"), timeout=30, interval=.1,
+                                   what="the turn in between")
+            assert not _labelled(chats.rows("Alpha"), "is idle now")
+            seen = len(chats.rows("Release"))
+            chats.model.release.set()
+            (chats.home / "go").touch()
+            await async_wait_until(lambda: _labelled(chats.rows("Alpha"), "is idle now"), timeout=60, interval=.1,
+                                   what="the one notice")
+            assert len(chats.rows("Release")) > seen  # the result's own turn came first
     with chats.gateway() as (_owner, desc):
         asyncio.run(run(desc))
 

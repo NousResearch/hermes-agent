@@ -109,7 +109,7 @@ def on_peer_message(agent: Any, record: dict) -> None:
     """A message another chat started landed inside this running turn: what the turn sends next is one hop past it,
     as in a turn that message had started. Not so for an answer or a notice this chat asked for, nor at the start
     of a person's turn, which is a new chain."""
-    if record["kind"] not in ("message", "ask") or not _settings().enabled:
+    if record["kind"] != "message" or not _settings().enabled:
         return
     with _LOCK:
         state = _CHAINS.setdefault(_bound_key(agent), _new_state(time.monotonic()))

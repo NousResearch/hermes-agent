@@ -112,6 +112,10 @@ def _not_sent(exc: Exception, home: Path, chat: str, message_id: str) -> str | N
     return _REFUSALS.get(detail) or f"Not reachable, nothing was sent: {detail or exc}."
 
 
+_PARKED = {"waiting_approval": " It is waiting for the user to approve something.",
+           "waiting_clarify": " It is waiting for the user to answer a question."}
+
+
 def _hint(answer: dict[str, Any], record_wakes: bool) -> dict[str, Any]:
     """The receipt of a message that did not have to be waited for."""
     if answer["woke"]:
@@ -119,23 +123,22 @@ def _hint(answer: dict[str, Any], record_wakes: bool) -> dict[str, Any]:
     if answer["state"] == "idle":
         return {"status": "queued", "detail": "That chat is idle and reads it at its next turn. Nothing was started."}
     later = "a new turn starts for it" if record_wakes else "it is read at the chat's next turn"
-    parked = {"waiting_approval": " It is waiting for the user to approve something.",
-              "waiting_clarify": " It is waiting for the user to answer a question."}.get(answer["state"], "")
+    parked = _PARKED.get(answer["state"], "")
     return {"status": "queued", "detail": f"That chat is working and has not read it yet.{parked} It reads it between "
                                           f"steps; if its turn ends first, {later}."}
 
 
-def _wait(agent: Any, home: Path, own: str, other: str, since: float, seconds: int) -> dict[str, Any] | None:
+def _wait(agent: Any, home: Path, own: str, ask_id: str, seconds: int) -> dict[str, Any] | None:
     deadline, last_touch = time.monotonic() + seconds, time.monotonic()
     try:
         while time.monotonic() < deadline and not getattr(agent, "_interrupt_requested", False):
-            if reply := box.take_reply(home, own, other, since):
+            if reply := box.take_answer(home, own, ask_id):
                 return reply
             if time.monotonic() - last_touch > 20:
                 agent._touch_activity("waiting for an answer from another chat")
                 last_touch = time.monotonic()
             time.sleep(_POLL_SECONDS)
-        return box.take_reply(home, own, other, since)
+        return box.take_answer(home, own, ask_id)
     finally:
         box.end_wait(home, own)
 
@@ -166,7 +169,7 @@ def message_chat(agent: Any, chat: str, message: str, wake: bool, wait_seconds: 
     if refusal := admission.refusal or admission.refused.get(f"chat:{other}"):
         return _err(refusal)
     wait_seconds = min(max(wait_seconds, 0), box.WAIT_MAX_SECONDS) if kind == "ask" else 0
-    message_id, since = uuid.uuid4().hex[:12], time.time()
+    message_id = uuid.uuid4().hex[:12]
     profile = home.name if home.parent.name == "profiles" else "default"
     try:
         answer = _authority_rpc(home, "chat_message.send", dict(
@@ -185,15 +188,14 @@ def message_chat(agent: Any, chat: str, message: str, wake: bool, wait_seconds: 
         return _result(status="already_idle" if idle else "watching", **receipt, detail=(
             "That chat is not working now; no notice will come." if idle else
             "You get one message when it goes idle. Do not wait or poll; finish your turn."))
-    if answer["filed_as"] == "answer":
-        return _result(status="answered", **receipt, detail="That chat had asked you something: this was sent to it as "
-                                                            "your answer, and your final reply is not sent on top.")
     if kind == "ask":
-        reply = _wait(agent, home, own, other, since, wait_seconds)
+        reply = _wait(agent, home, own, message_id, wait_seconds)
         if reply is not None:
-            return _result(status="answer", **receipt, answer=render(box.peer_message(reply)))
-        return _result(status="no_answer_yet", **receipt, detail=f"No answer within {wait_seconds} s. It is delivered to "
-                                                                 "this chat when it comes. Do not ask again.")
+            return _result(status="answer", **receipt, answer=render(box.peer_message({**reply, "question": ""})))
+        where = ("That chat is still busy with something else and answers this next, in a turn of its own."
+                 + _PARKED.get(answer["state"], "") if box.is_waiting(home, other, message_id) else "It is working on it.")
+        return _result(status="no_answer_yet", **receipt, detail=f"No answer within {wait_seconds} s. {where} The answer is "
+                                                                 "delivered to this chat when it comes. Do not ask again.")
     if answer["state"] != "idle" and not answer["woke"]:
         deadline = time.monotonic() + _LANDING_SECONDS
         while time.monotonic() < deadline:

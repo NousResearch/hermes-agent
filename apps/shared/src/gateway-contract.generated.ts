@@ -6477,11 +6477,10 @@ export interface CanonicalChatMessageParams {
   hops: number
   wait_seconds: number
 }
-/** ``filed_as`` is ``answer`` when the target had asked the sender and this is the reply it is owed; ``state`` is the target's (``idle``, ``working``, ``waiting_approval``, ``waiting_clarify``, ``paused``); ``woke``: a turn was started for it. */
+/** ``state`` is the target's (``idle``, ``working``, ``waiting_approval``, ``waiting_clarify``, ``paused``); ``woke``: a turn was started for it. */
 export interface CanonicalChatMessageResult {
   chat: string
   title: string
-  filed_as: 'message' | 'ask' | 'watch' | 'answer'
   state: string
   woke: boolean
 }

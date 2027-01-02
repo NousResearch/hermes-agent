@@ -1,10 +1,11 @@
 """``chat_message.send``: one of the user's own chats messages another, and what follows from it.
 
 The sender's request becomes a file in the target chat's mailbox (``bots/chat_mailbox.py``) before it is
-acknowledged. From there a running target reads it itself between work steps. This module does what only the
-owner of the queue can: start a turn in an idle chat when the sender asked for that, send a finished turn's
-reply back to the chat that asked, and tell a watching chat once that another went idle. A wake is an ordinary
-producer admission (``admit_route_wake``), so it waits its turn, survives a restart and runs once.
+acknowledged. From there a running target reads a plain message itself between work steps. This module does what
+only the owner of the queue can: start a turn in an idle chat when the sender asked for that, give every question
+a turn of its own and send that turn's reply back to the chat that asked, and tell a watching chat once that
+another is done. A wake is an ordinary producer admission (``admit_route_wake``), so it waits its turn, survives a
+restart and runs once.
 """
 import asyncio
 import logging
@@ -22,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 WAKE_PRODUCER = 'chat-message'
 _KINDS = frozenset({'message', 'ask', 'watch'})
+_LOOK_AGAIN_SECONDS = 5.0
+_LOOKS = {}  # (profile, chat) -> timer of the next look at a watched chat's background work
 _FIELDS = {'id': str, 'sender': str, 'to': str, 'kind': str, 'body': str, 'wake': bool, 'hops': int, 'wait_seconds': int}
 
 
@@ -52,7 +55,19 @@ def _private_chat(authority, actor, session_id):
 
 
 async def _busy(authority, ref):
+    """A turn runs in *ref* or waits in its queue."""
     return bool(await asyncio.to_thread(authority._pending_rows, ref))
+
+
+def _background_work(authority, ref):
+    """Whether *ref* is only between turns: its subagents still work, or a background command or a finished result
+    will start its next turn. The same units a restart waits for, plus the commands a start has not watched yet."""
+    from gateway.restart_when_idle import background_units
+    from terminal_backends.process_registry import process_registry
+    owner = {authority.sessions[ref.session_id].route, authority.physical_target(ref)}
+    units = [*background_units(authority.runner), *process_registry.pending_watchers]
+    return any(unit.get(key) in owner for unit in units
+               for key in ('session', 'route', 'parent_session_id', 'session_key'))
 
 
 def _actor(authority):
@@ -99,35 +114,28 @@ async def _wake(authority, ref, record):
 
 def _answer(ask, body):
     """The reply to *ask*. It wakes: the asking chat asked for it, and may have stopped waiting."""
-    return {'id': ask['id'] + '-a', 'kind': 'answer', 'from': ask['to'], 'from_title': ask['to_title'],
+    return {'id': ask['id'] + '-a', 'kind': 'answer', 'answers': ask['id'], 'question': ask['body'],
+            'from': ask['to'], 'from_title': ask['to_title'],
             'to': ask['from'], 'to_title': ask['from_title'], 'body': body, 'wake': True,
             'hops': ask['hops'] + 1, 'sent_at': time.time(), 'status': box.QUEUED}
 
 
 def _idle_notice(watch):
-    return {**_answer(watch, 'This chat has finished and is idle now.'), 'id': watch['id'] + '-n', 'kind': 'notice'}
+    return {**_answer(watch, 'This chat has finished and is idle now.'), 'id': watch['id'] + '-n', 'kind': 'notice',
+            'question': ''}
 
 
 def _file(base, record, wait_seconds):
     """The one locked step that accepts a message: waits are checked and the record written together, so two chats
-    asking each other at the same moment cannot both start waiting. Returns the kind it was filed as."""
+    asking each other at the same moment cannot both start waiting."""
     sender, target = record['from'], record['to']
-    unread = [r for r in box.records(base, target) if r['status'] != box.READ]
-    if len(unread) >= box.INBOX_MAX:
+    if len(box.records(base, target)) >= box.INBOX_MAX:
         raise AuthorityRefusal('queue_full', detail=f'that chat already has {box.INBOX_MAX} unread messages')
-    asked = next((r for r in box.records(base, sender)
-                  if r['from'] == target and r['kind'] == 'ask' and r['status'] in (box.READ, box.WOKEN)), None)
-    if record['kind'] != 'watch' and asked is not None:
-        # The target is owed a reply and this is it: its final reply is not sent on top.
-        box.remove(base, asked)
-        box.write(base, {**record, 'kind': 'answer', 'wake': True})
-        return 'answer'
     if record['kind'] == 'ask':
         if box.would_deadlock(base, sender, target):
             raise AuthorityRefusal('admission_conflict', detail='wait_cycle')
         box.set_wait(base, sender, {'on': target, 'id': record['id'], 'until': time.time() + wait_seconds})
     box.write(base, record)
-    return record['kind']
 
 
 def _request(params):
@@ -157,13 +165,13 @@ async def _send(authority, actor, params):
               'sent_at': time.time(), 'status': box.QUEUED}
     from gateway.session_bot_state import bot_chat_state
     answer = {'chat': target.session_id, 'title': title}
-    if record['kind'] == 'watch' and not await _busy(authority, target):
-        return {**answer, 'filed_as': 'watch', 'state': 'idle', 'woke': False}
-    filed = await _locked(authority, _file, record, request['wait_seconds'])
-    woke = False
-    if record['kind'] == 'watch' or record['wake'] or filed == 'answer':
-        woke = record['id'] in await _when_idle(authority, target.session_id)
-    return {**answer, 'filed_as': filed, 'state': bot_chat_state(authority, target.session_id), 'woke': woke}
+    watch = record['kind'] == 'watch'
+    if watch and not await _busy(authority, target) and not _background_work(authority, target):
+        return {**answer, 'state': 'idle', 'woke': False}
+    await _locked(authority, _file, record, request['wait_seconds'])
+    woke = (watch or record['wake']) and record['id'] in await _when_idle(authority, target.session_id)
+    state = bot_chat_state(authority, target.session_id)
+    return {**answer, 'state': 'working' if watch and state == 'idle' else state, 'woke': woke}
 
 
 async def send(connection, _ref, params):
@@ -177,42 +185,37 @@ def handlers(connection):
 
 
 async def _when_idle(authority, chat):
-    """What waits for *chat* to be idle, done if it is: turns it was asked to start, notices to the chats watching
-    it, and the truth to a chat whose question no turn answered. Returns the ids that started a turn."""
-    def gather(base):
-        return box.records(base, chat)
-    pending = [r for r in await _locked(authority, gather)
-               if r['kind'] == 'watch' or r['status'] != box.QUEUED or r['wake']]
-    if not pending or not box.enabled():
+    """What waits for *chat* to be idle, done if it is: turns it was asked to start, one question at a time, and
+    notices to the chats watching it. Returns the ids that started a turn."""
+    if not await _locked(authority, box.records, chat) or not box.enabled():
         return set()
     ref, _title = _private_chat(authority, _actor(authority), chat)
-    if await _busy(authority, ref):
+    await _finish_woken(authority, ref)
+    pending = [r for r in await _locked(authority, box.records, chat) if r['kind'] == 'watch' or r['wake']]
+    if not pending or await _busy(authority, ref):
         return set()
-    from agent.subagents.background import has_live_for_session
-    from gateway.session_results import admission_result
-    live = authority.sessions[ref.session_id]
-    still_working = has_live_for_session(session_key=live.route, parent_session_id=authority.physical_target(ref))
-    woken, replies = set(), []
+    woken, asking = set(), False
     for record in pending:
-        if record['kind'] == 'watch':
-            if not still_working:
-                replies.append((record, _idle_notice(record)))
-        elif record['status'] == box.READ:
-            replies.append((record, _answer(record, 'That chat stopped before it answered.')))
-        elif record['status'] == box.WOKEN and (row := _wake_row(authority, ref, record)) is not None:
-            # Its turn ended with a gateway that stopped before it could pass the reply on.
-            if record['kind'] == 'ask':
-                saved = admission_result(authority_persistence(authority), row.admission_id)
-                text = _reply_text(saved, ((saved or {}).get('result') or {}).get('final_response'), row.outcome)
-                replies.append((record, _answer(record, text)))
-            else:
-                await _locked(authority, box.remove, record)
-        elif await _wake(authority, ref, record):
+        if record['kind'] == 'watch' or asking:
+            continue
+        if await _wake(authority, ref, record):
             woken.add(record['id'])
-    if woken:  # it is about to work again: a watcher hears about the end of that, not of this pause
-        replies = [(record, reply) for record, reply in replies if record['kind'] != 'watch']
-    await _reply(authority, replies)
+            asking = record['kind'] == 'ask'  # the next one waits for the end of this one's turn
+    watches = [r for r in pending if r['kind'] == 'watch']
+    if watches and not woken:  # else it is about to work again: a watcher hears about the end of that
+        if _background_work(authority, ref):
+            _look_again(authority, ref)
+        else:
+            await _reply(authority, [(watch, _idle_notice(watch)) for watch in watches])
     return woken
+
+
+def _look_again(authority, ref):
+    """Background work normally ends in a turn, and that turn's end is looked at. Work that is stopped ends in none."""
+    key = (authority.profile_id, ref.session_id)
+    if timer := _LOOKS.pop(key, None):
+        timer.cancel()
+    _LOOKS[key] = asyncio.get_running_loop().call_later(_LOOK_AGAIN_SECONDS, chat_idle, authority, ref)
 
 
 async def _reply(authority, replies):
@@ -227,36 +230,40 @@ async def _reply(authority, replies):
             await _when_idle(authority, reply['to'])
 
 
-def _reply_text(captured, response, outcome):
-    result = (captured or {}).get('result') or {}
-    if outcome == 'failed' or result.get('failed') or result.get('interrupted'):
+def _reply_text(saved, outcome):
+    result = (saved or {}).get('result') or {}
+    if not result or outcome == 'failed' or result.get('failed') or result.get('interrupted'):
         return 'That chat stopped before it answered.'
-    return str(response or '').strip()[:MESSAGE_MAX_CHARS] or 'That chat finished its turn without a reply.'
+    reply = str(result.get('final_response') or '').strip()
+    return reply[:MESSAGE_MAX_CHARS] or 'That chat finished its turn without a reply.'
 
 
-async def turn_settled(authority, ref, captured, response, outcome):
-    """A turn of *ref* ended: its final reply answers every question it read."""
-    if _mailbox(authority) is None:
+async def _finish_woken(authority, ref):
+    """Messages whose own turn has ended: a question goes back with that turn's reply, and only that one's."""
+    from gateway.session_results import admission_result
+    store = authority_persistence(authority)
+    answers = []
+    for record in await _locked(authority, box.records, ref.session_id):
+        row = _wake_row(authority, ref, record) if record['status'] == box.WOKEN else None
+        if row is None or row.status != 'terminal':
+            continue
+        if record['kind'] == 'ask':
+            saved = await asyncio.to_thread(admission_result, store, row.admission_id)
+            answers.append((record, _answer(record, _reply_text(saved, row.outcome))))
+        else:
+            await _locked(authority, box.remove, record)
+    await _reply(authority, answers)
+
+
+async def turn_settled(authority, ref):
+    """A turn of *ref* ended. If a question had it to itself, the reply goes back now, not when the queue is dry."""
+    base = _mailbox(authority)
+    if base is None or not (base / ref.session_id).is_dir():
         return
     from gateway.session_authorities import owner_scope
     try:
-        def owed(base):
-            owed = []
-            for record in box.records(base, ref.session_id):
-                if record['status'] == box.WOKEN:
-                    row = _wake_row(authority, ref, record)
-                    if row is None or row.status != 'terminal':
-                        continue
-                    if record['kind'] != 'ask':
-                        box.remove(base, record)
-                        continue
-                elif record['status'] != box.READ:
-                    continue
-                owed.append(record)
-            return owed
-        asks = await _locked(authority, owed)
         with owner_scope(authority):
-            await _reply(authority, [(ask, _answer(ask, _reply_text(captured, response, outcome))) for ask in asks])
+            await _finish_woken(authority, ref)
     except Exception:  # health: allow BLE001 -- the turn is settled and delivered; its FIFO must go on
         logger.exception('Chat message replies of %s failed', ref.session_id)
 

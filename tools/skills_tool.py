@@ -462,7 +462,7 @@ def _declared_skill_name(skill_md: Path, wanted: str | None = None):
 
 
 def _catalog_row_fields(text: str) -> tuple:
-    """``(frontmatter, description)`` of a catalog row's (truncated) SKILL.md text."""
+    """``(frontmatter, description)`` of a catalog row's SKILL.md text."""
     frontmatter, body = _parse_frontmatter(text)
     description = frontmatter.get("description", "")
     if not description:  # first non-heading body line (a null value stays null)
@@ -562,7 +562,7 @@ def _skill_catalog(
                     continue
                 try:
                     frontmatter, description = _memo_parse(
-                        "row", skill_md, _read_skill_text(skill_md)[:4000], _catalog_row_fields)
+                        "row", skill_md, _read_skill_text(skill_md), _catalog_row_fields)
                     if not isinstance(description, str):  # memo-shared value: detach it
                         description = copy.deepcopy(description)
                     rows.append((

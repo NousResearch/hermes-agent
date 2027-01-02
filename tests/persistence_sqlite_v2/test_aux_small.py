@@ -14,9 +14,11 @@ from typing import Any, Callable, Iterator
 import pytest
 
 import persistence_assembly
+from hermes_constants import get_hermes_home
 from persistence import CorruptStoreError, PermanentStoreError, PersistenceError
 from persistence.core.health import StorageHealth, StorageState
 from persistence.housekeeping.state_meta import StateMetaEntry, StateMetaRepository
+from persistence.sqlite import SQLiteBackend
 from persistence.sqlite_v2 import _ddl, _holder, _lineage, _registry, health, long_read, sql_registry
 from persistence.sqlite_v2._backend import SQLiteV2Backend, SQLiteV2Store
 from persistence.sqlite_v2.authority import _shared
@@ -235,6 +237,26 @@ def test_a_reader_sees_a_value_another_handle_just_committed(home: Path):
         assert reader.state_meta.get("k") == "1"
         first.state_meta.set("k", "2")
         assert reader.state_meta.get("k") == "2"
+
+
+@pytest.mark.parametrize("provider", [SQLiteBackend, SQLiteV2Backend])
+def test_a_write_creates_a_custom_home_but_never_a_missing_named_profile(
+        tmp_path: Path, provider: Any):
+    profiles = get_hermes_home() / "profiles"
+    absent, existing, custom = profiles / "absent", profiles / "existing", tmp_path / "custom" / "home"
+    existing.mkdir(parents=True)
+
+    def saved(home: Path) -> str | None:
+        scope = persistence_assembly.profile_scope(home=home)
+        with closing(provider({scope.hermes_home_key: home / "state.db"})) as backend:
+            meta = backend.open(scope).state_meta
+            meta.set("k", "v")
+            return meta.get("k")
+
+    with pytest.raises(FileNotFoundError, match="Named profile home does not exist"):
+        saved(absent)
+    assert not absent.exists()
+    assert saved(existing) == saved(custom) == "v"
 
 
 # ------------------------------------------------------------------ one statement per verb

@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, Sequence, TypeVar
 from urllib.parse import quote
 
+from hermes_constants import mkdir_under_hermes_home
 from persistence.core import io_guard
 from storage_errors import classify_persistence_error, is_sqlite_lock_error
 
@@ -649,7 +650,7 @@ class StoreHolder:
                 conn.close()
 
     def _open_writable(self) -> None:
-        self.directory.mkdir(parents=True, exist_ok=True)
+        mkdir_under_hermes_home(self.directory)                # a missing named profile is refused, never created
         state_ready, state_id = self._inspect("state")
         payloads_ready, _ = self._inspect("payloads")
         try:

@@ -277,6 +277,12 @@ def _cacheable(url: str) -> bool:
     return cache_enabled() and not (_is_local_dev_url(url) or _is_cache_exempt_host(url))
 
 
+def max_stored_age_hours(url: str) -> float:
+    """Oldest copy of *url* a backend with its own page store may answer from: the ``web.cache_ttl_minutes``
+    window, or 0 (read it live) for a page this cache would not keep."""
+    return ttl_seconds() / 3600 if _cacheable(url) else 0
+
+
 def extract_cache_get(url: str, format: Optional[str] = None, provider: str = "") -> Optional[dict]:
     """Return {'url','title','content'} for a fresh cached page, else None."""
     if not _cacheable(url):

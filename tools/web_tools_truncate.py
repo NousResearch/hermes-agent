@@ -155,6 +155,9 @@ def _binary_payload_kind(text: str) -> str:
     return ""
 
 
+_STALE_COPY_NOTE = "[This page could not be read live. This is a stored copy, which may be out of date.]\n\n"
+
+
 def _truncate_results(results: list[dict], char_limit: int, debug_call_data: dict) -> None:
     """In place: replace each successful entry's content with its base64-cleaned, budgeted text;
     per-page truncation metrics go into ``debug_call_data``."""
@@ -179,6 +182,8 @@ def _truncate_results(results: list[dict], char_limit: int, debug_call_data: dic
             logger.info("%s (binary payload: %s, %d chars dropped)", url, binary_kind, len(raw_content))
             continue
         clean = convert_base64_images_to_links(raw_content)
+        if result.get("stale") and clean.strip():
+            clean = _STALE_COPY_NOTE + clean
         model_text, truncated = _truncate_with_footer(clean, url, char_limit)
         result["content"] = model_text
         if truncated:

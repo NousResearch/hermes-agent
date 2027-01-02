@@ -308,7 +308,8 @@ async def _dispatch_extract(provider, fetch_urls: list[str], format: Optional[st
         source = meta.get("sourceURL") if isinstance(meta, dict) else None
         url = next((u for u in (fetched.get("url"), source) if u in requested), None)
         _content = fetched.get("raw_content", "") or fetched.get("content", "")
-        if url and _content and not fetched.get("error"):
+        # A stale copy is what the backend fell back to; caching it would stop the next call retrying the live page.
+        if url and _content and not fetched.get("error") and not fetched.get("stale"):
             stored = extract_cache_put(url, _content, fetched.get("title", ""), format=format, provider=provider.name)
             if stored and fetched.get("url") and fetched["url"] != url:
                 extract_cache_record_final_url(url, fetched["url"], _content, format=format, provider=provider.name)

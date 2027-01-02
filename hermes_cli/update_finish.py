@@ -24,6 +24,7 @@ def finish_update(*, root, assume_yes, gateway_mode, pre_update_snapshot_id,
         _write_gateway_update_exit_code, _resume_windows_gateways_and_merge_outcome,
     )
     from hermes_cli import update_receipt
+    from hermes_cli.update_cmd_force_stop import force_restart_unpaused
     from hermes_cli.update_receipt import TAIL_FOLLOWUPS, record_build_stage, record_followup
     from hermes_cli.update_launch_files import refresh_launch_files
 
@@ -60,6 +61,7 @@ def finish_update(*, root, assume_yes, gateway_mode, pre_update_snapshot_id,
     update_id = run.data.get("update_id") if run is not None else None
     refresh_launch_files()
     try:
+        force_restart_unpaused(windows_resume)
         restarted = _restart_gateway_fleet_after_update(plan, gateway_mode)
         _resume_windows_gateways_and_merge_outcome(restarted, windows_resume, gateway_mode)
         _verify_fleet_after_update(restarted, _pre_update_plan=plan, _windows_gateway_resume=windows_resume,

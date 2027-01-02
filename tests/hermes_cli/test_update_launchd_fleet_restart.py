@@ -545,6 +545,23 @@ class TestRestartMacosLaunchdGateways:
         assert rec.kickstarts == [f"gui/{UID}/ai.hermes.gateway-after"]
         assert restarted == ["ai.hermes.gateway", "ai.hermes.gateway-after"]
 
+    def test_timeout_looking_up_the_current_gateway_does_not_stop_its_siblings(self, monkeypatch, tmp_path):
+        """``--force`` looks the invoking profile's PID up first, to leave it alone when it is current."""
+        from hermes_cli import update_cmd_posix_pause as posix_pause
+        monkeypatch.setattr(posix_pause, "_RESTARTED", {"units": set(), "labels": set(), "pids": {300}})
+        current, stale, on_new_code = "ai.hermes.gateway", "ai.hermes.gateway-stale", "ai.hermes.gateway-new"
+        rec = _fleet(
+            monkeypatch, tmp_path, current=current, labels=[current, stale, on_new_code],
+            located={current: subprocess.TimeoutExpired(cmd=["launchctl", "print"], timeout=5),
+                     stale: (f"gui/{UID}", 200), on_new_code: (f"gui/{UID}", 300)})
+        restarted: list[str] = []
+        failed: list[str] = []
+
+        _restart_macos_launchd_gateways(restarted, failed, drain_budget=0.0)
+
+        assert (restarted, failed) == ([stale], [current])
+        assert rec.kickstarts == [f"gui/{UID}/{stale}"] and rec.current_restarts == []
+
     def test_sibling_that_never_comes_back_is_failed(self, monkeypatch, tmp_path):
         _fleet(
             monkeypatch,

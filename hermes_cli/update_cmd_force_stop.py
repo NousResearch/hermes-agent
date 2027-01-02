@@ -248,3 +248,28 @@ def force_stop_gateways(token: dict, entries: list[dict]) -> None:
         raise StopUnsettled("; ".join(unsettled))
     if refusals:
         raise PauseRefused("; ".join(why for _, why in refusals))
+
+
+def force_restart_unpaused(token: dict | None) -> None:
+    """``--force`` when the checkout never moved: no commit point ran the forced stop, so the fleet
+    restart would wait for each gateway's work. Do here what the commit point does, for the gateways
+    off the checkout's code: stop them at once and start them again. The fleet restart then skips
+    those and the ones already on that code (``already_restarted``), which nothing here interrupts.
+    Called only once a restart is known to be owed. Raises when a stop is still running."""
+    if not token or token.get("platform") != "posix" or not token.get("force") or "posix_pause_verdict" in token:
+        return
+    from hermes_cli.update_cmd import _resume_windows_gateways_after_update
+    from hermes_cli.update_cmd_posix_pause import _pause, already_restarted
+    from hermes_cli.update_receipt import collect_fleet_versions
+    done = already_restarted()
+    done["pids"].update(row["pid"] for row in collect_fleet_versions() if row.get("state") == "current")
+    current = {kind: set(found) for kind, found in done.items()}
+    token["posix_pause_verdict"] = refused = _pause(token)
+    for kind, found in current.items():
+        done[kind] |= found  # a failed stop clears the record; these were never stopped
+    if refused:
+        raise RuntimeError(refused)
+    try:
+        _resume_windows_gateways_after_update(token)
+    except Exception as exc:  # health: allow BLE001 -- still owed: the resume after the fleet restart retries it
+        print(f"  ⚠ Stopped gateway restart incomplete ({exc}); retrying after the fleet restart")

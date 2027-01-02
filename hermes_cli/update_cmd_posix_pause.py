@@ -53,8 +53,8 @@ _UNPAUSABLE_ISOLATED: ContextVar[list[dict] | None] = ContextVar("_pause_unpausa
 #: This run's token: armed in ``_cmd_update_impl``, filled at the commit point. Same dict object
 #: the completion request carries, so the paused set reaches the completion child.
 _RUN: dict | None = None
-#: Runtimes the early resume already restarted on the new code: the late fleet restart in the
-#: same completion process must not restart them a second time.
+#: Runtimes the early resume already restarted on the new code, and gateways ``--force`` found on it
+#: (``force_restart_unpaused``): nothing later in the same completion process may stop them.
 _RESTARTED: dict = {"units": set(), "labels": set(), "pids": set()}
 #: The replay environment of each paused bare gateway's home, built at the commit point: built after
 #: the move, it would import the new tree's modules into this process.
@@ -1217,6 +1217,8 @@ def _pause(token: dict, *, listener_only: bool = False) -> str | None:
         return refusal
     for line in notices:
         print(line)
+    supervised, bare = ([e for e in found if e["pid"] not in _RESTARTED["pids"] and e.get("label") not in _RESTARTED["labels"]]
+                        for found in (supervised, bare))
     if not supervised and not bare:
         if token.get("kept_isolated_owners"):
             token["resume_needed"] = True
@@ -1580,5 +1582,5 @@ def adopt_kept_live_isolated(token: dict | None) -> None:
 
 
 def already_restarted() -> dict:
-    """What the early resume restarted on the new code in this process (for the fleet restart)."""
+    """What already runs the new code in this process: see ``_RESTARTED``."""
     return _RESTARTED

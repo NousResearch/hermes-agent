@@ -942,12 +942,8 @@ def _restart_macos_launchd_gateways(
     must reload it or siblings stay on pre-update ``sys.modules`` (systemd parity).
     Invoking profile uses ``launchd_restart()``; siblings get the same drain-first
     sequence with their domain (``gui/<uid>`` vs ``user/<uid>``) resolved per label so
-    none is kickstarted in the wrong domain. ``TimeoutExpired`` is isolated per label.
-
-    See #41403.
-    The invoking profile keeps the existing ``launchd_restart()`` treatment (self-restart request → graceful
-    drain → kickstart). ``subprocess.TimeoutExpired`` is isolated per label so one wedged launchctl call
-    cannot leave the rest of the fleet on old code (#68523).
+    none is kickstarted in the wrong domain (#41403). ``subprocess.TimeoutExpired`` is isolated per
+    label so one wedged launchctl call cannot leave the rest of the fleet on old code (#68523).
     """
     from hermes_cli.gateway import (
         get_launchd_label, get_launchd_plist_path, launchd_gateway_labels_for_install, legacy_launchd_labels_for_install,
@@ -962,8 +958,16 @@ def _restart_macos_launchd_gateways(
     from hermes_cli.update_cmd_posix_pause import already_restarted, is_left_pending
     current_label = get_launchd_label()
     resumed = already_restarted()["labels"]  # paused for the update, restarted on the new code
-    _restarted, _failed = ([], []) if current_label in resumed else _restart_launchd_gateway_after_update(
-        supervision_verify=True, self_restart_pending=self_restart_pending)
+    settled = already_restarted()["pids"]  # and those --force found on it already
+    _restarted, _failed = [], []
+    try:
+        _current_done = current_label in resumed or (settled and _locate_launchd_gateway_service(current_label)[1] in settled)
+    except subprocess.TimeoutExpired:
+        _current_done, _failed = True, [current_label]
+        print(f"  ⚠ launchctl timed out looking up {current_label}; continuing with remaining gateways")
+    if not _current_done:
+        _restarted, _failed = _restart_launchd_gateway_after_update(
+            supervision_verify=True, self_restart_pending=self_restart_pending)
     restarted_services.extend(_restarted)
     failed_or_stale_units.extend(_failed)
 
@@ -993,6 +997,8 @@ def _restart_macos_launchd_gateways(
                 if require_supervision and get_launchd_plist_path().with_name(f"{label}.plist").exists():
                     failed_or_stale_units.append(label)
                 continue  # A profile without an installed job has no restart target.
+            if old_pid in settled:
+                continue
             graceful_ok = False
             born = _signalled_identity(old_pid) if old_pid else None
             if old_pid is not None and old_pid > 0 and not is_left_pending(old_pid):
@@ -1481,7 +1487,8 @@ def _restart_systemd_gateway_units(
     from hermes_cli.update_cmd_posix_pause import already_restarted, unit_kept_live_isolated
     for key in keys:
         scope, scope_cmd, svc_name = targets[key]
-        if key in already_restarted()["units"]:  # paused for the update, restarted on the new code
+        if key in already_restarted()["units"] or (  # restarted on the new code, or found on it by --force
+                (settled := already_restarted()["pids"]) and _unit_main_pid(scope_cmd, svc_name) in settled):
             restarted_scoped_units.add(key)
             continue
         if unit_kept_live_isolated(key, lambda _c=scope_cmd, _n=svc_name: _unit_main_pid(_c, _n)):

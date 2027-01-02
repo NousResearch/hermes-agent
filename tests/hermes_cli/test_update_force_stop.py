@@ -218,3 +218,81 @@ def test_recovery_never_starts_a_unit_whose_force_stop_is_still_running(monkeypa
     [claim] = pause_record._claims(pause_record.record_path())
     owed = pause_record.read(claim)["token"]
     assert [u["unit"] for u in owed["posix_units"]] == ["hermes-gateway.service"], "the unit's restart was dropped"
+
+
+@pytest.mark.parametrize(("token", "events"), [
+    ({"force": True}, ["forced stop", "started again", "fleet restart"]),
+    ({}, ["fleet restart"]),
+    ({"force": True, "posix_pause_verdict": None}, ["fleet restart"]),  # the commit point already stopped them
+])
+def test_force_stops_gateways_before_a_restart_that_moved_no_checkout(monkeypatch, tmp_path, token, events):
+    """An update that finds nothing to pull runs no commit point, so the owed fleet restart waited for
+    every gateway's work under ``--force`` too (#177810). Without the flag that wait stays."""
+    from hermes_cli import source_stamp, update_cmd, update_finish
+
+    seen = []
+
+    def pause(paused):
+        assert paused["force"] is True
+        paused["resume_needed"] = True
+        seen.append("forced stop")
+
+    def resume(paused):
+        if paused.pop("resume_needed", False):
+            seen.append("started again")
+
+    monkeypatch.setattr(posix_pause, "_pause", pause)
+    monkeypatch.setattr(update_cmd, "_resume_windows_gateways_after_update", resume)
+    monkeypatch.setattr(update_cmd, "_run_post_update_maintenance", lambda **kwargs: True)
+    monkeypatch.setattr(source_stamp, "write_source_stamp", lambda root: None)
+    monkeypatch.setattr(update_cmd, "_restart_gateway_fleet_after_update", lambda *args: seen.append("fleet restart"))
+    monkeypatch.setattr(update_cmd, "_resume_windows_gateways_and_merge_outcome", lambda *args: None)
+    monkeypatch.setattr(update_cmd, "_verify_fleet_after_update", lambda *args, **kwargs: None)
+    update_finish.finish_update(
+        root=tmp_path, assume_yes=True, gateway_mode=False, pre_update_snapshot_id=None,
+        had_desktop_app_before_update=False, pre_update_version=None, plan=None,
+        windows_resume={"platform": "posix", **token})
+    assert seen == events
+
+
+def test_force_leaves_a_gateway_already_on_the_checkout_alone(monkeypatch, tmp_path, capsys):
+    """Desktop's backend or one stale gateway makes a restart owed for the whole fleet; ``--force`` then cut off
+    the chats of gateways that already ran the checkout. Only the stale one is stopped; the current one is
+    neither stopped nor drained, and nothing is owed for it."""
+    from hermes_cli import update_cmd_fleet, update_cmd_fleet_verify, update_receipt
+    from hermes_cli import gateway as gateway_cli
+    from hermes_cli.update_inventory import RuntimeRecord
+
+    current, stale = 990001, 990002
+    stopped, drained = [], []
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(posix_pause, "_RESTARTED", {"units": set(), "labels": set(), "pids": set()})
+    fleet = [{"profile": "default", "pid": current, "state": "current"}, {"profile": "work", "pid": stale, "state": "stale"}]
+    monkeypatch.setattr(update_receipt, "collect_fleet_versions", lambda **kwargs: fleet)
+    entries = [{"pid": pid, "home": str(tmp_path), "argv": ["hermes", "gateway", "run"]} for pid in (current, stale)]
+    monkeypatch.setattr(posix_pause, "_pause_targets", lambda force: ([], entries, []))
+    monkeypatch.setattr(posix_pause, "_stop_gateways", lambda token, attempt: stopped.extend(e["pid"] for e in attempt))
+    monkeypatch.setattr(posix_pause, "_relaunch_bare", lambda entry: entry["pid"] + 10)
+    force_stop.force_restart_unpaused({**posix_pause._empty_token(), "force": True})
+    assert stopped == [stale]
+
+    unit = "UNIT LOAD ACTIVE SUB\nhermes-gateway.service loaded active running x\n"
+    monkeypatch.setattr(update_cmd_fleet, "_systemd_gateway_unit_listings",
+                        lambda *args: [("user", ["systemctl", "--user"], subprocess.CompletedProcess([], 0, unit, ""))])
+    monkeypatch.setattr(update_cmd_fleet, "_unit_main_pid", lambda scope_cmd, name: current)
+    monkeypatch.setattr(update_cmd_fleet, "_restart_one_systemd_gateway_unit", lambda name, **kwargs: drained.append(name))
+    update_cmd_fleet._restart_systemd_gateway_units([], [], set(), 1800.0, set(), set())
+    monkeypatch.setattr(gateway_cli, "_get_service_pids", lambda **kwargs: set())
+    monkeypatch.setattr(gateway_cli, "find_gateway_pids",
+                        lambda exclude_pids=(), **kwargs: [pid for pid in (current, stale + 10) if pid not in exclude_pids])
+    monkeypatch.setattr(gateway_cli, "find_profile_gateway_processes", lambda **kwargs: [])
+    monkeypatch.setattr(update_cmd_fleet, "_scoped_manual_gateway_pids", lambda pids, **kwargs: drained.extend(pids) or [])
+    update_cmd_fleet._restart_manual_gateways(
+        update_cmd_fleet._GatewayRestartOutcome(False, [], [], [], [], [], [], set()), 1800.0)
+    assert drained == []
+
+    for state, outcome in (("current", "current"), ("stale", "unaccounted")):
+        rows = [{"outcome": "unaccounted"}]
+        update_cmd_fleet_verify._settle_left_on_current_code(
+            [{"pid": current, "state": state}], [RuntimeRecord("gateway", "default", current, "manual", "manual")], rows)
+        assert rows == [{"outcome": outcome}]

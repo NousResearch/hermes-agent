@@ -12,10 +12,11 @@
  *   - `tab` (⌘/⌃-click / ⌘-Enter / session refs) — focus if already on screen,
  *     else open as a stacked session tab (never steals main from under you).
  *   - `window` (⇧⌘-click) — pop into its own window; falls back to `tab` when
- *     the bridge has no session-window support.
+ *     the bridge has no session-window support, and on a phone.
  */
 import type { WorkspaceMode } from '@/contrib/types'
 import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
+import { isTouchOnlyDevice } from '@/lib/touch-interaction'
 import { primaryConnectionForProfile } from '@/store/gateway-shared-route'
 import type { ClosedPageChat } from '@/store/preview-closed-page'
 import { normalizeProfileKey } from '@/store/profile'
@@ -241,7 +242,7 @@ export function openSession(
     return
   }
 
-  const popOut = intent === 'window' && canOpenSessionWindow()
+  const popOut = intent === 'window' && canOpenSessionWindow() && !isTouchOnlyDevice()
 
   // A separate window has its own caches, so an open same-ID twin here is no
   // conflict. The redesign's cross-profile list must not touch that twin's row
@@ -270,7 +271,7 @@ export function openSession(
 
   const botWorkspaceScope = workspaceScope.workspaceMode === 'bots' ? workspaceScope : undefined
 
-  // No pop-out support → treat like a new tab.
+  // No pop-out support, or a phone → treat like a new tab.
   let resolved = intent === 'window' ? 'tab' : intent
 
   // A chat opened in this window: the launch restore must not close it.

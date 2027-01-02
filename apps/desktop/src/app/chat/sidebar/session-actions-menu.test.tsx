@@ -7,6 +7,7 @@ import { openSession } from '@/app/open-session'
 import { ConfirmHost } from '@/components/confirm-host'
 import { $narrowViewport, treeTabCloseTargets } from '@/components/pane-shell/tree/store'
 import type { SessionInfo } from '@/hermes'
+import type * as Platform from '@/lib/platform'
 import { $confirmRequest } from '@/store/confirm'
 import { notify } from '@/store/notifications'
 import {
@@ -26,7 +27,7 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 
-const windowState = vi.hoisted(() => ({ canOpenSessionWindow: false }))
+const windowState = vi.hoisted(() => ({ browserHosted: false, canOpenSessionWindow: false }))
 
 afterEach(() => {
   cleanup()
@@ -38,7 +39,9 @@ afterEach(() => {
   $portalProjectSessions.set({})
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
+  windowState.browserHosted = false
   windowState.canOpenSessionWindow = false
+  vi.unstubAllGlobals()
 })
 
 // Exercises the real SessionActionsMenu end-to-end (no DropdownMenu mock) so
@@ -178,6 +181,10 @@ vi.mock('@/store/session-states', () => ({
   closeAllOpenSessionTiles: vi.fn(),
   openSessionTile: vi.fn()
 }))
+vi.mock('@/lib/platform', async importOriginal => ({
+  ...(await importOriginal<typeof Platform>()),
+  isBrowserHostedDesktop: () => windowState.browserHosted
+}))
 vi.mock('@/store/windows', () => ({
   canOpenSessionInTerminal: () => false,
   canOpenSessionWindow: () => windowState.canOpenSessionWindow,
@@ -308,6 +315,29 @@ describe('SessionActionsMenu', () => {
     await screen.findByRole('menu')
     expect(screen.queryByRole('menuitem', { name: /open in new tab/i })).toBeNull()
     expect(screen.getByRole('menuitem', { name: 'New window' })).toBeTruthy()
+  })
+
+  it.each([
+    ['not on a phone, where the window would replace the app', false],
+    ['on a touch laptop with a mouse', true]
+  ])('offers a tab always, and New window %s', async (_where, mouse) => {
+    windowState.browserHosted = true
+    windowState.canOpenSessionWindow = true
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      addEventListener: vi.fn(),
+      matches: query.includes('pointer: coarse') || (mouse && query.includes('any-pointer: fine')),
+      removeEventListener: vi.fn()
+    }))
+
+    renderMenu()
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    expect(await screen.findByRole('menuitem', { name: 'Open in new tab' })).toBeTruthy()
+    expect(Boolean(screen.queryByRole('menuitem', { name: 'New window' }))).toBe(mouse)
   })
 
   it('opens the rename dialog focused on its input, not the row trigger', async () => {

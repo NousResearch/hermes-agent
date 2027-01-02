@@ -59,6 +59,7 @@ import {
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { openForTyping } from '@/lib/open-for-typing'
+import { isTouchOnlyDevice } from '@/lib/touch-interaction'
 import { $appQuestion } from '@/store/app-question'
 import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
@@ -423,7 +424,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       })
     },
     'session.newTab': () => deps.openNewSessionTab(),
-    'session.newWindow': () => void openNewWindow(),
+    'session.newWindow': () => (isTouchOnlyDevice() ? deps.openNewSessionTab() : void openNewWindow()),
     'session.next': () => cycleTab(1),
     'session.prev': () => cycleTab(-1),
     ...sessionSlotHandlers,

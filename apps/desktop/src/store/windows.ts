@@ -1,6 +1,7 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import { isBrowserHostedDesktop } from '@/lib/platform'
+import { isTouchOnlyDevice } from '@/lib/touch-interaction'
 
 import { notifyError } from './notifications'
 import type { SessionProfileRoute } from './session-request-router'
@@ -284,8 +285,11 @@ export function canOpenSessionWindow(): boolean {
 }
 
 // True when the shell can open a full peer app window (⌘⇧N / "New Window").
+// The Webapp on a phone shows one window at a time, so it offers none.
 export function canOpenNewWindow(): boolean {
-  return typeof window !== 'undefined' && typeof window.hermesDesktop?.openWindow === 'function'
+  return (
+    typeof window !== 'undefined' && typeof window.hermesDesktop?.openWindow === 'function' && !isTouchOnlyDevice()
+  )
 }
 
 type DesktopBridge = Window['hermesDesktop']

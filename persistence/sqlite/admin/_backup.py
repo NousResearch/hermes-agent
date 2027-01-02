@@ -632,10 +632,13 @@ def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[],
             # a sidecar that is not a regular file (a directory squatting
             # on the journal path, say) cannot be unlinked, and finding
             # that out after removing the destination would report a
-            # refused restore with the live file already gone. A regular
-            # stale sidecar is removed as before. The destination itself
-            # is only ever replaced atomically, never unlinked first, so
-            # a failure anywhere above leaves it in place.
+            # refused restore with the live file already gone. Regular
+            # stale sidecars are moved aside, not deleted, until the
+            # snapshot is installed: if installing it fails, they move
+            # back, so a refused restore keeps the destination and the
+            # WAL rows that exist only in its sidecars. The destination
+            # itself is only ever replaced atomically, never unlinked
+            # first.
             sidecars = [target.with_name(target.name + suffix)
                         for suffix in ("-wal", "-shm", "-journal")]
             for sidecar in sidecars:
@@ -650,9 +653,24 @@ def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[],
                         dst, sidecar,
                     )
                     return False
-            for sidecar in sidecars:
-                sidecar.unlink(missing_ok=True)
-            os.replace(tmp, target)
+            moved = []
+            try:
+                for sidecar in sidecars:
+                    aside = sidecar.with_name(sidecar.name + ".restore-stale")
+                    with suppress(FileNotFoundError):
+                        os.replace(sidecar, aside)
+                        moved.append((aside, sidecar))
+                os.replace(tmp, target)
+            except OSError:
+                for aside, sidecar in moved:
+                    try:
+                        os.replace(aside, sidecar)
+                    except OSError as exc:
+                        logger.error("Could not move %s back to %s: %s", aside, sidecar, exc)
+                raise
+            for aside, _ in moved:
+                with suppress(OSError):
+                    aside.unlink()
         return True
     except LiveConnectionError as exc2:
         logger.error(

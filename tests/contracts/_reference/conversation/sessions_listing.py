@@ -67,6 +67,18 @@ _LEGACY_CRON_STAMP = re.compile(r"[0-9]{8}_[0-9]{6}")
 _RECEIPT_PREFIX = "binding:"
 
 
+def _legacy_telegram_topic(parent: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
+    return bool(
+        parent["source"] == row["source"] == "telegram"
+        and parent["session_key"] is None
+        and parent["end_reason"] == "agent_close"
+        and parent["ended_at"] is not None
+        and parent["ended_at"] <= row["started_at"]
+        and row["chat_type"] == "dm" and row["chat_id"] and row["thread_id"]
+        and row["session_key"] == f"agent:main:telegram:dm:{row['chat_id']}:{row['thread_id']}"
+    )
+
+
 def recency_key(last_active: Optional[float]) -> tuple[bool, float]:
     """A recency as a sort key: a row with none ranks below every row with one, as the store's ``NULL`` does in a descending order."""
     return (last_active is not None, last_active or 0.0)
@@ -183,13 +195,15 @@ class SessionListingMixin:
 
     @staticmethod
     def _listable_child(table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any]) -> bool:
-        """A picker-visible row: a root, a branch child (marker, or a legacy ``branched`` parent ended before it started) or a reset child (marker, or a legacy reset boundary on the same routing key)."""
+        """A picker-visible row: a root, branch or reset child, or an independent legacy Telegram topic."""
         config = row["model_config"]
         parent = table.get(row["parent_session_id"]) if row["parent_session_id"] else None
         if row["parent_session_id"] is None or config.get("_branched_from") is not None or config.get("_reset_from") is not None:
             return True
         if parent is None:
             return False
+        if _legacy_telegram_topic(parent, row):
+            return True
         if parent["end_reason"] == "branched" and parent["ended_at"] is not None and row["started_at"] >= parent["ended_at"]:
             return True
         return bool(parent["end_reason"] in _RESET_END_REASONS and row["session_key"] and row["session_key"] == parent["session_key"])
@@ -598,6 +612,8 @@ class SessionListingMixin:
             return False
         parent = table.get(row["parent_session_id"]) if row["parent_session_id"] else None
         if row["parent_session_id"] is None or row["lineage_kind"] in (SessionLineageKind.BRANCH, SessionLineageKind.RESET):
+            return True
+        if parent is not None and _legacy_telegram_topic(parent, row):
             return True
         # Reset continuation: the parent ended at a deliberate boundary and the child rides its non-empty routing key.
         return bool(parent is not None and parent["end_reason"] in BOUNDARY_END_REASONS and row["session_key"] and row["session_key"] == parent["session_key"])

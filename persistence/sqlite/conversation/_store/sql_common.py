@@ -220,9 +220,18 @@ _RESUME_SUBAGENT_CHILD_CLAUSE = (f"AND NOT ({_DELEGATE_CHILD_SQL.format(a='child
     f" AND {_WORKER_PARENT_SQL}))")
 
 
-# Picker-visible rows: roots + branch/reset children (not subagent runs or compression continuations).
+# A routed Telegram DM topic can point to an unrouted chat that closed before
+# the topic started. No compression walk from that chat reaches the topic.
+_LEGACY_TELEGRAM_TOPIC_SQL = (
+    "(s.source = 'telegram' AND s.chat_type = 'dm' AND s.chat_id <> '' AND s.thread_id <> ''"
+    " AND s.session_key = 'agent:main:telegram:dm:' || s.chat_id || ':' || s.thread_id"
+    " AND EXISTS (SELECT 1 FROM sessions p WHERE p.id = s.parent_session_id AND p.source = s.source"
+    " AND p.session_key IS NULL AND p.end_reason = 'agent_close' AND p.ended_at <= s.started_at))")
+
+
+# Picker-visible rows: roots, branch/reset children and independent legacy topics.
 _LISTABLE_CHILD_SQL = (f"(s.parent_session_id IS NULL OR {_BRANCH_CHILD_SQL.format(a='s')}"
-    f" OR {_RESET_CHILD_SQL.format(a='s')})")
+    f" OR {_RESET_CHILD_SQL.format(a='s')} OR {_LEGACY_TELEGRAM_TOPIC_SQL})")
 
 
 # Leaves a one-shot run out only when its own row proves it bare (no message is read): the runtime created it (``local-``

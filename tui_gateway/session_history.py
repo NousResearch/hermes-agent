@@ -381,7 +381,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     from cron.bot_chat_provenance import declare_delivered_reports
     from session_rules.bot_chat_cron import cron_notice_view
     from session_rules.reply_media import auto_media_lines
-    from session_rules.typed_ask import typed_ask_view
+    from session_rules.typed_ask import job_prompt_view, typed_ask_view
     from session_rules.turns import withheld_prompt_text
     from tui_gateway.display_bounds import bounded_display_metadata, bounded_display_text
 
@@ -394,7 +394,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         if m is None:
             continue
         # An image turn's injected context, and a cron report's wrapper, ride in the content for the model.
-        m = typed_ask_view(m) or cron_notice_view(m) or m
+        m = job_prompt_view(m) or typed_ask_view(m) or cron_notice_view(m) or m
         role = m.get("role")
         if role not in _HISTORY_ROLES:
             continue

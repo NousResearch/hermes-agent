@@ -79,6 +79,7 @@ export const zhHantOverrides = {
   },
 
   catalog: {
+    tierLabels: { official: '官方', verified: '已驗證', community: '社群' },
     searchCategories: '搜尋分類',
     noCategoryMatches: (query: string) => `沒有符合「${query}」的分類。`,
     clearSearch: '清除搜尋',

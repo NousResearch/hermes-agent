@@ -1,0 +1,8 @@
+name: meeting-recap
+title: Meeting Recap
+description: "See what the team agreed to, who owns each task and which questions are still open."
+maintainer: NousResearch
+tier: official
+category: work
+bundled: true
+version: "1.0.0"

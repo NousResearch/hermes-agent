@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { retiredSkill, validateFeeds } from '../scripts/validate-feeds.mjs';
@@ -12,7 +12,18 @@ const shippedRevocations = path.resolve(import.meta.dirname, '../../../hermes_cl
 const plugins = [
   { name: 'alpha', repo: 'https://github.com/acme/alpha', sha: '0'.repeat(40), category: 'memory', tier: 'official' },
   { name: 'beta', repo: 'https://github.com/acme/beta', sha: '1'.repeat(40), category: 'tools', tier: 'community' },
+  { name: 'gamma', repo: 'https://github.com/acme/gamma', sha: '2'.repeat(40), category: 'tools', tier: 'verified' },
 ];
+const desk = () => ({
+  name: 'desk', bundled: true, category: 'work', tier: 'official',
+  title: 'Desk', description: 'Prepare digests', maintainer: 'Acme', toolsets: ['web'],
+  plugins: plugins.map(({ name }, i) => ({ name, required: i === 0 })),
+  routines: [{ id: 'digest', name: 'Digest', schedule: 'every 1d', deliver: 'inbox' }],
+  starters: [{ label: 'Read', prompt: 'Show my latest digest.' }],
+});
+const remote = {
+  ...plugins[1], category: 'research', title: 'Beta', description: 'Check news', maintainer: 'Acme', toolsets: ['web'],
+};
 const index = {
   skill_count: 1500,
   generated_at: fetchedAt,
@@ -92,11 +103,20 @@ const validFeeds = () => ({
   'skills-index.json': index,
   'plugins.json': plugins,
   'plugins-meta.json': {
-    total: 2, byTier: { official: 1, verified: 0, community: 1 }, byCategory: { memory: 1, tools: 1 },
+    total: 3, byTier: { official: 1, verified: 1, community: 1 }, byCategory: { memory: 1, tools: 2 },
     removedCount: 1, starsFetchedAt: fetchedAt,
   },
   'plugin-catalog.json': { source_commit: 'c'.repeat(40), entries: plugins.map(({ name, repo, sha }) => ({ name, repo, sha })), removed: [{ name: 'gone' }] },
   'plugin-stars.json': { fetched_at: fetchedAt, stars: { 'acme/alpha': 3 } },
+  'agents.json': [
+    { ...desk(), manifestVersion: 2, requiresHermes: '', avatarPath: '/docs/api/agent-art/desk.webp' },
+    { ...remote, bundled: false, avatarPath: '', plugins: [] },
+  ],
+  'agents-meta.json': {
+    generatedAt: fetchedAt, total: 2, byTier: { official: 1, verified: 0, community: 1 },
+    byCategory: { work: 1, research: 1 }, removedCount: 0,
+  },
+  'agent-catalog.json': { generated_at: fetchedAt, entries: [{ ...desk(), manifest_version: 2, requires_hermes: '' }, { ...remote }], removed: [] },
   'automation-blueprints-index.json': [{ key: 'digest', title: 'Digest', command: '/jobs add digest', appUrl: 'hermes://x' }],
   'model-catalog.json': { version: 1, providers: { openrouter: { models: [{ id: 'org/model' }] } } },
   'revoked-skills.json': JSON.parse(readFileSync(shippedRevocations, 'utf8')),
@@ -145,12 +165,51 @@ const corruptions = {
     f['skills-index.json'] = { ...index, generated_at: stale };
     f['skills-meta.json'].indexGeneratedAt = stale;
   },
-  'plugin totals that disagree': (f) => { f['plugins-meta.json'].total = 3; },
-  'plugin tiers that disagree': (f) => { f['plugins-meta.json'].byTier.verified = 1; },
+  'plugin totals that disagree': (f) => { f['plugins-meta.json'].total = 4; },
+  'plugin tiers that disagree': (f) => { f['plugins-meta.json'].byTier.verified = 0; },
   'a removed count that disagrees': (f) => { f['plugins-meta.json'].removedCount = 0; },
   'a catalog built from something other than a commit': (f) => { f['plugin-catalog.json'].source_commit = 'main'; },
   'a plugin without its pinned catalog entry': (f) => { f['plugin-catalog.json'].entries[0].sha = 'f'.repeat(40); },
   'empty star counts': (f) => { f['plugin-stars.json'].stars = {}; },
+  'mismatched agent counts': (f) => { f['agents-meta.json'].byCategory.work = 0; },
+  'an agent without its matching pin': (f) => { f['agent-catalog.json'].entries[1].sha = 'e'.repeat(40); },
+  'missing preview text': (f) => { delete f['agent-catalog.json'].entries[0].title; },
+  'a different format version': (f) => { f['agents.json'][0].manifestVersion = 3; },
+  'a different version requirement': (f) => { f['agents.json'][0].requiresHermes = '>=2'; },
+  'an inline credential instead of a reference': (f) => {
+    f['agents.json'][0].mcpServers = [{ name: 'chat', headers: { Authorization: 'not a reference' } }];
+  },
+  'an agent that was removed': (f) => {
+    f['agent-catalog.json'].removed.push({ name: 'desk' });
+    f['agents-meta.json'].removedCount = 1;
+  },
+  'a gallery-only dependency': (f) => { f['agents.json'][1].plugins = [{ name: 'alpha', required: true }]; },
+  'a plugin ref on an agent': (f) => {
+    for (const entry of [f['agents.json'][0], f['agent-catalog.json'].entries[0]]) entry.plugins[2].ref = plugins[2].sha;
+  },
+  'a plugin omitted from the published gallery': (f) => {
+    f['plugins.json'] = plugins.slice(0, 2);
+    const meta = f['plugins-meta.json'];
+    meta.total--;
+    meta.byTier.verified--;
+    meta.byCategory.tools--;
+  },
+  'an ambiguous plugin pin': (f) => { f['plugin-catalog.json'].entries.push({ ...plugins[0] }); },
+  'different agent snapshots': (f) => { f['agent-catalog.json'].generated_at = stale; },
+  'different optionality in the gallery': (f) => { f['agents.json'][0].plugins[2].required = true; },
+  'an optional dependency that is not a listed plugin': (f) => {
+    for (const entry of [f['agents.json'][0], f['agent-catalog.json'].entries[0]]) entry.plugins[2].name = 'unlisted';
+  },
+  'a removed plugin': (f) => { f['plugin-catalog.json'].removed[0].name = 'alpha'; },
+  'a removed repository under another name': (f) => { f['plugin-catalog.json'].removed[0].repo = 'git@github.com:Acme/Beta.git'; },
+  'a private routine prompt': (f) => { f['agents.json'][0].routines[0].prompt = 'not public'; },
+  'an environment value': (f) => {
+    f['agent-catalog.json'].entries[0].env_requires = [{ name: 'ACCOUNT', default: 'private' }];
+    f['agents.json'][0].envRequires = [{ name: 'ACCOUNT' }];
+  },
+  'a package path': (f) => { f['agent-catalog.json'].entries[0].install_path = 'local'; },
+  'a missing agent feed': (f) => { delete f['agents.json']; },
+  'mismatched agent art': (f) => { f['agents.json'][0].avatarPath = '/docs/api/agent-art/other.webp'; },
   'star counts from another probe': (f) => { f['plugin-stars.json'].fetched_at = stale; },
   'no blueprints': (f) => { f['automation-blueprints-index.json'] = []; },
   'a future model catalog': (f) => { f['model-catalog.json'].version = 2; },
@@ -168,13 +227,28 @@ function writeFeeds(t, mutate = () => {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'hermes-feeds-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const feeds = validFeeds();
+  mkdirSync(path.join(dir, 'agent-art'));
+  writeFileSync(path.join(dir, 'agent-art/desk.webp'), 'fixture');
   const raw = mutate(feeds) ?? {};
   for (const [name, value] of Object.entries(feeds)) writeFileSync(path.join(dir, name), raw[name] ?? JSON.stringify(value));
   return dir;
 }
 
 test('validateFeeds accepts a consistent feed set and rejects each inconsistency', async (t) => {
-  validateFeeds(writeFeeds(t));
+  const dir = writeFeeds(t);
+  validateFeeds(dir, ['desk', 'beta']);
+  validateFeeds(writeFeeds(t, f => {
+    delete f['agent-catalog.json'].entries[0].plugins;
+    f['agents.json'][0].plugins = [{ name: 'legacy', description: 'Page-only explanation' }];
+    f['agents.json'][0].mcpServers = [{ name: 'chat', headers: { Authorization: 'Bearer ${CHAT_TOKEN}' } }];
+  }));
+  // The plugin catalog may have reviewed a newer commit since the agent was listed.
+  validateFeeds(writeFeeds(t, f => {
+    for (const entry of [f['plugins.json'][2], f['plugin-catalog.json'].entries[2]]) entry.sha = 'a'.repeat(40);
+  }));
+  await t.test('a listing skipped from both feeds', () => {
+    assert.throws(() => validateFeeds(dir, ['desk', 'beta', 'skipped']), /agent-catalog/);
+  });
   for (const [label, mutate] of Object.entries(corruptions)) {
     await t.test(label, (t) => assert.throws(() => validateFeeds(writeFeeds(t, mutate))));
   }

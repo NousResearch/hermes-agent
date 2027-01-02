@@ -1669,6 +1669,14 @@ describe('useDesktopIntegrations', () => {
       setApiRequestProfile(null)
     })
 
+    it('opens hermes://agent/install for review with a single encoded ID and ignores blank IDs', () => {
+      const deepLink = listen()
+      deepLink({ kind: 'agent', name: 'install', params: { id: ' ' } })
+      deepLink({ kind: 'agent', name: 'install', params: { id: 'desk &notes#1', repo: 'owner/repo' } })
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/capabilities?tab=agents&agent=desk%20%26notes%231')
+      expect(openPluginInstallRequest).not.toHaveBeenCalled()
+    })
+
     it('opens repository confirmation without trusting catalog metadata from the link', () => {
       const deepLink = listen()
       const params = { repo: 'owner/repo#plugin', catalog_name: 'catalog-plugin', sha: 'display-pin' }

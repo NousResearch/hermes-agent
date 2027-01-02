@@ -366,14 +366,34 @@ def test_a_provider_moved_unchanged_to_the_other_folder_is_kept_by_its_new_folde
 
     nested = plugin.parent / "model-providers" / plugin.name
     _write(plugin, 1)
-    live = get_provider_profile("demo-provider")
+    assert get_provider_profile("demo-provider") is not None
     nested.parent.mkdir()
-    plugin.rename(nested)  # same files and times: nothing is imported again
+    plugin.rename(nested)
     _forced_sweep()
+    live = get_provider_profile("demo-provider")
     (nested / "__init__.py").unlink()
     _forced_sweep()
     assert get_provider_profile("demo-provider") is live is not None
     assert plugin_load_error("demo-provider").startswith("incomplete plugin")
+
+
+def test_removing_one_of_two_folders_with_equal_sizes_and_times_serves_the_others_code(plugin):
+    from providers import get_provider_profile
+
+    nested = plugin.parent / "model-providers" / plugin.name
+    _write(nested, 1)
+    _write(plugin, 2)
+    for path in (*nested.iterdir(), *plugin.iterdir()):
+        os.utime(path, (1, 1))
+    assert get_provider_profile("demo-provider").create_client().version == "v2"
+    shutil.rmtree(plugin)
+    _forced_sweep()
+    assert get_provider_profile("demo-provider").create_client().version == "v1"
+    _write(plugin, 2)
+    for path in plugin.iterdir():
+        os.utime(path, (1, 1))
+    _forced_sweep()  # added to a running process
+    assert get_provider_profile("demo-provider").create_client().version == "v2"
 
 
 def test_a_working_companion_package_does_not_hide_a_provider_plugin_of_the_same_name_without_code(plugin):

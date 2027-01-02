@@ -193,7 +193,8 @@ async function listOlder(
       'exclude',
       'recent',
       'all',
-      { excludeSources: libraryExcludedSessionSourceIds() },
+      // The same chats the recent window lists, or the pages past it would not line up with it.
+      { excludeSources: libraryExcludedSessionSourceIds(), includeInternal: true },
       offset
     )
 

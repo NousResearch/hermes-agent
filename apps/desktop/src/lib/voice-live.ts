@@ -13,6 +13,7 @@ import { openVoiceMicrophone } from '@/lib/voice-input-device'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
 import { decodeServerEvent, encodeClientEvent, type LiveWireProtocol, parseWireProtocol } from '@/lib/voice-live-wire'
+import { followVoiceMicrophone } from '@/lib/voice-mic-follow'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-talk-over'
 
 /**
@@ -273,11 +274,10 @@ const CLOSE_TIMEOUT_MS = 15_000
 export const ICE_GATHER_TIMEOUT_MS = 400
 // Vendor cap: 500 tokens per append. ~4 chars/token, keep headroom.
 const APPEND_CHAR_LIMIT = 1_400
-// How much conversation the backend receives per delegation.
-const CONTEXT_WINDOW_MS = 5 * 60_000
-// Bound by characters, not fragments: transcript deltas are a few words each, so a fragment cap
-// silently dropped everything but the last ~30-60s of a long spoken request. Matches the gateway's
-// voice_context limit (which keeps the newest tail).
+// How much conversation the backend receives per delegation. Bound by characters only: a cap on
+// fragments (a word or less each) or on age drops the start of a long dictation, and words of a
+// request that never reached Hermes, while they still fit. Matches the gateway's voice_context
+// limit (which keeps the newest tail).
 const CONTEXT_MAX_CHARS = 6_000
 
 function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
@@ -363,23 +363,30 @@ export async function fetchVoiceLiveStatus(
   }
 }
 
-/** The recent conversation a delegation carries, oldest first, bounded by time and total
- *  characters (newest kept). Shared by every engine's transcript. */
-export function transcriptWindow(transcript: LiveTranscriptFragment[]): LiveTranscriptFragment[] {
-  const last = transcript.at(-1)
-
-  if (!last) {
-    return []
+/** Add to an engine's transcript, forgetting only what `transcriptWindow` can no longer reach. */
+export function keepFragment(transcript: LiveTranscriptFragment[], fragment: LiveTranscriptFragment): void {
+  if (!fragment.text) {
+    return
   }
 
-  const floor = last.endMs - CONTEXT_WINDOW_MS
+  transcript.push(fragment)
+
+  // Even one-character deltas fill the window in this many fragments. Trim in batches.
+  if (transcript.length > 2 * CONTEXT_MAX_CHARS) {
+    transcript.splice(0, transcript.length - CONTEXT_MAX_CHARS)
+  }
+}
+
+/** The recent conversation a delegation carries, oldest first, bounded by total characters
+ *  (newest kept). Shared by every engine's transcript. */
+export function transcriptWindow(transcript: LiveTranscriptFragment[]): LiveTranscriptFragment[] {
   const kept: LiveTranscriptFragment[] = []
   let chars = 0
 
   for (let i = transcript.length - 1; i >= 0; i--) {
     const fragment = transcript[i]
 
-    if (fragment.endMs < floor || chars + fragment.text.length > CONTEXT_MAX_CHARS) {
+    if (chars + fragment.text.length > CONTEXT_MAX_CHARS) {
       break
     }
 
@@ -560,6 +567,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private peer: null | RTCPeerConnection = null
   private events: null | RTCDataChannel = null
   private microphone: null | MediaStream = null
+  private micSender: null | RTCRtpSender = null
+  private unfollowMic: (() => void) | null = null
   private closeTimer: null | number = null
   private finalized = false
   private started = false
@@ -699,11 +708,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       }
     })
 
-    const microphone = await openVoiceMicrophone({
-      autoGainControl: true,
-      echoCancellation: true,
-      noiseSuppression: true
-    })
+    const audio = { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
+    const microphone = await openVoiceMicrophone(audio)
 
     // A hangup during any await below already ran finish(): stop what arrived late, go no further.
     if (this.finalized || this.hangingUp) {
@@ -712,30 +718,23 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       return
     }
 
-    this.microphone = microphone
-    this.handlers.onMicStream?.(microphone)
-    const tapIO = {
-      muted: () => this.micMuted,
-      onTalkOver: () => {
+    this.useMicrophone(microphone)
+
+    for (const track of microphone.getAudioTracks()) {
+      this.micSender = connection.addTrack(track, microphone)
+    }
+
+    this.unfollowMic = followVoiceMicrophone({
+      adopt: async next => {
+        await this.micSender?.replaceTrack(next.getAudioTracks()[0])
+
         if (!this.hangingUp && !this.finalized) {
-          this.talkOver.heard()
+          this.useMicrophone(next)
         }
       },
-      // The probe's speaking read (sound within the last ~0.4 s): one 10 ms analyser window every
-      // 100 ms misses quiet syllables, and talk-over needs the voice audible on consecutive frames.
-      voiceAudible: () => this.lastSpeaking && !this.talkOver.silenced
-    }
-    void openTalkOverTap(microphone, tapIO).then(tap => {
-      if (this.finalized || this.hangingUp) {
-        tap?.close()
-      } else {
-        this.talkOverTap = tap
-      }
+      audio,
+      stream: microphone
     })
-
-    for (const track of this.microphone.getAudioTracks()) {
-      connection.addTrack(track, this.microphone)
-    }
 
     // Register the data channel before the offer so its m-line is negotiated.
     const events = connection.createDataChannel('oai-events')
@@ -806,6 +805,33 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       this.handlers.onAuthFallback?.(fallback)
     }
     await connection.setRemoteDescription({ sdp: response.transport.sdp, type: 'answer' })
+  }
+
+  /** The call's capture from now on: level meter and talk-over detector read this one. */
+  private useMicrophone(microphone: MediaStream): void {
+    this.microphone = microphone
+    this.handlers.onMicStream?.(microphone)
+    this.talkOverTap?.close()
+    this.talkOverTap = null
+    const tapIO = {
+      muted: () => this.micMuted,
+      onTalkOver: () => {
+        if (!this.hangingUp && !this.finalized) {
+          this.talkOver.heard()
+        }
+      },
+      // The probe's speaking read (sound within the last ~0.4 s): one 10 ms analyser window every
+      // 100 ms misses quiet syllables, and talk-over needs the voice audible on consecutive frames.
+      voiceAudible: () => this.lastSpeaking && !this.talkOver.silenced
+    }
+    void openTalkOverTap(microphone, tapIO).then(tap => {
+      // Hung up, or on another microphone by now.
+      if (this.finalized || this.hangingUp || this.microphone !== microphone) {
+        tap?.close()
+      } else {
+        this.talkOverTap = tap
+      }
+    })
   }
 
   /** The call is connected: say the configured greeting once, then record the session. */
@@ -935,11 +961,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       this.noteCallClock(event.end_ms)
     }
 
-    this.transcript.push(fragment)
-
-    if (this.transcript.length > 2_000) {
-      this.transcript.splice(0, this.transcript.length - 1_500)
-    }
+    keepFragment(this.transcript, fragment)
 
     const said = fragment.text.trim() !== ''
 
@@ -1107,6 +1129,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** Terminal for what the user hears and what the call hears; safe to repeat. */
   private stopMedia(): void {
     this.hangingUp = true
+    this.unfollowMic?.()
     this.microphone?.getTracks().forEach(track => track.stop())
     this.talkOverTap?.close()
     this.talkOverTap = null

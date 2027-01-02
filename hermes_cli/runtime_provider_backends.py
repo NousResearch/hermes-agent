@@ -582,7 +582,7 @@ def _stored_rows(route: str, model: Optional[str] = None) -> list[Any]:
     over the network."""
     from agent.credential_pool import PooledCredential
     from agent.credential_pool.seeding import _profile_seeds_pool, hydrate_pool_rows
-    from agent.credential_pool_selection import eligible_pool_entries
+    from agent.credential_pool_selection import eligible_pool_entries, rows_for_publisher
     from hermes_cli.config_store import without_config_backups
 
     if _profile_seeds_pool(route):
@@ -591,7 +591,8 @@ def _stored_rows(route: str, model: Optional[str] = None) -> list[Any]:
     entries = [PooledCredential.from_dict(route, row) for row in rows]
     with without_config_backups():
         hydrate_pool_rows(route, entries, {entry.id for entry in entries}, offline=True)
-    return eligible_pool_entries(sorted(entries, key=lambda entry: entry.priority), model=model or None)
+    entries = rows_for_publisher(route, sorted(entries, key=lambda entry: entry.priority))
+    return eligible_pool_entries(entries, model=model or None)
 
 
 def stored_pool(route: str) -> Any:

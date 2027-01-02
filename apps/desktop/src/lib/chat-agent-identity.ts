@@ -36,7 +36,7 @@ interface AgentTitleInput {
   /** The agent's machine; null: the one *profiles* was read from. */
   connectionId: null | string
   /** Names this window holds, keyed `connection::profile` (a bare profile when no machine is known). */
-  meta?: Readonly<Record<string, { title?: string } | undefined>>
+  meta?: Readonly<Record<string, { localClearedTitle?: string; title?: string } | undefined>>
   profile: string
   profiles: readonly ProfileInfo[]
   /** The machine *profiles* was read from, null when it has no id. */
@@ -54,7 +54,8 @@ interface AgentTitleInput {
 export function agentTitle(input: AgentTitleInput): string {
   const { browserHost, meta, profile, profiles, profilesConnectionId, registry, roster } = input
   const machine = input.connectionId ?? profilesConnectionId
-  const renamed = (meta?.[machine ? `${machine}::${profile}` : profile]?.title || '').trim()
+  const held = meta?.[machine ? `${machine}::${profile}` : profile]
+  const renamed = (held?.title || '').trim()
 
   if (renamed) {
     return renamed
@@ -80,7 +81,12 @@ export function agentTitle(input: AgentTitleInput): string {
   // A chat names the profile its machine runs, which the roster can list under another name.
   const row = rows.find(agent => agent.profile === profile) ?? rows.find(agent => agent.targetProfile === profile)
 
-  return rosterTitle(row) || defaultAgentDisplayName(profile, machineLabel)
+  const listedName =
+    held?.localClearedTitle && held.localClearedTitle === row?.profileMetadata?.title?.trim()
+      ? (row?.profileMetadata?.display_name || '').trim()
+      : rosterTitle(row)
+
+  return listedName || defaultAgentDisplayName(profile, machineLabel)
 }
 
 /** An agent as "name (machine)", or its name alone on a machine with no real name. An untitled

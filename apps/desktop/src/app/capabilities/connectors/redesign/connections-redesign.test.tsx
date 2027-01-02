@@ -571,6 +571,32 @@ describe('ConnectionSheet', () => {
     expect(CONTROLLER.setServerEnabled).toHaveBeenCalledWith('everything', false)
   })
 
+  it('opens a turned-off server without testing it, and reads its tools once it is on', () => {
+    vi.mocked(CONTROLLER.runProbe).mockClear()
+    const target = 'npx -y notes-server@1.2.3 --folder /home/me/notes'
+    const local = (enabled: boolean) =>
+      mergeCard({
+        inCatalog: false,
+        name: 'notes',
+        slug: 'notes',
+        ways: { hosted: null, local: localWay({ enabled, name: 'notes', status: 'off', target }) }
+      })
+    const sheet = (enabled: boolean) => (
+      <I18nProvider>
+        <ConnectionSheet {...baseSheetProps({ card: local(enabled), hosted: hostedView() })} />
+      </I18nProvider>
+    )
+    const { rerender } = render(sheet(false))
+
+    expect(screen.getByText(target)).toBeTruthy()
+    expect(CONTROLLER.runProbe).not.toHaveBeenCalled()
+    expect(screen.queryByText('Connected')).toBeNull()
+
+    rerender(sheet(true))
+    expect(screen.getByText('Connected')).toBeTruthy()
+    expect(CONTROLLER.runProbe).toHaveBeenCalledWith('notes')
+  })
+
   it('portals out of the covered layout', () => {
     const { container, unmount } = render(
       <I18nProvider>

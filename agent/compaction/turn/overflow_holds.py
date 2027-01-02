@@ -2,13 +2,13 @@
 
 ``overflow_hold`` is the one answer. Exhausting a turn makes the gateway reset the session, so it needs proof: a
 held lock or a latch that lapses on its own clock is never that. The other functions keep the bookkeeping the
-answer reads (``CompactionTurnState``: the deferral streak and the cooldown-resend record).
+answer reads (``CompactionTurnState``: the deferral streak, the cooldown-resend record and the overflow undercount).
 """
 
 from __future__ import annotations
 
 import time
-from typing import Any, assert_never
+from typing import Any, Protocol, assert_never, runtime_checkable
 
 from agent.compaction.turn.preflight_flow import _cooldown_seconds
 from agent.compaction.types import Refuse, WaitInFlight
@@ -97,6 +97,41 @@ def note_cooldown_resend(agent: Any, cooldown: Any) -> None:
         session_stamp(agent), int(agent.context_compressor.context_length or 0),
         time.monotonic() + _cooldown_seconds(cooldown),
     )
+
+
+@runtime_checkable
+class _KeepsUndercount(Protocol):
+    """A ``CompactionTurnState`` with the undercount. A process started before ``hermes update`` holds the older,
+    slotted class: nothing is recorded there and the forced pass runs as it did."""
+
+    def record_overflow_undercount(self, stamp: tuple[Any, int], undercount: int | None) -> None: ...
+    def undercount(self, stamp: tuple[Any, int]) -> int | None: ...
+
+
+def note_overflow_undercount(agent: Any, undercount: int | None) -> None:
+    """Remember how far the local estimate fell short of the prompt the provider just rejected; None when that
+    rejection does not vouch for the window Hermes knows."""
+    from agent.compaction.turn.admission import compaction_turn_state, session_stamp
+
+    state = compaction_turn_state(agent)
+    if isinstance(state, _KeepsUndercount):
+        state.record_overflow_undercount(session_stamp(agent), undercount)
+
+
+def rebuilt_request_fits_window(agent: Any, request_tokens: int) -> bool:
+    """After a provider overflow: does the rebuilt request fit the window, corrected by what the estimate missed on
+    the rejected one and with the output cap it will carry? False when the undercount or that cap is unknown."""
+    from agent.compaction.modes.prepared import _next_output_reserve
+    from agent.compaction.persistence.locks import request_exceeds_model_window
+    from agent.compaction.turn.admission import compaction_turn_state, session_stamp
+
+    state = compaction_turn_state(agent)
+    undercount = state.undercount(session_stamp(agent)) if isinstance(state, _KeepsUndercount) else None
+    if undercount is None:
+        return False
+    reserve = _next_output_reserve(agent)
+    # The reserve already includes the configured cap, so not ``request_fits_with_output_reserve``, which adds it.
+    return reserve is not None and request_exceeds_model_window(agent, request_tokens + undercount + reserve) is False
 
 
 def cooldown_resend_deferral(

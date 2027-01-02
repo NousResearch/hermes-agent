@@ -1,0 +1,19 @@
+{
+  "jobs": [
+    {
+      "id": "morning-edition",
+      "name": "Morning edition",
+      "prompt": "Use daily-newspaper with the agreed sections, sources, cutoff and reading time. Look for them only in this prompt and your memory. If none are agreed, make a short general edition instead: a mix of world news, business, science and technology, and culture from reputable public sources. Say in one line that you used the default mix, and invite the reader to choose topics in chat. Never search the disk for preferences or look for logins or credentials. Compare with the last edition. Include only new public stories and corrections, with dates and links. Save a file only if the user asked for one. Link the source of every number in the same story, and give events, their order and their causes only as a source states them. Keep personal notes out. Flag gaps in coverage. If nothing merits an edition, return exactly [SILENT].",
+      "skills": [
+        "daily-newspaper"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 7 * * *",
+        "display": "0 7 * * *"
+      },
+      "schedule_display": "0 7 * * *",
+      "deliver": "inbox"
+    }
+  ]
+}

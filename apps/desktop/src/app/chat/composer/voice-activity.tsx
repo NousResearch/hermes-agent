@@ -7,7 +7,7 @@ import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 import { iconSize, Loader2, Mic, Volume2, VolumeX } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { stopVoicePlayback } from '@/lib/voice-playback'
+import { dismissVoicePlayback } from '@/lib/voice-playback'
 import { sharedSpeechContext, STOPS_SPEECH } from '@/lib/voice-sound-gate'
 import { $voicePlayback } from '@/store/voice-playback'
 
@@ -285,7 +285,7 @@ export function VoicePlaybackActivity() {
         {...stopTap}
         {...{ [STOPS_SPEECH]: '' }}
         className="h-6 shrink-0 gap-1 rounded-full px-2 text-[0.6875rem]"
-        onClick={stopVoicePlayback}
+        onClick={dismissVoicePlayback}
         size="sm"
         type="button"
         variant="ghost"

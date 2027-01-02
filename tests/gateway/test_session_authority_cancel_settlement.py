@@ -20,8 +20,11 @@ def _authority(tmp_path, monkeypatch, platform=None):
     persistence = storage_handle(tmp_path)
     seed_session(persistence, 's', 'test')
     epoch = persistence.runtime.begin_epoch(instance_id='current')
+    async def not_compacting(session_key):
+        return False
     runner = SimpleNamespace(_draining=False, adapters={}, config=SimpleNamespace(multiplex_profiles=False),
-                             _adapter_for_source=lambda source: None)
+                             _adapter_for_source=lambda source: None,
+                             _session_has_compression_in_flight=not_compacting)
     authority = SessionAuthority(runner, profile_id='owned', instance_id='current', epoch=epoch,
                                  persistence=persistence)
     authority.sessions['s'] = LiveSession(SimpleNamespace(platform=platform, user_id='human', chat_id='s'), 'route')

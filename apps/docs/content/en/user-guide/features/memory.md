@@ -550,10 +550,37 @@ auxiliary:
 ```
 
 The tool must already be available to the parent agent; this setting only adds
-it to the review fork's runtime whitelist. It does not enable arbitrary tools,
-and tools not listed here remain denied. Keep the list narrow and prefer tools
+it to the review fork's runtime whitelist. Tools can also be admitted by an
+enabled [plugin destination](#plugin-destinations-destinations). Keep the list narrow and prefer tools
 that stage a proposal for human review rather than applying external or
 destructive changes directly. The default is an empty list.
+
+### Plugin destinations (`destinations`)
+
+A trip itinerary may belong in your trip planner. If the plugin offers a
+**review destination**, list its ID to let the built-in review send updates
+there. The default is an empty list.
+
+```yaml
+auxiliary:
+  background_review:
+    destinations:
+      - matters.updates     # the ID from the plugin's docs
+```
+
+The review uses a destination only when its trigger runs. For example,
+a skills-only destination is skipped if the review narrows to memory.
+The review is instructed to keep each item in one place. It can use only
+the named tools that the plugin owns and the session already offers.
+An unknown ID is skipped with a warning.
+
+This also applies to unattended reviews. Choose tools whose effects you
+trust in that setting. The memory approval setting covers the `memory`
+tool. Plugins are responsible for their own approval and retention rules.
+Successful tools can provide a short message for the review summary.
+Setting `display.memory_notifications` to `off` silences the summary.
+
+Plugin authors can [register a review destination](hooks.md#background-review-destinations).
 
 ### Local models: reviews wait for an idle GPU (`defer`)
 

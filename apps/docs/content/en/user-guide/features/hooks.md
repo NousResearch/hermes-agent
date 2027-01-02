@@ -459,6 +459,49 @@ other environment data must not silently mutate a session's cached prompt.
 Such a hook needs a concrete consumer and the same frozen/resume-safe semantics
 before it can be added.
 
+### Background-review destinations
+
+A plugin can give the built-in review a place to store a particular kind of
+information. Register the tools first, then give the destination a unique
+ID, fixed instructions and a single trigger.
+
+```python
+def register(ctx):
+    ctx.register_tool(name="matters_update", toolset="matters", schema=SCHEMA,
+                      handler=update_matter)
+    ctx.register_review_destination(
+        "matters.updates",
+        "Use matters_update only when the conversation changes an existing plan.",
+        tools=("matters_update",),
+        on="memory",  # "memory" (default) or "skills"
+        max_chars=2000,
+    )
+```
+
+Users opt in by [listing the ID in their configuration](memory.md#plugin-destinations-destinations).
+The review determines its final scope first. If the preliminary question
+or a `pre_background_review` hook drops skill work, skills destinations
+contribute neither instructions nor tools. No destination runs when the
+review is skipped.
+
+- IDs follow the system prompt section grammar. Instructions must be a
+  string. The limit after trimming is 2,000 characters by default and at
+  most 4,000. Empty or oversized text skips that destination.
+- The review appends matching instructions in configuration order to its
+  user message, before any `/refine` focus. The system prompt, tool schemas
+  and cached transcript prefix stay unchanged.
+- Name one to four tools registered by this plugin. The review checks
+  ownership again and skips the destination if any tool is unavailable
+  to the session or its fork. With Tool Search, the review includes
+  parameter hints for deferred tools. Only the named targets join the
+  runtime whitelist.
+- A successful result such as `{"success": true, "message": "Trip updated"}`
+  contributes a short message to the review summary (200 characters plus
+  an ellipsis if truncated). Keep sensitive details out of the message.
+
+These tools can run unattended. Check any required approvals in the tool
+itself. Starting `/refine` does not authorize every action the model selects.
+
 ### Shipped plugin-hook catalog
 
 Payload fields below are the exact event-specific fields supplied by each call site. For backward compatibility, `PluginManager` also adds `telemetry_schema_version="hermes.observer.v1"` to every plugin-hook callback. That legacy envelope marker does not mean all hook payloads share one semantic schema; new versioned contracts belong to their concrete event or capability family.

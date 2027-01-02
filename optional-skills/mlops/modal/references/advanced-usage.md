@@ -123,10 +123,10 @@ class InferenceService:
 ### Concurrent request handling
 
 ```python
+@modal.concurrent(max_inputs=20)  # Handle 20 requests per container
 @app.cls(
     gpu="A100",
-    allow_concurrent_inputs=20,  # Handle 20 requests per container
-    container_idle_timeout=300
+    scaledown_window=300  # Keep warm 5 min (was container_idle_timeout)
 )
 class BatchInference:
     @modal.enter()
@@ -145,7 +145,8 @@ class BatchInference:
 
 ```python
 # Input concurrency - good for I/O-bound
-@app.function(allow_concurrent_inputs=10)
+@modal.concurrent(max_inputs=10)  # Handle 10 concurrent requests per container
+@app.function()
 async def fetch_data(url: str):
     async with aiohttp.ClientSession() as session:
         return await session.get(url)
@@ -357,7 +358,7 @@ def on_demand():
     pass
 
 # Keep containers warm for low latency (costs more)
-@app.function(gpu="A100", keep_warm=1)
+@app.function(gpu="A100", min_containers=1)  # keep 1 container warm (was keep_warm)
 def always_ready():
     pass
 ```

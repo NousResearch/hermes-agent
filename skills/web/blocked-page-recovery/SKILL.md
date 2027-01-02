@@ -111,6 +111,69 @@ look for:
   you did recover)
 - A sitemap (`/sitemap.xml`) revealing canonical URLs that may not be gated
 
+### 5. Real browser — browser tool as the last, most expensive resort
+
+The browser tool is the only route that clears a WAF, a bot wall, or a
+JS-only SPA. Use it when the first four routes all fail.
+
+**A WAF clearance cookie replayed from Python still gets 403.** A WAF's
+clearance token is bound to the browser's TLS/JA3 fingerprint and to a real
+navigation, so copying `cf_clearance` + `__cf_bm` out of a browser and
+replaying them from `http.client` returns `403` even though the very same
+cookie works in the browser. "I have the clearance cookie" is not a bypass
+— do not spend turns tuning headers against it.
+
+**When the browser tool is unavailable, drive a real Chrome over CDP from
+the shell.** Launch Chrome with a DevTools port against the profile that
+holds the session, then attach and evaluate. This reaches authenticated
+pages and can click through UI-only flows (a dashboard's row menu, a
+consent screen) that no JSON endpoint exposes.
+
+```bash
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --remote-debugging-port=9333 --user-data-dir=<profile-dir> \
+  --no-first-run --no-default-browser-check about:blank
+```
+
+```python
+import json, urllib.request
+from websocket import create_connection
+port = 9333
+ver = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version").read())
+targets = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list").read())
+page = next(t for t in targets if t.get("type") == "page")
+ws = create_connection(ver["webSocketDebuggerUrl"], timeout=40)
+ws.send(json.dumps({"id": 1, "method": "Target.attachToTarget",
+                     "params": {"targetId": page["id"], "flatten": True}}))
+sid = json.loads(ws.recv())["result"]["sessionId"]
+ws.send(json.dumps({"id": 2, "method": "Runtime.evaluate",
+                     "params": {"expression": "document.title", "returnByValue": True},
+                     "sessionId": sid}))
+```
+
+`Target.createTarget` opens a tab when the browser has closed them all;
+`Runtime.evaluate` with `returnByValue` returns the page's answer
+directly; `Network.setCookie` injects a session cookie;
+`Page.navigate` / `location.href` moves the page. `scripts/cdp_drive.py`
+wraps this as a reusable module.
+
+**A session cookie is often memory-only.** Reading cookies back from the
+browser's on-disk store after a restart yields a stale copy whose JWT `exp`
+is in the past. Decode `exp` before injecting and treat an expired one as
+"re-sign-in required", not "retry" — re-injecting a dead session fails
+identically. The `openclaw` skill's provider-key-rotation reference covers
+the macOS `Chrome Safe Storage` keychain derivation and the social-login
+re-auth path.
+
+**Scope a destructive click to its dialog, not to the page text.** A
+confirmation dialog is often not a `role="dialog"` element — it is plain
+text in the body. Searching only `[role="dialog"]` finds nothing, and
+searching the whole document for a button whose text is `Delete` matches
+the menu item, the dialog heading and the confirm button alike. Scope to
+the smallest element containing the prompt text, then take the confirm
+control inside it, and re-read the list afterwards to confirm the row is
+gone.
+
 ## Fake successes — routes that LIE
 
 These return HTTP 200 with a plausible body that is NOT the page. The script

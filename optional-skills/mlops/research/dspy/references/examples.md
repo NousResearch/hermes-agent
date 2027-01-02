@@ -250,7 +250,9 @@ class MultiAgentSystem(dspy.Module):
             ResearchAgent,
             tools=[search_wikipedia, search_web]
         )
-        self.math_agent = dspy.ProgramOfThought("problem -> answer")
+        from dspy.primitives import PythonInterpreter
+
+        self.math_agent = dspy.ReAct("problem -> answer", tools=[PythonInterpreter()])
         self.reasoning_agent = dspy.ChainOfThought("question -> answer")
 
     def forward(self, question):
@@ -400,7 +402,7 @@ class ExtractPerson(dspy.Signature):
     text = dspy.InputField()
     person: PersonInfo = dspy.OutputField()
 
-extractor = dspy.TypedPredictor(ExtractPerson)
+extractor = dspy.Predict(ExtractPerson)
 
 text = "Dr. Jane Smith, 42, is a neuroscientist at Stanford University in Palo Alto, California."
 result = extractor(text=text)

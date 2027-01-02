@@ -260,6 +260,7 @@ search_files(pattern="*.bib", target="files", path=".")
 ```
 
 ### Step 1.2: Search for Related Work
+**Read `references/citation-workflow.md`** for structured paper discovery — it covers arXiv REST API search, Semantic Scholar citation graphs, author profiles, and BibTeX generation.
 
 **Load the `arxiv` skill** for structured paper discovery: `skill_view("arxiv")`. It provides arXiv REST API search, Semantic Scholar citation graphs, author profiles, and BibTeX generation.
 

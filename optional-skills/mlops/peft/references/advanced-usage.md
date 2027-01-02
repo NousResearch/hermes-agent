@@ -300,7 +300,7 @@ from accelerate import Accelerator
 accelerator = Accelerator(
     mixed_precision="bf16",
     gradient_accumulation_steps=8,
-    cpu_offload=True  # Offload optimizer states to CPU
+    # accelerate removed cpu_offload; use device_placement
 )
 
 model, optimizer, dataloader = accelerator.prepare(model, optimizer, dataloader)
@@ -408,7 +408,7 @@ training_args = TrainingArguments(
     gradient_accumulation_steps=4,
     learning_rate=2e-4,
     lr_scheduler_type="cosine",
-    warmup_ratio=0.03,
+    warmup_steps=10,
     bf16=True,
     logging_steps=10,
     save_strategy="steps",
@@ -433,7 +433,7 @@ lora_config = LoraConfig(
 training_args = TrainingArguments(
     learning_rate=1e-4,        # Lower LR for code
     num_train_epochs=2,
-    max_seq_length=2048,       # Longer sequences
+    # v5 removed max_seq_length; the tokenizer sets the length
 )
 ```
 
@@ -461,7 +461,7 @@ trainer = SFTTrainer(
     model=model,
     peft_config=lora_config,
     train_dataset=dataset.map(format_chat),
-    max_seq_length=1024,
+    # set max_length on SFTConfig instead
 )
 ```
 

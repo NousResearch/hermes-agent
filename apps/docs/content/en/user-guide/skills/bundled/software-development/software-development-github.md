@@ -60,7 +60,13 @@ Supporting assets: `scripts/gh-env.sh` + `scripts/git-credential-token.py`
 - Prefer `gh` over raw REST; drop to `gh api` only for endpoints the
   porcelain lacks (the cheatsheet lists them).
 - Never report CI green without checking `gh pr checks` yourself; never
-  claim merged without verifying `state,mergedAt`.
+  claim merged without verifying `state,mergedAt`. And `gh pr checks`
+  printing NOTHING is not evidence CI is healthy — it prints nothing both
+  when no check has reported yet and when the repo has no CI at all, so
+  read the run list before calling a PR's state a content problem.
+- A PR BODY is a deliverable, not metadata: it describes the FINAL diff, so
+  refresh it after the last commit and push — never before, and never from
+  uncommitted work. Apply it with `--body-file` and read it back.
 - Read full context before writing: `gh issue view --comments` /
   `gh pr view --comments` — decisions live in threads, not titles.
 - Sweep for duplicates before creating anything:

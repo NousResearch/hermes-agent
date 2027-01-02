@@ -89,12 +89,18 @@ cot = dspy.ChainOfThought(
 - ~2x slower than Predict
 - Significantly better accuracy on reasoning tasks
 
-### dspy.ProgramOfThought
+### dspy.ReAct with the Python interpreter
 
-**Code-based reasoning** - Generates and executes Python code.
+**Code-based reasoning** - Interleaves reasoning and tool calls, and can execute
+Python code.
+
+> DSPy 3.x removed `dspy.ProgramOfThought`; `dspy.ReAct` with the Python
+> interpreter is the current form of code-based reasoning.
 
 ```python
-pot = dspy.ProgramOfThought("question -> answer")
+from dspy.primitives import PythonInterpreter
+
+react = dspy.ReAct("question -> answer", tools=[PythonInterpreter()])
 
 result = pot(question="What is 15% of 240?")
 # Internally generates: answer = 240 * 0.15
@@ -237,7 +243,7 @@ print(result.candidates)  # All 5 generated answers
 **Majority voting over multiple predictions.**
 
 ```python
-from dspy.primitives import majority
+from dspy import majority
 
 # Generate multiple predictions
 predictor = dspy.Predict("question -> answer")
@@ -255,7 +261,7 @@ print(answer)  # "4"
 
 ## Advanced Modules
 
-### dspy.TypedPredictor
+### dspy.Predict over a typed signature
 
 **Structured output with Pydantic models.**
 
@@ -272,7 +278,7 @@ class ExtractPerson(dspy.Signature):
     text = dspy.InputField()
     person: PersonInfo = dspy.OutputField()
 
-extractor = dspy.TypedPredictor(ExtractPerson)
+extractor = dspy.Predict(ExtractPerson)
 result = extractor(text="John Doe is a 35-year-old software engineer.")
 
 print(result.person.name)       # "John Doe"
@@ -286,12 +292,16 @@ print(result.person.occupation) # "software engineer"
 - JSON schema generation
 - IDE autocomplete
 
-### dspy.Retry
+### dspy.Refine
 
 **Automatic retry with validation.**
 
+> DSPy 3.x removed `dspy.Retry`; `dspy.Refine` is the current form -- it retries
+> the module until the reward function clears `threshold`.
+
 ```python
-from dspy.primitives import Retry
+import dspy
+from dspy.predict import Refine
 
 def validate_number(example, pred, trace=None):
     """Validate output is a number."""
@@ -301,40 +311,53 @@ def validate_number(example, pred, trace=None):
     except ValueError:
         return False
 
+def number_reward(example, pred, trace=None):
+    """Reward 1.0 when the answer parses as a number."""
+    return 1.0 if validate_number(example, pred) else 0.0
+
 # Retry up to 3 times if validation fails
-qa = Retry(
+qa = Refine(
     dspy.ChainOfThought("question -> answer"),
-    validate=validate_number,
-    max_retries=3
+    N=3,
+    reward_fn=number_reward,
+    threshold=1.0,
 )
 
 result = qa(question="What is 15% of 80?")
-# If first attempt returns non-numeric, retries automatically
+# If the first attempt returns non-numeric, it retries until the score clears
 ```
 
-### dspy.Assert
+### dspy.BestOfN
 
 **Assertion-driven optimization.**
 
+> DSPy 3.x removed `dspy.Assert` and the `dspy.primitives.assertions` module. An
+> assertion is now a REWARD FUNCTION scored by `dspy.BestOfN` (which keeps the
+> best of N attempts) or `dspy.Refine` (which retries until the score clears a
+> threshold).
+
 ```python
 import dspy
-from dspy.primitives.assertions import assert_transform_module, backtrack_handler
+
+def is_numeric_reward(example, pred, trace=None):
+    """Reward 1.0 when the answer parses as a number."""
+    try:
+        float(pred.answer)
+        return 1.0
+    except (TypeError, ValueError):
+        return 0.0
 
 class ValidatedQA(dspy.Module):
     def __init__(self):
         super().__init__()
         self.qa = dspy.ChainOfThought("question -> answer: float")
+        # Sample up to 5 attempts and keep the best-scoring one
+        self.qa = dspy.BestOfN(
+            self.qa, N=5, reward_fn=is_numeric_reward, threshold=1.0
+        )
 
     def forward(self, question):
         answer = self.qa(question=question).answer
-
-        # Assert answer is numeric
-        dspy.Assert(
-            isinstance(float(answer), float),
-            "Answer must be a number",
-            backtrack=backtrack_handler
-        )
-
         return dspy.Prediction(answer=answer)
 ```
 
@@ -386,7 +409,9 @@ class ParallelModule(dspy.Module):
     def __init__(self):
         super().__init__()
         self.approach1 = dspy.ChainOfThought("question -> answer")
-        self.approach2 = dspy.ProgramOfThought("question -> answer")
+        from dspy.primitives import PythonInterpreter
+
+        self.approach2 = dspy.ReAct("question -> answer", tools=[PythonInterpreter()])
 
     def forward(self, question):
         # Run both approaches
@@ -446,11 +471,11 @@ loaded_qa.load("models/qa_v1.json")
 | Task | Module | Reason |
 |------|--------|--------|
 | Simple classification | Predict | Fast, direct |
-| Math word problems | ProgramOfThought | Reliable calculations |
+| Math word problems | ReAct + interpreter | Reliable calculations |
 | Logical reasoning | ChainOfThought | Better with steps |
 | Multi-step research | ReAct | Tool usage |
 | High-stakes decisions | MultiChainComparison | Self-consistency |
-| Structured extraction | TypedPredictor | Type safety |
+| Structured extraction | Predict | Type safety |
 | Ambiguous questions | MultiChainComparison | Multiple perspectives |
 
 ## Performance Tips

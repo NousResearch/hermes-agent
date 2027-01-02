@@ -66,7 +66,7 @@ pip install dspy[all]           # All providers
 import dspy
 
 # Configure your language model
-lm = dspy.Claude(model="claude-sonnet-4-5-20250929")
+lm = dspy.LM("anthropic/claude-sonnet-4-5")
 dspy.settings.configure(lm=lm)
 
 # Define a signature (input → output)
@@ -88,7 +88,7 @@ print(response.answer)  # "Paris"
 ```python
 import dspy
 
-lm = dspy.Claude(model="claude-sonnet-4-5-20250929")
+lm = dspy.LM("anthropic/claude-sonnet-4-5")
 dspy.settings.configure(lm=lm)
 
 # Use ChainOfThought for better reasoning
@@ -171,11 +171,16 @@ react = ReAct(SearchQA, tools=[search_tool])
 result = react(question="When was Python created?")
 ```
 
-#### dspy.ProgramOfThought
-Generates and executes code for reasoning:
+#### dspy.ReAct with the Python interpreter
+Interleaves reasoning and tool calls, and can execute code for reasoning.
+
+> DSPy 3.x removed `dspy.ProgramOfThought`; `dspy.ReAct` with the Python
+> interpreter is the current form of code-based reasoning.
 
 ```python
-pot = dspy.ProgramOfThought("question -> answer")
+from dspy.primitives import PythonInterpreter
+
+react = dspy.ReAct("question -> answer", tools=[PythonInterpreter()])
 result = pot(question="What is 15% of 240?")
 # Generates: answer = 240 * 0.15
 ```
@@ -207,13 +212,13 @@ optimized_qa = optimizer.compile(qa, trainset=trainset)
 # Now optimized_qa performs better!
 ```
 
-#### MIPRO (Most Important Prompt Optimization)
+#### MIPROv2 (Most Important Prompt Optimization)
 Iteratively improves prompts:
 
 ```python
-from dspy.teleprompt import MIPRO
+from dspy.teleprompt import MIPROv2
 
-optimizer = MIPRO(
+optimizer = MIPROv2(
     metric=validate_answer,
     num_candidates=10,
     init_temperature=1.0
@@ -308,8 +313,8 @@ optimized_rag = optimizer.compile(rag, trainset=trainset)
 ```python
 import dspy
 
-lm = dspy.Claude(
-    model="claude-sonnet-4-5-20250929",
+lm = dspy.LM(
+    "anthropic/claude-sonnet-4-5",
     api_key="your-api-key",  # Or set ANTHROPIC_API_KEY env var
     max_tokens=1000,
     temperature=0.7
@@ -320,8 +325,8 @@ dspy.settings.configure(lm=lm)
 ### OpenAI
 
 ```python
-lm = dspy.OpenAI(
-    model="gpt-4",
+lm = dspy.LM(
+    "openai/gpt-4",
     api_key="your-api-key",
     max_tokens=1000
 )
@@ -331,9 +336,10 @@ dspy.settings.configure(lm=lm)
 ### Local Models (Ollama)
 
 ```python
-lm = dspy.OllamaLocal(
-    model="llama3.1",
-    base_url="http://localhost:11434"
+lm = dspy.LM(
+    "ollama/llama3.1",
+    api_base="http://localhost:11434",
+    temperature=0.7
 )
 dspy.settings.configure(lm=lm)
 ```
@@ -342,8 +348,8 @@ dspy.settings.configure(lm=lm)
 
 ```python
 # Different models for different tasks
-cheap_lm = dspy.OpenAI(model="gpt-3.5-turbo")
-strong_lm = dspy.Claude(model="claude-sonnet-4-5-20250929")
+cheap_lm = dspy.LM("openai/gpt-3.5-turbo")
+strong_lm = dspy.LM("anthropic/claude-sonnet-4-5")
 
 # Use cheap model for retrieval, strong model for reasoning
 with dspy.settings.context(lm=cheap_lm):
@@ -370,7 +376,7 @@ class ExtractPerson(dspy.Signature):
     text = dspy.InputField()
     person: PersonInfo = dspy.OutputField()
 
-extractor = dspy.TypedPredictor(ExtractPerson)
+extractor = dspy.Predict(ExtractPerson)
 result = extractor(text="John Doe is a 35-year-old software engineer.")
 print(result.person.name)  # "John Doe"
 print(result.person.age)   # 35
@@ -378,25 +384,31 @@ print(result.person.age)   # 35
 
 ### Pattern 2: Assertion-Driven Optimization
 
+> DSPy 3.x removed `dspy.Assert`; an assertion is now a reward function scored by
+> `dspy.BestOfN`, which keeps the best of N attempts.
+
 ```python
 import dspy
-from dspy.primitives.assertions import assert_transform_module, backtrack_handler
+
+def is_numeric_reward(example, pred, trace=None):
+    """Reward 1.0 when the solution parses as a number."""
+    try:
+        float(pred.solution)
+        return 1.0
+    except (TypeError, ValueError):
+        return 0.0
 
 class MathQA(dspy.Module):
     def __init__(self):
         super().__init__()
         self.solve = dspy.ChainOfThought("problem -> solution: float")
+        # Sample up to 5 attempts and keep the best-scoring one
+        self.solve = dspy.BestOfN(
+            self.solve, N=5, reward_fn=is_numeric_reward, threshold=1.0
+        )
 
     def forward(self, problem):
         solution = self.solve(problem=problem).solution
-
-        # Assert solution is numeric
-        dspy.Assert(
-            isinstance(float(solution), float),
-            "Solution must be a number",
-            backtrack=backtrack_handler
-        )
-
         return dspy.Prediction(solution=solution)
 ```
 
@@ -605,5 +617,5 @@ for call in dspy.settings.trace:
 ## See Also
 
 - `references/modules.md` - Detailed module guide (Predict, ChainOfThought, ReAct, ProgramOfThought)
-- `references/optimizers.md` - Optimization algorithms (BootstrapFewShot, MIPRO, BootstrapFinetune)
+- `references/optimizers.md` - Optimization algorithms (BootstrapFewShot, MIPROv2, BootstrapFinetune)
 - `references/examples.md` - Real-world examples (RAG, agents, classifiers)

@@ -16,7 +16,7 @@ DSPy optimizers (called "teleprompters") automatically improve your modules by:
 | Optimizer | Best For | Speed | Quality | Data Needed |
 |-----------|----------|-------|---------|-------------|
 | BootstrapFewShot | General purpose | Fast | Good | 10-50 examples |
-| MIPRO | Instruction tuning | Medium | Excellent | 50-200 examples |
+| MIPROv2 | Instruction tuning | Medium | Excellent | 50-200 examples |
 | BootstrapFinetune | Fine-tuning | Slow | Excellent | 100+ examples |
 | COPRO | Prompt optimization | Medium | Good | 20-100 examples |
 | KNNFewShot | Quick baseline | Very fast | Fair | 10+ examples |
@@ -84,7 +84,7 @@ result = optimized_qa(question="What is 5+7?")
 - Want quick improvements
 - General-purpose tasks
 
-### MIPRO (Most Important Prompt Optimization)
+### MIPROv2 (Most Important Prompt Optimization)
 
 **State-of-the-art optimizer** - Iteratively searches for better instructions.
 
@@ -101,7 +101,7 @@ result = optimized_qa(question="What is 5+7?")
 - `verbose`: Show progress (default: False)
 
 ```python
-from dspy.teleprompt import MIPRO
+from dspy.teleprompt import MIPROv2
 
 # Define metric with more nuance
 def answer_quality(example, pred, trace=None):
@@ -111,15 +111,15 @@ def answer_quality(example, pred, trace=None):
     # Partial credit for similar answers
     return 0.5 if len(set(example.answer.split()) & set(pred.answer.split())) > 0 else 0.0
 
-# Larger training set (MIPRO benefits from more data)
+# Larger training set (MIPROv2 benefits from more data)
 trainset = [...]  # 50-200 examples
 valset = [...]    # 20-50 examples
 
 # Create module
 qa = dspy.ChainOfThought("question -> answer")
 
-# Optimize with MIPRO
-optimizer = MIPRO(
+# Optimize with MIPROv2
+optimizer = MIPROv2(
     metric=answer_quality,
     num_candidates=10,
     init_temperature=1.0,
@@ -129,7 +129,7 @@ optimizer = MIPRO(
 optimized_qa = optimizer.compile(
     student=qa,
     trainset=trainset,
-    valset=valset,  # MIPRO uses separate validation set
+    valset=valset,  # MIPROv2 uses separate validation set
     num_trials=100   # More trials = better quality
 )
 ```
@@ -182,7 +182,7 @@ optimized_qa = optimizer.compile(qa, trainset=trainset)
 # You then fine-tune using your LM provider's API
 
 # After fine-tuning, load your model:
-finetuned_lm = dspy.OpenAI(model="ft:gpt-3.5-turbo:your-model-id")
+finetuned_lm = dspy.LM("openai/ft:gpt-3.5-turbo:your-model-id")
 dspy.settings.configure(lm=finetuned_lm)
 ```
 
@@ -234,7 +234,7 @@ optimized_qa = optimizer.compile(qa, trainset=trainset)
 **When to use:**
 - Want prompt optimization
 - Have 20-100 examples
-- MIPRO too slow
+- MIPROv2 too slow
 
 ### KNNFewShot
 
@@ -247,11 +247,14 @@ optimized_qa = optimizer.compile(qa, trainset=trainset)
 
 ```python
 from dspy.teleprompt import KNNFewShot
+from dspy.clients.embedding import Embedder
 
 trainset = [...]
 
-# No metric needed - just selects similar examples
-optimizer = KNNFewShot(k=3)
+# KNNFewShot embeds the trainset itself: it needs the trainset AND a vectorizer
+optimizer = KNNFewShot(
+    k=3, trainset=trainset, vectorizer=Embedder("text-embedding-3-small")
+)
 optimized_qa = optimizer.compile(qa, trainset=trainset)
 
 # For each query, uses 3 most similar examples from trainset
@@ -360,7 +363,7 @@ testset = data[120:]    # 15%
 # Optimize on train
 optimized = optimizer.compile(module, trainset=trainset)
 
-# Validate during optimization (for MIPRO)
+# Validate during optimization (for MIPROv2)
 optimized = optimizer.compile(module, trainset=trainset, valset=valset)
 
 # Evaluate on test
@@ -396,7 +399,7 @@ results = {}
 for opt_name, optimizer in [
     ("baseline", None),
     ("fewshot", BootstrapFewShot(metric=metric)),
-    ("mipro", MIPRO(metric=metric)),
+    ("mipro", MIPROv2(metric=metric)),
 ]:
     if optimizer is None:
         module_opt = module
@@ -435,7 +438,7 @@ stage1 = BootstrapFewShot(metric=metric, max_bootstrapped_demos=3)
 optimized1 = stage1.compile(module, trainset=trainset)
 
 # Stage 2: Instruction tuning
-stage2 = MIPRO(metric=metric, num_candidates=10)
+stage2 = MIPROv2(metric=metric, num_candidates=10)
 optimized2 = stage2.compile(optimized1, trainset=trainset, valset=valset)
 
 # Final optimized module
@@ -457,7 +460,7 @@ class EnsembleModule(dspy.Module):
 
 # Optimize multiple modules
 opt1 = BootstrapFewShot(metric=metric).compile(module, trainset=trainset)
-opt2 = MIPRO(metric=metric).compile(module, trainset=trainset)
+opt2 = MIPROv2(metric=metric).compile(module, trainset=trainset)
 opt3 = COPRO(metric=metric).compile(module, trainset=trainset)
 
 # Ensemble
@@ -485,14 +488,14 @@ fewshot_score = evaluator(optimized, devset=testset)
 print(f"Few-shot: {fewshot_score} (+{fewshot_score - baseline_score:.2f})")
 ```
 
-### 3. If More Data Available, Try MIPRO
+### 3. If More Data Available, Try MIPROv2
 
 ```python
 # State-of-the-art optimization
-mipro = MIPRO(metric=metric, num_candidates=10)
+mipro = MIPROv2(metric=metric, num_candidates=10)
 optimized_mipro = mipro.compile(baseline, trainset=trainset, valset=valset)
 mipro_score = evaluator(optimized_mipro, devset=testset)
-print(f"MIPRO: {mipro_score} (+{mipro_score - baseline_score:.2f})")
+print(f"MIPROv2: {mipro_score} (+{mipro_score - baseline_score:.2f})")
 ```
 
 ### 4. Save Best Model

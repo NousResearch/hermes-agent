@@ -211,6 +211,10 @@ Common causes:
 
 ### "MCP server 'X' requires HTTP transport but mcp.client.streamable_http is not available"
 
+### "non-interactive environment and no cached tokens found" (OAuth server, one profile)
+
+OAuth MCP servers cache their tokens **per profile**, in `~/.hermes/profiles/<p>/mcp-tokens/` — not in the default profile's directory. A profile with no token directory parks the server with exactly that message. Copy the `<srv>.json` + `.client.json` + `.meta.json` triple from a profile that already holds it, or run `hermes mcp login <srv> --flow device` when the issuer supports device codes. The server's own credentials are configured per profile in `mcp_servers.<name>.env.<KEY>` inside that profile's `config.yaml` — not in the profile `.env`, and not in one shared place.
+
 The parenthesized cause, when present, is the import's own error. A transient failure (two
 threads importing the SDK at once, or a dependency mid-swap during an update) is retried on the
 next connect attempt, so it recovers without a restart. If the error persists, the MCP

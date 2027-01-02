@@ -43,6 +43,9 @@ and `verify --evidence` fails any draft whose cited sources carry no evidence.
 
 This skill covers answers in chat, written documents (markdown, PDF, docx,
 slides), and research reports. It does not cover academic BibTeX pipelines —
+for conference papers use the `research-paper-writing` skill's
+`references/citation-workflow.md`, which this skill feeds (see
+`references/citation-formats.md`).
 for conference papers use the `arxiv` skill, which this skill
 feeds (see `references/citation-formats.md`).
 

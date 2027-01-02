@@ -50,8 +50,8 @@ _TOPICS = {
     ),
     "tool_novelty": ("MIN_LINE_CHARS", "_mask_screenshot_paths", "_normalized_lines"),
     "turn_start": (
-        "_codex_native_auto_compaction", "_run_preflight_passes", "idle_compaction_admission",
-        "idle_reference_timestamp", "run_turn_start_compaction",
+        "_codex_native_auto_compaction", "_delegated_runtime_skips_auto_compaction", "_run_preflight_passes",
+        "idle_compaction_admission", "idle_reference_timestamp", "run_turn_start_compaction",
     ),
 }
 _TOPIC_OF = {name: topic for topic, names in _TOPICS.items() for name in names}

@@ -31,6 +31,7 @@ from agent.context_engine.host import (
     CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
 from agent.context_engine.contract import ContextEngine
+from agent.compaction.delegated_route import _maybe_route_delegated_compaction
 from agent.compaction.modes.native import _compress_context_via_codex_app_server
 from agent.compaction.modes.native import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.tool_guardrails import _reset_read_dedup_caches
@@ -1668,8 +1669,7 @@ def compress_context(
         focus_topic=focus_topic, force=force, bypass_cooldown=bypass_cooldown,
         defer_notification=defer_context_engine_notification, commit_fence=commit_fence, verbatim_tail=verbatim_tail,
     )
-    if agent.api_mode == "codex_app_server":
-        return _route_codex_compaction(req, messages)
+    if (delegated_outcome := _maybe_route_delegated_compaction(req, messages)) is not None: return delegated_outcome
 
     # All automatic entrypoints honor compressor cooldown/breaker state; hygiene's
     # fresh AIAgent loads the persisted streak via bind_session_state() first.

@@ -106,12 +106,14 @@ def _agent_provider_refusal(agent: Any) -> Optional[str]:
     runs its own tools on the remote side, which no client-side drop can stop. An external
     process whose profile declares ``process_runs_own_tools = False`` has none to run."""
     from agent.background_review import _parent_can_emit_tool_calls
+    from agent.delegated_runtime import is_agent_delegated_runtime
     from hermes_cli.runtime_provider_backends import _is_external_process_provider
 
     if agent.provider == "moa":
         return "moa"
     if (
         str(agent.base_url or "").lower().startswith(("acp://", "acp+tcp://"))
+        or is_agent_delegated_runtime(agent)
         or agent.api_mode == "codex_app_server"
         or (_is_external_process_provider(agent.provider) and _process_runs_own_tools(agent.provider))
         or not _parent_can_emit_tool_calls(agent)

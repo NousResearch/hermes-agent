@@ -12,7 +12,6 @@ import platform
 import shlex
 import signal
 import subprocess
-import tempfile
 import threading
 import time
 import uuid
@@ -692,15 +691,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     @staticmethod
     def _env_temp_dir(env: Any) -> str:
         """Return the writable sandbox temp dir for env-backed background tasks."""
-        get_temp_dir = getattr(env, "get_temp_dir", None)
-        if callable(get_temp_dir):
-            try:
-                temp_dir = get_temp_dir()
-                if isinstance(temp_dir, str) and temp_dir.startswith("/"):
-                    return temp_dir.rstrip("/") or "/"
-            except Exception as exc:
-                logger.debug("Could not resolve environment temp dir: %s", exc)
-        return tempfile.gettempdir()
+        from tools.code_execution_tool import _env_temp_dir  # health: allow PLC0415 -- tools.code_execution_tool imports terminal_backends/registry at load; lazy import avoids a cycle
+        return _env_temp_dir(env)
 
     def _scope_argv(self, session: ProcessSession, safe_command: str, unit_suffix: str, label: str) -> list[str]:
         """Login-shell argv for *safe_command* (parity with LocalEnvironment: rc files

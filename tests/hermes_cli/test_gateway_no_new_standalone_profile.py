@@ -25,6 +25,7 @@ def quiet_host(tmp_path, monkeypatch):
     import hermes_cli.gateway as gw
     import hermes_constants
 
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
     root = tmp_path / "hermes"
     (root / "config.yaml").parent.mkdir(parents=True)
     (root / "config.yaml").write_text("model: {default: x}\n")
@@ -56,6 +57,35 @@ def _run(fn, **ns):
     with contextlib.redirect_stdout(out), pytest.raises(SystemExit) as exc:
         fn(argparse.Namespace(system=False, all=False, run_as_user=None, **ns))
     return exc.value.code, out.getvalue()
+
+
+@pytest.mark.parametrize("probe", [
+    "hermes_constants.profile_name_for_home",
+    "hermes_cli.profiles.profile_is_standalone",
+])
+def test_unknown_profile_ownership_blocks_service_actions(quiet_host, monkeypatch, capsys, probe):
+    import hermes_cli.gateway as gw
+
+    _root, calls, use = quiet_host
+    use("coder")
+
+    def unavailable(home):
+        raise OSError("probe unavailable")
+
+    monkeypatch.setattr(probe, unavailable)
+    if probe == "hermes_cli.profiles.profile_is_standalone":
+        monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.profile_is_standalone", unavailable)
+    assert gw._named_profile_refused_under_multiplexer() is True
+    assert "Cannot determine gateway ownership" in capsys.readouterr().out
+    for command in (gw._cmd_install, gw._cmd_start):
+        code, out = _run(command, force=False)
+        assert code == gw.GATEWAY_FATAL_CONFIG_EXIT_CODE
+        assert "Cannot determine gateway ownership" in out
+        assert "gateway.standalone" in out
+    assert calls == []
+    for command in (gw._cmd_install, gw._cmd_start):
+        command(argparse.Namespace(system=False, all=False, run_as_user=None, force=True))
+    assert calls == ["install", "start"]
 
 
 def test_named_profile_install_and_start_refuse_without_force_when_no_multiplexer_runs(quiet_host):
@@ -102,6 +132,13 @@ def test_named_profile_install_and_start_refuse_without_force_when_no_multiplexe
         status._read_process_cmdline = real_cmdline
     assert code == gw.GATEWAY_FATAL_CONFIG_EXIT_CODE
     assert "The host gateway already serves profile 'coder'" in out and "gateway restart" in out
+    assert calls == ["install"]
+
+    use("ops")
+    (root / "profiles" / "ops" / "config.yaml").write_text("gateway: {standalone: true}\n")
+    for command in (gw._cmd_install, gw._cmd_start):
+        command(argparse.Namespace(system=False, all=False, run_as_user=None, force=False))
+    assert calls == ["install", "install", "start"]
 
 
 def test_force_installs_a_separate_profile_gateway_and_its_service_stays_startable(quiet_host):

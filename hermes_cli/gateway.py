@@ -3993,45 +3993,44 @@ def _served_profile_needs_no_service() -> bool:
 
 
 def _named_profile_refused_under_multiplexer(force: bool = False) -> bool:
-    """Print the refusal and return True when a NAMED profile must not get a gateway of its own.
+    """Setup flows need the refusal and its message without exiting the whole wizard."""
+    return _named_profile_refusal_code(force) is not None
 
-    One gateway per host serves every profile, so a ``<root>/profiles/<name>`` home never installs or
-    starts a standalone gateway: either the host gateway already serves it (a second one would
-    double-bind its platforms: two pollers on one token, port fights) or no host gateway runs yet and
-    the DEFAULT profile is where it is installed. Refusing only the served case let a host with no
-    multiplexer running (or one that had not rescanned yet) grow a brand-new per-profile fleet member.
-    ``--force`` is the one escape (a fleet split across UNIX users or a ``HERMES_HOME`` outside
-    ``profiles/``); a service it already installed stays startable without it. Shared by ``run`` and the service verbs (``start``/``install``/``restart``): a
-    refusal only inside ``gateway run`` leaves the service manager to discover it — systemd parks the
-    unit on exit 78 while the CLI prints "started"; launchd (KeepAlive, no exit-status gating)
-    respawns it every ThrottleInterval forever."""
+
+def _profile_probe_failure() -> int:
+    print_error("Cannot determine gateway ownership. Check HERMES_HOME and gateway.standalone "
+                "in the profile's config.yaml before retrying.")
+    return GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+
+def _named_profile_refusal_code(force: bool) -> int | None:
+    """Return the supervisor exit code or None. Only a stale host roster warrants a retry."""
     if force:
-        return False
+        return None
     try:
-        suffix = _current_profile_name()
         from hermes_constants import profile_name_for_home
         from hermes_cli.profiles import profile_is_standalone
-        # A gateway.standalone: true profile opted out of the host multiplexer and may run its own gateway
-        # without --force; only a RUNNING host still listing it (not rescanned yet) is refused with the rescan remedy.
-        standalone = (profile_name_for_home(get_hermes_home()) not in (None, "default")
-                      and profile_is_standalone(get_hermes_home()))
-        # A unit/plist/task already registered for this home was installed with --force: that fleet
-        # member (and the supervisor relaunching it, whose ExecStart carries no --force) is not NEW.
-        new_standalone = (profile_name_for_home(get_hermes_home()) not in (None, "default")
-                          and not _is_service_installed())
+        home = get_hermes_home()
+        name = profile_name_for_home(home)
+        suffix = name or _profile_suffix()
+        named = name not in (None, "default")
+        standalone = named and profile_is_standalone(home)
+        # An existing --force service must stay startable by its supervisor without --force.
+        new_standalone = named and not _is_service_installed()
     except Exception:
-        return False
+        logger.debug("Gateway ownership probe failed", exc_info=True)
+        return _profile_probe_failure()
     owner = _served_by_another_host_gateway()
     served = owner is not None or named_profile_served_by_running_multiplexer()
     if standalone:
         from hermes_cli.gateway_multiplex_served import booting_multiplexer_excludes
         if not served or (owner is None and booting_multiplexer_excludes(suffix)):  # pid before roster at boot
-            return False
+            return None
         from gateway.host_attach import standalone_rescan_message
         print_error(standalone_rescan_message(suffix))
-        return True
+        return GATEWAY_SERVICE_RESTART_EXIT_CODE
     if not served and not new_standalone:
-        return False
+        return None
 
     if served:
         print_error(f"The host gateway already serves profile '{suffix}'.")
@@ -4067,25 +4066,16 @@ def _named_profile_refused_under_multiplexer(force: bool = False) -> bool:
     print(f"  gateway.standalone: true in {display_hermes_home(get_hermes_home())}/config.yaml,")
     print("  then wait for the host gateway to rescan (<=30s) or send its rescan-profiles control verb.")
     print(f"  ({STANDALONE_DEPRECATION_NOTICE})")
-    return True
+    return GATEWAY_FATAL_CONFIG_EXIT_CODE
 
 
 def _guard_named_profile_under_multiplexer(force: bool = False) -> None:
     """Exit form of ``_named_profile_refused_under_multiplexer`` for the CLI entry points: 78, or 75."""
-    if not _named_profile_refused_under_multiplexer(force=force):
-        return
-    # This refusal is decided entirely by configuration (multiplex_profiles plus the allowlist), so it is
-    # permanent: no number of retries can change the answer. Exiting 1 made it look transient to a service
-    # manager -- and the systemd unit this module generates pairs Restart=always/RestartSec=5 with
-    # StartLimitIntervalSec=0, deliberately trading systemd's generic start-rate limiter for the specific
-    # RestartPreventExitStatus=GATEWAY_FATAL_CONFIG_EXIT_CODE backstop declared beside it. Returning 1 left
-    # that backstop unarmed with the limiter already off, so a correct refusal became an unbounded restart
-    # loop. 78 also reaches the s6 finish script's 125 "permanent failure" translation (see #51228), the
-    # same path the other fatal-config exits take.
-    # The exception is a standalone profile: it is refused only while the host's record still lists it,
-    # which the host's next rescan ends. Parking the unit on that stranded the profile, so it is retried.
-    from hermes_cli.gateway_multiplex_mode import _standalone_launcher
-    sys.exit(GATEWAY_SERVICE_RESTART_EXIT_CODE if _standalone_launcher() else GATEWAY_FATAL_CONFIG_EXIT_CODE)
+    # Exit 78 parks the unit via RestartPreventExitStatus and s6 (#51228). Only a standalone
+    # profile still listed by the host can recover automatically on its next rescan (75).
+    code = _named_profile_refusal_code(force)
+    if code is not None:
+        sys.exit(code)
 
 
 def _host_decision_exit_code(decision) -> int:

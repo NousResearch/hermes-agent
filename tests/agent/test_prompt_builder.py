@@ -441,11 +441,13 @@ class TestBuildSkillsSystemPrompt:
         assert listed() == set(shown)
         assert listed() == set(shown)
         # A snapshot from before the fix recorded the mapping's key as a supported platform.
+        from agent.skills_prompt_config import _read_snapshot, _write_snapshot
+
         path = _skills_prompt_snapshot_path()
-        old = json.loads(path.read_text(encoding="utf-8"))
+        old = _read_snapshot(path)
         old["version"] = 5
         next(e for e in old["skills"] if e["skill_name"] == "gate-mapping")["platforms"] = [host]
-        path.write_text(json.dumps(old), encoding="utf-8")
+        _write_snapshot(path, old)
         assert listed() == set(shown)
 
 

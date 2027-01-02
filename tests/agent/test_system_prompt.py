@@ -109,6 +109,15 @@ def test_kanban_guidance_fallback_requires_owned_worker_task(monkeypatch, task_i
         assert (_tool_guidance_block(agent) == KANBAN_GUIDANCE) is expected
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_cost_awareness_guidance_follows_the_agent_flag(enabled):
+    from agent.prompt_builder import COST_AWARENESS_GUIDANCE
+    from agent.system_prompt import _guidance_parts
+
+    agent = _make_agent(valid_tool_names=set(), _cost_awareness=enabled)
+    assert (COST_AWARENESS_GUIDANCE in _guidance_parts(agent)) is enabled
+
+
 @pytest.mark.parametrize("stores", [(True, True), (False, True), (True, False), (False, False)])
 @pytest.mark.parametrize("names", [
     set(), {"memory"}, {"memory", "skill_view", "skills_list"},

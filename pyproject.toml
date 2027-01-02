@@ -73,6 +73,10 @@ dependencies = [
   # Responses API resource is exercised from a non-main thread, which is the
   # codex_responses dispatch in agent/chat_completion_helpers.py:_call.
   "pydantic==2.14.4; python_version >= '3.14'",
+  # Skills prompt snapshot — msgpack provides ~2-3x smaller + faster cache
+  # vs JSON for the 179+ skill index metadata (~74KB vs ~200KB).
+  # Pure-Python wheel, no compiled dependencies.
+  "msgpack==1.2.1",
   # Interactive CLI (prompt_toolkit is used directly by cli.py)
   "prompt_toolkit==3.0.53; python_version >= '3.14'",
   # Cron scheduler (built-in feature — scheduled cron/interval jobs use croniter).

@@ -684,7 +684,15 @@ DANGEROUS_PATTERNS = [
     (r'\bTRUNCATE\s+(TABLE)?\s*\w', "SQL TRUNCATE"),
     (rf'>\s*{_SYSTEM_CONFIG_PATH}', "overwrite system config"),
     (r'\bsystemctl\s+(-[^\s]+\s+)*(stop|restart|disable|mask)\b', "stop/restart system service"),
+    # The s6 spellings of the row above (the Hermes container image runs s6 as PID 1). Option letters are case-sensitive
+    # (`-T 5000` is a timeout, `-t` a SIGTERM), so starts (`-u`), waits (`-wd`) and the harmless signals
+    # `-a`/`-c`/`-y` (ALRM, CONT, WINCH) are skipped by name.
+    (r'\bs6-svc(?-i:(?:[ \t]++-[acyCuU]*+(?:w\s*+[uUdDrR]|T\s*+\S++)?+(?=\s)){0,8}+[ \t]++-[acyCuU]*+[12bdDhikKloOpPqQrstx])', "stop/signal supervised service (s6-svc)"),
+    (r'\bs6-svscanctl(?-i:(?:[ \t]++-[az]++(?=\s)){0,8}+[ \t]++-[az]*+[bhinNqt])', "stop/prune the s6 supervision tree (s6-svscanctl)"),
     (r'\bkill\s+-9\s+-1\b', "kill all processes"),
+    # `kill -0`, `-l` and `-p` send nothing (probe, list, print); the 1 in `kill -s 1 4321` is the signal.
+    (_CMDPOS + r'(?:\S*/)?kill(?!\s+-(?:0|[lp]|-(?:list|table|pid)|(?:s|n|-signal)[\s=]*0)\b)'
+     r'(?:[ \t]++(?:-(?:s|n|-signal)[ \t]++\w++|-\S++|(?!1(?:[\s;&|)]|$))[\d$][^\s;&|)]*+))*+[ \t]++1(?=[\s;&|)]|$)', "kill PID 1 (init or container supervisor)"),
     (r'\bpkill\s+-9\b', "force kill processes"),
     # killall with SIGKILL (-9 / -KILL / -s KILL / -SIGKILL) and `killall -r <regex>` broad sweeps
     # that can wipe unrelated processes.

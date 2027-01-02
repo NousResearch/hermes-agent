@@ -300,6 +300,8 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `TRUNCATE TABLE` | SQL TRUNCATE |
 | `> /etc/` | Overwrite system config |
 | `systemctl stop/restart/disable/mask` | Stop/restart/disable system services |
+| `s6-svc` with an option that stops, restarts or signals a service (`-d`, `-r`, `-t`, `-k`, `-o`, ...); `s6-svscanctl` with one that ends or prunes the tree | Stop/restart supervised services (`s6-svc -u`, its harmless signals `-a`, `-c` and `-y`, `s6-svscanctl -a` and `s6-svstat` stay quiet) |
+| `kill 1`, `kill -TERM 1` | Kill PID 1: the init system, or the supervisor of a container |
 | `kill -9 -1` | Kill all processes |
 | `pkill -9` | Force kill processes |
 | Fork bomb patterns | Fork bombs |

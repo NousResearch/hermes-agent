@@ -34,14 +34,30 @@ def _usage(total, cache_read=0):
             "total_tokens": total}
 
 
-def _turn(session_id, task_id, result, *, calls=(), tools=(), model="model-a", **start):
+def _prompt_usage(prompt_total, cache_read, cache_write=0, output=100):
+    return {
+        "input_tokens": prompt_total - cache_read - cache_write, "output_tokens": output,
+        "cache_read_tokens": cache_read, "cache_write_tokens": cache_write,
+        "total_tokens": prompt_total + output,
+    }
+
+
+def _hook_summary(provider, api_mode, raw):
+    """The real post_api_request usage summary for one provider/wire (validity flags included)."""
+    from agent.api_request_hooks import ApiRequestHooksMixin
+
+    return ApiRequestHooksMixin._usage_summary_for_api_request_hook(
+        SimpleNamespace(provider=provider, api_mode=api_mode), SimpleNamespace(usage=raw))
+
+
+def _turn(session_id, task_id, result, *, calls=(), tools=(), model="model-a", clock_state=None, **start):
     """One user turn: ``calls`` are the usages of its primary calls, ``tools`` the tools it ran."""
     base = {"session_id": session_id, "task_id": task_id, "provider": "openrouter", "model": model}
     lifecycle.invoke_hook("pre_llm_call", **base, platform="cli", **start)
     for i, usage in enumerate(calls or [None]):
         request = {**base, "api_request_id": f"{task_id}-r{i}"}
         lifecycle.invoke_hook("pre_api_request", **request)
-        lifecycle.invoke_hook("post_api_request", **request, usage=usage)
+        lifecycle.invoke_hook("post_api_request", **request, usage=usage, cache_window_state=clock_state)
     for i, (tool, toolset) in enumerate(tools):
         call = {**base, "tool_call_id": f"{task_id}-c{i}", "tool_name": tool, "toolset": toolset}
         lifecycle.invoke_hook("pre_tool_call", **call, args={})
@@ -240,11 +256,9 @@ def test_cache_breaks_count_known_causes_once_and_unannounced_cold_reads_as_miss
     _turn("s1", "t3", {"completed": True}, calls=[_usage(9_000, cache_read=8_000), _usage(9_000, cache_read=0)])
     # A different route's first read is cold by nature, not a break.
     _turn("s1", "t4", {"completed": True}, calls=[_usage(9_000, cache_read=0)], model="model-b")
-    # Idle past the TTL: expiry.
+    # Idle past the old 300 s assumption is not expiry by itself: only the session's clock says so.
     _turn("s1", "t5", {"completed": True}, calls=[_usage(9_000, cache_read=8_000)])
-    rt = relay_shared_metrics._get_runtime(retry_failed=True)
-    rt._sessions["s1"].efficiency.cache_ended_ns -= int(eff.CACHE_TTL_S * 1e9) + 1
-    _turn("s1", "t6", {"completed": True}, calls=[_usage(9_000, cache_read=0)])
+    _turn("s1", "t6", {"completed": True}, calls=[_usage(9_000, cache_read=0)], clock_state="cold")
     # The tool array changing mid-conversation.
     monkeypatch.setattr("tools.schemas.get_toolset_for_tool", lambda name: None)
     eff.observe_request_tools(agent, agent.tools)
@@ -286,6 +300,282 @@ def test_a_provider_miss_says_whether_hermes_changed_the_prompt_it_resent(tmp_pa
         (_dims(**ROUTE, cause="provider_reported_miss", prefix_diverged_at="none"), 1),
         (_dims(**ROUTE, cause="provider_reported_miss", prefix_diverged_at="system"), 1)])
     assert "secret" not in json.dumps(_stored_values(tmp_path, "hermes.cache_break.count"))
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_partial_cache_read_shortfall_emits_break_with_divergence(tmp_path):
+    """A non-zero read short of the cache coverage the previous reply proved (its read plus
+    write tokens) is a break, with prefix_diverged_at naming the piece Hermes changed (or none
+    when only the provider dropped it). A repeated deficient read is not a new loss."""
+    agent = _agent()
+    system = {"role": "system", "content": "system v1"}
+    user = {"role": "user", "content": "hello"}
+    base = {"session_id": "s1", "task_id": "t1", "provider": "openrouter", "model": "model-a"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    rewritten = [{**system, "content": "system v2"}, user, {"role": "assistant", "content": "a"}]
+    grown = rewritten + [{"role": "user", "content": "next"}]
+    requests = [
+        ([system, user], _prompt_usage(200_000, 180_000)),  # warm read: coverage 180,000
+        (rewritten, _prompt_usage(250_000, 17_101)),  # 162,899-token shortfall after a system rewrite
+        (grown, _prompt_usage(260_000, 17_101)),  # same deficient read again: no new loss
+        (grown, _prompt_usage(300_000, 17_101, cache_write=120_000)),  # a write proves new coverage
+        (grown + [{"role": "assistant", "content": "b"}, {"role": "user", "content": "more"}],
+         _prompt_usage(280_000, 17_101)),  # grew only: the written coverage is gone
+    ]
+    for i, (messages, usage) in enumerate(requests):
+        eff.observe_request_prefix(agent, {"model": "model-a", "tools": agent.tools, "messages": messages})
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request, usage=usage)
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+
+    assert _rows(tmp_path, "hermes.cache_break.count") == sorted([
+        (_dims(**ROUTE, cause="provider_reported_shortfall", prefix_diverged_at="system"), 1),
+        (_dims(**ROUTE, cause="provider_reported_shortfall", prefix_diverged_at="none"), 1),
+    ])
+
+
+def test_partial_shortfall_respects_threshold_ttl_route_expected_and_coverage_gate():
+    route = dict(ROUTE)
+    t0 = 1_000_000_000_000
+
+    def run(first, second, *, gap_s=60, expected=False, route2=None, clock_state=None):
+        effm = eff.SessionEfficiency()
+        effm.observe_cache(route, first, t0 - 1_000_000_000, t0, expected=False)
+        return effm.observe_cache(route2 or route, second, t0 + int(gap_s * 1e9), t0 + int(gap_s * 1e9),
+                                  expected=expected, clock_state=clock_state)
+
+    warm = _prompt_usage(200_000, 180_000)
+    partial = _prompt_usage(250_000, 17_101)
+    assert run(warm, partial) == "provider_reported_shortfall"
+    assert run(warm, partial, expected=True) is None
+    # Only a certainly cold clock window makes a shortfall plain expiry; an idle gap alone, or a
+    # warm/unknown window, is a break.
+    assert run(warm, partial, clock_state="cold") == "cache_expired"
+    assert run(warm, partial, gap_s=301) == "provider_reported_shortfall"
+    assert run(warm, partial, clock_state="warm") == "provider_reported_shortfall"
+    assert run(warm, partial, clock_state="unknown") == "provider_reported_shortfall"
+    assert run(warm, partial, route2={**ROUTE, "model": "model-b"}) is None
+    assert run(_prompt_usage(200_000, 0), partial) is None  # no proved cache coverage yet
+    # The baseline is the previous reply's proved coverage (read + write), never the prompt total:
+    # a write alone is eligible coverage.
+    assert run(_prompt_usage(100_000, 0, cache_write=100_000),
+               _prompt_usage(100_000, 80_000)) == "provider_reported_shortfall"
+    # Strict > max(5,000, 10% of that coverage).
+    assert run(_prompt_usage(50_000, 50_000), _prompt_usage(50_000, 45_000)) is None  # 5,000 == floor
+    assert run(_prompt_usage(50_000, 50_000), _prompt_usage(50_000, 44_999)) == "provider_reported_shortfall"
+    assert run(_prompt_usage(200_000, 200_000), _prompt_usage(200_000, 180_000)) is None  # 20,000 == threshold
+    assert run(_prompt_usage(200_000, 200_000),
+               _prompt_usage(200_000, 179_999)) == "provider_reported_shortfall"
+    # A repeated deficient read (e.g. a permanently unmarked tail) is not a new loss.
+    effm = eff.SessionEfficiency()
+    effm.observe_cache(route, warm, t0 - 1_000_000_000, t0, expected=False)
+    assert effm.observe_cache(route, partial, t0 + 60_000_000_000, t0 + 60_000_000_000,
+                              expected=False) == "provider_reported_shortfall"
+    assert effm.observe_cache(route, partial, t0 + 120_000_000_000, t0 + 120_000_000_000,
+                              expected=False) is None
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_partial_shortfall_compares_the_cache_owner_not_just_the_route_label(tmp_path):
+    """Two local endpoints share the exported label (custom/custom) and are still two caches:
+    switching from one to the other is a route change, not a shortfall on one cache."""
+    base = {"session_id": "s1", "task_id": "t1", "provider": "custom"}
+    first = {**base, "api_request_id": "r0", "model": "alpha", "base_url": "http://127.0.0.1:11111/v1"}
+    second = {**base, "api_request_id": "r1", "model": "beta", "base_url": "http://127.0.0.1:22222/v1"}
+    assert contract.model_call_fields(first) == contract.model_call_fields(second) == {"model": "custom",
+                                                                                        "provider": "custom"}
+    lifecycle.invoke_hook("pre_llm_call", **base, model="alpha", platform="cli")
+    lifecycle.invoke_hook("pre_api_request", **first)
+    lifecycle.invoke_hook("post_api_request", **first, usage=_prompt_usage(200_000, 180_000))
+    lifecycle.invoke_hook("pre_api_request", **second)
+    lifecycle.invoke_hook("post_api_request", **second, usage=_prompt_usage(50_000, 17_101))
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+
+    assert _rows(tmp_path, "hermes.cache_break.count") == []
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_partial_shortfall_on_one_owner_survives_a_switch_and_a_return(tmp_path):
+    """An unchanged owner still reports its true partial, a switch to another owner reports
+    nothing, and once back on the first owner its fresh coverage is the new baseline."""
+    base = {"session_id": "s1", "task_id": "t1", "provider": "custom"}
+    alpha = {**base, "model": "alpha", "base_url": "http://127.0.0.1:11111/v1"}
+    beta = {**base, "model": "beta", "base_url": "http://127.0.0.1:22222/v1"}
+    requests = [
+        (alpha, _prompt_usage(200_000, 180_000)),  # warm read: alpha coverage 180,000
+        (alpha, _prompt_usage(250_000, 17_101)),  # same owner: true partial -> one row
+        (beta, _prompt_usage(50_000, 2_000)),  # other owner: a shortfall vs alpha is not one
+        (alpha, _prompt_usage(50_000, 100_000)),  # back on alpha: beta's baseline is not alpha's
+        (alpha, _prompt_usage(150_000, 17_101)),  # same owner again: alpha's 100,000 coverage lost
+    ]
+    lifecycle.invoke_hook("pre_llm_call", **base, model="alpha", platform="cli")
+    for i, (request, usage) in enumerate(requests):
+        request = {**request, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request, usage=usage)
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+
+    assert _rows(tmp_path, "hermes.cache_break.count") == sorted([
+        (_dims(model="custom", provider="custom", cause="provider_reported_shortfall",
+               prefix_diverged_at="unknown"), 2),
+    ])
+
+
+@pytest.mark.parametrize(("provider", "api_mode", "first_raw", "second_raw"), [
+    ("anthropic", "anthropic_messages",
+     {"input_tokens": 20_000, "output_tokens": 500, "cache_read_input_tokens": 180_000,
+      "cache_creation_input_tokens": 0},
+     {"input_tokens": 232_899, "output_tokens": 500, "cache_read_input_tokens": 17_101,
+      "cache_creation_input_tokens": 0}),
+    ("openrouter", "chat_completions",
+     {"prompt_tokens": 200_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 180_000}},
+     {"prompt_tokens": 250_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 17_101}}),
+    ("openai", "codex_responses",
+     {"input_tokens": 200_000, "output_tokens": 500, "input_tokens_details": {"cached_tokens": 180_000}},
+     {"input_tokens": 250_000, "output_tokens": 500, "input_tokens_details": {"cached_tokens": 17_101}}),
+])
+def test_shortfall_baseline_is_wire_independent(provider, api_mode, first_raw, second_raw):
+    """input_tokens is uncached on Anthropic and total-inclusive on Chat/Responses; after
+    normalize_usage all three wires prove the same 180,000-token coverage and the same shortfall."""
+    first = _hook_summary(provider, api_mode, first_raw)
+    second = _hook_summary(provider, api_mode, second_raw)
+    assert (first["input_tokens"], first["cache_read_tokens"]) == (20_000, 180_000)
+    assert (second["input_tokens"], second["cache_read_tokens"]) == (232_899, 17_101)
+    effm = eff.SessionEfficiency()
+    t0 = 1_000_000_000_000
+    effm.observe_cache(ROUTE, first, t0 - 1_000_000_000, t0, expected=False)
+    assert effm.observe_cache(ROUTE, second, t0 + 60_000_000_000, t0 + 60_000_000_000,
+                              expected=False) == "provider_reported_shortfall"
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_minimax_anthropic_read_floor_is_not_a_warm_baseline(tmp_path):
+    """The documented MiniMax-M3 Anthropic +128 read floor with uncached input 60k -> 2k is the
+    shape of a cache hit, not a shortfall; the real hook summary marks its read counter unreliable
+    and the comparison skips it, while a supported provider's partial drop still reports."""
+    base = {"session_id": "s1", "task_id": "t1", "provider": "minimax", "model": "MiniMax-M3"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    replies = [
+        {"input_tokens": 60_000, "output_tokens": 100, "cache_read_input_tokens": 128,
+         "cache_creation_input_tokens": 0},
+        {"input_tokens": 2_000, "output_tokens": 100, "cache_read_input_tokens": 128,
+         "cache_creation_input_tokens": 0},
+    ]
+    for i, raw in enumerate(replies):
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request,
+                              usage=_hook_summary("minimax", "anthropic_messages", raw))
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+    assert _rows(tmp_path, "hermes.cache_break.count") == []
+
+    # Control: the same partial-drop shape on a provider with a reliable read counter reports.
+    base = {"session_id": "s2", "task_id": "t1", "provider": "anthropic", "model": "claude-model"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    for i, raw in enumerate([
+        {"input_tokens": 20_000, "output_tokens": 100, "cache_read_input_tokens": 180_000,
+         "cache_creation_input_tokens": 0},
+        {"input_tokens": 232_899, "output_tokens": 100, "cache_read_input_tokens": 17_101,
+         "cache_creation_input_tokens": 0},
+    ]):
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request,
+                              usage=_hook_summary("anthropic", "anthropic_messages", raw))
+    relay_shared_metrics.finish_task_run(session_id="s2", task_id="t1", platform="cli", result={"completed": True})
+    rows = _rows(tmp_path, "hermes.cache_break.count")
+    assert len(rows) == 1 and dict(rows[0][0])["cause"] == "provider_reported_shortfall"
+
+
+def test_usage_validity_flags_for_conflicting_and_absent_counters():
+    from agent.usage_pricing import normalize_usage
+
+    zero = normalize_usage({"prompt_tokens": 1_000, "completion_tokens": 5,
+                            "prompt_tokens_details": {"cached_tokens": 1_000}},
+                           provider="openrouter", api_mode="chat_completions")
+    assert zero.prompt_total_consistent and zero.cache_read_reliable and zero.cache_reported
+    over = normalize_usage({"prompt_tokens": 1_000, "completion_tokens": 5,
+                            "prompt_tokens_details": {"cached_tokens": 900, "cache_write_tokens": 200}},
+                           provider="openrouter", api_mode="chat_completions")
+    assert not over.prompt_total_consistent  # 900 + 200 cached > 1,000 prompt
+    absent = normalize_usage({"completion_tokens": 5}, provider="openrouter", api_mode="chat_completions")
+    assert not absent.cache_reported and not absent.prompt_reported
+    minimax = normalize_usage({"input_tokens": 60_000, "output_tokens": 5,
+                               "cache_read_input_tokens": 128, "cache_creation_input_tokens": 0},
+                              provider="minimax", api_mode="anthropic_messages")
+    assert not minimax.cache_read_reliable
+    assert normalize_usage({"input_tokens": 60_000, "output_tokens": 5,
+                            "cache_read_input_tokens": 128, "cache_creation_input_tokens": 0},
+                           provider="anthropic", api_mode="anthropic_messages").cache_read_reliable
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_contradictory_provider_totals_never_become_a_baseline(tmp_path):
+    """A Chat reply whose cached tokens exceed its own prompt total is invalid evidence: it is
+    skipped without poisoning the baseline, and the next valid reply's real drop still reports."""
+    base = {"session_id": "s1", "task_id": "t1", "provider": "openrouter", "model": "model-a"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    replies = [
+        {"prompt_tokens": 20_000, "completion_tokens": 10,
+         "prompt_tokens_details": {"cached_tokens": 100_000}},  # impossible report
+        {"prompt_tokens": 200_000, "completion_tokens": 10,
+         "prompt_tokens_details": {"cached_tokens": 180_000}},  # valid baseline
+        {"prompt_tokens": 200_000, "completion_tokens": 10,
+         "prompt_tokens_details": {"cached_tokens": 15_000}},  # real drop
+    ]
+    for i, raw in enumerate(replies):
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request,
+                              usage=_hook_summary("openrouter", "chat_completions", raw))
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+    assert _rows(tmp_path, "hermes.cache_break.count") == sorted([
+        (_dims(**ROUTE, cause="provider_reported_shortfall", prefix_diverged_at="unknown"), 1)])
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_marked_prefix_planner_identical_reads_do_not_emit_shortfall(tmp_path):
+    """The real scaffold planner marks only the stable prefix and leaves the tail unmarked:
+    repeated identical marked-prefix reads with zero writes are not lost cache. A drop in the
+    previously read coverage over the floor is one shortfall row."""
+    from agent import prompt_cache_boundary
+    from agent.prompt_caching import build_prompt_cache_plan
+
+    scaffold = "stable scaffold\n" + "s" * 90_000
+    with prompt_cache_boundary._lock:
+        prompt_cache_boundary._prefixes.clear()
+    try:
+        prompt_cache_boundary.register_stable_prefix(scaffold)
+        plan = build_prompt_cache_plan(
+            [{"role": "user", "content": scaffold + "t" * 228_000}], [], cache_ttl="1h", native_anthropic=True)
+    finally:
+        with prompt_cache_boundary._lock:
+            prompt_cache_boundary._prefixes.clear()
+    parts = plan.messages[0]["content"]
+    assert isinstance(parts, list) and len(parts) == 2
+    assert "cache_control" in parts[0] and "cache_control" not in parts[1]
+
+    base = {"session_id": "s1", "task_id": "t1", "provider": "anthropic", "model": "claude-model"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+
+    def summary(read):
+        return _hook_summary("anthropic", "anthropic_messages", {
+            "input_tokens": 80_000, "output_tokens": 100,
+            "cache_read_input_tokens": read, "cache_creation_input_tokens": 0,
+        })
+
+    for i, read in enumerate((20_000, 20_000, 20_000)):
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request, usage=summary(read))
+    assert _rows(tmp_path, "hermes.cache_break.count") == []
+
+    request = {**base, "api_request_id": "drop"}
+    lifecycle.invoke_hook("pre_api_request", **request)
+    lifecycle.invoke_hook("post_api_request", **request, usage=summary(2_000))
+    rows = _rows(tmp_path, "hermes.cache_break.count")
+    assert len(rows) == 1 and dict(rows[0][0])["cause"] == "provider_reported_shortfall"
 
 
 def test_prompt_rebuild_names_a_model_switch_apart_from_other_rebuilds(monkeypatch):
@@ -335,3 +625,179 @@ def test_v3_schema_accepts_exactly_the_contract_values():
             if "enum" in spec:
                 assert set(spec["enum"]) == set(expected[field_name]), (metric, field_name)
         assert set(dims) == set(expected) | ({"model", "provider"} & set(dims)), metric
+
+
+def _clock_agent(provider="anthropic", base_url="https://api.anthropic.com", model="claude-sonnet-4-6",
+                 *, api_mode="anthropic_messages"):
+    return SimpleNamespace(
+        provider=provider, base_url=base_url, model=model, api_mode=api_mode, session_id="s1",
+        _cache_ttl="1h", _use_prompt_caching=True, _session_db=None,
+        context_compressor=SimpleNamespace(compression_count=0), client=None,
+    )
+
+
+def _clock_turn(agent, request, raw_usage, *, sent_at, monkeypatch):
+    """Fold one real response into the agent's prompt-cache clock at ``sent_at`` (epoch seconds)."""
+    from agent import prompt_cache_clock as clock
+    from agent.prompt_cache_clock import record_attempt_sent, record_cache_response
+    from agent.usage_pricing import normalize_usage
+
+    monkeypatch.setattr(clock.time, "time", lambda: sent_at)
+    record_attempt_sent(agent, request)
+    usage = normalize_usage(raw_usage, provider=agent.provider, api_mode=agent.api_mode)
+    return record_cache_response(agent, usage, model=agent.model, provider=agent.provider,
+                                 base_url=agent.base_url, api_mode=agent.api_mode)
+
+
+def _marked_request(ttl):
+    marker = {"type": "ephemeral", "ttl": "1h"} if ttl == "1h" else {"type": "ephemeral"}
+    return {"messages": [{"role": "system", "content": [{"type": "text", "text": "sys", "cache_control": marker}]},
+                         {"role": "user", "content": "hi"}]}
+
+
+def test_expiry_classification_follows_the_real_prompt_cache_clock(monkeypatch):
+    """F5: a partial read is plain expiry only when the session's own prompt-cache clock says the
+    window is certainly cold. A proven 1h prefix read 600 s later is still warm (the shortfall is
+    a break), a mixed 5m+1h prefix or a switched route is unknown (never a known expired entry),
+    and a keep-alive that renewed the window keeps it warm."""
+    from agent import prompt_cache_clock as clock
+    from agent.prompt_cache_clock import cache_window_state
+
+    monkeypatch.setattr("agent.prompt_cache_routes.observe", lambda **kw: None)
+
+    def observed(agent, *, now):
+        effm = eff.SessionEfficiency()
+        assert effm.observe_cache(ROUTE, _prompt_usage(200_000, 180_000), 0, 0, expected=False) is None
+        state = cache_window_state(agent, now=now)
+        return state, effm.observe_cache(ROUTE, _prompt_usage(250_000, 17_101), 1, 1, expected=False,
+                                         clock_state=state)
+
+    write_1h = {"input_tokens": 5, "output_tokens": 1, "cache_creation_input_tokens": 4096,
+                "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 4096}}
+    write_5m = {**write_1h, "cache_creation": {"ephemeral_5m_input_tokens": 4096, "ephemeral_1h_input_tokens": 0}}
+    read_1h = {"input_tokens": 5, "output_tokens": 1, "cache_read_input_tokens": 4096}
+
+    # Proven 1h write at t=1000: guaranteed warm until t=4600, so a partial read 600 s later is a
+    # break, not expiry (the case the fixed 300 s assumption mislabelled).
+    a = _clock_agent()
+    _clock_turn(a, _marked_request("1h"), write_1h, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert cache_window_state(a, now=1_600.0) == "warm"
+    assert observed(a, now=1_600.0) == ("warm", "provider_reported_shortfall")
+    assert observed(a, now=4_600.0) == ("cold", "cache_expired")
+
+    # A proven 5m tier: warm at 299 s, certainly cold at 301 s.
+    b = _clock_agent()
+    _clock_turn(b, _marked_request("5m"), write_5m, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert observed(b, now=1_299.0) == ("warm", "provider_reported_shortfall")
+    assert observed(b, now=1_301.0) == ("cold", "cache_expired")
+
+    # Mixed tiers in one reply guarantee only the 5m tier until t=1300 and are estimated gone at
+    # t=4600: between them the retention is unknown, not a known expired entry.
+    c = _clock_agent()
+    mixed = {**write_1h, "cache_creation_input_tokens": 6000,
+             "cache_creation": {"ephemeral_5m_input_tokens": 2000, "ephemeral_1h_input_tokens": 4000}}
+    _clock_turn(c, _marked_request("1h"), mixed, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert observed(c, now=1_700.0) == ("unknown", "provider_reported_shortfall")
+    assert observed(c, now=4_600.0) == ("cold", "cache_expired")
+
+    # A keep-alive read at t=3000 renews the proven 1h tier to t=6600, so t=5000 is still warm.
+    d = _clock_agent()
+    _clock_turn(d, _marked_request("1h"), write_1h, sent_at=1_000.0, monkeypatch=monkeypatch)
+    _clock_turn(d, _marked_request("1h"), read_1h, sent_at=3_000.0, monkeypatch=monkeypatch)
+    assert observed(d, now=5_000.0) == ("warm", "provider_reported_shortfall")
+
+    # A route switch makes the window unknown: the same read is not expiry.
+    e = _clock_agent()
+    _clock_turn(e, _marked_request("1h"), write_1h, sent_at=1_000.0, monkeypatch=monkeypatch)
+    e.model = "claude-opus-4-6"
+    assert observed(e, now=5_000.0) == ("unknown", "provider_reported_shortfall")
+
+    # OpenAI Responses: a proven 12h write is warm inside it and cold after.
+    f = _clock_agent("openai-api", "https://api.openai.com/v1", "gpt-5.6-luna", api_mode="codex_responses")
+    write_12h = {"input_tokens": 4000, "output_tokens": 2, "input_tokens_details": {
+        "cached_tokens": 0, "cache_write_tokens": 3640,
+        "cache_write_tokens_details": {"ttl_30m_tokens": 0, "ttl_12h_tokens": 3640}}}
+    _clock_turn(f, {"input": [], "extra_body": {"prompt_cache_options": {"ttl": "12h"}}}, write_12h,
+                sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert observed(f, now=4_600.0) == ("warm", "provider_reported_shortfall")
+    assert observed(f, now=44_200.0) == ("cold", "cache_expired")
+
+    # The automatic OpenAI-spec 30m prefix: warm before 30m, certainly cold after.
+    g = _clock_agent("openai-api", "https://api.openai.com/v1", "gpt-4.1-mini", api_mode="chat_completions")
+    g._use_prompt_caching = False
+    read_30m = {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}}
+    _clock_turn(g, {"messages": [{"role": "user", "content": "hi"}]}, read_30m, sent_at=1_000.0,
+                monkeypatch=monkeypatch)
+    assert observed(g, now=2_500.0) == ("warm", "provider_reported_shortfall")
+    assert observed(g, now=2_800.0) == ("cold", "cache_expired")
+
+    # No clock at all (a session that never recorded a window) is unknown, never expiry.
+    assert cache_window_state(SimpleNamespace(session_id="s1"), now=9_999.0) == "unknown"
+    assert clock.cache_window_state(_clock_agent(), now=1_600.0) == "unknown"
+
+
+def test_post_api_request_hook_carries_the_cache_window_state(monkeypatch):
+    """The post_api_request payload carries the clock's verdict stamped when the request was sent,
+    before the response folds into the window: unknown on the first send, warm inside the proven
+    1h tier, cold past it."""
+    from agent import prompt_cache_clock as clock
+    from agent import turn_response_intake as intake
+    from agent.prompt_cache_clock import record_attempt_sent
+
+    monkeypatch.setattr("agent.prompt_cache_routes.observe", lambda **kw: None)
+    captured = {}
+    monkeypatch.setattr("hermes_cli.lifecycle.has_hook", lambda name: name == "post_api_request")
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda name, **kw: captured.update(kw))
+
+    agent = _clock_agent()
+    agent.platform = "cli"
+    agent._api_response_payload_for_hook = lambda *a, **k: None
+    agent._usage_summary_for_api_request_hook = lambda response, **kw: None
+    write_1h = {"input_tokens": 5, "output_tokens": 1, "cache_creation_input_tokens": 4096,
+                "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 4096}}
+    _clock_turn(agent, _marked_request("1h"), write_1h, sent_at=1_000.0, monkeypatch=monkeypatch)
+
+    def fire():
+        captured.clear()
+        intake._fire_post_api_request_hook(
+            agent, SimpleNamespace(), SimpleNamespace(content="ok", tool_calls=None), "stop",
+            api_messages=[], api_call_count=1, api_duration=1.0, api_start_time=1.0,
+            api_request_id="r1", effective_task_id="t1", turn_id="u1")
+        return captured["cache_window_state"]
+
+    # The first response's own write is already folded into the clock, but its payload reports the
+    # state stamped when that request was sent: there was no window yet.
+    assert fire() == "unknown"
+
+    def sent_at(at):
+        monkeypatch.setattr(clock.time, "time", lambda: at)
+        record_attempt_sent(agent, _marked_request("1h"))
+        return fire()
+
+    assert sent_at(1_600.0) == "warm"
+    assert sent_at(4_601.0) == "cold"
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_hook_clock_witness_turns_a_partial_shortfall_into_expiry_only_when_cold(tmp_path):
+    """Through the real hook path the relay classifies from the witness: the same partial shortfall
+    is a break inside the window and expiry only for a certainly cold one."""
+    base = {"session_id": "s1", "task_id": "t1", "provider": "openrouter", "model": "model-a"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    requests = [
+        (_prompt_usage(200_000, 180_000), "warm"),
+        (_prompt_usage(250_000, 17_101), "warm"),  # inside the window: a break
+        (_prompt_usage(260_000, 17_101), "unknown"),  # repeated deficient read: no new loss
+        (_prompt_usage(300_000, 17_101, cache_write=120_000), "unknown"),  # proves new coverage
+        (_prompt_usage(300_000, 17_101), "cold"),  # certainly cold window: expiry
+    ]
+    for i, (usage, state) in enumerate(requests):
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request, usage=usage, cache_window_state=state)
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+
+    assert _rows(tmp_path, "hermes.cache_break.count") == sorted([
+        (_dims(**ROUTE, cause="provider_reported_shortfall", prefix_diverged_at="unknown"), 1),
+        (_dims(**ROUTE, cause="cache_expired", prefix_diverged_at="unknown"), 1),
+    ])

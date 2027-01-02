@@ -180,9 +180,13 @@ def attempt_facts(api_kwargs: Any) -> Optional[dict[str, Any]]:
 
 
 def record_attempt_sent(agent: Any, api_kwargs: Any) -> None:
-    """Stamp THIS attempt's send time and the tier it asks for (retries never shorten the window)."""
+    """Stamp THIS attempt's send time and the tier it asks for (retries never shorten the window).
+    Also stamps the prompt-cache window's verdict for the request as it is sent, from the last
+    request-bound, generation-valid clock before this response updates it (``window_state``:
+    "warm", "cold" or "unknown"; :func:`cache_window_state`)."""
     facts = attempt_facts(api_kwargs)
     if facts is not None:
+        facts["window_state"] = cache_window_state(agent, now=facts["sent_at"])
         agent._prompt_cache_attempt = facts
 
 
@@ -838,6 +842,20 @@ def cache_certainly_cold(window: Any, *, now: Optional[float] = None) -> bool:
         return False
     estimated = _field(window, "estimated_until")
     return estimated is not None and (time.time() if now is None else now) >= float(estimated)
+
+
+def cache_window_state(agent: Any, *, now: Optional[float] = None) -> str:
+    """The route's prompt-cache window verdict at ``now`` from the last request-bound, generation-valid
+    clock: ``"cold"`` past its estimated end, ``"warm"`` before its guaranteed end, else ``"unknown"``
+    (a range that may still be warm, no window, a route switch or compaction, storage unavailable, or
+    no published retention). A guaranteed minimum is not an expiry: only ``"cold"`` supports calling
+    a later miss plain expiry."""
+    window = cache_window(agent)
+    if cache_certainly_cold(window, now=now):
+        return "cold"
+    if cache_certainly_warm(window, now=now):
+        return "warm"
+    return "unknown"
 
 
 # ── /context line (surface absorbed from #142387) ──────────────────────────

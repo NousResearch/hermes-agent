@@ -1132,7 +1132,10 @@ class _Runtime:
         task.cost.add_call(route, usage)
         expected = self._consume_cold(self._cold_key(session.session_id))
         diverged_at = session.efficiency.answer_prefix()
-        cause = session.efficiency.observe_cache(route, usage, model_call.started_ns, monotonic_ns(), expected=expected)
+        owner = eff.cache_owner_identity(event.get("provider"), event.get("base_url"), event.get("model"))
+        cause = session.efficiency.observe_cache(route, usage, model_call.started_ns, monotonic_ns(),
+                                                 expected=expected, owner=owner,
+                                                 clock_state=event.get("cache_window_state"))
         if cause is not None:
             self._emit_rows(session, [eff.cache_break_row(cause, route, diverged_at)])
 

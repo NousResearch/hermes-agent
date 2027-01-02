@@ -148,6 +148,7 @@ def _fire_post_api_request_hook(
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook as _invoke_hook
         if has_hook("post_api_request"):
+            _attempt = getattr(agent, "_prompt_cache_attempt", None)
             write_tier = sent_write_tier(agent)
             _invoke_hook(
                 "post_api_request",
@@ -174,6 +175,11 @@ def _fire_post_api_request_hook(
                     response, assistant_message, finish_reason=finish_reason, write_tier=write_tier
                 ),
                 usage=agent._usage_summary_for_api_request_hook(response, write_tier=write_tier),
+                # The prompt-cache window's verdict as this request was sent, stamped by
+                # record_attempt_sent from the last request-bound, generation-valid clock before
+                # this response folds into it: only a certainly cold window makes a later miss
+                # plain expiry (agent.prompt_cache_clock).
+                cache_window_state=(_attempt.get("window_state") if isinstance(_attempt, dict) else None),
                 context_length=getattr(getattr(agent, "context_compressor", None), "context_length", None),
                 assistant_message=assistant_message,
                 assistant_content_chars=len(assistant_message.content or ""),

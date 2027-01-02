@@ -36,8 +36,10 @@ _SCHEMA_TOKEN_THRESHOLDS = (
     (40_000, "20k_to_40k"),
 )
 _TASK_COST_OUTCOMES = {"success": "completed", "cancelled": "interrupted"}
-# Anthropic's default prompt-cache TTL: a cold read after this idle gap is expiry, not a bug.
-CACHE_TTL_S = 300.0
+# A partial cache read is a break when the previous prompt's read shortfall exceeds this floor
+# or this fraction of that prompt (whichever is larger).
+_SHORTFALL_MIN_TOKENS = 5_000
+_SHORTFALL_FRACTION = 0.10
 # Per-session memory of spent turns an /undo or /retry can still reach.
 _SPENT_TURNS_KEPT = 64
 _PENDING_OUTPUTS_ATTR = "_shared_metrics_tool_outputs"
@@ -90,6 +92,19 @@ def _route(route: dict[str, str] | None) -> dict[str, str]:
     from .shared_metrics_model import model_route
 
     return dict(route) if route else model_route(None, None)
+
+
+def cache_owner_identity(provider: Any, base_url: Any, model: Any) -> str:
+    """Opaque identity of the cache owner behind one request: the clock's (provider, normalized
+    base URL, model) route key, hashed. The exported route collapses every local or custom
+    endpoint to one label, so two endpoints sharing it are still two caches: a switch between
+    them is a route change, not a shortfall on one cache. Compared in-process only, never exported."""
+    from hashlib import sha256
+
+    from hermes_cli.route_identity import normalize_route_base_url
+
+    key = "\x00".join((str(provider or ""), normalize_route_base_url(str(base_url or "")), str(model or "")))
+    return sha256(key.encode("utf-8", "replace")).hexdigest()[:32]
 
 
 # ---- per-turn cost and waste (runtime state; caller holds session.lock) ------------------------
@@ -176,7 +191,13 @@ class SessionEfficiency:
     tools: ToolUsage = field(default_factory=ToolUsage)
     tools_key: tuple[int, int, int] | None = None
     cache_read: int = 0
+    # Cache coverage the previous response proved: its read plus write tokens, never the whole
+    # prompt (an unmarked volatile tail was never cached and is not lost cache).
+    cache_covered: int = 0
     cache_route: dict[str, str] | None = None
+    # The actual cache owner the last sample came from (see cache_owner_identity): the exported
+    # route label collapses local/custom endpoints, so their switches must not compare baselines.
+    cache_owner: str = ""
     cache_ended_ns: int = 0
     # Piece digests of the last answered primary request, and of the one in flight.
     prefix_answered: tuple | None = None
@@ -223,18 +244,45 @@ class SessionEfficiency:
 
     def observe_cache(
         self, route: dict[str, str], usage: Any, started_ns: int, ended_ns: int, *, expected: bool,
+        owner: str | None = None, clock_state: str | None = None,
     ) -> str | None:
-        """A cold primary read after a warm one on the same route is a break Hermes did not announce
-        (``expected``: Hermes already counted the cause); a gap past the cache TTL is plain expiry."""
-        read = _int(usage.get("cache_read_tokens")) if isinstance(usage, dict) else None
+        """A primary read short of the cache coverage the previous response proved on the same
+        route is a break Hermes did not announce (``expected``: Hermes already counted the cause).
+        The baseline is that coverage (previous read plus write tokens), not the whole prompt: a
+        deliberately unmarked tail was never cached and cannot be newly lost. A read of zero is a
+        miss; a non-zero read short by more than max(5k, 10% of the coverage) is a partial
+        rewrite. ``owner`` is the actual cache owner behind the exported route label (see
+        cache_owner_identity): a different owner is a route change, never a shortfall on one
+        cache. ``clock_state`` is the prompt-cache clock's verdict for this request from the last
+        request-bound, generation-valid window before this response updates it ("cold" past the
+        estimated end, "warm" before the guaranteed end, else "unknown"; None when no clock was
+        available): only a certainly cold window makes the miss plain expiry, so a gap past one
+        fixed TTL never labels a still-warm or unknown retention expired. Unreported counters, a
+        known constant floor, or contradictory provider totals never update the baseline."""
+        if not isinstance(usage, dict):
+            return None
+        if usage.get("cache_reported") is False or usage.get("prompt_reported") is False:
+            return None
+        if usage.get("cache_read_reliable") is False or usage.get("prompt_total_consistent") is False:
+            return None
+        read = _int(usage.get("cache_read_tokens"))
         if read is None:
             return None
-        prev_read, prev_route, prev_ended = self.cache_read, self.cache_route, self.cache_ended_ns
-        self.cache_read, self.cache_route, self.cache_ended_ns = read, route, ended_ns
-        if expected or read or not prev_read or prev_route != route:
+        write = 0 if usage.get("cache_write_reported") is False else (_int(usage.get("cache_write_tokens")) or 0)
+        covered = read + write
+        owner_key = owner or ""
+        prev_covered, prev_route, prev_owner = self.cache_covered, self.cache_route, self.cache_owner
+        self.cache_read, self.cache_covered = read, covered
+        self.cache_route, self.cache_owner, self.cache_ended_ns = route, owner_key, ended_ns
+        if expected or not prev_covered or prev_route != route or prev_owner != owner_key:
             return None
-        idle_s = (started_ns - prev_ended) / 1e9
-        return "cache_expired" if idle_s >= CACHE_TTL_S else "provider_reported_miss"
+        expired = clock_state == "cold"
+        if read == 0:
+            return "cache_expired" if expired else "provider_reported_miss"
+        shortfall = prev_covered - read
+        if shortfall <= max(_SHORTFALL_MIN_TOKENS, prev_covered * _SHORTFALL_FRACTION):
+            return None
+        return "cache_expired" if expired else "provider_reported_shortfall"
 
 
 def cache_break_row(

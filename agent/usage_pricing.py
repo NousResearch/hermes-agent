@@ -87,6 +87,12 @@ class CanonicalUsage:
     # ``prompt_tokens`` is the whole prompt as the provider counted it: the reply named its prompt total,
     # and that total cannot leave out an unreported write (``prompt_size_reported``).
     prompt_reported: bool = field(default=False, compare=False)
+    # Local measurement validity for cache-break comparisons (closed booleans; no raw data):
+    # ``cache_read_reliable`` is False where the wire's read counter is a known constant floor
+    # (MiniMax-M3 on the Anthropic wire: +128, zero writes), and ``prompt_total_consistent`` is
+    # False when the reply's inclusive cache buckets exceed its own reported prompt total.
+    cache_read_reliable: bool = field(default=True, compare=False)
+    prompt_total_consistent: bool = field(default=True, compare=False)
 
     @property
     def prompt_tokens(self) -> int:
@@ -109,7 +115,7 @@ class CanonicalUsage:
 
 
 _PER_RESPONSE_FIELDS = frozenset({"raw_usage", "cache_write_by_ttl", "cache_reported", "cache_write_reported",
-                                  "prompt_reported"})
+                                  "prompt_reported", "cache_read_reliable", "prompt_total_consistent"})
 
 
 @dataclass(frozen=True)
@@ -865,6 +871,11 @@ def normalize_usage(
         cache_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode),
         cache_write_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode, writes=True),
         prompt_reported=prompt_size_reported(u, provider=provider, api_mode=api_mode),
+        # A counter the producer documents as a constant floor cannot prove a warm baseline.
+        cache_read_reliable=not (provider_name in {"minimax", "minimax-cn"} and mode == "anthropic_messages"),
+        # Inclusive wires (Chat/Responses) cannot hold more cached tokens than the prompt total.
+        prompt_total_consistent=(shape is _ANTHROPIC_USAGE_SHAPE
+                                 or prompt_total >= cache_read_tokens + cache_write_tokens),
     )
 
 

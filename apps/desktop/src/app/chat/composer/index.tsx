@@ -135,7 +135,7 @@ import { SendTargetHint } from './send-target-hint'
 import { ComposerStatusStack } from './status-stack'
 import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
 import { useStatusBinding } from './status-stack/durable-status'
-import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
+import { extractClipboardImageBlobs, openDirectiveScope, readClipboardText } from './text-utils'
 import { composerTextEntryProps, touchTapFocusHandlers } from './touch-text-entry'
 import { ComposerTriggerPopover } from './trigger-popover'
 import type { ChatBarProps } from './types'
@@ -942,7 +942,7 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    const clipboardText = event.clipboardData.getData('text').trim()
+    const clipboardText = readClipboardText(event.clipboardData).trim()
     const imageBlobs = extractClipboardImageBlobs(event.clipboardData, clipboardText)
 
     if (imageBlobs.length > 0 && onAttachImageBlob) {

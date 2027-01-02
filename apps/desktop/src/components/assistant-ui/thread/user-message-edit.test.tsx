@@ -85,6 +85,26 @@ describe('click-to-edit user message', () => {
     expect(editor.matches(':is(:empty, [data-empty])')).toBe(false)
   })
 
+  it('pastes an exponent from a web page as an exponent, like the main composer', async () => {
+    render(<IncrementalHarness onEdit={async () => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit message' }))
+
+    const editor = await screen.findByRole('textbox', { name: 'Edit message' })
+    editor.tabIndex = 0
+    editor.focus()
+    editor.replaceChildren()
+    fireEvent.input(editor)
+
+    fireEvent.paste(editor, {
+      clipboardData: {
+        getData: (type: string) => (type === 'text/html' ? '10<sup>6</sup> cells' : '106 cells'),
+        types: ['text/plain', 'text/html']
+      }
+    })
+
+    expect(editor.textContent).toBe('10⁶ cells')
+  })
+
   it('hides the inline edit placeholder during IME preedit and restores it on cancellation', async () => {
     render(<IncrementalHarness onEdit={async () => {}} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Edit message' }))

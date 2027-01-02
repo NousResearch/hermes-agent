@@ -1,6 +1,7 @@
 import { DATA_IMAGE_URL_RE, dataUrlToBlob } from '@/lib/embedded-images'
 import { $reactionsEnabled } from '@/store/reactions-enabled'
 
+import { restoreClipboardSymbols } from './clipboard-symbols'
 import { serializeTextBefore } from './rich-editor'
 
 export interface TriggerState {
@@ -82,6 +83,14 @@ export function blobDedupeKey(blob: Blob): string {
   }
 
   return `blob:${blob.size}:${blob.type}`
+}
+
+/** The clipboard's text as every composer pastes it. Each `getData` copies the whole payload, so
+ *  the HTML is only asked for when the clipboard lists it. */
+export function readClipboardText(clipboard: DataTransfer): string {
+  const text = clipboard.getData('text')
+
+  return clipboard.types?.includes('text/html') ? restoreClipboardSymbols(text, clipboard.getData('text/html')) : text
 }
 
 /** `plainText` is the clipboard's text when the caller already read it: every

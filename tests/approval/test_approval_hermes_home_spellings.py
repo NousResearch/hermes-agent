@@ -235,6 +235,11 @@ class TestRedundantHomeSegments:
             "cp /tmp/e ~/./.bashrc",
             "echo x | tee ~/./.bashrc",
             "echo x >> ~/./.ssh/authorized_keys",
+            "echo CANARY >> ~/.hermes//config.yaml",
+            "echo CANARY >> $HOME/.hermes//config.yaml",
+            "echo CANARY >> ~/.hermes//.env",
+            "sed -i 's/a/b/' ~/.hermes//config.yaml",
+            "cp /tmp/e ~/.hermes//config.yaml",
         ):
             assert _is_dangerous(command) is True, command
 
@@ -243,6 +248,7 @@ class TestRedundantHomeSegments:
         for command in (
             "echo x >> ~/./notes.txt",
             "echo x >> ~//notes.txt",
+            "echo x >> ~/docs//notes.txt",
             "cat ~/./.bashrc",
         ):
             assert _is_dangerous(command) is False, command

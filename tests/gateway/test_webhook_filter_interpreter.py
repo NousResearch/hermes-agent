@@ -49,5 +49,5 @@ def test_silent_nonzero_exit_is_logged_as_warning(tmp_path, monkeypatch, caplog)
         accepted, _ = WebhookRouteProcessor().run_route_script(str(filt), {})
 
     assert accepted is False
-    silent = [r for r in caplog.records if "script ignored webhook path=filter.sh" in r.getMessage()]
+    silent = [r for r in caplog.records if "script ignored webhook (exit code 1)" in r.getMessage()]
     assert silent and silent[0].levelno == logging.WARNING

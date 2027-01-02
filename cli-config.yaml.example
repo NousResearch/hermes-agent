@@ -1607,6 +1607,13 @@ platform_toolsets:
 #       # Route scripts default to a 30 second timeout. Scripts must live under
 #       # the active profile's scripts directory and receive webhook JSON on stdin.
 #       script_timeout_seconds: 30
+#       # Per-route opt-in: script failures return a retryable 503 instead of
+#       # the legacy 200 ignored. Only an exit-zero explicit silence ignores.
+#       routes:
+#         example:
+#           script: example-filter.py
+#           script_failure_is_error: true
+#           prompt: "Event: {body}"
 #       # Public HTTPS origin in front of this listener; MCP servers with
 #       # `events: true` POST event deliveries to <public_url>/webhooks/<route>.
 #       public_url: "https://hermes.example.com"

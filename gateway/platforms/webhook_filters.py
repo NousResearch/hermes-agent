@@ -21,6 +21,10 @@ _MAX_FILTER_DEPTH = 32
 _MISSING = object()
 
 
+class WebhookScriptFailure(Exception):
+    """The opt-in route script failed; the sender may retry the same delivery."""
+
+
 class _FilterDepthExceeded(Exception):
     """Internal signal: a filter spec nests deeper than ``_MAX_FILTER_DEPTH``."""
 
@@ -186,16 +190,26 @@ class WebhookRouteProcessor:
             return False
         return all(self.filter_matches(spec, payload, event_type, headers) for spec in filters)
 
-    def run_route_script(self, script_value: Any, payload: dict) -> tuple[bool, Optional[dict]]:
+    def run_route_script(self, script_value: Any, payload: dict, *, failure_is_error: bool = False) -> tuple[bool, Optional[dict]]:
         """Run a route script and return (should_continue, transformed_payload).
 
         Non-zero exit, empty/``[SILENT]`` stdout, or a ``[SILENT]``/``__hermes_ignore__`` flag drops the
         webhook; JSON-object stdout replaces the payload, other text is attached as ``script_output``.
+        With ``failure_is_error``, only an exit-zero explicit silence marker ignores the event;
+        failures raise ``WebhookScriptFailure`` before admission or replay reservation.
         """
-        path, error = _resolve_script_path(script_value)
-        if error or path is None:
-            logger.warning("[webhook] script ignored webhook: %s", error)
+        def fail(message: str) -> tuple[bool, Optional[dict]]:
+            logger.warning("[webhook] script ignored webhook: %s", message)
+            if failure_is_error:
+                raise WebhookScriptFailure(message)
             return False, None
+
+        try:
+            path, error = _resolve_script_path(script_value)
+        except (OSError, ValueError) as exc:
+            return fail(f"script path resolution failed: {exc}")
+        if error or path is None:
+            return fail(error or "invalid script path")
         is_shell = path.suffix.lower() in {".sh", ".bash"}
         interpreter = sys.executable
         if is_shell:
@@ -205,8 +219,7 @@ class WebhookRouteProcessor:
             try:
                 interpreter = _find_bash()
             except RuntimeError as exc:
-                logger.warning("[webhook] script ignored webhook: %s", exc)
-                return False, None
+                return fail(str(exc))
         try:
             from terminal_backends.local import build_subprocess_env
             popen_kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
@@ -216,24 +229,29 @@ class WebhookRouteProcessor:
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            logger.warning("[webhook] script timed out: %s", path)
-            return False, None
+            return fail(f"script timed out: {path}")
         except Exception as exc:
-            logger.warning("[webhook] script execution failed: %s", exc)
-            return False, None
+            return fail(f"script execution failed: {exc}")
         stdout, stderr = (result.stdout or "").strip(), (result.stderr or "").strip()
+        if result.returncode != 0:
+            # Keep the no-output warning (a likely interpreter launch failure), but never
+            # log script stderr or stdout: redaction can be disabled or miss private data.
+            level = logging.WARNING if not stdout and not stderr else logging.INFO
+            logger.log(level, "[webhook] script ignored webhook (exit code %s)", result.returncode)
+            if failure_is_error:
+                raise WebhookScriptFailure(f"script exited with code {result.returncode}")
+            return False, None
         try:
             from agent.redact import redact_sensitive_text
-            stdout, stderr = redact_sensitive_text(stdout), redact_sensitive_text(stderr)
-        except Exception as exc:
-            logger.warning("[webhook] Failed to redact script output: %s", exc)
-            stdout = stderr = "[REDACTED - redaction failed]"
-        if result.returncode != 0:
-            # A veto normally says why; rc!=0 with NO output at all is the "interpreter never
-            # started" signature (WSL stub, missing shebang target) and must reach errors.log.
-            level = logging.WARNING if not stdout and not stderr else logging.INFO
-            logger.log(level, "[webhook] script ignored webhook path=%s code=%s stderr=%s", path.name, result.returncode, stderr[:200])
-        if result.returncode != 0 or not stdout or stdout == "[SILENT]":
+            stdout = redact_sensitive_text(stdout)
+        except Exception:  # health: allow BLE001 -- redaction may fail arbitrarily; fail closed without logging sensitive exception text
+            logger.warning("[webhook] Failed to redact script output")
+            stdout = "[REDACTED - redaction failed]"
+        if not stdout:
+            if failure_is_error:
+                raise WebhookScriptFailure("script produced empty stdout")
+            return False, None
+        if stdout == "[SILENT]":
             return False, None
         try:
             transformed = json.loads(stdout)
@@ -241,6 +259,8 @@ class WebhookRouteProcessor:
             transformed = {**payload, "script_output": stdout}
         if not isinstance(transformed, dict):
             logger.warning("[webhook] script stdout must be a JSON object or text")
+            if failure_is_error:
+                raise WebhookScriptFailure("script stdout has an invalid JSON type")
             return False, None
         silenced = transformed.get("[SILENT]") is True or transformed.get("__hermes_ignore__") is True
         return (False, None) if silenced else (True, transformed)

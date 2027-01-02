@@ -49,7 +49,7 @@ from gateway.platforms import webhook_replay
 from gateway.platforms.webhook_batch import (
     CronEventBatcher, handle_batch_control, queue_cron_event, run_cron_batch, validate_batch_config)
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
-from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
+from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor, WebhookScriptFailure
 from gateway.platforms.webhook_mcp_events import (
     handle_mcp_event_control, mcp_event_delivery_id, render_mcp_event_prompt)
 from gateway.response_filters import is_autonomous_silence_response
@@ -816,6 +816,7 @@ class WebhookAdapter(BasePlatformAdapter):
             raw_body, family, error_response = await self._read_authenticated_body(request, route_name, route_config)
         if error_response is not None:
             return error_response
+        assert route_config is not None
         headers = request.headers
         delivery_id = _delivery_id(family, headers, raw_body)
         # A parked profile is retried, before any delivery id is recorded. The check resolves
@@ -856,11 +857,18 @@ class WebhookAdapter(BasePlatformAdapter):
             script = route_config.get("script")
             deliver_only = route_config.get("deliver_only")  # ty: ignore[missing-union-attribute]
             reader = "chat" if deliver_only else "agent"
-            if script:
+            failure_is_error = route_config.get("script_failure_is_error") is True
+            if script or (failure_is_error and "script" in route_config):
                 # Shells out (up to its timeout) — worker thread so the loop isn't blocked; to_thread
                 # copies contextvars so the profile scope follows.
-                keep, transformed_payload = await asyncio.to_thread(
-                    self._route_processor.run_route_script, script, payload)
+                try:
+                    keep, transformed_payload = await asyncio.to_thread(
+                        self._route_processor.run_route_script, script, payload,
+                        failure_is_error=failure_is_error)
+                except WebhookScriptFailure:
+                    # No admission or replay receipt has been claimed yet. Do not expose paths,
+                    # stderr, or script output to the sender; retrying the same ID is safe.
+                    return _json_error("Webhook script unavailable; retry this delivery", 503)
                 if not keep:
                     logger.info("[webhook] script ignored event=%s route=%s", event_type, route_name)
                     return web.json_response({"status": "ignored", "reason": "script", "route": route_name})

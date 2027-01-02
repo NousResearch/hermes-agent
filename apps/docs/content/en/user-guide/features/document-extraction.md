@@ -29,6 +29,8 @@ SQLite files render as a schema overview rather than a dump: each table's `CREAT
 
 Conversion output is Markdown, paginated through `read_file`'s normal `offset`/`limit` window. East Asian phonetic guides (XLSX `rPh`, DOCX ruby text) annotate cell or run text and are not part of the extracted value: a cell holding 東京 with the guide トウキョウ reads as `東京`. Documents over 50 MB are refused to keep tool turns bounded. A `.docx` or `.xlsx` is also refused when one of the XML parts `read_file` reads from it would unpack to more than 256 MiB; the error names the part.
 
+In `.docx` and `.xlsx` files, characters from the Symbol font and common Wingdings read as what you see (`25 μg`, `☑`), and superscript or subscript numbers keep their level (`10⁶`, `log₂8`). A Word symbol with no known equivalent reads as `[symbol FONT CODE]`.
+
 Excel sheets are extracted with every row. All columns up to Excel's last (`XFD`) are kept too, except in a sheet that is both very long and very wide (more than 20 million grid cells): it keeps its first columns, never fewer than 256, and a line at the top of the sheet says how many are missing.
 
 Notebook cell outputs longer than 20,000 characters are truncated; the truncation marker carries a `jq` command that names the notebook's full, shell-quoted path so the omitted output can be pulled from the original file.

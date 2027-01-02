@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Optional
 from xml.etree import ElementTree as ET
 
+from tools.builtin.files.office_symbols import show_docx_symbols, show_xlsx_symbols
+
 __all__ = ["EXTRACTABLE_EXTENSIONS", "ExtractionError", "extract_document_bytes",
            "extract_document_text", "is_extractable_document"]
 
@@ -498,6 +500,7 @@ def _zip_xml(zf: zipfile.ZipFile, name: str, optional: bool = False) -> Any:
 def _extract_docx(path: str) -> str:
     with _open_zip(path, "DOCX") as zf:
         root = _zip_xml(zf, "word/document.xml")
+    show_docx_symbols(root)
     w = f"{{{_NS_W}}}"
     breaks = {f"{w}tab": "\t", f"{w}br": "\n", f"{w}cr": "\n"}
     lines: list[str] = []
@@ -513,6 +516,7 @@ def _extract_docx(path: str) -> str:
 
 def _xlsx_string_text(item: ET.Element, s: str) -> str:
     """Base text of an si/is, excluding rPh phonetic annotations."""
+    show_xlsx_symbols(item, s)
     return "".join(
         (child.text or "") if child.tag == f"{s}t" else child.findtext(f"{s}t") or ""
         for child in item if child.tag in {f"{s}t", f"{s}r"})

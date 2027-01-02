@@ -705,6 +705,39 @@ describe('ZoomableImage inside a chat', () => {
     })
   })
 
+  it('steps through the images of its chat, also to one that arrives while it is open', async () => {
+    const pictures = (names: string[]) => (
+      <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
+        <div data-slot="thread">
+          <TranscriptLightboxHost sessionId="one">
+            {names.map(name => (
+              <ZoomableImage alt={name} key={name} src={`https://example.com/${name}.png`} />
+            ))}
+          </TranscriptLightboxHost>
+        </div>
+      </I18nProvider>
+    )
+
+    const { container, rerender } = render(pictures(['first', 'second']))
+    fireEvent.click(within(container).getByAltText('first').closest('button')!)
+    const press = (key: string) => fireEvent.keyDown(screen.getByRole('dialog'), { key })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Next image' })).toBeTruthy())
+    press('ArrowRight')
+    await waitFor(() => expect(lightboxImg().alt).toBe('second'))
+
+    rerender(pictures(['first', 'second', 'third']))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Next image' }).hasAttribute('disabled')).toBe(false))
+    press('ArrowRight')
+    await waitFor(() => expect(lightboxImg().alt).toBe('third'))
+
+    press('Escape')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(globalThis.document.activeElement).toBe(within(container).getByAltText('third').closest('button'))
+    })
+  })
+
   it('stays open when the chat reconnects under a new runtime', async () => {
     $activeSessionId.set('runtime-1')
     render(chat('row'))

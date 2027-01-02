@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from bots.desktop import runtime
+from browser import session_cloud
 
 DISK_CACHE_BYTES = 256 * 1024 * 1024
 
@@ -89,20 +90,24 @@ def dock_argv(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = 
     """Command the dock's Browser icon runs. ``--remote-debugging-port=0`` makes a human-started
     instance attachable (Chromium writes the chosen port to ``<user-data-dir>/DevToolsActivePort``);
     first-run / default-browser dialogs would sit between the human and the bot's tabs. The sandbox policy
-    is the launcher's (root, Docker, AppArmor userns): the human's Browser is the bot's browser."""
+    is the launcher's (root, Docker, AppArmor userns), and ``browser.chromium_args`` come last as in the
+    launcher's argv (a proxy, a language): the human's Browser is the bot's browser."""
     from browser.launcher import CHROMIUM_SANDBOX_BYPASS_ARGS, needs_chromium_sandbox_bypass
     return [exe, f"--user-data-dir={user_data_dir}", "--remote-debugging-port=0", "--no-first-run",
             "--no-default-browser-check", *SHARED_PROFILE_ARGS,
             *(CHROMIUM_SANDBOX_BYPASS_ARGS if (needs_chromium_sandbox_bypass() if sandbox_bypass is None
-                                              else sandbox_bypass) else ())]
+                                              else sandbox_bypass) else ()),
+            *session_cloud.chromium_args()]
 
 
 def dock_exec_line(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = None) -> str:
     """The ``Exec=`` line of the dock's ``.desktop`` entry. Every argument is double-quoted per the
     Desktop Entry spec (a browser under ``/opt/Google Chrome/`` or a profile under a spaced HERMES_HOME
     otherwise splits into garbage): inside the quotes ``" ` $ \\`` are backslash-escaped, and because the
-    value is itself a string field, each of those backslashes is escaped once more."""
+    value is itself a string field, each of those backslashes is escaped once more. A literal ``%`` is
+    written ``%%``: a bare one starts a field code, and the launcher would eat it and the character after
+    it (a percent-encoded proxy URL in ``browser.chromium_args``)."""
     def quote(arg: str) -> str:
         quoted = "".join("\\" + ch if ch in '"`$\\' else ch for ch in arg)
-        return '"' + quoted.replace("\\", "\\\\") + '"'
+        return '"' + quoted.replace("\\", "\\\\").replace("%", "%%") + '"'
     return "Exec=" + " ".join(quote(arg) for arg in dock_argv(exe, user_data_dir, sandbox_bypass=sandbox_bypass))

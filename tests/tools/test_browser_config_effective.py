@@ -143,3 +143,23 @@ def test_browser_status_reports_the_cdp_url_the_browser_tool_reads(homes, monkey
         """)
     resp = server.handle_request({"id": "1", "method": "browser.manage", "params": {"action": "status"}})
     assert resp["result"]["url"] == "http://managed-host:9222"
+
+
+def test_the_dock_browser_starts_with_the_agents_configured_flags(homes):
+    """The Bot Desktop's dock icon and the agent's launch start one browser on one profile, and whichever
+    starts first is the browser both use: ``browser.chromium_args`` (a proxy, a language) must reach a
+    human's click too, last so the flags win over the built-in ones as they do in the agent's launch."""
+    from browser import desktop_profile
+    from browser.launcher import build_chromium_argv
+
+    home, _managed = homes
+    configured = ["--proxy-server=socks5://127.0.0.1:1080", "--lang=de"]
+    _write(home / "config.yaml", """
+        browser:
+          chromium_args: ["--proxy-server=socks5://127.0.0.1:1080", "--lang=de"]
+        """)
+    agent = build_chromium_argv("/opt/chrome", "/p/dir", packaged=False, headed=True, sandbox_bypass=False,
+                                extra_args=desktop_profile.SHARED_PROFILE_ARGS)
+    assert [a for a in agent if a in configured] == configured, "the agent's launch carries them"
+    assert desktop_profile.dock_argv("/opt/chrome", "/p/dir", sandbox_bypass=False)[-len(configured):] == configured
+    assert '"--lang=de"' in desktop_profile.dock_exec_line("/opt/chrome", "/p/dir", sandbox_bypass=False)

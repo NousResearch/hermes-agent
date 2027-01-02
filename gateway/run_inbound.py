@@ -43,7 +43,7 @@ from gateway.run_turn_setup_guard import (
     DurableCleanupKey, cancel_preagent_setup, drop_turn_marker_attrs, mark_durable_active_turn,
     pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
-from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.session import SessionSource, build_session_context, label_shared_sender, session_isolation
 from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
@@ -1527,9 +1527,7 @@ class GatewayInboundMixin(
 
     def _prefix_inbound_sender_context(self, event: MessageEvent, source: SessionSource, message_text: str) -> str:
         """Attribute the sender in shared multi-user sessions and prepend history-backfill channel context."""
-        message_text = label_shared_sender(
-            source, message_text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
+        message_text = label_shared_sender(source, message_text, **session_isolation(self.config, source.platform))
         # After the sender-prefix so the prefix applies only to the trigger message, not the backfill.
         if getattr(event, "channel_context", None):
             message_text = f"{event.channel_context}\n\n[New message]\n{message_text}"

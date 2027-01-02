@@ -154,14 +154,13 @@ class SessionRecoveryMixin(SessionStoreHost):
 
     def _generate_session_key(self, source: SessionSource, key_source: Optional[SessionSource] = None) -> str:
         """Session key for *source* (profile from *source*; key from *key_source* if given)."""
-        from gateway.session import build_session_key
+        from gateway.session import build_session_key, session_isolation
         from gateway.session_dm_threads import dm_thread_key_source, session_db_for_source, telegram_extra_for
         keyed = key_source if key_source is not None else source
         profile = self._resolve_profile_for_key(source)
         routed = dm_thread_key_source(keyed, telegram_extra_for(keyed, self.config), lambda: session_db_for_source(self, keyed))
         return conversation_key(routed, getattr(self, "_entries", ()), lambda src: build_session_key(
-            src, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False), profile=profile))
+            src, **session_isolation(self.config, source.platform), profile=profile))
 
     def _legacy_slack_session_key(self, source: SessionSource) -> Optional[str]:
         """Pre-workspace Slack key for an explicitly scoped source. Deliberately Slack-only: an

@@ -676,6 +676,16 @@ def build_channel_continuity_note(entry: SessionEntry, source: SessionSource) ->
     )
 
 
+def session_isolation(config: Any, platform: Platform) -> dict[str, bool]:
+    """The ``*_sessions_per_user`` flags *platform* uses, as keyword arguments for the functions
+    below: ``platforms.<name>.extra`` first, then the gateway-wide value. The adapter keys its own
+    batching on the same ``extra``, so every reader must resolve the flags here or the two keys differ."""
+    extra = getattr((getattr(config, "platforms", None) or {}).get(platform), "extra", None)
+    extra = extra if isinstance(extra, dict) else {}
+    return {name: extra.get(name, getattr(config, name, default))
+            for name, default in (("group_sessions_per_user", True), ("thread_sessions_per_user", False))}
+
+
 def is_shared_multi_user_session(
     source: SessionSource, *, group_sessions_per_user: bool = True,
     thread_sessions_per_user: bool = False,
@@ -1705,9 +1715,7 @@ def build_session_context(
     """Build a full session context (for system prompt injection)."""
     connected = config.get_connected_platforms()
     shared = is_shared_multi_user_session(
-        source, group_sessions_per_user=getattr(config, "group_sessions_per_user", True),
-        thread_sessions_per_user=getattr(config, "thread_sessions_per_user", False),
-    )
+        source, **session_isolation(config, source.platform))
     actor = event if getattr(event, "user_id", None) is not None else source
     context = SessionContext(
         source=source, connected_platforms=connected, shared_multi_user_session=shared,

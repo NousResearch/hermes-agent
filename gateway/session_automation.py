@@ -505,14 +505,11 @@ def _reset_predecessor(store, session_id, seen):
 
 def _shared_route(authority, entry):
     """Whether several people share *entry*'s conversation (its key names no user)."""
-    from gateway.session import is_shared_multi_user_session
+    from gateway.session import is_shared_multi_user_session, session_isolation
     config = getattr(getattr(authority.runner, 'session_store', None), 'config', None)
     origin = getattr(entry, 'origin', None)
     return bool(origin is not None and is_shared_multi_user_session(
-        origin,
-        group_sessions_per_user=getattr(config, 'group_sessions_per_user', True),
-        thread_sessions_per_user=getattr(config, 'thread_sessions_per_user', False),
-    ))
+        origin, **session_isolation(config, origin.platform)))
 
 
 def wake_route_envelope(authority, entry, requester_user_id=None):

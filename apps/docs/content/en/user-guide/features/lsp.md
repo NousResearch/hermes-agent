@@ -432,7 +432,11 @@ lsp:
   so a server that needs one of those gets it only through this key.
 * `initialization_options: {...}` — merged into the LSP
   `initializationOptions` payload sent in the `initialize`
-  handshake. Server-specific; consult the language server's docs.
+  handshake, option objects key by key, so setting one `tsserver`
+  option keeps the built-in ones. Server-specific; consult the
+  language server's docs. The built-in `typescript` server starts with
+  `tsserver.useSyntaxServer: never` (one tsserver instead of two); set
+  the key here to restore the server's own default.
 
 ### Custom servers
 

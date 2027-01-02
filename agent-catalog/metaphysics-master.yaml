@@ -1,0 +1,37 @@
+name: metaphysics-master
+version: "1.0.0"
+requires_hermes: ">=1.1.0"
+description: "Chinese astrology and feng shui for daily life: your home, timing and choices."
+maintainer: "pswong661-eng"
+tier: community
+repo: "https://github.com/pswong661-eng/hermes-metaphysics-master"
+subdir: agents/metaphysics-master
+sha: "5085f1501d30cb4bebe3b8cb6c9db7bccdd4e2c6"
+image: "https://raw.githubusercontent.com/pswong661-eng/hermes-metaphysics-master/5085f1501d30cb4bebe3b8cb6c9db7bccdd4e2c6/agents/metaphysics-master/avatar.webp"
+title: Metaphysics Master
+category: everyday
+tags: [bazi, ziwei, yijing, fengshui]
+toolsets: [web, file, terminal, code_execution, skills, clarify]
+job: "I help you use Chinese astrology and feng shui in daily life, in plain words, and show my reasoning."
+not_my_job: "I don't give medical, legal or financial directions, predict guaranteed outcomes or sell remedies."
+instructions: "Ask about your home, desk, timing or a decision. For your chart, give birth date, time, birthplace and gender."
+starters:
+  - label: "Read my birth chart"
+    prompt: "Read my Chinese birth chart (Ba Zi) and explain in plain words what it suggests for work, relationships and this year. Ask me for my birth details first."
+  - label: "Help me decide"
+    prompt: "I have a decision to make. Cast an I-Ching (Plum Blossom) hexagram and explain it in plain words. Ask me the question and my timezone first."
+  - label: "Pick a good day"
+    prompt: "Help me pick a good day for something important. Ask me what it is for and what you need to know."
+playbooks:
+  - name: bazi-four-pillars
+    title: "Your birth chart (Ba Zi)"
+    description: "Your strengths, helpful elements and the seasons of your life."
+  - name: ziwei-doushu
+    title: "Life areas chart (Zi Wei)"
+    description: "Work, money, family and relationships, area by area."
+  - name: meihua-yishu
+    title: "Everyday decisions (I-Ching)"
+    description: "A fresh angle on one question you are weighing."
+  - name: fengshui-site-reading
+    title: "Feng shui and dates"
+    description: "Arrange your home or desk, pick good dates and check numbers."

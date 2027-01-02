@@ -1280,63 +1280,66 @@ export function windowIsActivelyViewed({
 }
 
 function visiblePoll(intervalMs: number, tick: () => void): () => void {
-  // Returning to the window fires both `visibilitychange` and `focus`, and a
-  // burst of app switches can fire many more while each poll did its own work
-  // immediately — every return re-read sessions, cron, the transcript and the
-  // messaging lists even when the previous pass was 200ms ago. Interval ticks
-  // always run; only an event-triggered pass waits out this floor.
   const focusCooldownMs = Math.min(intervalMs, 5_000)
   let lastRunAt = -Infinity
+  let timer: number | undefined
 
   const viewed = () =>
     windowIsActivelyViewed({ focused: document.hasFocus(), visibilityState: document.visibilityState })
 
-  const runOnInterval = () => {
-    if (!viewed()) {
-      return
-    }
+  const stop = () => {
+    window.clearTimeout(timer)
+    timer = undefined
+  }
 
+  const schedule = () => {
+    stop()
+
+    if (viewed()) {
+      timer = window.setTimeout(runOnInterval, batteryPollInterval(intervalMs, $onBattery.get()))
+    }
+  }
+
+  // A return or wake refresh replaces the pending backstop. Otherwise a
+  // window restored just before its deadline fetches the same data twice.
+  const refresh = () => {
     lastRunAt = Date.now()
+    schedule()
     tick()
   }
 
-  const runOnReturn = () => {
+  function runOnInterval() {
+    timer = undefined
+
+    if (viewed()) {
+      refresh()
+    }
+  }
+
+  const onViewChange = () => {
     if (!viewed()) {
-      return
+      stop()
+    } else if (Date.now() - lastRunAt >= focusCooldownMs) {
+      refresh()
+    } else if (timer === undefined) {
+      schedule()
     }
-
-    const now = Date.now()
-
-    if (now - lastRunAt < focusCooldownMs) {
-      return
-    }
-
-    lastRunAt = now
-    tick()
   }
 
-  const runOnWake = () => {
-    lastRunAt = Date.now()
-    tick()
-  }
-
-  let intervalId = window.setInterval(runOnInterval, batteryPollInterval(intervalMs, $onBattery.get()))
-
-  const unsubscribeBattery = $onBattery.listen(onBattery => {
-    window.clearInterval(intervalId)
-    intervalId = window.setInterval(runOnInterval, batteryPollInterval(intervalMs, onBattery))
-  })
-
-  document.addEventListener('visibilitychange', runOnReturn)
-  window.addEventListener('focus', runOnReturn)
-  const unsubscribePower = window.hermesDesktop?.onPowerResume?.(runOnWake)
+  schedule()
+  const unsubscribeBattery = $onBattery.listen(schedule)
+  const unsubscribePower = window.hermesDesktop?.onPowerResume?.(refresh)
+  document.addEventListener('visibilitychange', onViewChange)
+  window.addEventListener('focus', onViewChange)
+  window.addEventListener('blur', stop)
 
   return () => {
     unsubscribeBattery()
     unsubscribePower?.()
-    window.clearInterval(intervalId)
-    document.removeEventListener('visibilitychange', runOnReturn)
-    window.removeEventListener('focus', runOnReturn)
+    stop()
+    document.removeEventListener('visibilitychange', onViewChange)
+    window.removeEventListener('focus', onViewChange)
+    window.removeEventListener('blur', stop)
   }
 }
 

@@ -9,6 +9,9 @@ import sys
 
 import pytest
 
+if os.name == "posix":
+    import fcntl
+
 
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("entry,prefix", [("dev-sandbox.sh", "HermesSandbox-"), ("dev-minimal-sandbox.sh", "HermesMinimalSandbox-")])
@@ -62,3 +65,47 @@ def test_persistent_identities_seed_once_and_honor_overrides(tmp_path):
     assert f"HERMES_HOME={checkout / '.custom/hermes-home'}" in result.stdout
     assert "HERMES_DESKTOP_APP_NAME=CustomSandbox" in result.stdout
     assert (checkout / ".custom/user-data").is_dir()
+
+
+@pytest.mark.platforms("posix")
+def test_ephemeral_sandbox_preserves_home_when_gateway_owner_is_unverified(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    # An active lock without a verified gateway must never be unlinked or signalled.
+    lock = tmp_path / "gateway.lock"
+    with lock.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        result = subprocess.run(
+            ["bash", str(root / "scripts/dev-sandbox.sh"), "--", "bash", "-c",
+             'ln "$1" "$HERMES_HOME/gateway.lock"; echo "$HERMES_HOME"; exit 7', "probe", str(lock)],
+            cwd=root, env={**os.environ, "TMPDIR": str(tmp_path)},
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        assert result.returncode == 7
+        home = Path(result.stdout.strip())
+        assert (home / "gateway.lock").samefile(lock)
+        assert "preserving" in result.stderr
+
+
+def test_release_gateway_stops_verified_owner_and_rejects_mismatched_home(tmp_path, monkeypatch):
+    from scripts import dev_sandbox_cleanup
+
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    other = tmp_path / "other-home"
+    other.mkdir()
+
+    monkeypatch.setattr(dev_sandbox_cleanup, "get_process_hermes_home", lambda: home)
+    assert dev_sandbox_cleanup.release_gateway(other) is False
+
+    lock_states = iter([True, False])
+    stopped: list[int | None] = []
+    monkeypatch.setattr(dev_sandbox_cleanup, "is_gateway_runtime_lock_active", lambda _lock: next(lock_states))
+    monkeypatch.setattr(dev_sandbox_cleanup, "owned_gateway_pid", lambda: 4242)
+    monkeypatch.setattr(
+        dev_sandbox_cleanup,
+        "stop_profile_gateway",
+        lambda *, expected_pid=None: stopped.append(expected_pid) or True,
+    )
+
+    assert dev_sandbox_cleanup.release_gateway(home) is True
+    assert stopped == [4242]

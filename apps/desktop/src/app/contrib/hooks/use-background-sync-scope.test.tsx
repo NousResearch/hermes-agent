@@ -1239,7 +1239,7 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
   it('uses a 5 min session.active_list backstop while idle and coalesces 2s sessions.changed bursts (leading + trailing)', async () => {
     vi.setSystemTime(100_000)
     vi.spyOn(window.document, 'visibilityState', 'get').mockReturnValue('visible')
-    vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
+    const focused = vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
     $changeEventsAvailable.set(true)
     const noop = vi.fn(async () => undefined)
     const requestGateway = vi.fn(
@@ -1297,6 +1297,20 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
     }
     expect(activeListCalls()).toBeGreaterThanOrEqual(11)
     expect(activeListCalls()).toBeLessThanOrEqual(14)
+
+    // A return just before a backstop deadline must not fetch twice.
+    requestGateway.mockClear()
+    focused.mockReturnValue(false)
+    act(() => { window.dispatchEvent(new Event('blur')) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(239_000) })
+    focused.mockReturnValue(true)
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(activeListCalls()).toBe(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(299_000) })
+    expect(activeListCalls()).toBe(2)
 
     unmount()
   })

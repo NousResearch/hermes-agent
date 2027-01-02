@@ -1639,6 +1639,29 @@ async def test_shortened_card_preview_says_where_the_full_command_is():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("sent, offered", [(True, 4), (False, 1)])
+@pytest.mark.parametrize("kind", ["command", "file_write"])
+async def test_shortened_card_keeps_the_command_after_a_long_heredoc(kind, sent, offered):
+    """Copied heredoc text gives way to the step after it, on the card and on its resolved replacement."""
+    from gateway.platforms.base_exec_approval import with_approval_kind
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+    adapter._app, adapter._send_card = object(), AsyncMock()
+    adapter.send = AsyncMock(return_value=MagicMock(success=sent, raw_response=None))  # the full command
+    step = "gh issue create -R owner/repo --body-file /tmp/body.md"
+    command = "cat > /tmp/body.md <<'EOF'\n" + "some issue text\n" * 300 + "EOF\n" + step
+    texts, buttons = [], []
+    module = sys.modules[TeamsAdapter.__module__]
+    with patch.object(module, "ExecuteAction", lambda **kw: buttons.append(kw)), \
+            patch.object(module, "TextBlock", lambda text="", **kw: texts.append(text)):
+        await with_approval_kind(kind, adapter.send_exec_approval(
+            chat_id="c1", command=command, session_key="s1", description="flagged"))
+    card_text, (cached, _desc, _kind) = " ".join(texts), adapter._approval_previews[buttons[0]["data"]["prompt_id"]]
+    assert (step in card_text, step in cached) == ((True, True) if kind == "command" else (False, False))
+    assert "Preview shortened" in card_text and str(len(command)) in card_text and len(buttons) == offered
+    assert buttons[-1]["data"]["hermes_action"] == "deny"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["card", "media"])
 async def test_cards_and_media_go_through_app_send_with_the_cached_service_url(kind):
     """They used ``App.activity_sender``, which microsoft-teams-apps 2.1.1 removed. The namespace has no

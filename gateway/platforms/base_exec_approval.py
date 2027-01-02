@@ -27,6 +27,7 @@ from contextvars import ContextVar
 from typing import Any, Awaitable, Callable, Iterator, Optional, TypeVar
 
 from agent.i18n import t
+from approval.heredoc_preview import elide_heredoc_bodies
 
 _T = TypeVar("_T")
 
@@ -172,6 +173,12 @@ class ExecApprovalPrompt:
 
         with gate._lock:
             self.pending = gate._entry_for_request(self.session_key, self.request_id)
+
+    @property
+    def preview_source(self) -> str:
+        """What a card that cannot hold all of ``command`` cuts instead: copied heredoc text shortened, so the
+        commands after it stay in view. Only a command: other kinds are prose, and an example is part of it."""
+        return elide_heredoc_bodies(self.command) if self.kind == "command" else self.command
 
     @property
     def choices(self) -> list[str]:
@@ -353,6 +360,8 @@ def _render_card(adapter: Any, command: str, description: str, smart_denied: boo
     # A ``` inside the shown preview would close a markdown fence early; a longer fence holds it, and its
     # extra backticks come out of the preview budget.
     base = adapter._exec_approval_cmd_budget(description, smart_denied) - who_len
+    # Only a command: a file's text, a form or a job is prose, and an example in it is part of what is asked.
+    elided = elide_heredoc_bodies(command) if approval_kind() == "command" else command
 
     def fit(fence: str) -> str:
         budget = base - 2 * (len(fence) - 3)
@@ -361,7 +370,7 @@ def _render_card(adapter: Any, command: str, description: str, smart_denied: boo
             return preview
         # The notice shares the cap the budget was sized for; a tiny fixed budget keeps half its preview.
         left = budget - adapter.message_len_fn(cut_notice)
-        return adapter._ea_fit(command, max(left, 0) if capped else max(left, budget // 2))
+        return adapter._ea_fit(elided, max(left, 0) if capped else max(left, budget // 2))
 
     preview, fence = fit_fenced(command, fit)
     truncated = preview != command

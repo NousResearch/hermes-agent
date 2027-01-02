@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from agent.i18n import t
+from approval.heredoc_preview import elide_heredoc_bodies
 from gateway.platforms.base_exec_approval import approval_kind_of, ea_t, is_prose_kind
 
 
@@ -94,6 +95,7 @@ def _cutting_text_prompt(adapter: Any, chat_id: str, command: str, description: 
     notice = ea_t("gateway.exec_approval.truncated_deny_only", total=len(command)) + "\n"
     # The fence is sized from the shortened command, so it always closes within the cut; the budget stays
     # under the whole command so the "shortened" notice is never shown beside the full text.
-    shown, fence = fit_fenced(command, lambda fence: fit_prefix(command, max(0, min(
+    elided = elide_heredoc_bodies(command) if approval_kind() == "command" else command
+    shown, fence = fit_fenced(command, lambda fence: fit_prefix(elided, max(0, min(
         measure(command) - 1, limit - measure(prompt(deny, notice, "", fence)) - measure("..."))), measure))
     return prompt(deny, notice, shown, fence), True

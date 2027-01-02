@@ -228,12 +228,29 @@ def _dir_listing_items(root: str, word: str, path_part: str, prefix_tag: str, is
         if prefix_tag and (prefix_tag == "folder") != is_dir:  # explicit `@folder:`/`@file:` skip the other kind
             continue
         full = pth.join(search_dir, entry)
-        rel = pth.relpath(full, root).replace(os.sep, "/")
+        try:
+            rel = pth.relpath(full, root).replace(os.sep, "/")
+        except ValueError:
+            # An entry whose path ntpath.relpath cannot express relative to root:
+            # a Win32 reserved-device name ('nul' & co, only creatable via the
+            # \\?\ namespace) makes abspath() resolve the trailing component to
+            # the \\.\ device namespace — a different "mount" than root — and
+            # relpath refuses. Such entries can never be opened through a normal
+            # Win32 path, so they can never be a usable completion target: skip
+            # them instead of crashing the listing (the gateway's canonical
+            # connection has no @_catch around _path_completion_items).
+            continue
         suffix = "/" if is_dir else ""
         if is_context:
             text = f"@{prefix_tag or ('folder' if is_dir else 'file')}:{rel}{suffix}"
         elif word.startswith("~"):
-            text = "~/" + pth.relpath(full, os.path.expanduser("~") if local else "~") + suffix
+            try:
+                text = "~/" + pth.relpath(full, os.path.expanduser("~") if local else "~") + suffix
+            except ValueError:
+                # Same reserved-device trap as the root relpath above, one level
+                # up: a reserved name inside the home directory makes the home
+                # relpath refuse too. Skip the entry, never crash the listing.
+                continue
         else:
             text = ("./" if word.startswith("./") else "") + rel + suffix
         items.append(_item(text, "dir" if is_dir else "", entry + suffix))

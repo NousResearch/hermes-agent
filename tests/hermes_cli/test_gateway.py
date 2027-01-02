@@ -558,7 +558,7 @@ class TestStopProfileGateway:
         monkeypatch.setattr(
             gateway_windows,
             "_drain_gateway_pid",
-            lambda target, timeout: calls.append(("drain", target, timeout)) or True,
+            lambda target, timeout, *, restart: calls.append(("drain", target, timeout, restart)) or True,
         )
         monkeypatch.setattr(
             gateway_windows,
@@ -571,7 +571,7 @@ class TestStopProfileGateway:
         monkeypatch.setattr(gateway, "_reap_unsupervised_gateway_orphans", lambda **_: False)
 
         assert gateway.stop_profile_gateway() is True
-        assert calls == [("drain", pid, 7.0)]
+        assert calls == [("drain", pid, 7.0, False)]
 
     @pytest.mark.platforms("windows")
     def test_windows_stop_force_terminates_only_after_drain_timeout(self, monkeypatch):
@@ -586,7 +586,7 @@ class TestStopProfileGateway:
         monkeypatch.setattr(
             gateway_windows,
             "_drain_gateway_pid",
-            lambda target, timeout: calls.append(("drain", target, timeout)) or False,
+            lambda target, timeout, *, restart: calls.append(("drain", target, timeout, restart)) or False,
         )
         monkeypatch.setattr(
             gateway_windows,
@@ -599,7 +599,7 @@ class TestStopProfileGateway:
         monkeypatch.setattr(gateway, "_reap_unsupervised_gateway_orphans", lambda **_: False)
 
         assert gateway.stop_profile_gateway() is True
-        assert calls == [("drain", pid, 7.0), ("force", {pid: 100})]
+        assert calls == [("drain", pid, 7.0, False), ("force", {pid: 100})]
 
     @pytest.mark.platforms("windows")
     def test_windows_stop_force_kill_carries_pre_drain_identity(self, monkeypatch):

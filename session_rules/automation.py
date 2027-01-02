@@ -228,6 +228,9 @@ class LoopState:
     queued_turn: str = ""
     # Set in the /heartbeat form (``--later --forever``): ticks deliver as quietly as heartbeats did.
     quiet: bool = False
+    # Files the loop was set with, ``[{"path", "mime"}]``: every run's text names them, and an active or
+    # paused loop's row keeps them on disk (``_admission_media._loop_file_paths``).
+    files: list[dict[str, str]] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -243,6 +246,8 @@ class LoopState:
             "paused_reason": data.get("paused_reason"),
             "last_stop_reason": data.get("last_stop_reason"),
             "route": route if isinstance(route, dict) else {},
+            "files": [{"path": f["path"], "mime": str(f.get("mime") or "")} for f in data.get("files") or ()
+                      if isinstance(f, dict) and isinstance(f.get("path"), str)],
         }
         # Remaining scalar fields: missing key -> dataclass default; present-but-falsy -> type zero.
         casts = {"str": str, "int": int, "float": float, "bool": bool}

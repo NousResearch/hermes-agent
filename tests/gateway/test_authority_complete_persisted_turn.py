@@ -14,6 +14,7 @@ from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
+from agent.compaction.context_compressor import ContextCompressor
 from gateway.session_authority import LiveSession, SessionAuthority
 from gateway.session_contract import SessionActor, SessionRef, Submission
 from persistence.conversation.messages import ConversationRequest
@@ -30,7 +31,7 @@ def _flushing_agent(db, session_id):
         _session_persist_lock=None, _flushed_db_message_ids=set(), _flushed_db_message_session_id=None,
         _last_flushed_db_idx=0, _persist_user_message_idx=None, _persist_user_message_override=None,
         _persist_user_message_timestamp=None, _pending_cli_user_message=None,
-        context_compressor=SimpleNamespace(compression_count=0))
+        context_compressor=ContextCompressor(model='gpt-4o', config_context_length=128_000, quiet_mode=True))
     agent._ensure_db_session = lambda: None
     agent._flush_messages_to_session_db = AIAgent._flush_messages_to_session_db.__get__(agent, AIAgent)
     agent._flush_messages_to_session_db_unlocked = AIAgent._flush_messages_to_session_db_unlocked.__get__(agent, AIAgent)

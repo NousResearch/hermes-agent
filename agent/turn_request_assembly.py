@@ -9,17 +9,25 @@ so ``patch("agent.conversation_loop.X")`` sites keep intercepting.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import logging
-from typing import Any
+from typing import Any, Callable, Optional
 
+from agent.memory_context import TurnRecall
+
+from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
+from agent.codex_headers import replays_arguments_as_written
+from agent.compaction.media import apply_cached_image_shrinks, evict_stale_outbound_tool_images
 from agent.delegation_context import is_delegated_child_context
+from agent.image_eviction_policy import outbound_retired_image_ids
 from agent.image_replay import shorten_attachment_notes
 from agent.message_sanitization import _sanitize_messages_surrogates
+from agent.message_metadata import RECALL_SPANS
 from agent.compaction.context_accounting import anchored_context_tokens
 from agent.prompt_caching import build_prompt_cache_plan, effective_cache_ttl
 from agent.turn_context import build_api_messages
 from agent.turn_empty_response import add_empty_response_retry_hint
+from agent.turn_surface_tools import request_tools
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -86,34 +94,75 @@ def plan_request_cache(agent: Any, api_messages: Any, tools: Any) -> Any:
         ),
     )
 
-def assemble_api_request(
-    agent: Any, *, messages: Any, current_turn_user_idx: Any, _ext_prefetch_cache: Any,
-    _plugin_user_context: Any, active_system_prompt: Any,
-    pending_moa_prepared_request: Any, request_logger: Any,
-) -> AssembledRequest:
-    """Assemble the request in the original order. ORDER IS LOAD-BEARING: cache breakpoints
-    are injected only after whitespace normalization, the orphan sweep, thinking-only drop /
-    user merge and surrogate stripping, so the same row's bytes never vary across turns."""
-    from agent.conversation_loop import (
-        _CODEX_INCOMPLETE_NUDGE, _apply_context_engine_selection, _canonicalize_api_tool_calls,
-        _clone_message_for_send, _midturn_request_pressure_tokens, _pressure_with_real_floor,
-    )
-    from agent.model_metadata import (
-        estimate_messages_tokens_rough,
-        estimate_native_anthropic_messages_tokens_rough,
-        estimate_tokens_rough,
-    )
+@dataclass(frozen=True, slots=True)
+class WireProjectionPolicy:
+    """The route facts :func:`project_wire_messages`' closing passes read, derived ONCE per
+    projection instead of re-read from the live agent by each pass. Every field is a real
+    ``bool`` (``1``/``0``/``None`` are rejected), so a policy can never be truthy junk.
+
+    ``cross_protocol``: off the Codex Responses wire, so Codex replay state and the Codex-only
+    continuation nudge are dropped. ``as_written``: tool-call arguments go back byte for byte
+    (official Codex route). ``mark_delegated_brief``: a delegated child on the Responses wire
+    marks its real brief apart from user-role prefills. The last three are fixed ``True``/``False``
+    in production and exist so each closing pass is an explicit, testable fact."""
+
+    cross_protocol: bool
+    as_written: bool
+    mark_delegated_brief: bool
+    keep_tool_images: bool = False
+    strip_whitespace: bool = True
+    shorten_attachment_notes: bool = True
+
+    def __post_init__(self) -> None:
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if type(value) is not bool:
+                raise TypeError(f"WireProjectionPolicy.{field.name} must be a bool, got {type(value).__name__}")
+        # Both are Responses-wire facts: replaying Codex bytes onto another protocol is incoherent.
+        if self.cross_protocol and (self.as_written or self.mark_delegated_brief):
+            raise ValueError("as_written / mark_delegated_brief require the Codex Responses wire (cross_protocol=False)")
+
+    @classmethod
+    def for_agent(cls, agent: Any) -> WireProjectionPolicy:
+        """The production policy for *agent*'s active route (no user-facing modes)."""
+        responses_wire = agent.api_mode == "codex_responses"
+        return cls(
+            cross_protocol=not responses_wire,
+            as_written=replays_arguments_as_written(agent),
+            mark_delegated_brief=responses_wire and is_delegated_child_context(),
+        )
+
+
+def project_wire_messages(
+    agent: Any, messages: Any, *, current_turn_user_idx: Any, ext_prefetch_cache: Any,
+    plugin_user_context: Any, active_system_prompt: Any, recall_state: Optional[TurnRecall] = None,
+    select: Optional[Callable[[list], list]] = None, policy: Optional[WireProjectionPolicy] = None,
+) -> tuple[list, str]:
+    """The one wire projection of history for a request: :func:`build_api_messages`, the
+    prefills, an optional request-only ``select`` hook, then the closing send-time passes.
+    The loop (``select`` = context-engine selection) and the iteration-limit summary both
+    build here, so the summary's prefix is the loop's byte for byte (a diverging early row
+    defeats prefix caching and replayed signed thinking). Returns ``(rows, effective_system)``.
+    ``policy`` (default :meth:`WireProjectionPolicy.for_agent`, derived once here) is the only
+    source of the closing passes' route flags.
+    ORDER IS LOAD-BEARING: the closing passes run after the last replacement hook."""
+    from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE, _canonicalize_api_tool_calls, _clone_message_for_send
+
+    if policy is None:
+        policy = WireProjectionPolicy.for_agent(agent)
+    elif not isinstance(policy, WireProjectionPolicy):
+        raise TypeError(f"policy must be a WireProjectionPolicy, got {type(policy).__name__}")
 
     api_messages, effective_system = build_api_messages(
         agent, messages, current_turn_user_idx=current_turn_user_idx,
-        ext_prefetch_cache=_ext_prefetch_cache, plugin_user_context=_plugin_user_context,
-        active_system_prompt=active_system_prompt,
+        ext_prefetch_cache=ext_prefetch_cache, plugin_user_context=plugin_user_context,
+        active_system_prompt=active_system_prompt, recall_state=recall_state,
     )
 
     # Ephemeral prefill messages go right after the system prompt, API-call-time only.
     if agent.prefill_messages:
         # Responses replay must distinguish the real brief from user-role examples.
-        if agent.api_mode == "codex_responses" and is_delegated_child_context():
+        if policy.mark_delegated_brief:
             for row in api_messages:
                 if row.get("role") == "user":
                     row["_delegated_brief"] = True
@@ -123,35 +172,25 @@ def assemble_api_request(
             # Structural clone: the in-place sanitizers below must not write
             # through into agent.prefill_messages' nested containers.
             api_messages.insert(sys_offset + idx, _clone_message_for_send(pfm))
+            api_messages[sys_offset + idx].pop(RECALL_SPANS, None)  # request-only marks come from this request, never config
 
-    # Per-turn context selection hook: an engine may select/replace context for THIS
-    # call only — request-only, fail-open, and independent of should_compress().
-    _sel_incoming = (
-        messages[current_turn_user_idx] if 0 <= current_turn_user_idx < len(messages) else None
-    )
-    api_messages = _apply_context_engine_selection(
-        agent, api_messages, messages, _sel_incoming, logger=request_logger
-    )
+    if select is not None:
+        api_messages = select(api_messages)
 
-    # Context selection may replace the request with a fresh clone of canonical history.
+    # A selection hook may replace the request with a fresh clone of canonical history.
     # Re-apply durable rejection suppression and cached image shrinks after that final replacement hook.
-    from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-    from agent.compaction.media import apply_cached_image_shrinks
-
     apply_rejected_thinking_suppression(agent, api_messages)
     apply_cached_image_shrinks(agent, api_messages)
 
     # Runs unconditionally (not gated on context_compressor) so orphaned tool
-    # results from session loading or manual message edits are always caught.
+    # results from session loading, manual edits or compaction are always caught.
     api_messages = agent._sanitize_api_messages(api_messages)
     # Send-path vision eviction (#89296): compression only strips stale screenshots
     # when prune fires, and the Anthropic adapter's keep-window never sees
     # OpenAI-style tool-result image_url parts. The per-call clone is rewritten in
     # place; persisted history is untouched.
-    from agent.compaction.media import evict_stale_outbound_tool_images
-    from agent.image_eviction_policy import outbound_retired_image_ids
-
-    evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
+    if not policy.keep_tool_images:
+        evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
 
     # One-time repeated-heal notice goes out via the status/warning callback, NEVER
     # appended to messages: the cached prompt prefix stays byte-identical.
@@ -165,29 +204,61 @@ def assemble_api_request(
         logger.debug("sanitizer heal notice delivery failed", exc_info=True)
 
     # Pair each turn's own hints and media before merging destroys its part boundaries.
-    shorten_attachment_notes(api_messages)
+    if policy.shorten_attachment_notes:
+        shorten_attachment_notes(api_messages)
 
     # Drop thinking-only assistant turns + merge adjacent users, API copy only:
     # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.
     # Off the Codex wire (e.g. after a reasoning-only stall fell over to a Chat Completions
     # provider, #67321) the synthetic continuation nudge is Codex-only control text: drop it
     # alongside the opaque replay state.
-    _cross_protocol = agent.api_mode != "codex_responses"
     api_messages = agent._drop_thinking_only_and_merge_users(
-        api_messages, drop_codex_reasoning_items=_cross_protocol,
-        drop_nudge_marker=_CODEX_INCOMPLETE_NUDGE if _cross_protocol else None,
+        api_messages, drop_codex_reasoning_items=policy.cross_protocol,
+        drop_nudge_marker=_CODEX_INCOMPLETE_NUDGE if policy.cross_protocol else None,
     )
 
     # Normalize whitespace and tool-call JSON for bit-perfect prefixes across turns
     # (KV-cache reuse on local servers, better cloud cache hits); API copy only.
-    for am in api_messages:
-        if isinstance(am.get("content"), str):
-            am["content"] = am["content"].strip()
-    _canonicalize_api_tool_calls(api_messages)
+    if policy.strip_whitespace:
+        for am in api_messages:
+            if isinstance(am.get("content"), str):
+                am["content"] = am["content"].strip()
+    _canonicalize_api_tool_calls(api_messages, as_written=policy.as_written)
 
     # Strip lone surrogates (U+D800-U+DFFF) that some Ollama-served models emit;
     # they crash json.dumps() inside the OpenAI SDK and trigger the 3-retry cycle.
     _sanitize_messages_surrogates(api_messages)
+    return api_messages, effective_system
+
+
+def assemble_api_request(
+    agent: Any, *, messages: Any, current_turn_user_idx: Any, _ext_prefetch_cache: Any,
+    _plugin_user_context: Any, active_system_prompt: Any,
+    pending_moa_prepared_request: Any, request_logger: Any, _turn_recall: Optional[TurnRecall] = None,
+) -> AssembledRequest:
+    """Assemble the request in the original order. ORDER IS LOAD-BEARING: cache breakpoints
+    are injected only after whitespace normalization, the orphan sweep, thinking-only drop /
+    user merge and surrogate stripping, so the same row's bytes never vary across turns."""
+    from agent.conversation_loop import (
+        _apply_context_engine_selection, _midturn_request_pressure_tokens, _pressure_with_real_floor,
+    )
+    from agent.model_metadata import (
+        estimate_messages_tokens_rough,
+        estimate_native_anthropic_messages_tokens_rough,
+        estimate_tokens_rough,
+    )
+
+    # Per-turn context selection hook: an engine may select/replace context for THIS
+    # call only — request-only, fail-open, and independent of should_compress().
+    _sel_incoming = (
+        messages[current_turn_user_idx] if 0 <= current_turn_user_idx < len(messages) else None
+    )
+    api_messages, effective_system = project_wire_messages(
+        agent, messages, current_turn_user_idx=current_turn_user_idx,
+        ext_prefetch_cache=_ext_prefetch_cache, plugin_user_context=_plugin_user_context,
+        active_system_prompt=active_system_prompt, recall_state=_turn_recall,
+        select=lambda rows: _apply_context_engine_selection(agent, rows, messages, _sel_incoming, logger=request_logger),
+    )
 
     _empty_retry_suffix = add_empty_response_retry_hint(agent, api_messages)
 
@@ -197,7 +268,7 @@ def assemble_api_request(
     # Build the request-local cache sections LAST, after every transcript mutation;
     # the canonical tool registry stays undecorated. Marked ``content`` becomes text
     # blocks the whitespace pass skips, so the same row's bytes vary across turns.
-    tools_for_api = agent.tools
+    tools_for_api = request_tools(agent, agent.tools)
     if agent._use_prompt_caching and agent.provider != "moa":
         _initial_cache_plan = plan_request_cache(agent, api_messages, tools_for_api)
         api_messages = _initial_cache_plan.messages

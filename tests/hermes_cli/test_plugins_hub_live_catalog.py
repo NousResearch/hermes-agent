@@ -127,6 +127,23 @@ def test_dropped_cache_no_longer_outvotes_the_in_tree_catalog(monkeypatch):
     assert pc.fetch_live_catalog() is None  # nothing left to serve: in-tree takes over
 
 
+def test_an_update_expires_the_agent_feed_but_keeps_its_removals(tmp_path, monkeypatch):
+    from hermes_cli import agent_catalog
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("httpx.stream", _UnreachableCatalog())
+    monkeypatch.setattr(agent_catalog, "_live_fetch_failed_until", 0.0)
+    cache = agent_catalog._live_cache_path()
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({"entries": [{"name": "stale"}], "removed": [{"name": "gone"}]}))
+    assert agent_catalog.fetch_live_catalog()["entries"]
+
+    pc.invalidate_live_cache_for_home(tmp_path)
+
+    assert agent_catalog.fetch_live_catalog()["entries"] == []
+    assert agent_catalog.is_removed("gone")
+
+
 def test_update_invalidates_the_live_catalog_cache_for_every_profile(tmp_path, monkeypatch):
     """Post-update maintenance drops the cached live catalog under the active home AND every
     sibling profile's — the checkout is shared, so one profile's update changes every

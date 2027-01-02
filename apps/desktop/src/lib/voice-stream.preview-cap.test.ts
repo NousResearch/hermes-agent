@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// A re-transcribe preview's words stop at the host's cap, so the mic stops streaming to it there.
+// The host's re-transcribe preview windows a long take itself, so the mic streams all of it, like a live wire.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const sent: unknown[] = []
@@ -42,7 +42,7 @@ afterEach(() => {
 })
 
 describe('live words preview upload', () => {
-  it('sends no audio past the preview cap; a live wire keeps every chunk', async () => {
+  it('streams the whole take to a preview past its window, as to a live wire', async () => {
     vi.stubGlobal('WebSocket', FakeSocket)
     const preview = await openDictationStream(owner, RATE, undefined, 'dictation', true)
 
@@ -50,7 +50,7 @@ describe('live words preview upload', () => {
       preview!.pushAudio(SECOND)
     }
 
-    expect(sent.filter(frame => frame instanceof ArrayBuffer)).toHaveLength(PREVIEW_MAX_AUDIO_S)
+    expect(sent.filter(frame => frame instanceof ArrayBuffer)).toHaveLength(PREVIEW_MAX_AUDIO_S + 10)
 
     sent.length = 0
     const wire = await openDictationStream(owner, RATE, undefined, 'dictation', false)

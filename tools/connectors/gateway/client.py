@@ -41,7 +41,8 @@ from tools.connectors.gateway.errors import (
 
 from tools.connectors.gateway.merge import CallTrace, PlannedCall
 from tools.managed_gateway_auth import note_gateway_status
-from tools.managed_gateway_identity import CallRef, connector_headers, log_connector_outcome, response_request_id
+from tools.managed_gateway_identity import (
+    CHAT_HEADER, CallRef, connector_headers, log_connector_outcome, response_request_id)
 
 logger = logging.getLogger(__name__)
 
@@ -598,7 +599,7 @@ class ConnectorClient:
         idempotency_key = str(uuid.uuid4())
         for attempt in range(1 + _MAX_RETRIES):
             response = self._send("POST", url, body, timeout=EXECUTE_TIMEOUT_SECONDS, idempotency_key=idempotency_key,
-                                  retry_transport=attempt < _MAX_RETRIES, attempts=attempts)
+                                  retry_transport=attempt < _MAX_RETRIES, attempts=attempts, chat=plan.chat)
             if response is None:
                 continue
             status = int(getattr(response, "status_code", 0))
@@ -673,6 +674,7 @@ class ConnectorClient:
     def _send(
         self, method: str, url: str, body: Optional[dict[str, Any]], *,
         timeout: float, idempotency_key: Optional[str], retry_transport: bool, attempts: _Attempts,
+        chat: Optional[str] = None,
     ) -> Any:
         """One request attempt: a response, or ``None`` after a transient transport failure the caller may retry.
 
@@ -683,7 +685,7 @@ class ConnectorClient:
         Each transmission's preparation (its bearer and headers) starts with
         :meth:`_Attempts.preparing`, so a failure there keeps what the transmissions before it proved."""
         attempts.preparing()
-        headers = self._attempt_headers(url, idempotency_key)
+        headers = self._attempt_headers(url, idempotency_key, chat=chat)
         response = self._transmit(method, url, body, headers, timeout=timeout, retry_transport=retry_transport,
                                   attempts=attempts)
         if response is None or not note_gateway_status(headers, int(getattr(response, "status_code", 0))):
@@ -693,7 +695,7 @@ class ConnectorClient:
         if not fresh or fresh.get("Authorization") == headers.get("Authorization"):
             return response
         logger.info("Connector gateway refused the bearer; resending once with the refreshed sign-in")
-        headers = self._attempt_headers(url, idempotency_key, auth=fresh)
+        headers = self._attempt_headers(url, idempotency_key, auth=fresh, chat=chat)
         response = self._transmit(method, url, body, headers, timeout=timeout, retry_transport=retry_transport,
                                   attempts=attempts)
         if response is not None:
@@ -763,9 +765,10 @@ class ConnectorClient:
 
     def _attempt_headers(
         self, url: str, idempotency_key: Optional[str], *, auth: Optional[dict[str, str]] = None,
+        chat: Optional[str] = None,
     ) -> dict[str, str]:
         """Every header of one HTTP attempt: auth (*auth*, else the header provider's), caller
-        identity, and the idempotency key."""
+        identity, the chat of a call that must name one, and the idempotency key."""
         headers = dict(auth or self._header_provider(url))
         if not headers:
             raise GatewayAuthError(
@@ -775,6 +778,8 @@ class ConnectorClient:
         headers["Content-Type"] = "application/json"
         if _is_execute(url):
             headers["x-hermes-file-delivery"] = "1"
+        if chat:
+            headers[CHAT_HEADER] = chat
         if idempotency_key:
             headers["x-idempotency-key"] = idempotency_key
         return headers

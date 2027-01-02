@@ -56,6 +56,8 @@ def _agent(db: SessionDB) -> AIAgent:
     agent.tool_delay = 0
     agent.compression_enabled = False
     agent.save_trajectories = False
+    # A redirect earns a background review: its thread would outlive the test, waiting hours for a network it never gets.
+    agent._spawn_background_review = MagicMock()
     return agent
 
 

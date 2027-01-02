@@ -63,6 +63,7 @@ export async function requestPluginCatalogInstallFromDeepLink(
   if (!result.ok) {
     notify({
       kind: 'error',
+      durationMs: 0,
       title: translateNow('skills.plugins.deepLinkErrorTitle'),
       message: translateNow(DEEP_LINK_ERROR_KEYS[result.error], name.trim())
     })

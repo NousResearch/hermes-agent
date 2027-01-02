@@ -39,7 +39,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     SUMMARY_PREFIX,
     _template_visible_role,
@@ -48,10 +48,10 @@ from agent.context_compressor import (
 
 @pytest.fixture()
 def compressor():
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100_000,
     ):
         c = ContextCompressor(
@@ -287,7 +287,7 @@ class TestForcedUserGuardsStillWin:
         """#121880: when the protected head contains a standalone handoff row that assembly
         will strip (leaving a system-only head), _user_leading_tail_cut must inspect the
         stripped head so pre-user tool rounds are summarized instead of skipped at assembly."""
-        from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, _SUMMARY_END_MARKER
+        from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, _SUMMARY_END_MARKER
 
         c = compressor
         c.protect_first_n = 1

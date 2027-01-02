@@ -129,7 +129,7 @@ async def test_a_rerun_replaces_the_open_run_and_skip_ends_the_new_one(tmp_path,
         await async_wait_until(lambda: waiting(live.event_stream, second, "setup_beat"), timeout=5)
         skipped = await _request(desktop, 4, "onboarding.skip", {"session_id": second})
         assert skipped["result"] == {"skipped": True}, skipped
-        assert await answer is None
+        assert await answer == (None, "cancelled")
         assert onboarding_record.load(desktop.db, second, persistence=desktop.db)["phase"] == "skipped"
     finally:
         await desktop.connection.close()

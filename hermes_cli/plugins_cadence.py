@@ -14,9 +14,11 @@ Pure, injectable clock/check/update seams for hermetic tests.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -100,6 +102,27 @@ def _markers_dir() -> Path:
     from hermes_constants import mkdir_under_hermes_home
 
     return mkdir_under_hermes_home(_marker_path().parent)
+
+
+_NOTICE_HISTORY_LOCAL = threading.local()
+
+
+@contextmanager
+def _notice_history():
+    """The home's told-once history (``auto-apply.json``) under its own cross-process lock: a withdrawal and a
+    reporting pass both read-modify-write it, so neither can resurrect a row the other removed."""
+    from hermes_cli.auth import _file_lock
+    from utils import atomic_write_text
+
+    path = _markers_dir() / "auto-apply.json"
+    with _file_lock(path.with_suffix(".lock"), _NOTICE_HISTORY_LOCAL, 5.0, "Plugin notice history busy"):
+        try:
+            told = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            told = {}
+        told = told if isinstance(told, dict) else {}
+        yield told
+        atomic_write_text(path, json.dumps(told, indent=2) + "\n")
 
 
 def check_interval_hours(config_get: Callable | None = None) -> float:
@@ -247,12 +270,25 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
             outcomes.append({**row, "status": "needs_review", "detail": str(exc)})
         except PluginOperationError as exc:
             log.warning("auto-apply of %s not applied: %s", r.name, exc)
-            outcomes.append({**row, "status": "needs_review" if _needs_review(exc) else "failed",
-                             "detail": str(exc)})
+            status = "needs_review" if _needs_review(exc) else "failed"
+            outcome = {**row, "status": status, "detail": str(exc)}
+            if status == "failed":  # publication may have happened before the failure: name what it left
+                outcome["failed_revision"] = _installed_revision(plugins_dir, r.name)
+            outcomes.append(outcome)
         except (Exception, SystemExit) as exc:
             log.warning("auto-apply of %s failed", r.name, exc_info=True)
-            outcomes.append({**row, "status": "failed", "detail": f"{type(exc).__name__}: {exc}"})
+            outcomes.append({**row, "status": "failed", "detail": f"{type(exc).__name__}: {exc}",
+                             "failed_revision": _installed_revision(plugins_dir, r.name)})
     return outcomes
+
+
+def _installed_revision(plugins_dir: Optional[Path], name: str) -> str | None:
+    """The revision recorded for *name* right now (None when there is no plugins dir to read): what a failed
+    apply left behind, so its retry notice survives a publication that already moved the tree."""
+    if not plugins_dir:
+        return None
+    record = snapshot_installs(plugins_dir).get(name)
+    return str(record.get("revision") or "") if isinstance(record, dict) else ""
 
 
 def _needs_review(exc: Exception) -> bool:
@@ -295,36 +331,72 @@ _TOLD_ONCE = {
 }
 
 
+def is_auto_update_notice(message: str, name: str) -> bool:
+    """Whether a kept notice is one of this cadence's auto-apply lines about the plugin *name* (all
+    three differ only in their trailing detail, so the part before it identifies the plugin)."""
+    for template in _TOLD_ONCE.values():
+        head = template.format(name=name, detail="").removesuffix(" ()")
+        if message == head or message.startswith(head + " ("):
+            return True
+    return False
+
+
+def clear_update_notices(name: str) -> None:
+    """The update for *name* landed (or it is already at its target): drop the kept auto-update notices
+    about it, so the next turn does not send the user back to the command that just ran. A reinstall can
+    surface the same review again, so its told-once row goes with the withdrawn notice. Never raises;
+    notices about every other plugin stay kept."""
+    from hermes_cli.left_core_migration import withdraw_kept_notices
+
+    if not withdraw_kept_notices(lambda message: is_auto_update_notice(message, name)):
+        return  # nothing withdrawn (a missing notices file included): do not create a history either
+    try:
+        with _notice_history() as told:
+            told.pop(name, None)
+    except OSError:  # unreadable/unwritable home: the notice is already gone
+        return
+
+
 def _clip(detail: str, limit: int = 200) -> str:
     return detail if len(detail) <= limit else detail[: limit - 1] + "…"
 
 
-def _report_auto_apply(outcomes: list[dict], log) -> None:
+def _review_still_applies(outcome: dict, installs: dict, checked_installs: dict | None) -> bool:
+    """Whether *outcome*'s kept line still describes the install: the plugin's record is still there at the
+    revision the tick snapshotted before checking. A failed outcome is judged against the revision it left on
+    disk (publication may have happened before the failure); an update from another surface after that, or a
+    removal, makes the line stale. A plugin the snapshot did not carry has no revision to compare."""
+    name = outcome["name"]
+    record = installs.get(name)
+    failed_revision = outcome.get("failed_revision")
+    if outcome.get("status") == "failed" and failed_revision is not None:
+        return isinstance(record, dict) and str(record.get("revision") or "") == failed_revision
+    if checked_installs is None or name not in checked_installs:
+        return True
+    return isinstance(record, dict) and (str(record.get("revision") or "")
+                                         == str((checked_installs.get(name) or {}).get("revision") or ""))
+
+
+def _report_auto_apply(outcomes: list[dict], log, *, plugins_dir: Path | None = None,
+                       checked_installs: dict | None = None) -> None:
     """Tell the user, once, on the next turn someone sees (CLI, TUI, Desktop or chat): the gateway's log
     is the only other trace of an unattended update. Never raises."""
-    import json
-
-    from utils import atomic_write_text
-
     try:
-        path = _markers_dir() / "auto-apply.json"
-        try:
-            told = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            told = {}
-        told = told if isinstance(told, dict) else {}
+        installs = snapshot_installs(plugins_dir) if plugins_dir else {}
         from hermes_cli.left_core_migration import keep_startup_notice
 
-        kept = set()
-        for outcome, line in _notice_lines(outcomes, told):
-            if keep_startup_notice(line) and outcome is not None:
-                kept.add(outcome["name"])
-        for o in outcomes:  # a review whose notice could not be queued is not marked told: next pass retries
-            if o["name"] in kept:
-                told[o["name"]] = [o["status"], o["latest"]]
-            elif o["status"] not in _TOLD_ONCE:
-                told.pop(o["name"], None)
-        atomic_write_text(path, json.dumps(told, indent=2) + "\n")
+        with _notice_history() as told:  # the same lock a withdrawal takes: no row survives as a stale replay
+            kept = set()
+            for outcome, line in _notice_lines(outcomes, told):
+                if outcome is not None and not _review_still_applies(outcome, installs, checked_installs):
+                    continue
+                if keep_startup_notice(line) and outcome is not None:
+                    kept.add(outcome["name"])
+            for o in outcomes:  # a review whose notice could not be queued is not marked told: next pass retries
+                if o["name"] in kept:
+                    told[o["name"]] = [o["status"], o["latest"]]
+                elif o["status"] not in _TOLD_ONCE:
+                    told.pop(o["name"], None)
     except Exception:
         log.debug("plugin auto-update notice not kept", exc_info=True)
 
@@ -387,7 +459,8 @@ def _run_check_locked(
     # widened plugin, new dependencies or a too-new requires_hermes without a terminal. Pinned/manual/
     # drift/pip are never auto-applied (their update_available is False/None or their class excludes it).
     if apply_updates_fn and updates and auto_apply_enabled(config_get):
-        _report_auto_apply(_auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir), log)
+        _report_auto_apply(_auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir), log,
+                           plugins_dir=plugins_dir, checked_installs=checked_installs)
 
     # stamp the marker AFTER a completed run (even a failed one — a
     # failing check retrying every tick would hammer the network)

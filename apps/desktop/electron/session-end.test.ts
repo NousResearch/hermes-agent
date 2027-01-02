@@ -22,16 +22,17 @@ function start(platform: NodeJS.Platform = 'linux') {
   const { monitor, delaysShutdown } = fakePowerMonitor()
   const signals = new EventEmitter()
   const calls: string[] = []
+  const app = Object.assign(new EventEmitter(), { quit: () => calls.push('quit') })
 
   onSessionEnd({
+    app,
     platform,
     powerMonitor: monitor,
-    quit: () => calls.push('quit'),
     settle: () => calls.push('settle'),
     signals
   })
 
-  return { calls, delaysShutdown, monitor, signals }
+  return { app, calls, delaysShutdown, monitor, signals }
 }
 
 describe('onSessionEnd', () => {
@@ -55,7 +56,7 @@ describe('onSessionEnd', () => {
       expect(signals.listenerCount(signal)).toBe(1)
     })
 
-    it('keeps both copies of a Ctrl-C on the ordinary quit, which may still ask about running chats', () => {
+    it('keeps both copies of a Ctrl-C on the ordinary quit, which may still ask', () => {
       const { calls, signals } = start(platform)
 
       signals.emit('SIGINT')
@@ -66,6 +67,18 @@ describe('onSessionEnd', () => {
 
   it.each(['darwin', 'win32'] as const)('leaves a %s shutdown to the quit the system asks for', platform => {
     expect(start(platform).monitor.listenerCount('shutdown')).toBe(0)
+  })
+
+  it('records a Windows shutdown any window reports, but not one that can still be cancelled', () => {
+    const { app, calls } = start('win32')
+    const windows = [new EventEmitter(), new EventEmitter()]
+    windows.forEach(window => app.emit('browser-window-created', {}, window))
+
+    windows[1].emit('query-session-end', {})
+    expect(calls).toEqual([])
+
+    windows[1].emit('session-end', {})
+    expect(calls).toEqual(['settle'])
   })
 
   it('leaves Windows signals alone', () => {

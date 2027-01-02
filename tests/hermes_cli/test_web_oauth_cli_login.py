@@ -24,7 +24,8 @@ from tests.waiting import wait_until
 
 # A stand-in for an agent CLI's `auth login`, shaped like Claude Code's: it hands $BROWSER a loopback URL,
 # prints a manual one, then reads codes from a prompt with no newline. "bad" is refused and it keeps waiting;
-# "good#code" signs the directory in and exits 0; "fail" exits 3 after a line of its own.
+# "good#code" signs the directory in and exits 0; "fail" exits 3 after a line of its own, "quiet" without one, and
+# "linger" like "fail" but leaves a helper holding the output pipe until the gateway's end of stdin closes.
 _CLI = r'''
 import os, subprocess, sys
 subprocess.run([os.environ["BROWSER"], "http://localhost:4567/callback?state=s3cret"])
@@ -34,7 +35,11 @@ while True:
     line = sys.stdin.readline().strip()
     if line == "bad":
         print("That doesn't look like the full code."); continue
-    if line == "fail":
+    if line == "quiet":
+        sys.exit(3)
+    if line == "linger":
+        subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"])
+    if line in ("fail", "linger"):
         print("Login failed: the server said no."); sys.exit(3)
     d = os.environ.get("CLI_CONFIG_DIR") or os.path.expanduser("~/.cli")
     os.makedirs(d, exist_ok=True); open(os.path.join(d, "signed-in"), "w").write(line); sys.exit(0)
@@ -171,6 +176,78 @@ def test_a_failed_sign_in_reports_the_cli_and_leaves_no_folder(cli_app):
     assert done["error_message"] == "Login failed: the server said no."
     assert not added
     assert list((Path(get_hermes_home()) / "cli-logins" / name).iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("code", "message"), [
+    ("fail", "Login failed: the server said no."),
+    ("quiet", "The sign-in did not finish (exit code 3)."),
+])
+def test_a_failed_sign_in_waits_for_output_still_being_read(cli_app, monkeypatch, code, message):
+    from hermes_cli.web_routers import oauth_cli_login
+
+    client, name, _ = cli_app
+    awaited = threading.Event()
+    read_output = oauth_cli_login._read_output
+    spawn = oauth_cli_login.spawn_context_thread
+
+    def spawn_reader(*args, **kwargs):
+        reader = spawn(*args, **kwargs)
+        join = reader.join
+
+        def joined(timeout=None):
+            awaited.set()
+            join(timeout)
+
+        monkeypatch.setattr(reader, "join", joined)
+        return reader
+
+    def late_reader(sess):
+        # Read nothing until the waiter waits for this thread, or has written the outcome without it.
+        wait_until(lambda: awaited.is_set() or sess["status"] != "pending", timeout=20.0)
+        read_output(sess)
+
+    monkeypatch.setattr(oauth_cli_login, "spawn_context_thread", spawn_reader)
+    monkeypatch.setattr(oauth_cli_login, "_read_output", late_reader)
+    sid = client.post(f"/api/providers/oauth/{name}/start", json={"account": "new"}).json()["session_id"]
+    client.post(f"/api/providers/oauth/{name}/submit", json={"session_id": sid, "code": code})
+    done = _wait(client, name, sid, lambda s: s["status"] != "pending")
+    assert (done["status"], done["error_message"]) == ("error", message)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("cancel", [False, True])
+def test_a_helper_holding_the_output_open_does_not_keep_the_sign_in_pending(cli_app, monkeypatch, cancel):
+    from hermes_cli.web_routers import oauth_cli_login
+    from hermes_cli.web_server_oauth import _oauth_sessions, _oauth_sessions_lock
+
+    client, name, _ = cli_app
+    exited = threading.Event()
+    release = oauth_cli_login.release_process_group_once_empty
+
+    def after_exit(*args, **kwargs):
+        released = release(*args, **kwargs)
+        exited.set()
+        return released
+
+    monkeypatch.setattr(oauth_cli_login, "release_process_group_once_empty", after_exit)
+    sid = client.post(f"/api/providers/oauth/{name}/start", json={"account": "new"}).json()["session_id"]
+    with _oauth_sessions_lock:
+        session = _oauth_sessions[sid]
+    try:
+        _wait(client, name, sid, lambda s: s.get("auth_url") and s.get("callback_url"))
+        client.post(f"/api/providers/oauth/{name}/submit", json={"session_id": sid, "code": "linger"})
+        assert exited.wait(timeout=20)
+        # The app opens a page it is still offered after a short grace; this sign-in is already over.
+        ended = _poll(client, name, sid)
+        assert (ended["auth_url"], ended["callback_url"]) == (None, None)
+        if cancel:
+            assert client.delete(f"/api/providers/oauth/sessions/{sid}").json()["ok"] is True
+        wait_until(lambda: session["status"] != "pending", timeout=20.0)
+    finally:
+        session["_proc"].stdin.close()  # the helper reads EOF and exits
+    outcome = (session["status"], session.get("error_message"))
+    assert outcome == (("cancelled", None) if cancel else ("error", "Login failed: the server said no."))
 
 
 @pytest.mark.platforms("posix")

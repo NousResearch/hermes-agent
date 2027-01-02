@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
@@ -132,5 +132,39 @@ describe('DelegationModelProviderField', () => {
     expect(onChange).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     expect(onChange).toHaveBeenCalledWith({ model: 'special-model', provider: '', resetDirectEndpoint: true })
+  })
+
+  it('keeps the refreshed list when a read of the same list that started earlier answers last', async () => {
+    const catalog = (...models: string[]) => ({ providers: [{ name: 'OpenAI', slug: 'openai', models }] })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let answerOld: (value: unknown) => void = () => undefined
+    let plainReads = 0
+    getGlobalModelOptions.mockImplementation(async (opts?: { refresh?: boolean }) => {
+      if (opts?.refresh) {
+        return catalog('gpt-5.1', 'gpt-new')
+      }
+
+      plainReads += 1
+
+      return plainReads === 1 ? catalog('gpt-5.1') : new Promise(resolve => (answerOld = resolve))
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <DelegationModelProviderField model="gpt-5.1" onChange={vi.fn()} provider="openai" />
+      </QueryClientProvider>
+    )
+    await screen.findByText('OpenAI')
+    void client.invalidateQueries({ queryKey: ['model-options'] })
+    await waitFor(() => expect(plainReads).toBe(2))
+
+    fireEvent.click(screen.getByLabelText('Subagent Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Refresh models' }))
+    await screen.findByRole('option', { name: 'gpt-new' })
+    await act(async () => {
+      answerOld(catalog('gpt-5.1'))
+      // React Query tells its readers on the next timer.
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    expect(screen.getByRole('option', { name: 'gpt-new' })).toBeTruthy()
   })
 })

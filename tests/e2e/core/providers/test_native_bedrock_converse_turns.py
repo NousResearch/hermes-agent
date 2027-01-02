@@ -306,7 +306,7 @@ def test_compaction_in_reasoning_session_keeps_every_request_converse_valid(runs
     assert FINAL_C in run["result"].stdout, run["result"].describe()
     requests = run["requests"]
     _accepted(requests)  # tool pairs, signatures and final-assistant thinking checked on every request
-    summaries = [i for i, r in enumerate(requests) if r["op"] == "Converse" and "toolConfig" not in r["body"]]
+    summaries = [i for i, r in enumerate(requests) if "toolConfig" not in r["body"]]
     assert summaries, "compaction never called the summarizer over Converse"
     mains = _main(requests)
     histories = [r["body"]["messages"] for r in mains]

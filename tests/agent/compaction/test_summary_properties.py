@@ -32,7 +32,7 @@ from agent.compaction.summary import (
     carried_task,
     label_records_before_summary,
 )
-from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
 from agent.error_classifier import FailoverReason, classify_api_error
 from session_rules.turns import HISTORICAL_TASK_HEADING
 

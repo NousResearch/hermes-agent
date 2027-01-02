@@ -24,7 +24,7 @@ from hypothesis import strategies as st
 
 from agent.compaction.stubs import _skill_pruned_marker
 from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, MODEL_ONLY_DISPLAY_METADATA_KEY, TODO_INJECTION_HEADER
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.prompt_builder import steer_user_row
 from session_rules.turns import _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, COMPRESSED_SUMMARY_METADATA_KEY
@@ -307,7 +307,7 @@ def test_a_second_pass_keeps_an_ask_the_summary_was_merged_into() -> None:
     summary = comp._with_summary_prefix("## Goal\nContinue.")
     from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER
     carrier = {"role": "user", COMPRESSED_SUMMARY_METADATA_KEY: True,
-               "content": f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{ask}{_MERGED_SUMMARY_DELIMITER}{summary}"}
+               "content": f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{ask}\n\n{_MERGED_SUMMARY_DELIMITER}\n\n{summary}"}
     messages = [{"role": "system", "content": _SYSTEM}, carrier, *ids.terminal(3), *ids.terminal(3),
                 steer_user_row(steer)]
     for _ in range(8):

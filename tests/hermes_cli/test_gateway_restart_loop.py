@@ -1785,13 +1785,13 @@ class TestLifecycleGuardNeverRaises:
         assert self._scan(f"source {zshrc}") is False
 
 
-    def test_directory_and_dev_null_fail_closed_not_crash(self, tmp_path):
+    def test_directory_and_device_paths_never_crash(self, tmp_path):
         # Directories are not scripts (#86753). Devices stay fail-closed
-        # where the OS actually exposes them (POSIX /dev/null).
+        # where the OS actually exposes them (POSIX /dev/zero).
         # The important contract is: verdict, not exception.
         assert self._scan(f"bash {tmp_path}") is False
         if os.name != "nt":
-            assert self._scan("bash /dev/null") is True
+            assert self._scan("bash /dev/zero") is True
 
     def test_magic_prefix_binaries_skipped_without_full_read(self, tmp_path):
         """Executable magic (ELF/PE/Mach-O) short-circuits the read: the
@@ -1823,4 +1823,4 @@ class TestLifecycleGuardNeverRaises:
             check_gateway_lifecycle("clean prompt", value)  # must not raise
         if os.name != "nt":
             with pytest.raises(GatewayLifecycleBlocked):
-                check_gateway_lifecycle("clean prompt", "/dev/null")
+                check_gateway_lifecycle("clean prompt", "/dev/zero")

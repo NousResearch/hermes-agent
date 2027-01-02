@@ -189,9 +189,20 @@ def _grant_with_pywin32(path: Path, is_dir: bool, expected: str | None = None) -
         handle.Close()
 
 
+def _system_tool(name: str) -> str | None:
+    """``executable=`` for *name*: its System32 copy, or None (the bare name) where this file ships
+    without ``hermes_platform``."""
+    try:
+        from hermes_platform.resolver.windows_system import system_tool
+    except ImportError:
+        return None
+    return system_tool(name)
+
+
 @functools.lru_cache(maxsize=1)
 def _whoami_sid() -> str:
-    whoami = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
+    whoami = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], executable=_system_tool("whoami"),
+                            capture_output=True, text=True,
                             check=True, encoding="utf-8", errors="replace", timeout=_bounded_timeout(30))
     sid = whoami.stdout.strip().rsplit(",", 1)[-1].strip().strip('"')
     if not sid.upper().startswith("S-1-"):
@@ -225,7 +236,7 @@ def _grant_with_icacls(path: Path, is_dir: bool, expected: str | None = None,
     # /L: act on a symbolic link or junction itself, not its target (the lstat check already refused
     # one; this covers a swap between that check and icacls opening the path). Without pywin32 there
     # is no handle to pin, so *expected* cannot be re-checked here.
-    subprocess.run(["icacls", str(path), "/grant", ace, "/Q", "/L"], capture_output=True,
+    subprocess.run(["icacls", str(path), "/grant", ace, "/Q", "/L"], executable=_system_tool("icacls"), capture_output=True,
                    check=True, timeout=_bounded_timeout(60))
 
 

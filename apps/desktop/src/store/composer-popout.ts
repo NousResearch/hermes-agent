@@ -114,6 +114,23 @@ export function setComposerPopoutGesturesEnabled(value: boolean) {
   }
 }
 
+// Another window turned the gestures on or off: off docks this window's composer too.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key !== POPOUT_GESTURES_ENABLED_STORAGE_KEY) {
+      return
+    }
+
+    const enabled = storedBoolean(POPOUT_GESTURES_ENABLED_STORAGE_KEY, false)
+
+    $composerPopoutGesturesEnabled.set(enabled)
+
+    if (!enabled && $composerPopout.get().poppedOut) {
+      $composerPopout.set({ ...$composerPopout.get(), poppedOut: false })
+    }
+  })
+}
+
 export interface PopoutSize {
   height: number
   width: number

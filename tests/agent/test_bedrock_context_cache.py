@@ -18,7 +18,7 @@ import hermes_yaml as yaml
 
 from agent import bedrock_adapter as ba
 from agent import model_metadata as mm
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 @pytest.fixture(autouse=True)
@@ -67,7 +67,7 @@ def test_bedrock_resolution_migrates_ambiguous_cache_and_preserves_probe(
         script = '''
 import json, sys
 from agent import bedrock_adapter as ba
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 ba.probe_bedrock_context_length = lambda *a, **k: (_ for _ in ()).throw(AssertionError("reprobed persisted success"))
 c = ContextCompressor(sys.argv[1], provider="bedrock", base_url=sys.argv[2], quiet_mode=True)
 print(json.dumps([c.context_length, c.threshold_tokens]))
@@ -150,9 +150,10 @@ def test_provider_confirmed_writers_survive_restart(monkeypatch, base_url, write
                             context_compressor=compressor, _buffer_vprint=lambda *a: None,
                             _safe_print=lambda *a: None, log_prefix="", client=None,
                             _session_db=None, verbose_logging=False, quiet_mode=True,
-                            session_api_calls=0, session_estimated_cost_usd=0, _usage_anchor=None)
+                            session_api_calls=0, session_estimated_cost_usd=0, _usage_anchor=None, api_key="")
     if writer == "overflow":
-        assert _adopt_provider_context_limit(SimpleNamespace(agent=agent, approx_tokens=120_000),
+        assert _adopt_provider_context_limit(SimpleNamespace(agent=agent, approx_tokens=120_000,
+                                                             request_tokens=lambda: 120_000),
             "maximum context length is 96000 tokens", 500_000) == 96_000
     else:
         compressor.context_length = 96_000

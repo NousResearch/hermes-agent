@@ -38,6 +38,7 @@ class PromptSubmitParams(SessionParams):
     queued: bool | None = None  # client queue drain — the busy path must hold it, never redirect/steer
     surface: str | None = None  # a ClientSurface value; unknown values clear the surface
     voice_context: str | None = None  # recent spoken transcript, model input only (voice-live)
+    hud_origin: bool | None = None  # voice-live only: the request was spoken in the HUD
     voice_turn: bool | None = None  # a spoken voice-conversation turn: runs on auxiliary.voice_chat
     voice_aside: VoiceAside | None = None  # said aloud as an aside's follow-up (agent/voice_turn_route.py)
     # Desktop-generated large-paste preview (first ~1000 chars); TITLE input only, never the model turn.

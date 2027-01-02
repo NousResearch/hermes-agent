@@ -1,11 +1,12 @@
-"""The worker family's shared vocabulary: the execution-id separator, the message fields the worker wire carries, the row annotation keys, the names of the ``model_config`` keys a worker writes, the sidecar and constructor key sets and the receipt bounds.
+"""The worker family's shared vocabulary: the execution-id grammar, the message fields the worker wire carries, the row annotation keys, the names of the ``model_config`` keys a worker writes, the sidecar and constructor key sets and the receipt bounds.
 """
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 __all__ = [
+    "ADMISSION_WORKER_PREFIX",
     "ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY",
     "CHILD_SEPARATOR",
     "CODEX_THREAD_ID_MODEL_CONFIG_KEY",
@@ -25,11 +26,16 @@ __all__ = [
     "WORKER_CONSTRUCTOR_CONFIG_KEYS",
     "WORKER_MESSAGE_FIELDS",
     "WORKTREES_MODEL_CONFIG_KEY",
+    "admission_id_from_worker_execution_id",
+    "admission_worker_execution_id",
     "row_annotations",
 ]
 
 #: A delegated child's execution id is its parent's id, this separator and a random suffix, so every descendant of an execution shares one id prefix.
 CHILD_SEPARATOR = "/child:"
+
+#: The execution id of the one worker an admission reserves is this prefix and the admission id. The worker's delegated children share the prefix, so a rule about all of them tests the prefix, never the parser.
+ADMISSION_WORKER_PREFIX = "admission-worker:"
 
 #: The persistence-only keys every persisted message dict may carry (agent/message_metadata.py:42-52): row identity, repair bookkeeping and the alternation repair's row counts.
 _PERSISTENCE_ONLY_FIELDS = frozenset({
@@ -69,7 +75,7 @@ FALLBACK_PROBE_AT_MODEL_CONFIG_KEY = "_fallback_probe_at"
 CODEX_THREAD_ID_MODEL_CONFIG_KEY = "codex_thread_id"
 REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY = "reasoning_rejected_carriers"
 # The completed summary a closing chat's prepared compaction saved for the session's next agent
-# (agent/compaction/prepared_compaction.py): restored once, then deleted with a {key: None} patch.
+# (agent/compaction/modes/prepared.py): restored once, then deleted with a {key: None} patch.
 PREPARED_SUMMARY_MODEL_CONFIG_KEY = "_prepared_compaction_summary"
 
 #: The ``model_config`` keys a worker may patch (``patch_session_sidecars`` and a compaction's ``model_config_patch``).
@@ -103,6 +109,18 @@ RECEIPT_RESULT_MAX_BYTES = 376 * 1024 * 1024
 #: reads the pages back with ``receipt.annotations`` (one page per receipt). The reply is then the
 #: same size however many rows the batch had.
 RECEIPT_ANNOTATION_PAGE_BYTES = 4 * 1024 * 1024
+
+
+def admission_worker_execution_id(admission_id: str) -> str:
+    """The execution id of the worker reserved for ``admission_id``."""
+    return ADMISSION_WORKER_PREFIX + admission_id
+
+
+def admission_id_from_worker_execution_id(execution_id: str) -> Optional[str]:
+    """The admission an execution id was reserved for, else None: another kind of worker, or a delegated child, which runs under its parent's admission but was never admitted itself."""
+    if not execution_id.startswith(ADMISSION_WORKER_PREFIX) or CHILD_SEPARATOR in execution_id:
+        return None
+    return execution_id[len(ADMISSION_WORKER_PREFIX):] or None
 
 
 def row_annotations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

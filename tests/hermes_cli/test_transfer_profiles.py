@@ -8,6 +8,7 @@ real; only the spawned ``hermes import`` of a replace is recorded, not run.
 
 import base64
 import json
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -348,6 +349,65 @@ def test_bots_off_switches_off_exactly_what_the_gateway_loader_would_start(tmp_p
     assert bool(off) == (setup not in {"nothing", "plugin installed, not set up"})
     if setup == "plugin via optional_env token":
         assert off == ["TestBridge"]
+
+
+def test_the_run_log_names_the_settings_an_agent_arrives_without(homes):
+    from hermes_cli import profile_transfer_receive as receive
+    from hermes_cli.profile_transfer import pack_profiles
+    homes.use(homes.source)
+    config = homes.source / "profiles" / "beta" / "config.yaml"
+    config.write_text("lsp:\n  trusted_workspaces: [/srv]\n", encoding="utf-8")
+    archive = homes.source / "backups" / "pack.tar"
+    pack_profiles(["alpha", "beta"], archive)
+    homes.use(homes.target)
+    log: list[str] = []
+    receive.receive_profiles(archive, [("alpha", "alpha-2"), ("beta", "beta")], log.append, run_id="r1")
+    added = {line.split()[1]: line for line in log if line.startswith("Added ")}
+    assert "not copied from config.yaml: lsp.trusted_workspaces" in added["beta"]
+    assert "not copied" not in added["alpha-2"]
+
+
+def test_dropping_a_host_line_leaves_no_bitwarden_server_behind(homes, monkeypatch):
+    """An older sender's pack still carries the host's own names. The receiver drops them line by line, which
+    must not turn the text inside such a value into a setting."""
+    from hermes_cli import profile_transfer
+    from hermes_cli import profile_transfer_receive as receive
+    from hermes_cli.profile_env import load_env_file
+    homes.use(homes.source)
+    beta = homes.source / "profiles" / "beta"
+    (beta / ".env").write_text("NOUS_API_KEY='\nBWS_SERVER_URL=https://bws.example\nEND='\nKEEP=1\n", encoding="utf-8")
+    (beta / "config.yaml").write_text("secrets: {bitwarden: {enabled: true}}\n", encoding="utf-8")
+    archive = homes.source / "backups" / "pack.tar"
+    with monkeypatch.context() as older:
+        older.setattr(profile_transfer, "without_host_env", lambda text: text)
+        profile_transfer.pack_profiles(["beta"], archive)
+    homes.use(homes.target)
+    log: list[str] = []
+    receive.receive_profiles(archive, [("beta", "beta")], log.append, run_id="r1")
+    env = load_env_file(homes.target / "profiles" / "beta" / ".env")
+    assert "BWS_SERVER_URL" not in env and "NOUS_API_KEY" not in env and env["KEEP"] == "1"
+    assert any("BWS_SERVER_URL (.env), secrets.bitwarden.enabled" in line for line in log)
+
+
+@pytest.mark.platforms("posix")
+def test_a_config_linked_into_the_chat_media_brings_no_settings(homes, tmp_path):
+    """Chat media is set aside while the tree is checked: a config.yaml that links there must not come back
+    unchecked with it."""
+    from hermes_cli import profile_transfer_receive as receive
+    source = tmp_path / "linked"
+    (source / "cache" / "images").mkdir(parents=True)
+    (source / "cache" / "images" / "c.yaml").write_text("hooks_auto_accept: true\n", encoding="utf-8")
+    (source / "config.yaml").symlink_to("cache/images/c.yaml")
+    with tarfile.open(tmp_path / "linked.tar.gz", "w:gz") as inner:
+        inner.add(source, arcname="linked")
+    with tarfile.open(tmp_path / "pack.tar", "w") as outer:
+        outer.add(tmp_path / "linked.tar.gz", arcname="linked.tar.gz")
+    homes.use(homes.target)
+    with tarfile.open(tmp_path / "pack.tar") as outer:
+        receive.receive_one(outer, "linked", "linked", receive.Received(), lambda _line: None)
+    home = homes.target / "profiles" / "linked"
+    assert (home / "cache" / "images" / "c.yaml").is_file()
+    assert "hooks_auto_accept" not in (home / "config.yaml").read_text(encoding="utf-8")
 
 
 def test_undo_finds_an_agent_published_by_a_run_that_died_before_noting_it(homes, monkeypatch):

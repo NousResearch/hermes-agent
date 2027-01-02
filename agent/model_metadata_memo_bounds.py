@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Any
 
-from agent.cache_bounds import drop_expired, evict_oldest
+from agent.cache_bounds import drop_expired, drop_expired_pairs, evict_oldest
 
 # Same bound as ``agent.codex_service_tiers._MAX_CATALOGS`` for the same token-fingerprint keys.
 CODEX_CACHE_MAX = 128
@@ -34,3 +34,11 @@ def bound_codex_caches(cache_key: str) -> None:
     Caller holds ``MEMO_LOCK`` through its publish."""
     from agent import model_metadata as mm  # facade seam: tests swap the memo dicts there
     evict_oldest(mm._codex_oauth_context_cache, cache_key, lambda entry: entry[1], CODEX_CACHE_MAX, mm._codex_oauth_max_context_cache)
+
+
+def remember_local_probe(cache_key: tuple, result: int, now: float) -> None:
+    """Publish a local-probe memo entry, shedding expired ones first: a rotated credential adds a
+    slot no reader can use again, so a long-lived gateway would otherwise keep every rotation."""
+    from agent import model_metadata as mm  # facade seam: tests swap the memo dict there
+    drop_expired_pairs(mm._LOCAL_CTX_PROBE_CACHE, mm._LOCAL_CTX_PROBE_TTL_SECONDS, now)
+    mm._LOCAL_CTX_PROBE_CACHE[cache_key] = (result, now)

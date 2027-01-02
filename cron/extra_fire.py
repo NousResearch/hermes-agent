@@ -95,9 +95,45 @@ def release_unstarted_manual_claim(claimed_job: dict[str, Any]) -> bool:
     return _under_fire_fence(job_id, lambda: _with_job(job_id, apply, False))
 
 
-def is_extra(job: dict[str, Any]) -> bool:
+def keep_moved_slot(before: dict[str, Any], after: dict[str, Any], now: datetime) -> None:
+    """An edit gave a one-shot another time: that is a new occurrence, so nothing the old one did may
+    use it up. ``repeat`` gets room for it, a run in flight becomes an extra fire that leaves it
+    pending, and a dispatch whose run has not started is dropped (``moved_away`` refuses its claim)."""
+    from cron.constants import FIRE_CLAIM_TTL_SECONDS
+    from cron.jobs import _claim_is_live
+    from cron.occurrences import scheduled_instant
+
+    schedule = after.get("schedule", {})
+    # The schedule's own time, never next_run_at: a run-now, a resume or a timezone edit rewrites that one too.
+    moved = scheduled_instant(schedule.get("run_at")) != scheduled_instant(before.get("schedule", {}).get("run_at"))
+    slot = schedule.get("run_at") if after.get("state") == "paused" else after.get("next_run_at")
+    if schedule.get("kind") != "once" or not slot or not moved:
+        return
+    after["next_run_at"] = slot  # an edit while paused leaves it on the old time
+    repeat = after.get("repeat") or {}
+    times = repeat.get("times") or 0
+    if 0 < times <= repeat.get("completed", 0):
+        after["repeat"] = {**repeat, "completed": times - 1}
+    claim = after.get("fire_claim")
+    if isinstance(claim, dict) and _claim_is_live(claim, now, FIRE_CLAIM_TTL_SECONDS):
+        after["fire_claim"] = {**claim, _CLAIM_KEY: slot}
+    elif after.get("run_claim"):
+        after["run_claim"] = None
+
+
+def moved_away(job: dict[str, Any], occurrence: Optional[str]) -> bool:
+    """Whether a fire for *occurrence* is late to a one-shot that an edit has since moved to a later time."""
+    from cron.occurrences import scheduled_instant
+
+    fired, stored = scheduled_instant(occurrence), scheduled_instant(job.get("next_run_at"))
+    return (job.get("schedule", {}).get("kind") == "once" and fired is not None and stored is not None
+            and datetime.fromisoformat(fired) < datetime.fromisoformat(stored))
+
+
+def is_extra(job: dict[str, Any]) -> Optional[str]:
+    """The pending slot this fire leaves in place, or None when the fire is the scheduled occurrence."""
     claim = job.get("fire_claim")
-    return isinstance(claim, dict) and bool(claim.get(_CLAIM_KEY))
+    return claim.get(_CLAIM_KEY) if isinstance(claim, dict) else None
 
 
 _MARKERS = ("manual_run_at", RESTORE_KEY, "manual_run_prompt")

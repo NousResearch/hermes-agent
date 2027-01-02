@@ -4,6 +4,14 @@ export const enUpdateWait: UpdateWaitCopy = {
   preflightHeading: count => (count === 1 ? '1 active task is running' : `${count} active tasks are running`),
   preflightBody:
     'Live work is never interrupted. Starting the update now waits for these to finish before restarting.',
+  windowsAppBody:
+    'Hermes closes while this finishes, for up to 10 minutes, then updates and reopens. Anything still running after that is stopped.',
+  sourceAppBody:
+    'Hermes closes and waits for this to finish, usually for up to 30 minutes, then updates and reopens.',
+  sourceStopNote:
+    'If you stop it instead, replies cut off in this app or a terminal do not continue on their own: send your message again.',
+  sourceConfirmBody:
+    'This stops everything Hermes is running on this computer, including anything started since this list appeared.',
   preflightErrorHeading: 'Could not check for active tasks',
   retryCheck: 'Retry check',
   updateWhenIdle: 'Update when idle',
@@ -34,5 +42,12 @@ export const enUpdateWait: UpdateWaitCopy = {
   kindRoutine: 'Scheduled task',
   kindSubagent: 'Subagent',
   kindProcess: 'Background command',
+  kindApi: 'API request',
+  kindDeferred: 'Work left from an earlier turn',
+  kindMutation: 'Change to a chat',
+  kindNotice: 'Subagent result to deliver',
+  kindBackgroundPrompt: 'Background prompt',
+  kindSideQuestion: 'Side question',
+  kindPreviewRestart: 'Preview restart',
   kindWork: 'Active task'
 }

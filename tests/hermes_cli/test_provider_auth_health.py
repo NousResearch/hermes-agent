@@ -411,3 +411,290 @@ def test_surface_filter_file_watch_rotation_and_multiprofile_queue(tmp_path):
         assert observed == [("from-A", str(home_a)), ("from-B", str(home_b))]
     finally:
         unsub()
+
+
+def test_root_borrowed_login_publishes_once_under_root(tmp_path, monkeypatch):
+    """A profile that only borrows root's login reports it under root, not once per profile."""
+    from agent.runtime_scope import bind_profile_scope
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "a", "refresh_token": "r"}}}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    root_key = mon._home_key_and_profile(root)[0]
+
+    with bind_profile_scope(profile, hydrate_secrets=False):
+        borrowed = report_provider_auth_failure("nous", "HTTP 401")
+        assert borrowed.profile is None
+        assert (root_key, "nous") in mon._slots
+        assert {key[0] for key in mon._slots if key[1] == "nous"} == {root_key}
+        assert {h.provider: h.profile for h in snapshot_provider_auth_health()}["nous"] is None
+
+        evaluated = []
+
+        def _evaluate(provider, **kwargs):
+            evaluated.append(kwargs["profile"])
+            return make_health(provider, AuthHealthStatus.HEALTHY, profile=kwargs["profile"])
+
+        with patch("hermes_cli.provider_auth_monitor.evaluate_provider_auth_health", side_effect=_evaluate):
+            mon._evaluate_home_once(profile, attempt_refresh=False, changed_providers={"nous"})
+        assert evaluated == [None]
+
+    # A provider with the profile's own login keeps its profile-scoped payload.
+    (profile / "auth.json").write_text(
+        json.dumps({"providers": {"anthropic": {"tokens": {"access_token": "p", "refresh_token": "r"}}}}),
+        encoding="utf-8",
+    )
+    with bind_profile_scope(profile, hydrate_secrets=False):
+        own = report_provider_auth_failure("anthropic", "HTTP 401")
+        assert own.profile == "coder"
+        assert (mon._home_key_and_profile(profile)[0], "anthropic") in mon._slots
+
+
+def test_borrowed_login_identity_runs_under_root_scope(tmp_path, monkeypatch):
+    """A borrowed login is evaluated and verified with root bound, not the borrowing profile."""
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_constants import get_hermes_home
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "a", "refresh_token": "r"}}}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    seen = []
+
+    def _evaluate(provider, **kwargs):
+        seen.append((provider, get_hermes_home().resolve()))
+        return make_health(provider, AuthHealthStatus.HEALTHY, profile=kwargs["profile"])
+
+    with bind_profile_scope(profile, hydrate_secrets=False):
+        with patch("hermes_cli.provider_auth_monitor.evaluate_provider_auth_health", side_effect=_evaluate):
+            snapshot_provider_auth_health()
+            mon._evaluate_home_once(profile, attempt_refresh=False, changed_providers={"nous"})
+        assert [home for provider, home in seen if provider == "nous"] == [root.resolve(), root.resolve()]
+
+        verified = []
+
+        def _verify(slug, **kwargs):
+            verified.append(get_hermes_home().resolve())
+            return make_health(slug, AuthHealthStatus.HEALTHY, profile=kwargs["profile"])
+
+        with patch("hermes_cli.provider_auth_monitor.verify_and_restore_provider_auth", side_effect=_verify):
+            assert report_provider_auth_restored("nous").profile is None
+        assert verified == [root.resolve()]
+
+
+def test_own_login_becoming_borrowed_retires_profile_slot(tmp_path, monkeypatch):
+    """The profile's own stale payload is withdrawn once its login becomes root's."""
+    from agent.runtime_scope import bind_profile_scope
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "root", "refresh_token": "r1"}}}}),
+        encoding="utf-8",
+    )
+    profile_auth = profile / "auth.json"
+    profile_auth.write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "own", "refresh_token": "r2"}}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    profile_key = mon._home_key_and_profile(profile)[0]
+
+    with bind_profile_scope(profile, hydrate_secrets=False):
+        assert report_provider_auth_failure("nous", "HTTP 401").profile == "coder"
+        assert mon._slots[(profile_key, "nous")].health.status is AuthHealthStatus.STALE
+
+        profile_auth.unlink()
+        assert report_provider_auth_failure("nous", "HTTP 401").profile is None
+        retired = mon._slots[(profile_key, "nous")].health
+        assert retired.status is AuthHealthStatus.ABSENT
+        assert retired.profile == "coder"
+
+
+def test_profile_anthropic_oauth_file_keeps_login_profile_owned(tmp_path, monkeypatch):
+    """A profile's own .anthropic_oauth.json means the login is not root-inherited."""
+    from agent.runtime_scope import bind_profile_scope
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"anthropic": {"tokens": {"access_token": "root", "refresh_token": "r"}}}}),
+        encoding="utf-8",
+    )
+    (profile / ".anthropic_oauth.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    profile_key = mon._home_key_and_profile(profile)[0]
+    root_key = mon._home_key_and_profile(root)[0]
+
+    with bind_profile_scope(profile, hydrate_secrets=False):
+        assert report_provider_auth_failure("anthropic", "HTTP 401").profile == "coder"
+        assert (profile_key, "anthropic") in mon._slots
+        assert (root_key, "anthropic") not in mon._slots
+
+
+def test_profile_inherits_login_honors_own_anthropic_login(tmp_path, monkeypatch):
+    from hermes_cli.login_inheritance import profile_inherits_login
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"anthropic": {"tokens": {"access_token": "root", "refresh_token": "r"}}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    assert profile_inherits_login(profile, "anthropic") is True
+    (profile / ".anthropic_oauth.json").write_text("{}", encoding="utf-8")
+    assert profile_inherits_login(profile, "anthropic") is False
+
+
+def test_borrowed_profile_file_change_keeps_root_active_401(tmp_path, monkeypatch):
+    from agent.runtime_scope import bind_profile_scope
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "a", "refresh_token": "r"}}}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    with bind_profile_scope(profile, hydrate_secrets=False):
+        assert report_provider_auth_failure("nous", "HTTP 401").profile is None
+    root_key = mon._home_key_and_profile(root)[0]
+
+    with patch(
+        "hermes_cli.provider_auth_monitor.evaluate_provider_auth_health",
+        return_value=make_health("nous", AuthHealthStatus.HEALTHY),
+    ):
+        mon._evaluate_home_once(profile, attempt_refresh=False, changed_providers={"nous"})
+
+    health = mon._slots[(root_key, "nous")].health
+    assert health.status is AuthHealthStatus.STALE
+    assert health.reason is StaleReason.API_REJECTED_401
+
+
+def test_profile_inherits_login_survives_config_backend_unavailable(tmp_path, monkeypatch):
+    from hermes_cli import login_inheritance
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text('{"providers": {}}', encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    def _unavailable(_provider):
+        raise ConfigBackendUnavailable("config backend unavailable")
+
+    monkeypatch.setattr(login_inheritance, "login_inherited_from_root", _unavailable)
+    assert login_inheritance.profile_inherits_login(profile, "nous") is False
+
+
+def test_evaluate_home_once_skips_config_backend_unavailable(tmp_path):
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    home = tmp_path / "home"
+    home.mkdir()
+
+    def _unavailable(*_args, **_kwargs):
+        raise ConfigBackendUnavailable("config backend unavailable")
+
+    with patch("hermes_cli.provider_auth_monitor._health_owner", side_effect=_unavailable):
+        mon._evaluate_home_once(home, attempt_refresh=False, changed_providers={"nous"})
+    assert mon._slots == {}
+
+
+def test_own_to_borrowed_reemits_cached_root_stale(tmp_path, monkeypatch):
+    from agent.runtime_scope import bind_profile_scope
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "root", "refresh_token": "r1"}}}}),
+        encoding="utf-8",
+    )
+    profile_auth = profile / "auth.json"
+    profile_auth.write_text(
+        json.dumps({"providers": {"nous": {"tokens": {"access_token": "own", "refresh_token": "r2"}}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    seen = []
+    unsub = register_health_listener(seen.append)
+    try:
+        with bind_profile_scope(root, hydrate_secrets=False):
+            report_provider_auth_failure("nous", "HTTP 401")
+        with bind_profile_scope(profile, hydrate_secrets=False):
+            report_provider_auth_failure("nous", "HTTP 401")
+        seen.clear()
+
+        profile_auth.unlink()
+        with bind_profile_scope(profile, hydrate_secrets=False):
+            report_provider_auth_failure("nous", "HTTP 401")
+    finally:
+        unsub()
+
+    assert [(h.profile, h.status) for h in seen] == [("coder", AuthHealthStatus.ABSENT), (None, AuthHealthStatus.STALE)]
+
+
+def test_evaluate_home_once_skips_config_unavailable_home_scope(tmp_path):
+    from contextlib import contextmanager
+
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    home = tmp_path / "home"
+    home.mkdir()
+
+    @contextmanager
+    def _unavailable(_home):
+        raise ConfigBackendUnavailable("config backend unavailable")
+        yield
+
+    with patch("agent.runtime_scope.bind_profile_scope", _unavailable):
+        mon._evaluate_home_once(home, attempt_refresh=False, changed_providers={"nous"})
+    assert mon._slots == {}
+
+
+def test_anthropic_env_login_uses_the_profiles_own_health_and_refresh(tmp_path, monkeypatch):
+    from agent.credential_pool import load_pool
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.login_inheritance import profile_inherits_login
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / ".env").write_text("ANTHROPIC_TOKEN=sk-ant-oat01-root\n", encoding="utf-8")
+    (profile / ".env").write_text("ANTHROPIC_TOKEN=sk-ant-oat01-profile\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    with bind_profile_scope(root):
+        load_pool("anthropic").select()
+    with bind_profile_scope(profile):
+        load_pool("anthropic").select()
+
+        assert not profile_inherits_login(profile, "anthropic")
+        assert report_provider_auth_failure("anthropic", "HTTP 401").profile == "coder"
+
+        probed: list[str] = []
+
+        def _probe(token: str, _base_url: str = "") -> tuple[str, str]:
+            probed.append(token)
+            return "accepted", ""
+
+        with patch("hermes_cli.provider_auth_health._probe_anthropic_active", side_effect=_probe):
+            assert report_provider_auth_restored("anthropic").profile == "coder"
+        assert probed == ["sk-ant-oat01-profile"]

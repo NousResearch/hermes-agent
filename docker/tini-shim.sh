@@ -73,7 +73,11 @@ done
 # No program left (entrypoint was just `tini -g --`) → same as the
 # image's default ENTRYPOINT + empty CMD.
 if [ "$#" -eq 0 ]; then
-    exec "$INIT_TARGET" "$WRAPPER"
+    # No input at all (detached) → the gateway, as in entrypoint-dispatch.sh (#159590).
+    if [ -c /dev/stdin ] && ! [ -t 0 ]; then
+        set -- /opt/hermes/bin/hermes gateway run
+    fi
+    exec "$INIT_TARGET" "$WRAPPER" "$@"
 fi
 
 # Caller already supplied the wrapper or /init — don't double-wrap.

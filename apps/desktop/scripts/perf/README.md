@@ -49,6 +49,26 @@ production renderer *with the probe included* (`VITE_PERF_PROBE=1`) and measure
 minified React — the representative shipped numbers. The committed baseline is
 captured with `--prod`.
 
+## Baselines are per-platform
+
+Every number in `baseline.json` is a property of the machine that measured it —
+spawn, parse and mount costs are CPU- and disk-bound — so the file keeps one
+bucket per `platform-arch` and a run only gates against its OWN bucket. A
+machine with no bucket of its own prints `no <platform> baseline committed` and
+reports its metrics **without** gating, instead of being judged against another
+platform's numbers:
+
+```bash
+# Capture THIS machine's bucket (e.g. win32-x64 on a Windows laptop):
+npm run perf -- cold-start stream keystroke transcript --spawn --prod --update-baseline
+```
+
+`--update-baseline` writes only your own bucket — other platforms' numbers are
+preserved, so updating on a Windows box cannot take the reference away from the
+Mac CI gates against. Re-baseline a machine when you mean to re-baseline *that*
+machine. The tuned `tolerances` at the top of the file belong to the scenarios and
+serve every platform.
+
 ## Why isolation matters
 
 The measurement this harness exists to run was historically blocked: a running
@@ -79,6 +99,7 @@ displays, so a platform-selection relaunch cannot contend for the CDP port.
 | `idle-poll` | ci | quiet (non-streaming) idle commits, renders, unexpected mounts/remounts, atom churn, and long tasks across poll + focus-return | (new) |
 | `scroll` | ci | transcript scroll frame pacing (p95/p99, slow frames) + scroll & composer (`ChatBar`/`PortalComposer`) render attribution | (new) |
 | `idle-cost` | report | busy-but-silent tiles: idle commit rate, + fps while resizing / typing | (new) |
+| `idle-burn` | report | per-process CPU-time deltas (main / gpu / renderer / …) at quiet and with busy-but-silent tiles (#128134) | (new) |
 | `right-pane` | report | file tree + persistent xterm tabs under chat/terminal output and split dragging | (new) |
 | `cold-start` | cold | launch → CDP → driver → first paint (fresh spawn/run) | (new) |
 | `first-token` | backend | Enter → first assistant token painted (TTFT) | (new) |
@@ -109,6 +130,7 @@ better), then register it in `scenarios/index.mjs`. If it's `ci`, add a
 - `lib/stats.mjs` — percentiles, histograms, CPU-profile self-time ranking.
 - `lib/baseline.mjs` — load/compare/update the baseline + regression gate.
 - `lib/launch.mjs` — attach, or spawn a fully isolated instance.
+- `lib/processes.mjs` — per-process CPU sampling via CDP `SystemInfo.getProcessInfo`.
 - `scenarios/` — one module per measurement.
 - `run.mjs` — entrypoint. `serve.mjs` — standalone isolated launcher.
 

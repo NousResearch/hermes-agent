@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence_assembly import open_persistence, profile_scope
 from tools.results import archive_compaction_drops, archive_pruned_originals, cleanup_spillover_cache
@@ -26,7 +26,7 @@ def home(tmp_path, monkeypatch):
 
 
 def _compressor(db=None):
-    with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000):
         c = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=4,
                               proactive_prune_tokens=1_000, proactive_prune_min_result_chars=1_000,
                               proactive_prune_min_reclaim_tokens=1_000)
@@ -130,7 +130,7 @@ def test_pruned_archive_follows_its_session(home):
         db.messages.append_batch("s1", [NewMessage.from_live(m) for m in msgs[1:]])
         stored = [{"role": "system", "content": "sys"}, *(m.as_openai_message() for m in db.messages.read_conversation(
             "s1", ConversationRequest(include_row_ids=True)))]
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         for m in stored[1:]:
             m[_DB_PERSISTED_MARKER] = True
         _, count = _compressor(db).prune_tool_results_only(stored, current_tokens=100_000)

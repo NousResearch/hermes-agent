@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 const selection = vi.hoisted(() => ({ locale: 'en' }))
 vi.mock('@hermes/plugin-sdk', async () => ({
   ...await (await import('./group-test-utils')).pluginSdkMock({}),
+  useI18n: vi.fn().mockReturnValue({ t: (await import('@/i18n/en')).en }),
   Tip: ({ children, label }: { children: ReactNode; label: string }) => <div title={label}>{children}</div>
 }))
 vi.mock('./canonical-group-labels', async () => {

@@ -12,7 +12,7 @@ configuring that platform, so they materialize only names with *activation evide
   ``wecom_callback`` (registered by the ``wecom`` plugin);
 * an env var (process env, the profile ``.env``, or the active secret scope) under the platform's
   prefix (``TELEGRAM_*``, ``GOOGLE_CHAT_*``) or named in its manifest ``requires_env``
-  (``TWILIO_*`` for sms);
+  (``TWILIO_*`` for the sms plugin);
 * a credential-pool record for it in the profile ``auth.json`` (Photon stores project creds there).
 
 The rule over-approximates on purpose: a false positive costs one import, a false negative would

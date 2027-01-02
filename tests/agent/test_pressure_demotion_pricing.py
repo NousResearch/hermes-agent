@@ -4,11 +4,12 @@ from unittest.mock import patch
 
 import pytest
 
-import agent.context_compressor as cc
+import agent.compaction.context_compressor as cc
+from agent.compaction.stubs import tool_calls_by_result_index
 
 
 def _compressor():
-    with patch("agent.context_compressor.get_model_context_length", return_value=200_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000):
         return cc.ContextCompressor(model="openai/gpt-test", quiet_mode=True, config_context_length=200_000)
 
 
@@ -40,7 +41,7 @@ def test_pressure_pass_row_pricing_stays_linear(build):
     rows, spared = build()
     result = [m.copy() for m in rows]
     with patch.object(cc, "_estimate_msg_budget_tokens", wraps=cc._estimate_msg_budget_tokens) as price:
-        demoted = c._pressure_demote_tail(result, 1, 10_000, cc._tool_calls_by_id(result), 200, spared)
+        demoted = c._pressure_demote_tail(result, 1, 10_000, tool_calls_by_result_index(result), 200, spared)
     assert demoted == (0 if spared else 60)
     assert price.call_count <= 4 * len(rows)
 
@@ -52,7 +53,7 @@ def test_pressure_pass_stops_at_the_first_row_that_fits():
         rows += [{"role": "assistant", "content": "", "tool_calls": [_call(i)]}, _result(i, 8_000)]
     rows.append({"role": "assistant", "content": "done"})
     result = [m.copy() for m in rows]
-    demoted = c._pressure_demote_tail(result, 1, 10_000, cc._tool_calls_by_id(result), 200, range(0))
+    demoted = c._pressure_demote_tail(result, 1, 10_000, tool_calls_by_result_index(result), 200, range(0))
     ceiling = c._tail_soft_ceiling(10_000)
 
     def region(shortened):

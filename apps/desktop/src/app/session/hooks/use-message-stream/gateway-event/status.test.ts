@@ -4,8 +4,10 @@
 // refusals it can mean so the card and toast read like a classified turn:
 // plain words up front, raw text demoted to the detail line, and Retry gone
 // where retrying reproduces the failure.
+import { registryBackendScopeKey } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $billingBlocks, setBillingBlock } from '@/store/billing-block'
 import { $notifications, dismissNotification } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
@@ -14,6 +16,7 @@ import {
   resetProviderAuthHealthForGatewaySwitch,
   resetProviderAuthHealthForTests
 } from '@/store/provider-auth-health'
+import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 
 import { handleStatusEvent } from './status'
 import type { GatewayEventContext } from './types'
@@ -168,6 +171,17 @@ describe('gateway `error` event → error card + toast', () => {
     handleStatusEvent(ctx)
 
     expect(requestDesktopOnboarding).toHaveBeenCalledTimes(1)
+  })
+
+  it('sets up the agent whose chat failed', () => {
+    const { ctx } = errorContext('No provider.', 'provider_not_configured')
+    const owner = { connectionId: 'studio', profile: 'research' }
+
+    setSessionOwnerHint(ctx.sessionId!, owner)
+    handleStatusEvent(ctx)
+    _resetSessionOwnerHintsForTests({ storage: true })
+
+    expect(requestDesktopOnboarding).toHaveBeenCalledWith(expect.any(String), expect.objectContaining(owner))
   })
 
   it('does not route an unrelated failure to onboarding', () => {
@@ -328,4 +342,33 @@ describe('credits notice shared across sessions', () => {
       }
     }
   })
+})
+
+it("takes one account's Nous billing banners down when its credit access is restored, in every chat", () => {
+  const nous = { is_nous: true, message: 'Out of credits', provider: 'nous', provider_label: 'Nous' }
+  const wall = (sessionId: string, connectionId: string, profile: string, block = nous) =>
+    setBillingBlock(sessionId, block as Parameters<typeof setBillingBlock>[1], {
+      backend: registryBackendScopeKey(connectionId, profile),
+      connectionId,
+      profile
+    })
+
+  wall('here', 'studio', 'default')
+  wall('same-account', 'studio', 'default')
+  wall('other-provider', 'studio', 'default', { ...nous, is_nous: false, provider: 'openrouter' })
+  wall('other-agent', 'studio', 'work')
+  wall('other-machine', 'laptop', 'default')
+
+  const payload = { key: 'credits.restored', kind: 'ttl', level: 'success', text: 'Credit access restored' }
+  const ctx = errorContext('').ctx
+  const typed = payload as GatewayEventContext['payload']
+
+  handleStatusEvent({
+    ...ctx,
+    event: { connectionId: 'studio', payload: typed, profile: 'default', type: 'notification.show' },
+    payload: typed
+  })
+
+  expect(Object.keys($billingBlocks.get()).sort()).toEqual(['other-agent', 'other-machine', 'other-provider'])
+  $billingBlocks.set({})
 })

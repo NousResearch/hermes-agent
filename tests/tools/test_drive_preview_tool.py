@@ -114,3 +114,37 @@ def test_empty_answer_distinguishes_no_tab_from_a_stale_app():
 
     assert "no preview tab is open" in result["error"]
     assert "older than this backend" in result["error"]
+
+
+def test_every_schema_argument_reaches_the_app():
+    """The agent's own dispatch lists the arguments it passes on by hand; one missing there is dropped in
+    silence and the tool answers as if it was never given (#97115)."""
+    from types import SimpleNamespace
+
+    from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+
+    sample = {"string": "x", "boolean": True, "integer": 7}
+    properties = ap.ACT_PREVIEW_SCHEMA["parameters"]["properties"]
+    args = {name: (spec.get("enum") or [sample[spec["type"]]])[0] for name, spec in properties.items()}
+    seen = {}
+    agent = SimpleNamespace(drive_preview_callback=lambda payload: seen.update(payload) or "{}")
+    INLINE_TOOL_EXECUTORS["drive_preview"](agent, args, InlineToolContext(effective_task_id="t", tool_call_id="c"))
+
+    assert seen == args
+
+
+def test_errors_name_the_tool_that_opens_a_page():
+    from gateway import local_desktop_ui
+    from tools.annotate_preview_tool import annotate_preview_tool
+    from tools.read_preview_tool import read_preview_tool
+    from tui_gateway import server
+
+    def silent(*_args, **_kwargs):
+        return ""
+
+    for error in (
+        ap.drive_preview_tool(action="elements", callback=silent), annotate_preview_tool(action="clear", callback=silent),
+        read_preview_tool(callback=silent), server._PREVIEW_ACTION_BRIDGE_UNAVAILABLE,
+        local_desktop_ui._PREVIEW_ACTION_BRIDGE_UNAVAILABLE,
+    ):
+        assert "desktop_preview" in error and "open_preview" not in error

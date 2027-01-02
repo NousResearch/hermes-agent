@@ -71,7 +71,13 @@ function mount(onTranscribeAudio: (audio: Blob) => Promise<string>) {
   const onTranscriptAndSend = vi.fn()
 
   const view = renderHook(
-    () => useVoiceRecorder({ focusInput: vi.fn(), onTranscribeAudio, onTranscript, onTranscriptAndSend }),
+    () =>
+      useVoiceRecorder({
+        focusInput: vi.fn(),
+        onTranscribeAudio,
+        onTranscript: text => onTranscript(text),
+        onTranscriptAndSend: text => onTranscriptAndSend(text)
+      }),
     { wrapper }
   )
 
@@ -116,6 +122,19 @@ describe('dictation on/off', () => {
     expect(onTranscriptAndSend).not.toHaveBeenCalled()
     await waitFor(() => expect(view.result.current.voiceStatus).toBe('idle'))
     expect(view.result.current.voiceActivityState.partial).toBe('')
+  })
+
+  it('a failed transcription leaves the words that were on screen in the draft, and never sends them', async () => {
+    const { onTranscript, onTranscriptAndSend, view } = mount(vi.fn().mockRejectedValue(new Error('no answer')))
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(rig.partial).not.toBeNull())
+    act(() => rig.partial!('book a table'))
+    act(() => view.result.current.stopAndSend())
+
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('idle'))
+    expect(onTranscript).toHaveBeenCalledExactlyOnceWith('book a table')
+    expect(onTranscriptAndSend).not.toHaveBeenCalled()
   })
 
   it("streams nothing to the provider when the agent's speech-to-text is off or cannot be checked", async () => {

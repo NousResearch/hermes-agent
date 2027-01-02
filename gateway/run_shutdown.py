@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from agent.i18n import t
+from gateway import room_link_listener
 from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS, Platform
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE,
@@ -199,12 +200,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return 0
 
     def _api_server_hook(self, name: str, *args: Any) -> int:
-        """Call the primary API-server adapter's ``name`` hook, clamped >= 0 (0 when the hook is absent).
-
-        Only the primary API server owns the HTTP listener, so only it is a source of this work.
-        """
-        helper = getattr(getattr(self, "adapters", {}).get(Platform.API_SERVER), name, None)
-        return max(0, int(helper(*args))) if callable(helper) else 0
+        """Sum the ``name`` hook over the adapters owning API work (the api_server platform and the
+        internal RoomLink listener), clamped >= 0 (0 when the hook is absent)."""
+        helpers = [getattr(adapter, name, None) for adapter in room_link_listener.api_adapters(self)]
+        return sum(max(0, int(helper(*args))) for helper in helpers if callable(helper))
 
     def _active_api_run_count(self) -> int:
         """API-server work that is outside ``_running_agents``."""
@@ -1018,10 +1017,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 adapter = self._delivery_adapter_for(source) if source is not None else None
                 if adapter is None:
                     adapter = self._authorization_adapter(platform, profile)
-                if not adapter:
+                if not adapter or not self._notice_allowed(platform, "active session"):
                     continue
-                if not self._notice_allowed(platform, "active session"):
-                    continue
+                if platform == Platform.WEBHOOK and adapter.replies_on_github(chat_id):
+                    continue  # a public PR is no place for a restart notice
                 reply_to_message_id = getattr(source, "message_id", None)
                 if reply_to_message_id is None and restart_key == dedup_key:
                     reply_to_message_id = getattr(restart_source, "message_id", None)
@@ -1458,7 +1457,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 units.append({"kind": "cron", "job_id": job["job_id"], "elapsed_s": job["elapsed_s"],
                               "pid": job["worker_pid"] or os.getpid(), "external": bool(job["worker_pid"]),
                               "wedged": job["job_id"] in wedged,
-                              "restart_safe": bool(job.get("restart_safe"))})
+                              "restart_safe": bool(job.get("restart_safe")), "profile_home": job["profile_home"]})
         units.extend(uncounted_runtime_work_units(self))
         for kind, count in (("api", self._active_api_run_count()), ("deferred", self._active_deferred_agent_worker_count())):
             units.extend({"kind": kind, "pid": os.getpid()} for _ in range(count))
@@ -1537,9 +1536,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         def _mark_cron_interrupted() -> list:
             # kill_all() is global: a cron job mid-dispatch lost its tool subprocess and its agent thread may
             # still emit a plausible response from truncated output — mark it interrupted, never success.
-            # Any cron job still dispatched at this instant just had its tool subprocess killed above
-            # (kill_all() has no per-job-ID targeting — it's a global sweep). No-op when no cron job is in
-            # flight. See #60432.
+            # No-op when no cron job is in flight. See #60432.
             from cron.scheduler import mark_running_jobs_interrupted
             _interrupted = mark_running_jobs_interrupted(
                 f"Gateway shutdown ({phase}) killed the job's tool subprocess before the run finished."
@@ -1599,6 +1596,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         wake_sleeping_watchers(self)
         self._clear_plugin_message_injector()
         self._draining = True
+        from agent.subagents.background import withdraw_waiting
+        withdraw_waiting("gateway stop", shutdown=True)  # the drain below frees slots
         from gateway.run_runtime import drain_gateway_runtime
         await drain_gateway_runtime(self)
         self._mark_api_runs_shutdown_requested()
@@ -1748,7 +1747,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         cancel_completion_batches = getattr(self, "_cancel_process_completion_batch_tasks", None)
         if cancel_completion_batches is not None:
             await cancel_completion_batches()
-        for platform, adapter in list(self.adapters.items()):
+        for platform, adapter in [*self.adapters.items(), *room_link_listener.internal(self)]:
             await self._bounded_adapter_teardown(adapter, platform)
         # Disconnect secondary-profile adapters (multiplex mode).
         _profile_adapters = getattr(self, "_profile_adapters", {})

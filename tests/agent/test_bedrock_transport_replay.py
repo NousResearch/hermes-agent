@@ -29,10 +29,6 @@ class _FakeAgent:
         return value, None
 
     @staticmethod
-    def _deterministic_call_id(name, args, index):
-        return f"call-{index}"
-
-    @staticmethod
     def _derive_responses_function_call_id(value, response_item_id=None):
         return value
 

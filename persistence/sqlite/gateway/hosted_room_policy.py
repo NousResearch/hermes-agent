@@ -21,7 +21,7 @@ from typing import Any, Callable
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import HostedPlacement, PolicyProjectionError, PolicySnapshot, RoomNotFoundError
 from session_rules.hosted_rooms import MAX_LOG_LIMIT, compact_json
-from session_rules.hosted_tasks import validate_task_input
+from session_rules.hosted_tasks import seen_through, validate_task_input
 
 from .._backend import SQLiteStore, register_repository, translated
 from ._hosted_rooms_common import fenced_update
@@ -280,7 +280,7 @@ def _apply_discussion_event(conn: sqlite3.Connection, event: Mapping[str, Any], 
                ) VALUES (?, ?, ?, ?, ?)""",
             (room_id, task_id, kind, execution_generation, seq))
     member_id = _text(payload, "member_id")
-    seen_through_seq = int(payload.get("seen_through_seq") or 0)
+    seen_through_seq = seen_through(str(kind), payload)
     if kind == "turn.settled" and payload.get("message_event_id"):
         committed = _settled_message(conn, room_id, discussion_event_id, payload["message_event_id"])
         if committed is not None:
@@ -389,15 +389,15 @@ def _ensure_cursor_and_transcript(conn: sqlite3.Connection, room_id: str) -> int
     return cursor
 
 
-# The message and terminal events published for ``task_id``; refuses one whose payload names another task.
+# The assignment, message and terminal events published for ``task_id``; refuses one whose payload names another task.
 def _published_task_events(conn: sqlite3.Connection, *, room_id: str, task_id: str | None) -> list[dict[str, Any]]:
     if not task_id:
         return []
     digest = task_id.removeprefix("dtask:")
     rows = conn.execute(
         """SELECT * FROM hosted_room_events
-           WHERE room_id=? AND event_id IN (?, ?) ORDER BY seq""",
-        (room_id, f"dmessage:{digest}", f"dterminal:{digest}"),
+           WHERE room_id=? AND event_id IN (?, ?, ?) ORDER BY seq""",
+        (room_id, f"dassign:{digest}", f"dmessage:{digest}", f"dterminal:{digest}"),
     ).fetchall()
     events = [_event_from_room_row(row) for row in rows]
     if any(event["payload"].get("task_id") != task_id for event in events):
@@ -539,11 +539,11 @@ class SQLiteHostedRoomPolicyRepository:
                 if source_event["kind"] != "message.user" or not thread_id:
                     raise PolicyProjectionError("admitted task source is not a user discussion")
                 # Supersession remains authoritative after the display projection compacts.
-                latest = conn.execute("""SELECT * FROM hosted_room_events
-                    WHERE room_id=? AND kind='message.user' AND json_extract(payload_json, '$.thread_id')=?
-                    ORDER BY seq DESC LIMIT 1""", (room_id, thread_id)).fetchone()
-                if latest is not None:
-                    events[int(latest["seq"])] = _event_from_room_row(latest)
+                # Each may be for another member, so the latest alone cannot say.
+                for later in conn.execute("""SELECT * FROM hosted_room_events
+                        WHERE room_id=? AND kind='message.user' AND json_extract(payload_json, '$.thread_id')=?
+                        AND seq>=? ORDER BY seq DESC LIMIT ?""", (room_id, thread_id, source_event_seq, capacity)):
+                    events[int(later["seq"])] = _event_from_room_row(later)
                 for event in published:
                     events[int(event["seq"])] = event
                 return _with_historical_rosters(conn, room_id, [events[seq] for seq in sorted(events)])
@@ -561,7 +561,7 @@ class SQLiteHostedRoomPolicyRepository:
             # deferred task remains retryable. Its frozen prompt lives in the task.
             by_seq = {event["seq"]: event for event in (*events, *published)}
             by_seq[source_event_seq] = source
-            return [by_seq[seq] for seq in sorted(by_seq)]
+            return _with_historical_rosters(conn, room_id, [by_seq[seq] for seq in sorted(by_seq)])
         with translated():
             capacity = self._prepare(placement, max_active_events)
             return tuple(self._files._hosted_read(placement, _read))

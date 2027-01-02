@@ -83,10 +83,12 @@ def _read_real_row(db_path, session_id):
 
 
 class TestGatewayOwnedSessionTeardown:
-    def test_viewer_teardown_leaves_gateway_owned_row_open(self, tmp_path, monkeypatch):
+    # weixin left core: no plugin registers it in this process, as when only another profile has it installed.
+    @pytest.mark.parametrize("source", ["telegram", "weixin"])
+    def test_viewer_teardown_leaves_gateway_owned_row_open(self, tmp_path, monkeypatch, source):
         session_id = "gateway-owned-session"
         db_path, session, agent = _make_real_session(
-            tmp_path, monkeypatch, source="telegram", session_id=session_id
+            tmp_path, monkeypatch, source=source, session_id=session_id
         )
 
         _teardown_session(session, end_reason="ws_orphan_reap")

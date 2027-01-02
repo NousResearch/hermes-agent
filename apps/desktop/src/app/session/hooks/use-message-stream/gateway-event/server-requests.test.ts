@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registerPreviewNav } from '@/app/chat/right-rail/preview-nav'
+import * as popout from '@/app/chat/right-rail/preview-popout-bridge'
 import { registerPreviewPageReader } from '@/app/chat/right-rail/preview-reader'
 import { registerPreviewScriptRunner } from '@/app/chat/right-rail/preview-script-runner'
 import { group } from '@/components/pane-shell/tree/model'
@@ -247,6 +251,31 @@ describe('approval request routing', () => {
 })
 
 describe('preview action request routing', () => {
+  it('hands the page every argument the gateway can send for an action', async () => {
+    // What the wire carries for the tool, minus the fields that route the request.
+    const contract = JSON.parse(
+      readFileSync(resolve(process.cwd(), '../shared/src/gateway-contract.openrpc.json'), 'utf8')
+    )
+    const routing = ['session_id', 'room_id', 'profile', 'vault', 'action']
+    const names = Object.keys(contract.components.schemas.PreviewActRequestParams.properties)
+    const args = names.filter(name => !routing.includes(name))
+    const act = vi.spyOn(popout, 'requestPopoutPreviewAct').mockResolvedValue({ success: true })
+    const sent = Object.fromEntries(args.map(name => [name, ['allow_shortcut', 'full'].includes(name) || `<${name}>`]))
+
+    try {
+      const { respond } = deliver('preview.act', { ...sent, action: 'elements', session_id: 'session-a' }, 'session-a')
+      await vi.waitFor(() => expect(respond).toHaveBeenCalled())
+
+      const got = act.mock.calls[0][0] as Record<string, unknown>
+      const camel = (name: string) => name.replace(/_(\w)/g, (_, letter: string) => letter.toUpperCase())
+
+      expect(args.length).toBeGreaterThan(8)
+      expect(Object.fromEntries(args.map(name => [name, got[camel(name)]]))).toEqual(sent)
+    } finally {
+      act.mockRestore()
+    }
+  })
+
   it('retries a replayed scoped request only while no session is bound yet', () => {
     expect(previewSessionRoute({ replayed: true, sessionId: 'session-a', activeSessionId: null })).toBe('retry')
     expect(previewSessionRoute({ replayed: true, sessionId: 'session-a', activeSessionId: 'session-a' })).toBe('run')
@@ -729,7 +758,11 @@ describe('preview requests act for the session that asked (#73890)', () => {
       expect(back).not.toHaveBeenCalled()
 
       // Told to open a page, it gets one of its own instead of navigating the pinned one away.
-      openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b', 'rt-b')
+      openPreview(
+        { kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' },
+        'stored-b',
+        'rt-b'
+      )
       expect($previewTabs.get().map(tab => [tab.sessionId, tab.target.url])).toEqual([
         ['stored-a', 'https://a.example'],
         ['stored-b', 'https://b.example']

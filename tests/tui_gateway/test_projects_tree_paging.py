@@ -281,8 +281,12 @@ def test_paged_project_preserves_pinned_and_running_shelf_items(monkeypatch, tmp
             shelf_by_id = {s["id"]: s for s in node["shelfSessions"]}
             assert {db_pinned_id, client_pinned_id, running_id, leased_running_id} <= set(shelf_by_id)
             assert shelf_by_id[db_pinned_id]["pinned"] is True
+            assert not shelf_by_id[db_pinned_id].get("is_running")
             assert shelf_by_id[running_id]["is_active"] is True
+            assert shelf_by_id[running_id]["is_running"] is True
             assert shelf_by_id[leased_running_id]["is_active"] is True
+            assert shelf_by_id[leased_running_id]["is_running"] is True
+            assert all(not s.get("is_running") for s in node["previewSessions"])
 
             drill = _ok_rpc(
                 "projects.project_sessions",

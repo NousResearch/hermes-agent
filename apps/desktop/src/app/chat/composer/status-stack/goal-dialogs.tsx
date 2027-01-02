@@ -43,7 +43,7 @@ import {
 } from '@/store/session-control'
 import type { SessionInfo } from '@/types/hermes'
 
-import { useSessionValue } from './session-control-utils'
+import { controlFailureMessage, useSessionValue } from './session-control-utils'
 
 type Ctrl = ReturnType<typeof useI18n>['t']['statusStack']['control']
 
@@ -525,7 +525,7 @@ function useSubmit(ctrl: Ctrl, onSave: (text: string) => Promise<unknown>) {
     try {
       await onSave(text)
     } catch (err) {
-      setError(ctrl.actionFailed(err instanceof Error ? err.message : String(err)))
+      setError(controlFailureMessage(ctrl, err))
     } finally {
       setSaving(false)
     }

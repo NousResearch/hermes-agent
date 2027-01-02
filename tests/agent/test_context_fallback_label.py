@@ -112,7 +112,7 @@ class TestFallbackSourceIsOwnedByTheCompressor:
     """Greptile on f6e7d756: the label must follow the lookup that produced the window, not the route's latest."""
 
     def test_a_later_lookup_on_the_same_route_keeps_a_live_compressors_label(self, _quiet_custom_endpoint):
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         from agent.compaction.context_accounting import agent_context_marker
         from agent.model_metadata import DEFAULT_FALLBACK_CONTEXT
         compressor = ContextCompressor(model="mystery-model", base_url=LOCAL_URL, provider="custom", quiet_mode=True)
@@ -154,20 +154,23 @@ class TestFallbackIsLabelledOnSurfaces:
         assert "(fallback" in line and "(detected)" not in line
         assert "model.context_length" in line
 
-    def _cli_with_bedrock_agent(self, model="acme.unknown-model-v1", context_length=128_000):
+    def _cli_with_bedrock_agent(self, model="acme.unknown-model-v1"):
         from datetime import datetime, timedelta
+        from agent.compaction.context_compressor import ContextCompressor
         from cli import HermesCLI
         cli_obj = HermesCLI.__new__(HermesCLI)
         cli_obj.model = model
         cli_obj.session_start = datetime.now() - timedelta(minutes=3)
         cli_obj.conversation_history = [{"role": "user", "content": "hi"}]
+        # A real engine whose window lookup defaulted: the meter and the marker read the same lookup.
+        compressor = ContextCompressor(model=model, base_url=RUNTIME_URL, provider="bedrock", quiet_mode=True)
+        compressor.update_from_response({"prompt_tokens": 9_000, "completion_tokens": 0})
         cli_obj.agent = SimpleNamespace(
             model=model, provider="bedrock", base_url=RUNTIME_URL, _config_context_length=None,
             session_input_tokens=9_000, session_output_tokens=1_000, session_cache_read_tokens=0,
             session_cache_write_tokens=0, session_prompt_tokens=9_000, session_completion_tokens=1_000,
             session_total_tokens=10_000, session_api_calls=2, get_rate_limit_state=lambda: None,
-            context_compressor=SimpleNamespace(last_prompt_tokens=9_000, context_length=context_length,
-                                               compression_count=0, _config_context_length=None),
+            context_compressor=compressor,
         )
         cli_obj._account_usage_view = lambda: ([], [], False, None)
         cli_obj.verbose = False
@@ -197,8 +200,12 @@ class TestFallbackIsLabelledOnSurfaces:
                           session_input_tokens=9_000, session_output_tokens=1_000, session_total_tokens=10_000,
                           session_api_calls=2, session_cache_read_tokens=0, session_cache_write_tokens=0)
         agent.get_rate_limit_state.return_value = None
-        agent.context_compressor = SimpleNamespace(last_prompt_tokens=9_000, context_length=128_000,
-                                                   compression_count=0, _config_context_length=None)
+        from agent.compaction.context_compressor import ContextCompressor
+        # A real engine whose window lookup defaulted, as on the CLI surfaces above.
+        agent.context_compressor = ContextCompressor(model="acme.unknown-model-v1", base_url=RUNTIME_URL,
+                                                     provider="bedrock", quiet_mode=True)
+        agent.context_compressor.update_from_response({"prompt_tokens": 9_000, "completion_tokens": 0})
+        agent._config_context_length = None
         from gateway.slash_commands_status import _usage_agent_stats_lines
         line = next(x for x in _usage_agent_stats_lines(agent) if "128,000" in x)
         assert "(fallback)" in line

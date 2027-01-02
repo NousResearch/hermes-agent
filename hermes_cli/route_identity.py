@@ -138,13 +138,22 @@ def drop_stale_model_route(model_cfg: Any, provider: Any, config: Any = None) ->
     return popped, False
 
 
+def configured_model_base_url(config: dict[str, Any]) -> str:
+    """The endpoint of config.yaml's main model: ``model.base_url``, else its named provider's; "" if unknown."""
+    from agent.agent_init import _configured_default_base_url
+    from hermes_cli.config import get_compatible_custom_providers
+    model_cfg = config.get("model")
+    return _configured_default_base_url(config, model_cfg if isinstance(model_cfg, dict) else {},
+                                        get_compatible_custom_providers(config))
+
+
 def should_clear_context_pin(configured_model: Any, active_model: Any, configured_base_url: Any, active_base_url: Any,
                              configured_provider: Any, active_provider: Any) -> bool:
     """True when a configured ``model.context_length`` pin no longer matches its runtime route.
     Fail-closed: any error during route comparison returns ``True`` (drop the pin) so a stale window
     never silently inflates the compression threshold."""
-    configured_model = str(configured_model or "").strip()
-    if configured_model and configured_model != str(active_model or "").strip():
+    from hermes_cli.model_normalize import same_served_model
+    if str(configured_model or "").strip() and not same_served_model(configured_model, active_model, active_base_url):
         return True
     try:
         from agent.agent_init import _context_route_mismatch

@@ -372,6 +372,22 @@ def _copy_catalog(payload: dict) -> dict:
     }
 
 
+def standalone_desktop_catalog(payload: dict) -> dict:
+    """The in-process dispatcher's catalog copy (standalone ``hermes serve`` with
+    ``dashboard.sessions: legacy``, TUI/Ink, ACP): its ``slash.exec`` runs a command family itself
+    — the classic CLI's worker — so a registry-declared bare-only Desktop scope does not apply
+    there (``desktop_bare_only`` in ``hermes_cli/commands.py``). The shared gateway answers
+    through ``gateway/session_discovery.py`` with the shipped shape. Rewrites the returned copy
+    only: the cached payload keeps the shared-gateway metadata."""
+    from hermes_cli.commands import infer_argument_mode, resolve_command
+    for key, meta in payload["commands"].items():
+        if not meta.pop("desktop_bare_only", False):
+            continue
+        command = resolve_command(key.lstrip("/"))
+        meta["argument_mode"] = infer_argument_mode(command) if command is not None else None
+    return payload
+
+
 def _lookup_catalog_entry(scope_key: tuple) -> _CatalogCacheEntry | None:
     with _CATALOG_LOCK:
         entry = _CATALOG_CACHE.get(scope_key)

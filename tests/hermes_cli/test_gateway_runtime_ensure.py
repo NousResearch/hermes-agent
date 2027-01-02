@@ -584,6 +584,38 @@ def test_dead_unmanaged_start_is_a_prompt_terminal_verdict(tmp_path, monkeypatch
     assert "gateway-stdio.log" in result.detail
 
 
+@pytest.mark.platforms("linux", "macos")
+def test_a_dead_start_verdict_prefixes_every_report_line(tmp_path, monkeypatch):
+    """The verdict a client prints when a start died: the head, then one ``gateway <state>:`` line per
+    line of that launch's report, so a client that echoes verdict lines (Ink) shows the status line,
+    the redacted tail and ``Full log:`` rather than dropping the bare report lines."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service, gateway_runtime_start as start
+    from hermes_cli.gateway_runtime_attach import failure_message
+
+    home = tmp_path / "profile"
+    (home / "logs").mkdir(parents=True, mode=0o700)
+    children = []
+
+    def dead_start(target, **kwargs):
+        log = (target / "logs" / "gateway-stdio.log").open("ab")
+        code = ("import sys; print('RuntimeError: no credentials'); sys.exit(78)")
+        children.append(subprocess.Popen([sys.executable, "-c", code], stdout=log, stderr=log))
+        return children[-1]
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", dead_start)
+    receipt = runtime.ensure_gateway_runtime(home, timeout=20.0)
+    assert (receipt.state, receipt.reason_code) == ("inaccessible", "runtime_exited")
+    assert len(children) == 1
+
+    lines = failure_message(receipt).splitlines()
+    assert lines[0] == "gateway inaccessible: runtime_exited"
+    assert len(lines) == 1 + len([line for line in receipt.detail.splitlines() if line.strip()])
+    assert all(line.startswith("gateway inaccessible: ") for line in lines), lines
+    assert any("exited with status 78" in line for line in lines), lines
+    assert any("RuntimeError: no credentials" in line for line in lines), lines
+    assert lines[-1].startswith("gateway inaccessible: Full log: "), lines
+
+
 def _refused_home(tmp_path):
     """A profile whose store this build refuses to take over. Only the refusing gateway's own record may say so: the
     same failure may have another cause, and the start may run a build that reads the store."""

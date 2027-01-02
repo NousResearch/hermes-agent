@@ -300,6 +300,51 @@ def test_rewritten_held_row_ids_is_the_compare_compact_runs_under_cas(backend, s
     assert repo.rewritten_held_row_ids(S, held) == ()  # inactive rows are not reported
 
 
+def _held_twins(repo) -> list[HeldMessage]:
+    """The unaddressed held shape (``message_uid`` + version, no row id) of two ``twin`` user rows."""
+    repo.append(S, msg("steer", 0, message_uid="twin"))
+    repo.append(S, msg("working", 1, "assistant"))
+    repo.append(S, msg("summary with steer", 2, message_uid="twin"))
+    repo.append(S, msg("done", 3, "assistant"))
+    held = [HeldMessage(role=live.role, content=live.content, timestamp=live.timestamp,
+                        db_row_snapshot=live.db_row_snapshot, message_uid=live.message_uid,
+                        persisted=live.db_persisted)
+            for live in repo.read_conversation(S, ConversationRequest(repair_alternation=True))
+            if live.message_uid == "twin"]
+    assert len(held) == 2 and all(message.row_id is None for message in held)
+    return held
+
+
+def test_prune_cannot_restore_a_fully_rewound_uid(backend, scope_a):
+    """A held copy named by ``message_uid`` alone whose whole group was rewound has no active row left to
+    compare: the read-only probe reports nothing, and the commit refuses instead of restoring it."""
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=S, source="cli"))
+    repo = store.messages
+    held = _held_twins(repo)
+    repo.rewind_user_turn(S, -2)
+    before = visibility(backend, scope_a)
+    assert repo.rewritten_held_row_ids(S, held) == ()  # a read names no active row and never refuses
+    with pytest.raises(HeldRowRewritten):
+        repo.compact(S, [msg("SUMMARY", 9, "assistant")], held_for_cas=held)
+    assert visibility(backend, scope_a) == before
+
+
+def test_a_stale_prune_cannot_resurrect_a_compacted_uid_group(backend, scope_a):
+    """A competing compaction archives both copies of the uid instead of rewinding them. The stale
+    unaddressed prune must refuse there too: the whole group is inactive, and pruning would put it back."""
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=S, source="cli"))
+    repo = store.messages
+    held = _held_twins(repo)
+    repo.compact(S, [msg("SUMMARY", 9, "assistant")])  # the other writer's commit archives the group
+    before = visibility(backend, scope_a)
+    assert repo.rewritten_held_row_ids(S, held) == ()
+    with pytest.raises(HeldRowRewritten):
+        repo.compact(S, [msg("OTHER", 9, "assistant")], held_for_cas=held)
+    assert visibility(backend, scope_a) == before
+
+
 def test_plan_user_turn_rewind_reads_and_checks_without_writing(backend, scope_a):
     ids = dialogue(backend, scope_a)
     repo = backend.open(scope_a).messages

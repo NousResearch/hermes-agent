@@ -354,7 +354,7 @@ def _pre_adoption_latch(agent):
     live = SimpleNamespace(route='route', event_stream=SimpleNamespace(execution={'execution_generation': 2},
                                                                        lock=threading.Lock()))
     authority = SimpleNamespace(sessions={'s': live}, pending_stops={}, pending_stop_causes={}, adopted={},
-                                delivered_stops={}, pending_steers={}, _managed_workers={},
+                                delivered_stops={}, pending_steers={}, _managed_workers={}, _worker_returned={},
                                 runner=SimpleNamespace(_running_agents={}))
     run_runtime.stop_authority_turns(authority, in_process=True)
     assert authority.pending_stops == {'s': 2}

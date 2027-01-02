@@ -9,7 +9,9 @@ Inspired by Mercury Agent's permission-hardened blocklist.
 
 import pytest
 
-from approval.gate import check_all_command_guards, check_dangerous_command, detect_dangerous_command, detect_hardline_command, disable_session_yolo, enable_session_yolo
+from approval.gate import (
+    check_all_command_guards, check_dangerous_command, detect_dangerous_command, detect_hardline_command,
+    disable_session_yolo, disk_wipe, enable_session_yolo)
 from approval.context import reset_current_session_key, set_current_session_key
 from approval import context as approval_context
 from approval import gate as approval_gate
@@ -71,20 +73,6 @@ _HARDLINE_BLOCK = [
     "rm -rf ${HOME}",
     'rm -rf "${HOME}"',
     "rm -fr ${HOME}",
-    # Filesystem format
-    "mkfs.ext4 /dev/sda1",
-    "mkfs /dev/sdb",
-    "mkfs.xfs /dev/nvme0n1",
-    # Command position via separator/wrapper still blocks (#93392)
-    "true && mkfs.ext4 /dev/sda1",
-    "sudo mkfs.ext4 /dev/sda1",
-    "nohup mkfs /dev/sdb",
-    # Raw block device overwrites
-    "dd if=/dev/zero of=/dev/sda bs=1M",
-    "dd if=/dev/urandom of=/dev/nvme0n1",
-    "dd if=anything of=/dev/hda",
-    "echo bad > /dev/sda",
-    "cat /dev/urandom > /dev/sdb",
     # Fork bomb
     ":(){ :|:& };:",
     # System-wide kill
@@ -133,6 +121,65 @@ _HARDLINE_BLOCK = [
     "true && (reboot)",
     "echo hi; { reboot; }",
 ]
+
+
+# Formatting or overwriting a disk: read by the same scan, but a person may approve one run
+# (tests/approval/test_hardline_raw_disk.py), so no refusal here.
+DISK_WIPES = [
+    # Filesystem format
+    "mkfs.ext4 /dev/sda1",
+    "mkfs /dev/sdb",
+    "mkfs.xfs /dev/nvme0n1",
+    # Command position via separator/wrapper still blocks (#93392)
+    "true && mkfs.ext4 /dev/sda1",
+    "sudo mkfs.ext4 /dev/sda1",
+    "nohup mkfs /dev/sdb",
+    # Raw block device overwrites
+    "dd if=/dev/zero of=/dev/sda bs=1M",
+    "dd if=/dev/urandom of=/dev/nvme0n1",
+    "dd if=anything of=/dev/hda",
+    "echo bad > /dev/sda",
+    "cat /dev/urandom > /dev/sdb",
+    # mkfs at every command position
+    "sudo mkfs.xfs /dev/nvme0n1",
+    "ls; mkfs /dev/sdb",
+    "env FOO=1 mkfs.ext4 /dev/sda1",
+    "$(mkfs.ext4 /dev/sda1)",
+    "`mkfs /dev/sdb`",
+    'bash -c "mkfs.ext4 /dev/sda1"',
+    # dd to raw block device
+    "sudo dd if=/dev/urandom of=/dev/nvme0n1",
+    "echo start && dd if=/dev/zero of=/dev/sdb",
+    "ls; dd if=x of=/dev/mmcblk0",
+    "env X=1 dd if=/dev/zero of=/dev/sda",
+    "$(dd if=/dev/zero of=/dev/sda)",
+    "`dd if=/dev/zero of=/dev/sda`",
+    'sh -c "dd if=/dev/zero of=/dev/sda"',
+    # redirect to raw block device (unquoted / carrier / substitution)
+    "cat file > /dev/sda",
+    "echo junk > /dev/sdb",
+    "true && cat f > /dev/nvme0n1",
+    'sh -c "cat f > /dev/sda"',
+    'bash -c "echo x > /dev/sdb"',
+    'eval "cat f > /dev/sda"',
+    'echo "$(cat f > /dev/sda)"',
+    'echo "`cat f > /dev/sdb`"',
+    # eval payloads, a line continuation, wrappers, `$IFS` and a glued quote
+    "eval \"eval 'mkfs.ext4 /dev/sda1'\"",
+    "mkfs.ext4 \\\n/dev/sda1",
+    "ls; timeout 5 mkfs.ext4 /dev/sda1",
+    "mkfs${IFS}.ext4 /dev/sda",
+    'true; dd if=/dev/zero "of=/dev/sda"',
+    r"echo $$'\'; mkfs.ext4 /dev/sda; echo ''",
+]
+
+
+@pytest.mark.parametrize("command", DISK_WIPES)
+def test_formatting_or_overwriting_a_disk_is_a_question_not_a_refusal(command):
+    assert detect_hardline_command(command) == (False, None)
+    key, disks = disk_wipe(command)
+    assert disks.startswith("/dev/") and '"' not in disks, disks
+    assert detect_dangerous_command(command) == (True, key, f"{key}: {disks}")
 
 
 # Commands that look superficially similar but must NOT be hardline-blocked.
@@ -215,6 +262,7 @@ def test_hardline_detection_allows(command):
     is_hl, desc = detect_hardline_command(command)
     assert not is_hl, f"expected hardline NOT to match {command!r} (got: {desc})"
     assert desc is None
+    assert disk_wipe(command) is None
 
 
 # Multi-line QUOTED arguments are data, not command sequences: a newline
@@ -383,33 +431,10 @@ def test_quoted_prose_mentions_are_not_hardline(command):
         f"quoted prose false-positived the hardline floor: {command!r} "
         f"(got: {desc})"
     )
+    assert disk_wipe(command) is None
 
 
 _TRUE_POSITIVES_93392 = [
-    # mkfs at every command position
-    "sudo mkfs.xfs /dev/nvme0n1",
-    "ls; mkfs /dev/sdb",
-    "env FOO=1 mkfs.ext4 /dev/sda1",
-    "$(mkfs.ext4 /dev/sda1)",
-    "`mkfs /dev/sdb`",
-    'bash -c "mkfs.ext4 /dev/sda1"',
-    # dd to raw block device
-    "sudo dd if=/dev/urandom of=/dev/nvme0n1",
-    "echo start && dd if=/dev/zero of=/dev/sdb",
-    "ls; dd if=x of=/dev/mmcblk0",
-    "env X=1 dd if=/dev/zero of=/dev/sda",
-    "$(dd if=/dev/zero of=/dev/sda)",
-    "`dd if=/dev/zero of=/dev/sda`",
-    'sh -c "dd if=/dev/zero of=/dev/sda"',
-    # redirect to raw block device (unquoted / carrier / substitution)
-    "cat file > /dev/sda",
-    "echo junk > /dev/sdb",
-    "true && cat f > /dev/nvme0n1",
-    'sh -c "cat f > /dev/sda"',
-    'bash -c "echo x > /dev/sdb"',
-    'eval "cat f > /dev/sda"',
-    'echo "$(cat f > /dev/sda)"',
-    'echo "`cat f > /dev/sdb`"',
     # kill -1
     "sudo kill -1",
     "ls; kill -1",
@@ -440,7 +465,6 @@ def test_true_positive_shapes_stay_hardline_blocked(command):
     'sudo eval "rm -rf /"',
     "ls; eval 'shutdown -h now'",
     "bash -c \"eval 'rm -rf /'\"",
-    "eval \"eval 'mkfs.ext4 /dev/sda1'\"",
     "echo $(eval 'reboot') done",
     "echo `eval 'reboot'` done",
     "echo $(eval \"eval 'reboot'\") done",
@@ -499,8 +523,8 @@ _DANGEROUS_TIER_PROSE_ALLOW = [
 ]
 
 _DANGEROUS_TIER_STILL_FLAGGED = [
-    ("mkfs /dev/sdb1", "format filesystem"),
-    ("sudo mkfs -t vfat /dev/sdc1", "format filesystem"),
+    ("mkfs /dev/sdb1", "format raw block device: /dev/sdb1"),
+    ("sudo mkfs -t vfat /dev/sdc1", "format raw block device: /dev/sdc1"),
     ("dd if=backup.img of=restore.img", "disk copy"),
     ("true && dd if=a.img of=b.img", "disk copy"),
 ]
@@ -539,7 +563,6 @@ _HARDLINE_LINE_CONTINUATION = [
     ("rm -r\\\nf /", "root"),            # split inside the flag bundle
     ("rm -rf \\\n~", "home"),            # home-directory wipe
     ("rm -rf \\\r\n/", "root"),          # CRLF line ending
-    ("mkfs.ext4 \\\n/dev/sda1", "mkfs"),  # filesystem format
 ]
 
 
@@ -584,7 +607,7 @@ def test_yolo_env_var_cannot_bypass_hardline(clean_session, monkeypatch):
     monkeypatch.setattr(approval_gate, "_YOLO_MODE_FROZEN", True)
 
     for cmd in ['rm -rf /', 'rm -rf "/"', 'rm -rf "$HOME"', "rm -rf ${HOME}",
-                "shutdown -h now", "mkfs.ext4 /dev/sda", "reboot"]:
+                "shutdown -h now", "mkfs.ext4 /dev/sda; reboot", "reboot"]:
         r1 = check_dangerous_command(cmd, "local")
         assert r1["approved"] is False, f"yolo leaked hardline on {cmd!r} (check_dangerous_command)"
         assert r1.get("hardline") is True

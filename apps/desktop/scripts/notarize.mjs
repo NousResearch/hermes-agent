@@ -66,13 +66,16 @@ function resolveApiKeyPath(rawValue) {
     throw new Error('APPLE_API_KEY must be a file path or inline .p8 key content')
   }
 
-  const tempPath = path.join(os.tmpdir(), `hermes-notary-${Date.now()}-${process.pid}.p8`)
-  fs.writeFileSync(tempPath, value, 'utf8')
+  // The temp dir can be shared: a new owner-only directory keeps other accounts from reading the key
+  // or planting a file or link at its path.
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-notary-'))
+  const tempPath = path.join(tempDir, 'key.p8')
+  fs.writeFileSync(tempPath, value, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
   return {
     keyPath: tempPath,
     cleanup: () => {
       try {
-        fs.rmSync(tempPath, { force: true })
+        fs.rmSync(tempDir, { recursive: true, force: true })
       } catch {
         // Best-effort cleanup.
       }

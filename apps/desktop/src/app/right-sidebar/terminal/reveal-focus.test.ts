@@ -13,6 +13,7 @@ import { useKeybinds } from '@/app/hooks/use-keybinds'
 import { $terminalCollapsedRail, $terminalTakeover, setTerminalTakeover } from '@/app/right-sidebar/store'
 import { terminalPaletteToggle } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useStatusbarItems } from '@/app/shell/hooks/use-statusbar-items'
+import { $expandedPane } from '@/components/pane-shell/tree/expanded-pane'
 import { group, split } from '@/components/pane-shell/tree/model'
 import {
   $hiddenTreePanes,
@@ -366,4 +367,22 @@ it.each([false, true])('hides the closed terminal rail only in the redesign (%s)
     $activeTerminalId.set(null)
     $shellChoice.set(null)
   }
+})
+
+it.each([
+  ['the shortcut', pressShowTerminal],
+  ['the palette row', paletteRun],
+  ['the statusbar button', statusbarSelect]
+])('shows a terminal that an expanded page covers, instead of closing it unseen (%s)', (_name, ask) => {
+  const flush = installRaf()
+  const terminal = mountTerminal(true)
+  revealTreePane('terminal')
+  $expandedPane.set('preview-tile:url:1')
+
+  ask()
+  flush()
+
+  expect($expandedPane.get()).toBeNull()
+  expect(isPaneVisible('terminal')).toBe(true)
+  expect(window.document.activeElement).toBe(terminal)
 })

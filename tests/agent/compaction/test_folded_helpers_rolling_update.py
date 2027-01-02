@@ -3,7 +3,8 @@
 Each case runs in a fresh interpreter that first plays the pre-update process: it holds what that process
 had already imported, then loads the updated modules from disk.
 
-* An idle TUI or gateway started on the previous release already holds ``agent.compaction.policy``,
+* An idle TUI or gateway (or a cron scheduler that has not built an agent yet) started on the previous
+  release already holds ``agent.compaction.policy``,
   ``session``, ``attempt`` and ``assembly``, without the folded names. Every module that loads after the
   update, and every lazy import a running process makes, must still import cleanly. So callers import the
   folded names from the new ``agent.compaction._*`` modules, never from those four owners.
@@ -58,6 +59,9 @@ def precache(owner):
 
 stale = {owner: precache(owner) for owner in OWNERS}
 assert not hasattr(stale["policy"], "in_place_compaction")
+assert not [n for n in ("MAX_TAIL_MESSAGE_FLOOR", "TAIL_MAX_THRESHOLD_FRACTION", "tail_soft_ceiling",
+                        "lean_trigger_limit", "min_tail_rows", "plan_compaction_cut", "CutPlanFact")
+            if hasattr(stale["policy"], n)]
 assert not hasattr(stale["session"], "context_engine_persistence")
 assert not hasattr(stale["attempt"], "revalidate_compression_feasibility")
 assert not hasattr(stale["assembly"], "is_user_role_scaffolding")
@@ -69,11 +73,12 @@ assert not [n for n in sys.modules if n.startswith("agent.compaction._")]
 _ENTRY_IMPORTS = [
     "import agent.agent_init",
     "import agent.conversation_compression",
-    "import agent.context_compressor",
+    "import agent.compaction.conversation_compression",
+    "import agent.compaction.context_compressor",
     "import agent.turn_context",
     "import agent.route_binding",
-    "import agent.compaction.turn.preflight",
-    "import agent.compaction.conversation_compression_recovery",
+    "import agent.compaction.turn.preflight_flow",
+    "import agent.compaction.persistence.recovery",
     "import agent.compaction.transcript_anchors",
     "import agent.compaction.conversation_compression_reply_anchor",
     "import agent.compaction.row_kinds",
@@ -108,6 +113,19 @@ from types import SimpleNamespace
 agent = SimpleNamespace(compression_enabled=False, context_compressor=object())
 revalidate_compression_feasibility(agent)
 assert agent._compression_feasibility_checked is True
+# The compressor loaded beside the stale policy builds and prices its tail from the fresh _tail_limits.
+from agent.compaction.context_compressor import ContextCompressor
+cc = ContextCompressor(model="test-model", config_context_length=256_000, quiet_mode=True)
+assert cc._tail_soft_ceiling(10_000) == 15_000
+# The one cut planner loads fresh beside the stale policy and plans with that policy's snapshot.
+from agent.compaction._cut_planner import plan_compaction_cut
+rows = [{{"role": "system", "content": "s"}}] + [{{"role": r, "content": "x" * 400}} for r in ("user", "assistant") * 6]
+policy = stale["policy"].CompactionPolicy(
+    enabled=True, context_length=256_000, threshold=128_000, tail_budget=200, protect_first_n=0, protect_last_n=3,
+    max_attempts=3, abort_on_failure=False, input_window=256_000,
+)
+fact = plan_compaction_cut(rows, policy, price=lambda i: 50, head_end=1)
+assert 1 < fact.tail_start < len(rows)
 """)
 
 
@@ -141,22 +159,111 @@ assert not s.is_user_role_scaffolding({{"role": "user", "content": "plain words"
 """)
 
 
+# Every runtime nudge a pre-provenance ``turns`` may not recognize, and the same nudge with a person's question.
+_NUDGE_TEXTS = (
+    "[System: Your previous response was truncated by the output length limit. Continue.]",
+    "[System: The previous response was cut off by a network error mid-stream. Continue.]",
+    "[System: Your previous tool call (write_file) was too large and the stream timed out.]",
+    "[IMPORTANT: Background process proc_1 finished.]",
+    "[IMPORTANT: Shell hook wake. Output 1.]",
+)
+
+
+def test_scaffolding_fallbacks_equal_the_live_markers() -> None:
+    from agent.compaction import _scaffolding
+    from session_rules import turns
+
+    assert _scaffolding._PRE_PROVENANCE_RUNTIME_PREFIXES == (
+        turns._LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX, turns._BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
+        turns.HOOK_WAKE_PREFIX,
+    )
+    assert _scaffolding.LENGTH_CONTINUATION_NUDGE is turns.LENGTH_CONTINUATION_NUDGE
+
+
+def test_scaffolding_beside_a_cached_pre_provenance_turns_still_rejects_every_nudge() -> None:
+    _run(f"""
+import re
+import session_rules.turns
+live = session_rules.turns.LENGTH_CONTINUATION_NUDGE.pattern
+nudge = session_rules.turns.LENGTH_CONTINUATION_NUDGE
+del session_rules.turns.user_row_provenance, session_rules.turns.LENGTH_CONTINUATION_NUDGE
+from agent.compaction import _scaffolding as s
+session_rules.turns.LENGTH_CONTINUATION_NUDGE = nudge  # the cached module's own runtime test is unaffected
+assert s.user_row_provenance is None and s.LENGTH_CONTINUATION_NUDGE.pattern == live
+for text in {_NUDGE_TEXTS!r}:
+    assert s.is_user_role_scaffolding({{"role": "user", "content": "[2026-12-05T01:26:54+0100] " + text}}), text
+assert not s.is_user_role_scaffolding({{"role": "user", "content": {_NUDGE_TEXTS[0]!r} + " why do I see this?"}})
+""")
+
+
+def test_scaffolding_beside_a_cached_exact_match_turns_rejects_older_nudge_tails() -> None:
+    # The release just before: ``user_row_provenance`` exists, but its runtime test knows only today's wordings.
+    _run(f"""
+import session_rules.turns as t
+from session_rules.timestamps import strip_leading_timestamp_prefixes
+nudge, live_test = t.LENGTH_CONTINUATION_NUDGE, t.is_runtime_user_text
+exact = {{t._LENGTH_CONTINUATION_NETWORK_STUB, t._LEGACY_LENGTH_CONTINUATION_NETWORK_STUB, t._LENGTH_CONTINUATION_OUTPUT_LIMIT}}
+def exact_only(content):
+    text = strip_leading_timestamp_prefixes(t._content_text_for_contains(content).lstrip()).strip()
+    return text in exact or (live_test(content) and not nudge.fullmatch(text))
+t.is_runtime_user_text = exact_only
+del t.LENGTH_CONTINUATION_NUDGE
+from agent.compaction import _scaffolding as s, cut_plan
+t.LENGTH_CONTINUATION_NUDGE = nudge  # only the name import fails; ``exact_only`` stands in for the old test
+for text in {_NUDGE_TEXTS[:2]!r}:
+    row = {{"role": "user", "content": text}}
+    assert not exact_only(text) and s.is_user_role_scaffolding(row) and not cut_plan.is_real_user_turn(row), text
+assert not s.is_user_role_scaffolding({{"role": "user", "content": {_NUDGE_TEXTS[0]!r} + " why?"}})
+""")
+
+
+def test_summary_and_assembly_reject_scaffolding_beside_a_cached_older_cut_plan_predicate() -> None:
+    # An older cached ``cut_plan.is_real_user_turn`` asked only ``session_rules.turns``; flagged nudges passed it.
+    from unittest import mock
+
+    from agent.compaction import assembly
+    from agent.compaction.context_compressor import (
+        _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX,
+        ContextCompressor,
+    )
+    from session_rules import turns
+
+    nudge = {"role": "user", "content": "Verify the change before finishing.", "_verification_stop_synthetic": True}
+    compressor = ContextCompressor.__new__(ContextCompressor)
+    compressor.quiet_mode = True
+    carrier = {"role": "assistant", "content": SUMMARY_PREFIX + "\nran.\n\n" + _SUMMARY_END_MARKER,
+               COMPRESSED_SUMMARY_METADATA_KEY: True}
+    with mock.patch.object(assembly, "_cut_is_real_user_turn", turns._is_real_user_turn):
+        assert ContextCompressor._is_real_user_turn(nudge)
+        sample = compressor._user_language_reference([{"role": "user", "content": "Arregla el cargador"}, nudge])
+        out = compressor._reappend_inflight_user_task(
+            [{"role": "system", "content": "s"}, carrier, nudge, {"role": "assistant", "content": "ok"}],
+            {"role": "user", "content": "Rename the config loader"},
+        )
+    assert sample == "Arregla el cargador"
+    assert any(_INFLIGHT_TASK_REPLAY_HEADER in str(m.get("content")) for m in out), out
+
+
 def test_new_helper_modules_stay_light_and_the_owners_reexport_them() -> None:
     _run("""
 import sys
 import agent.compaction.attempt, agent.compaction.policy, agent.compaction.stubs, agent.compaction.guard
-heavy = ("agent.context_compressor", "agent.conversation_compression", "agent.compaction.summary", "utils")
+heavy = ("agent.compaction.context_compressor", "agent.conversation_compression", "agent.compaction.conversation_compression",
+         "agent.compaction.summary", "utils")
 assert not [name for name in heavy if name in sys.modules], [name for name in heavy if name in sys.modules]
-from agent.compaction import _engine_bindings, _feasibility, _in_place, _scaffolding
+from agent.compaction import _engine_bindings, _feasibility, _in_place, _scaffolding, _tail_limits
 from agent.compaction import assembly, attempt, policy, session
 assert policy.in_place_compaction is _in_place.in_place_compaction
+assert policy.tail_soft_ceiling is _tail_limits.tail_soft_ceiling
+assert policy.lean_trigger_limit is _tail_limits.lean_trigger_limit
 assert session.finalize_context_engine_compression_notification is _engine_bindings.finalize_context_engine_compression_notification
 assert attempt.revalidate_compression_feasibility is _feasibility.revalidate_compression_feasibility
 assert assembly.is_user_role_scaffolding is _scaffolding.is_user_role_scaffolding
 """)
 
 
-_FOLDED = {"policy": "_in_place", "session": "_engine_bindings", "attempt": "_feasibility", "assembly": "_scaffolding"}
+_FOLDED = {"policy": ("_in_place", "_tail_limits"), "session": ("_engine_bindings",), "attempt": ("_feasibility",),
+           "assembly": ("_scaffolding",)}
 _SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", "tests", "apps", "web"}
 
 
@@ -172,8 +279,9 @@ def _module_names(path: Path) -> set[str]:
 
 def test_no_caller_imports_a_folded_name_from_its_owner() -> None:
     """Also covers function-local imports, which the import cases above only reach when the function runs."""
-    folded = {f"agent.compaction.{owner}": _module_names(REPO / "agent" / "compaction" / f"{new}.py")
-              for owner, new in _FOLDED.items()}
+    folded = {f"agent.compaction.{owner}": set().union(*(_module_names(REPO / "agent" / "compaction" / f"{new}.py")
+                                                         for new in news))
+              for owner, news in _FOLDED.items()}
     offenders = []
     for path in REPO.rglob("*.py"):
         rel = path.relative_to(REPO)

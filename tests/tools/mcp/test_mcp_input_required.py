@@ -128,7 +128,11 @@ def test_unattended_session_declines_without_prompting(hermes_home, monkeypatch)
 def test_elicitation_disabled_stops_without_prompting_or_retrying(hermes_home) -> None:
     user = _User()
     with RunningFakeHttpMcpServer() as srv:
-        out = _call_gated(hermes_home, srv, user, elicitation={"enabled": False})
+        out = _call_gated(hermes_home, srv, user, elicitation={"enabled": False},
+                          tool_costs={"gated_read": 5}, spend_limit=5)
+        # The server answered the first request, even though no second round was possible.
+        next_call = json.loads(registry.dispatch(TOOL, {"item_id": "doc-2"}))
+        assert "spend limit" in next_call["error"]
 
     assert "requested input for 'gated_read' that this client does not provide" in out["error"]
     assert user.forms == []

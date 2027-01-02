@@ -84,6 +84,9 @@ A small, deterministic Electron suite that guards three issue classes end to end
   `remote-agent-gated-card.spec.ts`: a remote agent with a 64-character
   unbroken display name; its "Open agent" card keeps the title and the button
   inside the card at a narrow and a wide window (#164470).
+- **Filing chats by drag** — `sidebar-drag-chat-to-project.spec.ts`: a chat
+  dropped on a sidebar project is filed there once, also from another project,
+  a pinned one keeps its pin, and Esc or a drop it cannot take changes nothing.
 - **Transcript images** — `transcript-image-frame.spec.ts`: a portrait image
   reply, reloaded so it mounts cold in its reserved 4:3 frame, scales into the
   frame instead of painting over the text below it (#154409).

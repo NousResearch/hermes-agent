@@ -36,22 +36,18 @@ import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
+import { filePortalChat, portalChatFiling } from '@/store/portal-chat-filing'
 import {
   $portalAgentProjects,
   $portalOptimisticSessionProject,
   $portalProjectBackendSupport,
   $portalProjectSessions,
-  agentPortalProjectsFor,
   DETACHED_PORTAL_PROJECT,
-  openPortalCreateProjectDialog,
-  ownerSupportsProjectMembership,
-  portalOptimisticKey,
-  resolvePortalProjectForSession
+  openPortalCreateProjectDialog
 } from '@/store/portal-projects'
-import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
+import { $portalCarriedSessions } from '@/store/portal-projects-carried'
 import {
   moveSessionToPortalProjectSynced,
-  portalSessionRowFor,
   restorePortalSessionMembershipSynced
 } from '@/store/portal-projects-sync'
 import { normalizeProfileKey } from '@/store/profile'
@@ -333,34 +329,12 @@ function PortalMoveToProjectItems({
   const liveRows = useStore($sessions)
   const hydratedRows = useStore($portalProjectSessions)
   const carried = useStore($portalCarriedSessions)
-  const owner = {
-    connectionId: ownerRoute?.connectionId ?? null,
-    profile: ownerRoute?.targetProfile || ownerRoute?.profile || profile || 'default'
-  }
-
-  const session = portalSessionRowFor(liveRows, hydratedRows, owner, sessionId, {
-    carried: visiblePortalCarriedRows(carried),
-    unrouted: !ownerRoute
-  })
-
-  const agentLabel = owner.profile
-  const entry = agentPortalProjectsFor(allProjects, owner)
-  const backendSupportsProjectId = ownerSupportsProjectMembership(
-    owner,
-    session ? [session] : undefined,
-    backendSupport
+  const filing = portalChatFiling(
+    { ownerRoute, profile, sessionId },
+    { backendSupport, carried, hydratedRows, liveRows, optimistic: optimisticMap, projects: allProjects }
   )
-  const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
-  const sessionProbe = {
-    cwd: session?.cwd,
-    git_repo_root: session?.git_repo_root,
-    id: sessionId,
-    ...(session && Object.hasOwn(session, 'project_id') ? { project_id: session.project_id } : {})
-  }
-  const currentProjectId = resolvePortalProjectForSession(entry, sessionProbe, undefined, {
-    backendSupportsProjectId,
-    optimistic
-  })
+  const { backendSupportsProjectId, currentProjectId, entry, owner, session } = filing
+  const agentLabel = owner.profile
   const activeProjects = entry.projects.filter(project => !project.archived)
 
   return (
@@ -373,37 +347,9 @@ function PortalMoveToProjectItems({
           <kit.Item
             key={project.id}
             onSelect={() => {
-              if (active) {
-                return
+              if (!active) {
+                void filePortalChat(filing, sessionId, project)
               }
-
-              triggerHaptic('selection')
-              const previousProject = currentProjectId
-                ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
-                : null
-              const prior = {
-                backendSupported: backendSupportsProjectId,
-                fallbackProject: previousProject,
-                movedTo: project.backend
-                  ? { storedProjectId: project.id }
-                  : { localProjectId: project.id, storedProjectId: null },
-                storedProjectId: session?.project_id
-              }
-              void moveSessionToPortalProjectSynced(owner, sessionId, project).then(ok => {
-                if (!ok) {
-                  return
-                }
-
-                notify({
-                  action: {
-                    label: 'Undo',
-                    onClick: () => void restorePortalSessionMembershipSynced(owner, sessionId, prior)
-                  },
-                  durationMs: 4_000,
-                  kind: 'success',
-                  message: `Moved to ${project.name}.`
-                })
-              })
             }}
           >
             <Codicon

@@ -128,7 +128,7 @@ interface MembershipWrites {
    *  supersede the landed write. */
   importing?: number
   /** The newest landed write still to settle; `localProjectId` is its local-only filing. */
-  landed?: { localProjectId?: string }
+  landed?: { localProjectId?: string; reveal?: boolean }
   latest: number
   pending: Set<number>
 }
@@ -639,7 +639,7 @@ function settleMembershipWrites(owner: AgentSidebarOwner, sessionId: string, wri
   clearLegacyPortalSessionProjectEntries(owner, [sessionId])
 
   if (writes.landed.localProjectId) {
-    moveSessionToPortalProject(owner, sessionId, writes.landed.localProjectId)
+    moveSessionToPortalProject(owner, sessionId, writes.landed.localProjectId, { reveal: writes.landed.reveal })
   }
 
   writes.landed = undefined
@@ -653,9 +653,12 @@ export async function persistPortalSessionMembership(
   sessionId: string,
   membership: ProjectMembershipEdit,
   localProjectId?: string,
-  identity?: MembershipWriteIdentity
+  identity?: MembershipWriteIdentity,
+  reveal?: boolean
 ): Promise<boolean> {
-  return (await writePortalSessionMembership(owner, sessionId, membership, localProjectId, identity)) === 'landed'
+  return (
+    (await writePortalSessionMembership(owner, sessionId, membership, localProjectId, identity, reveal)) === 'landed'
+  )
 }
 
 /** `refused`: the backend definitively rejected the write. `unknown`: it failed in a way (timeout,
@@ -667,7 +670,8 @@ async function writePortalSessionMembership(
   sessionId: string,
   membership: ProjectMembershipEdit,
   localProjectId?: string,
-  identity?: MembershipWriteIdentity
+  identity?: MembershipWriteIdentity,
+  reveal = true
 ): Promise<MembershipWriteOutcome> {
   const optimistic = membershipToStoredValue(membership)
   const writeKey = portalOptimisticKey(owner, sessionId)
@@ -678,7 +682,7 @@ async function writePortalSessionMembership(
   membershipWrites.set(writeKey, writes)
   setPortalOptimisticSessionProject(owner, sessionId, localProjectId ?? optimistic)
 
-  if (membership.state === 'assigned') {
+  if (reveal && membership.state === 'assigned') {
     setPortalProjectExpanded(membership.project_id, true)
   }
 
@@ -707,7 +711,7 @@ async function writePortalSessionMembership(
         writes.applied = { generation, revision: res.revision }
       }
 
-      writes.landed = { localProjectId }
+      writes.landed = { localProjectId, reveal }
       patchLoadedSessionProjectId(owner, sessionId, confirmed, carrySource)
     }
 
@@ -1552,19 +1556,22 @@ export function addPortalProjectFolderSynced(
  *  On `project_id`-capable backends, persists metadata-only `project_membership` via
  *  `PATCH /api/sessions/{id}` without moving workspace `cwd`. On older backends lacking `project_id`,
  *  falls back to local state + legacy `session.workspace.move` for folder-backed projects.
+ *  The project opens to show the chat unless `reveal` is false.
  *  Resolves to `true` when the move succeeded and `false` when a backend write failed. */
 export async function moveSessionToPortalProjectSynced(
   owner: AgentSidebarOwner,
   sessionId: string,
   project: Pick<PortalProject, 'backend' | 'id' | 'path'> | null,
-  options?: { detach?: boolean; resetToAuto?: boolean }
+  options?: { detach?: boolean; resetToAuto?: boolean; reveal?: boolean }
 ): Promise<boolean> {
   if (project && !project.backend) {
     return moveSessionToLocalPortalProject(
       owner,
       sessionId,
       project,
-      ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))
+      ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner)),
+      undefined,
+      options?.reveal
     )
   }
 
@@ -1577,7 +1584,7 @@ export async function moveSessionToPortalProjectSynced(
           ? { state: 'detached' }
           : { state: 'auto' }
 
-    return persistPortalSessionMembership(owner, sessionId, membership)
+    return persistPortalSessionMembership(owner, sessionId, membership, undefined, undefined, options?.reveal)
   }
 
   moveSessionToPortalProject(owner, sessionId, project?.id ?? null, options)
@@ -1616,13 +1623,14 @@ async function moveSessionToLocalPortalProject(
   sessionId: string,
   project: Pick<PortalProject, 'id'>,
   backendCapable: boolean,
-  identity?: MembershipWriteIdentity
+  identity?: MembershipWriteIdentity,
+  reveal?: boolean
 ): Promise<boolean> {
   if (backendCapable) {
-    return persistPortalSessionMembership(owner, sessionId, { state: 'auto' }, project.id, identity)
+    return persistPortalSessionMembership(owner, sessionId, { state: 'auto' }, project.id, identity, reveal)
   }
 
-  moveSessionToPortalProject(owner, sessionId, project.id)
+  moveSessionToPortalProject(owner, sessionId, project.id, { reveal })
 
   return true
 }

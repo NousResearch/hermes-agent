@@ -1017,7 +1017,8 @@ function StoredSessionRow({
                 // Pin · unpin belong to the list's own drag here: it commits them through the
                 // sidebar's owner-qualified write (the outside drops below), and a second resolver
                 // on this press would resolve one drop twice.
-                pins: false
+                pins: false,
+                portalProjects: true
               }
             ),
           reorderHandle: sortable?.dragHandleProps

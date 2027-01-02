@@ -201,6 +201,10 @@ export interface DragSessionSpec {
    *  Returns the hint to publish; `null` = deny area (no-drop cursor, a
    *  release commits nothing). */
   resolveMove(x: number, y: number, shift: boolean): DropHint | null
+  /** Whether the last resolved point takes a drop no hint describes (a sidebar row, which marks
+   *  itself), so the cursor does not deny it. Such a target can scroll under a pointer held still,
+   *  so a drag that has this resolves its last point again on every scroll. */
+  takesDrop?(): boolean
   /** Release over the final published hint (already flushed to the exact
    *  release position). Only called for engaged drags. */
   onCommit(hint: DropHint | null): void
@@ -263,6 +267,7 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
   // rAF-coalesced move processing: the raw handler only records the latest
   // point; all hit testing happens at most once per frame.
   let pending: { x: number; y: number; shift: boolean } | null = null
+  let resolved: { x: number; y: number; shift: boolean } | null = null
   let raf = 0
 
   // Cursor writes are per-frame; only touch the style when the value changes.
@@ -322,12 +327,13 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
     }
 
     ghost?.moveTo(x, y)
+    resolved = { shift, x, y }
 
     const hint = spec.resolveMove(x, y, shift)
 
     // Over a deny area (no target — titlebar / statusbar / gutters /
     // off-window) the release cancels; the cursor says so up front.
-    setCursor(hint ? 'grabbing' : 'no-drop')
+    setCursor(hint || spec.takesDrop?.() ? 'grabbing' : 'no-drop')
     publishHint(hint)
   }
 
@@ -344,6 +350,14 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
   const onMove = (ev: PointerEvent) => {
     pending = { shift: ev.shiftKey, x: ev.clientX, y: ev.clientY }
     raf ||= requestAnimationFrame(flushMove)
+  }
+
+  const onScroll = () => {
+    pending ??= resolved
+
+    if (pending) {
+      raf ||= requestAnimationFrame(flushMove)
+    }
   }
 
   const finish = (commit: boolean) => {
@@ -378,6 +392,7 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
     window.removeEventListener('pointerup', onUp, true)
     window.removeEventListener('pointercancel', onCancel, true)
     window.removeEventListener('keydown', onKey, true)
+    window.removeEventListener('scroll', onScroll, true)
 
     if (engaged) {
       suppressDragClick(commit)
@@ -413,6 +428,10 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
   window.addEventListener('pointerup', onUp, true)
   window.addEventListener('pointercancel', onCancel, true)
   window.addEventListener('keydown', onKey, true)
+
+  if (spec.takesDrop) {
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+  }
 }
 
 // ---------------------------------------------------------------------------

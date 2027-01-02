@@ -7,7 +7,9 @@ import { useEffect, useRef } from 'react'
 
 import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
 
-import { PROJECT_ROW_DROP_ATTR } from '../session-drag'
+import { DROP_HOVER_ATTR } from '../drop-hover'
+
+import { isOverPortalProject, portalProjectTookDrop } from './portal/portal-project-drop'
 
 // Sidebar reordering is a strictly vertical list. The dragged item's transform
 // is rendered Y-only in useSortableBindings (no x, no scale); this just stops
@@ -170,8 +172,8 @@ export function ReorderableList({
 
   const mark = (target: HTMLElement | null) => {
     if (target !== over.current) {
-      over.current?.removeAttribute(PROJECT_ROW_DROP_ATTR)
-      target?.setAttribute(PROJECT_ROW_DROP_ATTR, 'true')
+      over.current?.removeAttribute(DROP_HOVER_ATTR)
+      target?.setAttribute(DROP_HOVER_ATTR, 'true')
       over.current = target
     }
   }
@@ -180,7 +182,7 @@ export function ReorderableList({
   // signal with it.
   useEffect(
     () => () => {
-      over.current?.removeAttribute(PROJECT_ROW_DROP_ATTR)
+      over.current?.removeAttribute(DROP_HOVER_ATTR)
       endPinDrag(pinDrag)
       releaseDragEscape()
     },
@@ -219,7 +221,9 @@ export function ReorderableList({
       pointer ? pointer.y : translated.top + translated.height / 2
     )
 
-    mark(under.includes(target) ? target : null)
+    // Projects sit inside the section where a pinned chat unpins. One that cannot take the chat (it is
+    // already there, or belongs to another agent) leaves it alone rather than taking its pin.
+    mark(under.includes(target) && !isOverPortalProject(under, target) ? target : null)
   }
 
   const handleDragEnd = ({ activatorEvent, active, over: overItem }: DragEndEvent) => {
@@ -234,6 +238,11 @@ export function ReorderableList({
     // to its resting state once the pointer moves away.
     if (!(activatorEvent instanceof KeyboardEvent)) {
       ;(document.activeElement as HTMLElement | null)?.blur()
+    }
+
+    // The same release was over a project, which answered it: it must not also reorder, pin or unpin.
+    if (portalProjectTookDrop()) {
+      return
     }
 
     if (dropped) {

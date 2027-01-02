@@ -585,9 +585,9 @@
   );
 }
 
-/* A chat held over Pinned (session-pin-drag.ts): the section wears the focus ring, inset so the
-   sidebar's own clip keeps it whole. */
-.portal-sidebar .portal-section[data-session-drop-hover='true'] {
+/* A chat held over Pinned (session-pin-drag.ts) or a project (portal-project-drop.ts): the drop
+   target wears the focus ring, inset so the sidebar's own clip keeps it whole. */
+.portal-sidebar :is(.portal-section, .portal-project-group)[data-session-drop-hover='true'] {
   border-radius: var(--portal-radius-control);
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-inset);

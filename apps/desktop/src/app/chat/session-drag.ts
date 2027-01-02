@@ -11,7 +11,8 @@
  *   - a chat zone's CENTER / the composer → link: insert an `@session` chip
  *     into that surface's composer (ChatDropOverlay owns the visual);
  *   - a sidebar PROJECT ROW → move: re-home the session under that project
- *     (same call the row's own "Move to project" menu item makes);
+ *     (same call the row's own "Move to project" menu item makes; the redesigned
+ *     sidebar's projects resolve in sidebar/portal/portal-project-drop.ts);
  *   - the sidebar PINNED section → pin: same call as the row's "Pin" menu
  *     item (a row already in Pinned isn't a pin target — it reorders there);
  *   - a sidebar SESSION LIST, from a pinned row → unpin: same call as the
@@ -80,10 +81,11 @@ import { $portalShell } from '@/store/shell-variant'
 
 import { requestComposerInsertRefs } from './composer/focus'
 import { type SessionDragPayload, sessionInlineRef, sessionLabel } from './composer/inline-refs'
+import { DROP_HOVER_ATTR } from './drop-hover'
+import { type PortalProjectDrag, startPortalProjectDrag } from './sidebar/portal/portal-project-drop'
 import { NO_PROJECT_ID } from './sidebar/projects/workspace-groups'
 import { tileZoneHost } from './tile-zone-host'
 
-export const PROJECT_ROW_DROP_ATTR = 'data-session-drop-hover'
 export const PIN_DROP_SELECTOR = '[data-session-pin-drop]'
 export const UNPIN_DROP_SELECTOR = '[data-session-unpin-drop]'
 
@@ -183,6 +185,9 @@ export function startSessionDrag(
      * resolve one drop twice.
      */
     pins?: boolean
+    /** Whether the drag can file the chat in a project of the redesigned sidebar. Its chat rows do:
+     *  they know the agent and machine that own the chat, which a tab does not always. */
+    portalProjects?: boolean
   }
 ) {
   const pins = opts?.pins !== false
@@ -192,6 +197,7 @@ export function startSessionDrag(
   let composers: ZoneRect[] = []
   let zoneHost = new Map<string, ReturnType<typeof tileZoneHost>>()
   let projectRows: ProjectRowSnapshot[] = []
+  let portalProjects: null | PortalProjectDrag = null
   let pinTarget: { el: HTMLElement; rect: ZoneRect } | null = null
   let unpinTargets: { el: HTMLElement; rect: ZoneRect }[] = []
 
@@ -200,6 +206,7 @@ export function startSessionDrag(
   let split: { anchor: string; before?: null | string; pos: TileDock } | null = null
   let link: null | string = null
   let moveToProject: null | string = null
+  let overPortalProject = false
   let pin = false
   let unpin = false
   let hoveredUnpin: HTMLElement | null = null
@@ -210,7 +217,7 @@ export function startSessionDrag(
   let hoveredProjectRow: HTMLElement | null = null
 
   const clearProjectHover = () => {
-    hoveredProjectRow?.removeAttribute(PROJECT_ROW_DROP_ATTR)
+    hoveredProjectRow?.removeAttribute(DROP_HOVER_ATTR)
     hoveredProjectRow = null
   }
 
@@ -218,8 +225,8 @@ export function startSessionDrag(
     unpin = el !== null
 
     if (hoveredUnpin !== el) {
-      hoveredUnpin?.removeAttribute(PROJECT_ROW_DROP_ATTR)
-      el?.setAttribute(PROJECT_ROW_DROP_ATTR, 'true')
+      hoveredUnpin?.removeAttribute(DROP_HOVER_ATTR)
+      el?.setAttribute(DROP_HOVER_ATTR, 'true')
       hoveredUnpin = el
     }
   }
@@ -228,9 +235,9 @@ export function startSessionDrag(
     pin = on
 
     if (on) {
-      pinTarget?.el.setAttribute(PROJECT_ROW_DROP_ATTR, 'true')
+      pinTarget?.el.setAttribute(DROP_HOVER_ATTR, 'true')
     } else {
-      pinTarget?.el.removeAttribute(PROJECT_ROW_DROP_ATTR)
+      pinTarget?.el.removeAttribute(DROP_HOVER_ATTR)
     }
   }
 
@@ -255,6 +262,12 @@ export function startSessionDrag(
       // survive the row's own reorder/rename churn while a drag is armed.
       const draggedSession = $sessions.get().find(s => sessionMatchesStoredId(s, payload.id))
       const cwd = draggedSession?.cwd?.trim() || ''
+      portalProjects = opts?.portalProjects
+        ? startPortalProjectDrag(
+            { ownerRoute: payload.ownerRoute, profile: payload.profile, sessionId: payload.id },
+            source
+          )
+        : null
       projectRows = snapshotProjectRows(cwd ? projectIdForCwd(cwd) : null)
       // A row dragged out of Pinned has nothing to pin (it reorders there) —
       // instead the session lists become unpin targets. Any other row gets
@@ -286,12 +299,24 @@ export function startSessionDrag(
         source.style.opacity = restoreOpacity
       }
 
+      portalProjects?.end()
       clearProjectHover()
       setPinHover(false)
       setUnpinHover(null)
     },
 
+    takesDrop: () => overPortalProject,
+
     resolveMove(x, y): DropHint | null {
+      overPortalProject = portalProjects?.over(x, y) ?? false
+
+      if (overPortalProject) {
+        split = null
+        link = null
+
+        return null
+      }
+
       if (pinTarget && rectContains(pinTarget.rect, x, y)) {
         split = null
         link = null
@@ -318,7 +343,7 @@ export function startSessionDrag(
         if (hoveredProjectRow !== projectRow.el) {
           clearProjectHover()
           hoveredProjectRow = projectRow.el
-          hoveredProjectRow.setAttribute(PROJECT_ROW_DROP_ATTR, 'true')
+          hoveredProjectRow.setAttribute(DROP_HOVER_ATTR, 'true')
         }
 
         return null
@@ -382,6 +407,10 @@ export function startSessionDrag(
     },
 
     onCommit() {
+      if (portalProjects?.drop()) {
+        return
+      }
+
       if (split) {
         if (opts?.sourcePane === 'workspace' && moveMainTab(payload.id, split)) {
           return

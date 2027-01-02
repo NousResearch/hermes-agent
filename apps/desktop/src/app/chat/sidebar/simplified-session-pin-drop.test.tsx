@@ -347,7 +347,7 @@ it('arms the session drag on a press, leaving the pin targets to the list’s ow
     title: 'Chat 2'
   })
   // Pin · unpin stay with the list: a second resolver on this press would resolve one drop twice.
-  expect(startDrag.mock.calls[0][2]).toEqual({ pins: false })
+  expect(startDrag.mock.calls[0][2]).toEqual({ pins: false, portalProjects: true })
 })
 
 // A right click is not a grab: it arms neither the shared session drag nor the row's Esc forwarder.

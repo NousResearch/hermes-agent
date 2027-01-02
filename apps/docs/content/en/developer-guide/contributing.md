@@ -181,6 +181,41 @@ Choose the highest (least-footprint) rung that correctly solves the problem:
 | **Node.js** | Use the PM pin or a version accepted by root `package.json` engines |
 | **pnpm** | Exactly the `pm/lock.json` pin; `source ./activate` provides it |
 
+### Configure contribution remotes
+
+If you don't have a local checkout yet, clone the repository and enter it
+before setting up the PM developer environment.
+
+```bash
+git clone https://github.com/NousResearch/hermes-agent.git
+cd hermes-agent
+```
+
+If you have write access to `NousResearch/hermes-agent`, you can keep
+`origin` as it is and skip the rest of this section. Otherwise, create
+a fork with GitHub's **Fork** button or run
+`gh repo fork NousResearch/hermes-agent --clone=false`.
+
+For the clone above, rename the original remote to `upstream` and use
+your fork as `origin`. Replace `YOUR_USERNAME` with your GitHub username.
+
+```bash
+git remote rename origin upstream
+git remote add origin https://github.com/YOUR_USERNAME/hermes-agent.git
+git remote -v
+```
+
+If you cloned your fork instead, keep `origin` and add `upstream` only
+if it's missing from `git remote -v`.
+
+```bash
+git remote add upstream https://github.com/NousResearch/hermes-agent.git
+```
+
+If `gh repo fork` returns `403` with a fine-grained personal access token,
+create the fork on GitHub or sign in with OAuth using
+`gh auth login --web -p https`.
+
 ### PM developer environment
 
 Use the [PM developer workflow](../reference/package-management.md#developer-workflow) for preparation, activation, everyday commands,
@@ -446,6 +481,53 @@ Hermes has terminal access. Security matters.
 - Test on all platforms if your change touches file paths or processes
 
 ## Pull Request Process
+
+### Fork, branch, and open a PR
+
+[Configure your remotes](#configure-contribution-remotes) once. For each
+change, start a branch from the latest upstream `main`. If you have write
+access and kept the original repository as `origin`, use `origin` in place
+of `upstream` below.
+
+```bash
+git fetch upstream
+git checkout main
+git merge --ff-only upstream/main
+git checkout -b docs/clarify-setup
+```
+
+Make your changes, then stage and commit the files you edited. This example
+updates the setup instructions in `CONTRIBUTING.md`.
+
+```bash
+git add CONTRIBUTING.md
+git commit -m "docs(contributing): clarify setup instructions"
+```
+
+Work through the [Before submitting](#before-submitting) checklist.
+Once the checks pass, push your branch and open a pull request against
+`NousResearch/hermes-agent:main`.
+
+```bash
+git push -u origin HEAD
+gh pr create --repo NousResearch/hermes-agent --base main
+```
+
+You can also open the PR on GitHub after pushing. Fill out the
+[pull request template](https://github.com/NousResearch/hermes-agent/blob/main/.github/PULL_REQUEST_TEMPLATE.md)
+with the reason for the change, related issues, and how you verified it.
+For PRs from forks, CI checks may need maintainer approval before they run.
+Push any follow-up commits to the same branch to update the PR.
+
+To sync your fork's `main` before the next change, run the following
+from a clean working tree.
+
+```bash
+git fetch upstream
+git checkout main
+git merge --ff-only upstream/main
+git push origin main
+```
 
 ### Branch Naming
 

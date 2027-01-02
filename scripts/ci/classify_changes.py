@@ -142,6 +142,9 @@ _FRONTEND_FILES = {
 # change to the bridge or to the Python adapter that speaks its protocol
 # selects ``frontend``.
 _WHATSAPP_BRIDGE = ("scripts/whatsapp-bridge/", "plugins/platforms/whatsapp/")
+# The dashboard's vitest suite runs this plugin's shipped bundle
+# (web/src/plugins/kanban-ime.test.ts).
+_KANBAN_BUNDLE = ("plugins/kanban/dashboard/dist/",)
 # Shift every package's tree (pnpm-workspace.yaml carries the overrides;
 # oxlint.config.shared.mts is imported by every workspace's oxlint config).
 _ROOT_NPM = {
@@ -837,7 +840,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
     python_prod = any(not _py_irrelevant(f) and not _py_test_only(f) for f in code)
     frontend = any(
         (f.startswith(_FRONTEND) or f in _ROOT_NPM or f in _FRONTEND_FILES
-         or f.startswith(("tests-js/",) + _WHATSAPP_BRIDGE)
+         or f.startswith(("tests-js/",) + _WHATSAPP_BRIDGE + _KANBAN_BUNDLE)
          # Data the build modules import (transient-failures.json) is judged by their JS tests.
          or (f.startswith("scripts/build/") and f.endswith((".mjs", ".js", ".ts", ".json"))))
         and not f.startswith(_DOCS_APP)

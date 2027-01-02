@@ -14,8 +14,6 @@ import sqlite3
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
-import hermes_cli.kanban_db as _kb
-
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Attachment, Comment, Task
 
@@ -254,9 +252,26 @@ def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool
         _ctx_attachments(lines, _kb.list_attachments(conn, task.id))
         _ctx_prior_attempts(lines, conn, task.id, now, capped)
         _ctx_parent_results(lines, conn, task.id, now, capped)
-        _ctx_role_history(lines, conn, task, now)
+        if task.context_isolation != "task":
+            _ctx_role_history(lines, conn, task, now)
         _ctx_comments(lines, _kb.list_comments(conn, task.id), task.id, now, capped)
         return "\n".join(lines).rstrip() + "\n"
 
     whole = "" if compact else render(capped=False)
     return whole if whole and len(whole) <= DEFAULT_RESULT_SIZE_CHARS else render(capped=True)
+
+
+def build_worker_context(conn: sqlite3.Connection, task_id: str, *, compact: bool = False) -> str:
+    """Everything a worker should read about its task: header, body,
+    attachments, prior attempts, done-parent handoffs, comments and, unless the
+    task is context-isolated, the assignee's recent work. Lists are tail-capped.
+    Fields are whole unless the result is over the tool-result limit, or *compact*
+    is asked for; then each is char-capped (``_CTX_MAX_*``) and says how to read the rest."""
+    task = _kb.get_task(conn, task_id)
+    if not task:
+        raise ValueError(f"unknown task {task_id}")
+    return render_worker_context(conn, task, compact=compact)
+
+
+# Late-bound origin module (see module docstring); imported at the tail to break the cycle.
+from hermes_cli import kanban_db as _kb

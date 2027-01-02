@@ -12,6 +12,7 @@ import re
 from hermes_cli.kanban_workflow import DEFAULT_STATUSES as VALID_STATUSES
 
 VALID_INITIAL_STATUSES = {"running", "blocked"}
+VALID_CONTEXT_ISOLATIONS = {"none", "task"}
 
 # Typed block reasons (routing in ``_route_block``); ``None`` = legacy un-typed.
 VALID_BLOCK_KINDS = {"dependency", "needs_input", "capability", "transient"}
@@ -58,6 +59,7 @@ __all__ = [
     "DEFAULT_FAILURE_LIMIT",
     "NOTIFY_DELIVERY_MODES",
     "VALID_BLOCK_KINDS",
+    "VALID_CONTEXT_ISOLATIONS",
     "VALID_INITIAL_STATUSES",
     "VALID_SORT_ORDERS",
     "VALID_STATUSES",

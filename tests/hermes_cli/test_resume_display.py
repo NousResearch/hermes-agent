@@ -129,11 +129,23 @@ class TestDisplayResumedHistory:
         output = self._capture_display(cli)
 
         assert "You:" in output
-        assert "Hermes:" in output
+        assert "Hermes Agent:" in output
         assert "What is Python?" in output
         assert "Python is a high-level programming language." in output
         assert "How do I install it?" in output
 
+
+    def test_rendered_assistant_label_uses_skin_branding(self):
+        from hermes_cli import skin_engine
+
+        cli = _make_cli()
+        cli.conversation_history = _simple_history()
+        with patch.object(skin_engine, "get_active_skin", return_value=skin_engine.load_skin("ares")):
+            output = self._capture_display(cli)
+
+        assert "Ares Agent: Python is a high-level programming language." in output
+        assert "Ares Agent: You can install Python from python.org." in output
+        assert "Hermes:" not in output
 
     def test_timeline_markers_render_as_events_not_user_input(self):
         cli = _make_cli()

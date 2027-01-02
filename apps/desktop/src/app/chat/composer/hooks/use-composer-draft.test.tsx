@@ -3,6 +3,7 @@ import { useLayoutEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { composerHost } from '@/sdk/composer'
 import {
   $freshDraftKey,
   $restoredDraftNotice,
@@ -19,7 +20,7 @@ import {
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
-import { $connection } from '@/store/session'
+import { $connection, $selectedStoredSessionId } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { useComposerActions } from '../../hooks/use-composer-actions'
@@ -646,6 +647,30 @@ describe('useComposerDraft — same-draft scope rekey preserves only the focused
       rerender: (activeScope: string) => rendered.rerender(<DraftHarness activeScope={activeScope} />)
     }
   }
+
+  it.each(['lineage-root', 'new'])('keeps a deferred plugin insert for %s out of the next draft', async address => {
+    const previous = $selectedStoredSessionId.get()
+    stashSessionDraft('runtime-tip', 'my draft', [])
+    const view = renderDraft(address === 'new' ? $freshDraftKey.get() : address)
+
+    try {
+      $selectedStoredSessionId.set(address === 'new' ? null : address)
+      const pending = composerHost.insertText(address, 'for the first chat')
+      $selectedStoredSessionId.set('runtime-tip')
+      view.rerender('runtime-tip')
+
+      await act(async () => {
+        const accepted = await pending
+        expect(composerPlainText(view.draft.editorRef.current!)).toBe('my draft')
+        expect(accepted).toBe(false)
+        expect(await composerHost.insertText('runtime-tip', 'ok', { mode: 'inline' })).toBe(true)
+      })
+      expect(composerPlainText(view.draft.editorRef.current!)).toBe('my draft ok')
+    } finally {
+      $selectedStoredSessionId.set(previous)
+      forgetLandedWords('runtime-tip')
+    }
+  })
 
   it('keeps the caret when reconciliation rekeys an unchanged focused draft', () => {
     stashSessionDraft('lineage-root', 'alpha beta', [])

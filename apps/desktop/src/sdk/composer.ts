@@ -107,13 +107,13 @@ export const composerHost = {
    *  text trims to nothing or no surface answers for the address within the
    *  bus settle window — never a silent no-op. */
   insertText: (sessionId: null | string, text: string, opts?: { mode?: ComposerInsertMode }): Promise<boolean> => {
-    const { target } = resolveComposerAddress(sessionId)
+    const { stored, target } = resolveComposerAddress(sessionId)
 
     if (target === null) {
       return Promise.resolve(false)
     }
 
-    return requestComposerInsertAcked(text, { mode: opts?.mode ?? 'block', target })
+    return requestComposerInsertAcked(text, { draftScope: stored || undefined, mode: opts?.mode ?? 'block', target })
   },
 
   /** Send `text` as if the user typed it + pressed Enter, and return

@@ -497,8 +497,8 @@ export function useComposerDraft({
       focusInput()
     }
 
-    const offInsert = onComposerInsertRequest(({ mode, target: requested, text, token }) => {
-      if (requested === target) {
+    const offInsert = onComposerInsertRequest(({ draftScope, mode, target: requested, text, token }) => {
+      if (requested === target && (draftScope === undefined || draftScope === draftKey(draftScopeRef.current))) {
         // A tokened insert came from the plugin SDK — echo whether the text
         // actually landed, so its promise never settles on a silent no-op.
         ackComposerInsert(token, appendExternalText(text, mode))

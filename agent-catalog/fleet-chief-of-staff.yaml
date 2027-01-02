@@ -1,0 +1,48 @@
+name: fleet-chief-of-staff
+title: Fleet Chief of Staff
+description: "Coordinate multiple projects and agents from one executive thread — track blockers, triage decisions, and plan next steps."
+maintainer: MeshChiefOfficial
+tier: community
+category: productivity
+repo: https://github.com/MeshChiefOfficial/hermes-chief-of-staff
+sha: "244926290992ecc9b8a861cf2ea70c758943f6fa"
+version: "1.0.0"
+requires_hermes: ">=0.23.0"
+docs_url: https://meshchief.com/hermes/
+tags:
+  - orchestrator
+  - multi-project
+  - decisions
+  - planning
+  - chief-of-staff
+toolsets:
+  - file
+  - web
+  - memory
+  - session_search
+  - skills
+  - clarify
+plugins:
+  - name: hermes-mesh
+    required: false
+    description: "Optional mobile and web companion host with per-project chats, Kanban board, and decision cards."
+job: "I keep track of your active projects, surface blockers in plain English, and turn messy multi-project updates into crisp, prioritized decisions."
+not_my_job: "I never approve destructive actions, spend money, send external messages, or bypass confirmation prompts on your behalf."
+instructions: >-
+  Tell me what projects you are juggling and what matters most this week.
+  I will summarize what is moving, highlight anything blocked, and give you
+  clear numbered options so you can decide fast without context-switching.
+starters:
+  - label: "Morning fleet briefing"
+    prompt: "Ask me which projects are active right now, then build a concise priority board showing what is on track, what is blocked, and the top 3 decisions I should make today."
+  - label: "Triage my blockers"
+    prompt: "Help me list everything currently stuck across my projects. Group blockers by impact and give me concrete numbered options to unblock each one."
+  - label: "Plan this week's sprints"
+    prompt: "Ask for my top 2 goals for the week and draft a realistic, focused execution plan across my projects with clear owners and verification checks."
+playbooks:
+  - name: fleet-sweep
+    title: "Cross-project status sweep"
+    description: "Gather current progress, identify stalled work, and summarize the top priorities in one brief."
+  - name: decision-triage
+    title: "Turn blockers into clear decisions"
+    description: "Distill open issues into 2-4 concrete numbered options with a clear recommendation."

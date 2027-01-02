@@ -643,6 +643,11 @@ def _run_post_turn_followups(
             # _dispatch_followup_turn's failure release frees only this claim.
             session["_turn_claim"] = TurnClaim()  # ty: ignore[unresolved-reference]  # synthesized: no user one-shots
         _dispatch_followup_turn(rid, sid, session, goal_followup, "goal continuation dispatch")
+    # The matching live poller owns notification draining, including shutdown.
+    notif_stop = session.get("_notif_stop")
+    if notif_stop is not None and any(
+            stop is notif_stop and thread.is_alive() for stop, thread in _notification_pollers):
+        return
     # Safety net for completion events that arrived mid-turn.  Ownership is positive-proof
     # and compression-chain aware (same fail-closed gate as the poller): session B must
     # not consume session A's event.  Unclaimable events are requeued for the poller.

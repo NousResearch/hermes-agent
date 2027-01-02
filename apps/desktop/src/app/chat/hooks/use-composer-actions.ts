@@ -829,6 +829,8 @@ export function useComposerActions({
    * Returns false (paste stays inline) when the desktop bridge is missing
    * or the write fails. A paste rejected for its size returns true after the
    * error toast: inlining it would put that oversized text in the editor.
+   * A stale main-draft paste whose save settles after the draft changed also
+   * returns true (without attaching, toasting, or falling back inline).
    * A messaging-platform chat also keeps the paste inline: the gateway
    * refuses `file.attach` for a session that is not local, so the chip
    * could never be sent, while the same text sends as a message.
@@ -862,8 +864,15 @@ export function useComposerActions({
         return true
       }
 
+      const generation = mainDraftGeneration
+
       try {
         const savedPath = await save(text)
+
+        // Consume a stale paste so it can't fall back inline, even after A → B → A.
+        if (scope === MAIN_ACTIONS_SCOPE && generation !== mainDraftGeneration) {
+          return true
+        }
 
         if (!savedPath) {
           return false
@@ -881,6 +890,10 @@ export function useComposerActions({
 
         return true
       } catch (err) {
+        if (scope === MAIN_ACTIONS_SCOPE && generation !== mainDraftGeneration) {
+          return true
+        }
+
         notifyError(err, copy.pasteAttachFailed, { durationMs: 0 })
 
         // IPC rejections lose `code`, so match the main-process cap's message. The browser bridge's
@@ -888,7 +901,7 @@ export function useComposerActions({
         return /too large/i.test(err instanceof Error ? err.message : String(err))
       }
     },
-    [attachToMain, copy.pasteAttachFailed, copy.pastedContent, currentCwd, storedSessionId]
+    [attachToMain, copy.pasteAttachFailed, copy.pastedContent, currentCwd, scope, storedSessionId]
   )
 
   const attachContextFolderPath = useCallback(

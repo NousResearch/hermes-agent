@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $composerAttachments,
+  advanceMainDraftGeneration,
   type ComposerAttachment,
   stashSessionDraft,
   takeSessionDraft,
@@ -531,6 +532,96 @@ describe('useComposerActions generated paste title metadata', () => {
         titlePreview: pasted.slice(0, 1_000)
       })
     )
+  })
+})
+
+describe('useComposerActions pending text pastes in the main draft', () => {
+  afterEach(() => {
+    $composerAttachments.set([])
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    vi.clearAllMocks()
+  })
+
+  const renderMainComposer = () => {
+    const savePastedText = vi.fn<() => Promise<string>>()
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { savePastedText } })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: 'chat-a', currentCwd: '/test', requestGateway: vi.fn() })
+    )
+
+    return () => {
+      let resolveSave!: (path: string) => void
+      let rejectSave!: (error: Error) => void
+      const saved = new Promise<string>((resolve, reject) => {
+        resolveSave = resolve
+        rejectSave = reject
+      })
+
+      savePastedText.mockReturnValueOnce(saved)
+      const paste = result.current.attachPastedText('x'.repeat(12_000))
+
+      return { paste, rejectSave, resolveSave }
+    }
+  }
+
+  it('consumes a paste from A without attaching or inlining it in B', async () => {
+    const startPaste = renderMainComposer()
+    const { paste, resolveSave } = startPaste()
+
+    advanceMainDraftGeneration()
+    resolveSave('/tmp/a.txt')
+
+    await expect(paste).resolves.toBe(true)
+    expect($composerAttachments.get()).toEqual([])
+  })
+
+  it('still drops the pending paste after switching A → B → A', async () => {
+    const startPaste = renderMainComposer()
+    const { paste, resolveSave } = startPaste()
+
+    advanceMainDraftGeneration()
+    advanceMainDraftGeneration()
+    resolveSave('/tmp/a.txt')
+
+    await expect(paste).resolves.toBe(true)
+    expect($composerAttachments.get()).toEqual([])
+  })
+
+  it('attaches the saved text when the draft stays active', async () => {
+    const startPaste = renderMainComposer()
+    const { paste, resolveSave } = startPaste()
+
+    resolveSave('/tmp/a.txt')
+
+    await expect(paste).resolves.toBe(true)
+    expect($composerAttachments.get()).toEqual([expect.objectContaining({ kind: 'file', path: '/tmp/a.txt' })])
+  })
+
+  it('attaches both pastes in the same draft when the second save finishes first', async () => {
+    const startPaste = renderMainComposer()
+    const first = startPaste()
+    const second = startPaste()
+
+    second.resolveSave('/tmp/second.txt')
+    await expect(second.paste).resolves.toBe(true)
+    first.resolveSave('/tmp/first.txt')
+    await expect(first.paste).resolves.toBe(true)
+
+    const paths = $composerAttachments.get().map(attachment => attachment.path)
+    expect(paths.sort()).toEqual(['/tmp/first.txt', '/tmp/second.txt'])
+  })
+
+  it('consumes a failed save from A without showing an error or inlining it in B', async () => {
+    const startPaste = renderMainComposer()
+    const { paste, rejectSave } = startPaste()
+
+    advanceMainDraftGeneration()
+    rejectSave(new Error('permission denied'))
+
+    await expect(paste).resolves.toBe(true)
+    expect($composerAttachments.get()).toEqual([])
+    expect($notifications.get()).toEqual([])
   })
 })
 

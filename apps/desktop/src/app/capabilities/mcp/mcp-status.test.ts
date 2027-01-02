@@ -20,6 +20,13 @@ describe('statusOf', () => {
     expect(statusOf(server, failed(DENIED))).toBe('needs-auth')
     expect(statusOf(server, failed("Connection closed\nThe server wrote:\n  Cannot find module 'oauth'"))).toBe('error')
   })
+
+  it('preserves disabled, pending, unknown, and successful statuses', () => {
+    expect(statusOf({ enabled: false }, failed(DENIED))).toBe('off')
+    expect(statusOf({}, 'probing')).toBe('probing')
+    expect(statusOf({}, undefined)).toBe('unknown')
+    expect(statusOf({}, { ok: true, tools: [] })).toBe('ok')
+  })
 })
 
 describe('canAuthenticate', () => {

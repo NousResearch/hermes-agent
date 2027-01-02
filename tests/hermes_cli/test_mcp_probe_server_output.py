@@ -4,6 +4,7 @@ A server that hangs or exits before the handshake leaves only "timed out" or "Co
 surface (``hermes mcp test``, Desktop, the dashboard) shows the probe's exception text, so the output rides there.
 """
 
+import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -41,6 +42,17 @@ def test_servers_failing_side_by_side_each_quote_only_their_own_masked_output(he
         assert reason and output.count(f"  {name} cannot find module express") in (7, 8), messages
         assert f"{other} cannot" not in output and "starting MCP server" not in output and SECRET not in messages[name]
     assert messages["hang"].endswith("  Authorization: Bearer ***")
+    reason = messages["hang"].partition("\nThe server wrote:\n")[0]
+    assert "'hang' timed out" in reason and "connect_timeout" in reason and "oauth" not in reason.lower()
+
+
+def test_a_remote_timeout_names_the_sign_in_limit_too(hermes_home):
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # accepts, never answers
+        url = f"http://127.0.0.1:{silent.getsockname()[1]}/mcp"
+        with pytest.raises(TimeoutError) as caught:
+            _probe_single_server("remote", {"url": url}, connect_timeout=2)
+    reason = str(caught.value)
+    assert "'remote' timed out" in reason and "connect_timeout" in reason and "oauth.timeout" in reason
 
 
 def test_a_server_that_printed_nothing_keeps_the_plain_error(hermes_home, tmp_path):

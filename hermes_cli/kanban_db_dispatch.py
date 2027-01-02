@@ -1650,7 +1650,7 @@ def review_dispatch_enabled() -> bool:
 # safeguards — a memory-DERIVED default cap when none is configured
 # (``resolve_max_in_progress``) and a live memory-PRESSURE guard inside the
 # tick (``_memory_pressure_level``) because a static cap can't see other
-# tenants. Both fail open: non-Linux / read error → no cap / "unknown".
+# tenants. Both fail open: total unreadable → no cap; off Linux → "unknown".
 
 # Assumed per-worker footprint for the derived cap; deliberately conservative
 # so the cap errs toward fewer workers on small VMs.
@@ -1663,25 +1663,25 @@ DERIVED_MAX_IN_PROGRESS_CEILING = 8
 
 
 def _system_memory_sample() -> dict:
-    """Best-effort system memory snapshot (KiB values), ``{}`` when unknown.
-
+    """Best-effort system memory snapshot (KiB values), ``{}`` when unknown; total only off Linux.
     Local import keeps ``kanban_db`` importable without the gateway package.
     Module-level indirection is also the test seam — conftest patches this to
     ``{}`` so results don't depend on the CI runner's live memory.
     """
     try:
         from gateway.lifecycle_ledger import sample_memory
-        return sample_memory() or {}
+        from hermes_platform.host.facts import ram_total_bytes
+        sample = sample_memory()
+        if "mem_total_kib" not in sample and (total := ram_total_bytes()):
+            sample["mem_total_kib"] = total // 1024
+        return sample
     except Exception:
         return {}
 
 
 def derive_default_max_in_progress(sample: Optional[Mapping[str, Any]] = None) -> Optional[int]:
     """Memory-derived default for ``kanban.max_in_progress`` when unset:
-    ``clamp(MemTotal / MEMORY_GUARD_MB_PER_WORKER, FLOOR, CEILING)``. Returns
-    ``None`` (no cap) when total memory is unknown, so macOS/Windows dev
-    machines are unaffected.
-    """
+    ``clamp(MemTotal / MEMORY_GUARD_MB_PER_WORKER, FLOOR, CEILING)``; None (no cap) when unknown."""
     if sample is None:
         sample = _system_memory_sample()
     total_kib = sample.get("mem_total_kib")

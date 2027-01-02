@@ -83,6 +83,20 @@ def test_resolve_max_in_progress_unset_and_unknown_memory_is_uncapped(monkeypatc
     assert kbd.resolve_max_in_progress(None) is None
 
 
+@pytest.mark.real_memory_guard
+def test_a_host_without_proc_is_capped_by_its_physical_memory(
+    kanban_home, all_assignees_spawnable, monkeypatch,
+):
+    """#177496: macOS and Windows have no /proc, and a manual dispatch there started the whole backlog."""
+    monkeypatch.setattr("gateway.lifecycle_ledger._proc_fields", lambda path, wanted: {})
+    monkeypatch.setattr("hermes_platform.host.facts.ram_total_bytes", lambda: 2 * 1024**3)
+    with kbc.connect_closing() as conn:
+        for i in range(6):
+            kb.create_task(conn, title=f"t{i}", assignee="alice")
+        result = kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: 4242, **kbd.resolve_dispatch_caps())
+    assert len(result.spawned) == 4  # 2 GiB / 512 MiB, as a 2 GiB Linux host
+
+
 # ---------------------------------------------------------------------------
 # _memory_pressure_level
 # ---------------------------------------------------------------------------

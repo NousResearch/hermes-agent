@@ -32,7 +32,8 @@ CI builds the native Python wheels and the TUI before it creates the package.
 The device does not compile core dependencies or assemble its base Python
 environment during installation. The package uses Python 3.14 with the bionic
 interpreter pin; it does not require the same patch version as desktop CPython.
-The wheel closure is core plus `acp`, not all desktop extras.
+The wheel closure is core plus `acp` and `telegram`, not all desktop extras; this
+includes Telegram polling and webhook support.
 
 ## Install
 

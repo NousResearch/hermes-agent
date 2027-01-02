@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import time
 from contextlib import contextmanager
 from typing import Optional
 
@@ -70,6 +71,53 @@ def resolve_verify(base_url: str = ""):
     )
 
 
+def probe_client(url: str, *, verify=None, **kwargs):
+    """Pick the loopback address at TCP connect, leaving Host, TLS and redirect origins intact."""
+    import httpx
+
+    if verify is None:
+        verify = resolve_verify(url)
+    if httpx.URL(url).raw_host != b"localhost":
+        return httpx.Client(verify=verify, **kwargs)
+
+    import httpcore
+
+    class LocalhostBackend(httpcore.SyncBackend):
+        def __init__(self):
+            self.connected: dict[int, str] = {}
+
+        def connect_tcp(self, host, port, timeout=None, **options):
+            if host != "localhost":  # a redirect
+                return super().connect_tcp(host, port, timeout=timeout, **options)
+            # A server can close after each response. Keep sibling requests on the same
+            # listener for this client only, even if the first response was a rejection.
+            if port in self.connected:
+                return super().connect_tcp(self.connected[port], port, timeout=timeout, **options)
+            # Windows can spend the entire timeout on a refused loopback connect. Give IPv4
+            # the first 250 ms at most, reserving the rest of this same deadline for ::1.
+            budget = TOTAL_DEADLINE_S if timeout is None else timeout
+            deadline = time.monotonic() + budget
+            address = "127.0.0.1"
+            try:
+                stream = super().connect_tcp(address, port, timeout=min(0.25, budget / 2), **options)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise httpcore.ConnectTimeout("localhost connect timed out")
+                address = "::1"
+                stream = super().connect_tcp(address, port, timeout=remaining, **options)
+            self.connected[port] = address
+            return stream
+
+    # Only localhost goes direct. Redirects keep httpx's normal proxy selection.
+    # As in process_bootstrap, replace only the direct HTTP transport's TCP backend.
+    client = httpx.Client(verify=verify, mounts={"all://localhost": None}, **kwargs)
+    pool = getattr(getattr(client, "_transport", None), "_pool", None)
+    if pool is not None and isinstance(getattr(pool, "_network_backend", None), httpcore.SyncBackend):
+        pool._network_backend = LocalhostBackend()
+    return client
+
+
 @contextmanager
 def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
     import httpx
@@ -95,7 +143,8 @@ def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
     if isinstance(timeout, tuple):
         connect, read = timeout
         timeout = httpx.Timeout(read, connect=connect)
-    with httpx.Client(
+    with probe_client(
+        url,
         verify=resolve_verify() if verify is None else verify,
         timeout=timeout,
         follow_redirects=True,

@@ -74,7 +74,7 @@ def test_each_credential_still_reuses_its_own_disk_memo_across_processes():
     """Two workspaces' key_cmd sources for one URL each get their own disk memo, never the other's."""
     endpoint = _Endpoint(keyless=111_111)
     def credentials():  # a new process builds new token source objects from the same key_cmd
-        return ["", "sk-real", *(CommandTokenSource(f"printf tok-workspace-{ws}", ws) for ws in ("a", "b"))]
+        return ["", "sk-real", *(CommandTokenSource(f"echo tok-workspace-{ws}", ws) for ws in ("a", "b"))]
 
     with patch.object(mm.model_metadata_http, "stream", side_effect=endpoint.stream):
         windows = []

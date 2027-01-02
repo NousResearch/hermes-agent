@@ -7,6 +7,7 @@ serves its synthetic answers from a loopback socket, because the leak only shows
 
 import http.server
 import json
+import socket
 import threading
 from unittest.mock import MagicMock, patch
 
@@ -375,7 +376,7 @@ class TestQueryLocalContextLengthLmStudio:
             result = _query_local_context_length("publisher/model-a", "http://localhost:1234/api/v1")
 
         assert result == 32768
-        assert client_mock.get.call_args_list[0].args[0] == "http://127.0.0.1:1234/api/v1/models"
+        assert client_mock.get.call_args_list[0].args[0] == "http://localhost:1234/api/v1/models"
 
 
 class TestDetectLocalServerTypeAuth:
@@ -414,11 +415,10 @@ class TestDetectLocalServerTypeAuth:
             result = detect_local_server_type("http://localhost:1234/api/v1")
 
         assert result == "lm-studio"
-        assert client_mock.get.call_args_list[0].args[0] == "http://127.0.0.1:1234/api/v1/models"
+        assert client_mock.get.call_args_list[0].args[0] == "http://localhost:1234/api/v1/models"
 
 
-class TestDetectLocalServerTypeLocalhostIPv4:
-    """detect_local_server_type should resolve localhost to 127.0.0.1."""
+class TestDetectLocalServerTypeHost:
 
     def test_non_localhost_urls_unchanged(self):
         """Non-localhost URLs should not be modified."""
@@ -918,11 +918,20 @@ _CONTEXT_GATEWAY_FAILING: set[str] = set()
 
 
 @pytest.fixture()
-def context_gateway():
+def context_gateway(request, monkeypatch):
     """Loopback provider whose `/v1/models` list omits the window and whose model-detail endpoint
     answers it per route — the bearer credential, or the `X-Route` header a profile configures —
     the shape that leaked one credential's window to another."""
     requests: list[tuple[str, str]] = []
+    bind, host = getattr(request, "param", ("127.0.0.1", "127.0.0.1"))
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1,::1")
+
+    class IPv6Only(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+        def server_bind(self):
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            super().server_bind()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -937,6 +946,8 @@ def context_gateway():
             self.wfile.write(payload)
 
         def do_GET(self):
+            if self.headers["Host"] != f"{host}:{self.server.server_port}":
+                return self._json(400, {"error": "wrong authority"})
             credential = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
             route = self.headers.get("X-Route", "") or credential
             window = _CONTEXT_GATEWAY_WINDOWS.get(route)
@@ -953,11 +964,17 @@ def context_gateway():
                 return self._json(200, {"id": CONTEXT_GATEWAY_MODEL, "object": "model", "max_model_len": window})
             return self._json(404, {"error": "not found"})
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    if bind == "::1":
+        try:
+            server = IPv6Only((bind, 0), Handler)
+        except OSError as exc:
+            pytest.skip(f"IPv6 loopback unavailable: {exc}")
+    else:
+        server = http.server.ThreadingHTTPServer((bind, 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     _CONTEXT_GATEWAY_FAILING.clear()
     try:
-        yield f"http://127.0.0.1:{server.server_port}/v1", requests
+        yield f"http://{host}:{server.server_port}/v1", requests
     finally:
         _CONTEXT_GATEWAY_FAILING.clear()
         server.shutdown()
@@ -965,6 +982,10 @@ def context_gateway():
 
 
 class TestContextWindowIsPerCredential:
+    @pytest.mark.parametrize("context_gateway", [
+        ("127.0.0.1", "127.0.0.1"), ("127.0.0.1", "localhost"),
+        ("::1", "[::1]"), ("::1", "localhost"),
+    ], indirect=True, ids=["v4", "v4-localhost", "v6", "v6-localhost"])
     @pytest.mark.parametrize("first_credential,second_credential",
                              [("ctx-large", "ctx-small"), ("ctx-small", "ctx-large")])
     def test_second_credential_probes_and_resolves_its_own_window(
@@ -977,6 +998,8 @@ class TestContextWindowIsPerCredential:
         first = get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key=first_credential,
                                          provider="custom", custom_providers=[])
         assert first == _CONTEXT_GATEWAY_WINDOWS[first_credential]
+        assert ("/v1/models", first_credential) in requests
+        assert ("/version", first_credential) in requests
 
         requests.clear()
         second = get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key=second_credential,
@@ -1035,6 +1058,9 @@ class TestDiskCacheRowIsPerCredential:
     memo still let one credential's resolution overwrite the other's saved window (and evict the
     other's fresh probe on the way), re-probing a value already known (#181569)."""
 
+    @pytest.mark.parametrize("context_gateway", [
+        ("127.0.0.1", "127.0.0.1"), ("::1", "localhost"),
+    ], indirect=True, ids=["v4", "v6-localhost"])
     @pytest.mark.parametrize("small_route", ["ctx-b", "ctx-c"])  # a saved row, and a sub-minimum one
     def test_alternating_credentials_probe_once_each_and_keep_their_own_rows(self, context_gateway, small_route):
         import agent.model_metadata as mm
@@ -1056,6 +1082,9 @@ class TestDiskCacheRowIsPerCredential:
         assert [path for path, _route in requests].count(detail_path) == 2
 
         assert mm.get_cached_context_length(CONTEXT_GATEWAY_MODEL, base_url, api_key="ctx-a") == 131_072
+        if "localhost" in base_url:
+            for literal in ("127.0.0.1", "[::1]"):
+                assert mm.get_cached_context_length(CONTEXT_GATEWAY_MODEL, base_url.replace("localhost", literal), api_key="ctx-a") is None
         saved_other = mm.get_cached_context_length(CONTEXT_GATEWAY_MODEL, base_url, api_key=small_route)
         assert saved_other == (_CONTEXT_GATEWAY_WINDOWS[small_route] if small_route == "ctx-b" else None)
 

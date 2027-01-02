@@ -1207,6 +1207,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `slack.ignore_other_user_mentions` | `false` |  |  | [Slack](../user-guide/messaging/slack.md) |
 | `slack.require_mention` | `true` |  |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
 | `slack.require_mention_channels` | empty |  |  | [Slack](../user-guide/messaging/slack.md) |
+| `slack.resolve_permalinks` | `false` |  |  | [Slack](../user-guide/messaging/slack.md) |
 | `slack.thread_require_mention` | `false` |  |  | [Slack](../user-guide/messaging/slack.md) |
 
 ## streaming [#streaming]

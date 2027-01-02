@@ -26,8 +26,8 @@ CALLBACK_SECURITY_HEADERS: dict[str, str] = {
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": (
         "default-src 'none'; "
-        "style-src 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src https://fonts.gstatic.com; "
+        "style-src 'unsafe-inline'; "
+        "font-src 'self'; "
         "img-src data:; "
         "base-uri 'none'; "
         "form-action 'none'; "
@@ -36,9 +36,10 @@ CALLBACK_SECURITY_HEADERS: dict[str, str] = {
 }
 
 _FONTS_LINK = (
-    '<link rel="stylesheet" referrerpolicy="no-referrer" '
-    'href="https://fonts.googleapis.com/css2?'
-    'family=Mona+Sans:wght@400;500&amp;family=Oswald:wght@400&amp;display=swap">'
+    "<style>"
+    "@font-face { font-family: 'Mona Sans'; font-weight: 200 900; font-display: swap; src: url('/assets/brand-mona-sans.ttf') format('truetype'); }"
+    "@font-face { font-family: 'Oswald'; font-weight: 200 700; font-display: swap; src: url('/assets/brand-oswald.woff2') format('woff2'); }"
+    "</style>"
 )
 
 _STYLESHEET = """\
@@ -237,6 +238,7 @@ def render_oauth_callback_page(
     status: str = "success",
     pill: str | None = None,
     title: str | None = None,
+    prefix: str = "",
 ) -> str:
     """Render the shared Nous Girl Portal Card HTML for an OAuth callback."""
     safe_status = _normalize_status(status)
@@ -253,6 +255,10 @@ def render_oauth_callback_page(
             "</div>"
         )
     mark_html = _render_brand_mark()
+    fonts = _FONTS_LINK
+    if prefix:
+        for name in ("brand-mona-sans.ttf", "brand-oswald.woff2"):
+            fonts = fonts.replace(f"url('/assets/{name}')", f"url('{prefix}/assets/{name}')")
     return (
         "<!doctype html>\n"
         '<html lang="en">\n'
@@ -262,7 +268,7 @@ def render_oauth_callback_page(
         '<meta name="color-scheme" content="light dark">\n'
         '<meta name="referrer" content="no-referrer">\n'
         f"<title>{safe_title}</title>\n"
-        f"{_FONTS_LINK}\n"
+        f"{fonts}\n"
         f"<style>{_STYLESHEET}</style>\n"
         "</head>\n"
         "<body>\n"

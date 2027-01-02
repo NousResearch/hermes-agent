@@ -254,6 +254,9 @@ def mount_spa(application: FastAPI):
             for attr in ('href="/assets/', 'src="/assets/', 'href="/favicon.ico"', 'href="/fonts/',
                          'href="/ds-assets/', 'src="/ds-assets/'):
                 html = html.replace(attr, attr.replace('"/', f'"{prefix}/', 1))
+            # Inline @font-face rules use CSS url() instead of HTML attributes.
+            for quote in ("", '"', "'"):
+                html = html.replace(f"url({quote}/assets/", f"url({quote}{prefix}/assets/")
         if surface == "webapp" and "/" in request.url.path.lstrip("/"):
             # Desktop builds with Vite base './'. On a nested SPA fallback such as
             # /webapp/ the browser would request /webapp/assets/* and get HTML.

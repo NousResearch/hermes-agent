@@ -9,6 +9,7 @@ decided here: the dispatcher's own reclaim passes (process gone, heartbeat gone,
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -81,12 +82,20 @@ def _workspace_state(row: sqlite3.Row, since: int) -> dict[str, list[str]]:
         return {"files": names} if names else {}
 
     def lines(*args: str) -> list[str]:
-        out = _kb._git_out(path, *args, timeout=_GIT_TIMEOUT)
-        return out.splitlines() if out else []
+        return _kbw._git(path, *args, timeout=_GIT_TIMEOUT).stdout.splitlines()
 
-    state = {"branch": lines("rev-parse", "--abbrev-ref", "HEAD"),
-             "commits": lines("log", f"--since=@{since}", "--format=%h %s"),
-             "uncommitted": lines("status", "--porcelain")}
+    state: dict[str, list[str]] = {}
+    try:  # the worker owns this repository's settings: only the hardened git, and no failure of it ends the tick
+        top, here = lines("rev-parse", "--show-toplevel"), path.resolve()
+        if not top or not here.is_relative_to(Path(top[0]).resolve()):
+            return {}  # no repository, or its ``core.worktree`` points at some other folder
+        # A folder inside a larger repository answers for itself only.
+        scope = [] if Path(top[0]).resolve() == here else ["--", "."]
+        state["branch"] = lines("rev-parse", "--abbrev-ref", "HEAD")
+        state["commits"] = lines("log", f"--since=@{since}", "--format=%h %s", *scope)
+        state["uncommitted"] = lines("status", "--porcelain", *scope)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        pass  # the handoff goes out with what was read so far
     return {key: value for key, value in state.items() if value}
 
 
@@ -122,3 +131,4 @@ def handoff_lines(conn: sqlite3.Connection, task_id: str) -> list[str]:
 
 # Late-bound origin namespace (import-cycle breaking, as the sibling kanban_db_* modules).
 from hermes_cli import kanban_db as _kb
+from hermes_cli import kanban_db_workspace as _kbw

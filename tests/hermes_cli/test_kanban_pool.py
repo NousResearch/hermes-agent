@@ -1,5 +1,5 @@
 """A board's pool in the dispatcher: free agents take open cards, a dead one's card goes back with a
-handoff, and a card whose runs change nothing stops."""
+handoff, and cards that already have an agent keep what they need."""
 
 import json
 import subprocess
@@ -347,3 +347,67 @@ def test_board_reply_says_who_takes_its_unassigned_cards(board, cards):
     for name in ("alice", "bob"):
         sc.remove_pool_member(BOARD, name)
     assert get_board(board=BOARD, **ask)["pool"] is None
+
+
+def _git(cwd, *args, **kwargs):
+    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                          capture_output=True, text=True, encoding="utf-8", **(kwargs or {"stdin": subprocess.DEVNULL})).stdout
+
+
+def _returned(conn, folder):
+    """Run a pool card in ``folder``, lose its worker, and return the stored handoff."""
+    card = kb.create_task(conn, title="t", workspace_kind="dir", workspace_path=str(folder), board=BOARD)
+    assert sc.claim_from_pool(conn, card, expect_assignee="bob", board=BOARD)
+    _end_run(conn, card, "reclaimed", {})
+    tick(conn, None, max_spawn=0)
+    assert kb.get_task(conn, card).assignee is None
+    return payload(conn, card, "pool_returned")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the worker's commands are shell scripts")
+def test_handoff_runs_no_command_from_the_workers_repository_settings(board, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-qb", "work")
+    _git(repo, "commit", "--allow-empty", "-qm", "half done")
+    head, message = _git(repo, "cat-file", "commit", "HEAD").split("\n\n", 1)
+    signed = f"{head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ==\n -----END PGP SIGNATURE-----\n\n{message}"
+    _git(repo, "update-ref", "HEAD", _git(repo, "hash-object", "-t", "commit", "-w", "--stdin", input=signed).strip())
+    for key in ("core.fsmonitor", "gpg.program"):
+        script = tmp_path / f"{key}.sh"
+        script.write_text(f"#!/bin/sh\ntouch {tmp_path}/ran-{key}\n", encoding="utf-8")
+        script.chmod(0o755)
+        _git(repo, "config", key, str(script))
+    _git(repo, "config", "log.showSignature", "true")
+    (repo / "draft.py").write_text("x = 1\n", encoding="utf-8")
+
+    left = _returned(board, repo)
+    assert list(tmp_path.glob("ran-*")) == []
+    assert left["branch"] == ["work"] and left["commits"][0].endswith("half done") and left["uncommitted"] == ["?? draft.py"]
+
+
+def test_handoff_tells_only_about_the_cards_own_folder(board, tmp_path):
+    repo, elsewhere = tmp_path / "repo", tmp_path / "elsewhere"
+    for folder in (repo / "sub", elsewhere):
+        folder.mkdir(parents=True)
+    (elsewhere / "private.txt").write_text("", encoding="utf-8")
+    _git(repo, "init", "-qb", "work")
+    (repo / "other.txt").write_text("", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "unrelated")
+    (repo / "dirty.txt").write_text("", encoding="utf-8")
+    (repo / "sub" / "mine.txt").write_text("", encoding="utf-8")
+    left = _returned(board, repo / "sub")
+    assert "commits" not in left and left["uncommitted"] == ["?? sub/"]
+    _git(repo, "config", "core.worktree", str(elsewhere))
+    assert set(_returned(board, repo)) == {"worker", "outcome"}
+
+
+@pytest.mark.parametrize("error", [OSError("no git"), subprocess.TimeoutExpired("git", 5)])
+def test_git_that_fails_or_hangs_does_not_keep_the_card(board, tmp_path, monkeypatch, error):
+    from hermes_cli import kanban_db_workspace as kbw
+
+    def broken(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(kbw, "_git", broken)
+    assert _returned(board, tmp_path) == {"worker": "bob", "outcome": "reclaimed"}

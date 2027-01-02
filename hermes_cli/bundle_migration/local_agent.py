@@ -105,14 +105,17 @@ def _units(directory: Path, under: Path, root: Path) -> list[Unit]:
     return units
 
 
-def _systemctl(*args: str, timeout: float = 30.0) -> None:
+def _systemctl(*args: str, timeout: float = 30.0) -> str:
     try:
         done = gw._run_systemctl(list(args), capture_output=True, text=True, encoding="utf-8", errors="replace",
                                  stdin=subprocess.DEVNULL, timeout=timeout, check=False)
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         raise Refused("failed", f"systemctl {' '.join(args)}: {error}") from error
-    if done.returncode != 0:
+    result = done.stdout.strip()
+    # is-enabled returns a nonzero exit status for an installed but disabled service.
+    if done.returncode != 0 and not (args[0] == "is-enabled" and result == "disabled"):
         raise Refused("failed", f"systemctl {' '.join(args)}: {done.stderr.strip() or done.returncode}")
+    return result
 
 
 def _work(gateway: Gateway) -> list[str]:
@@ -208,6 +211,42 @@ def _wrappers(store: Path) -> list[tuple[Path, str, Path, str]]:
     return found
 
 
+def _remove_launchers(units: list[Unit], store: Path) -> None:
+    disabled: list[tuple[str, ...]] = []
+    removed: list[tuple[Path, bytes, int]] = []
+    try:
+        # Keep every service definition until all disables have succeeded. A failed
+        # disable can itself have removed the links before systemd refused to reload.
+        for unit in units:
+            name = unit.path.name
+            state = _systemctl("is-enabled", name)
+            if state in ("enabled", "enabled-runtime"):
+                args = ("--runtime", name) if state == "enabled-runtime" else (name,)
+                disabled.append(args)
+                _systemctl("disable", *args)
+        paths = [unit.path for unit in units]
+        paths.extend(path for path, *_ in _wrappers(store))
+        for path in paths:
+            content, mode = path.read_bytes(), path.stat().st_mode & 0o777
+            path.unlink()
+            removed.append((path, content, mode))
+        if units:
+            _systemctl("daemon-reload")
+    except (Refused, OSError):
+        for path, content, mode in removed:
+            with suppress(OSError), path.open("xb") as file:
+                os.fchmod(file.fileno(), mode)
+                file.write(content)
+        if removed and units:
+            with suppress(Refused):
+                _systemctl("daemon-reload")
+        for args in disabled:
+            with suppress(Refused):
+                if _systemctl("is-enabled", args[-1]) == "disabled":
+                    _systemctl("enable", *args)
+        raise
+
+
 def retire(store: Path, root: Path) -> None:
     """Stop every gateway and remove every service that runs from *store*, or refuse and keep them."""
     if system := _units(gw._SYSTEM_UNIT_DIR, store, root):
@@ -232,22 +271,16 @@ def retire(store: Path, root: Path) -> None:
             if unit not in stopped:
                 _systemctl("stop", unit.path.name, timeout=90.0)
         _refuse_holders(store)  # nothing is deleted yet
-    except Refused:
+        _remove_launchers(units, store)
+    except (Refused, OSError):
         for unit in stopped:
             with suppress(Refused):  # the refusal is what the user needs to hear
                 _systemctl("start", unit.path.name, timeout=90.0)
         for gateway in exited:
-            if not live_gateway_pid_for_home(gateway.home):
-                with suppress(Refused):
+            with suppress(Refused, OSError):
+                if not live_gateway_pid_for_home(gateway.home):
                     _ensure(gateway, root)
         raise
-    for unit in units:
-        _systemctl("disable", unit.path.name)
-        unit.path.unlink(missing_ok=True)
-    if units:
-        _systemctl("daemon-reload")
-    for path, *_ in _wrappers(store):
-        path.unlink(missing_ok=True)
 
 
 def _spellings(path: str) -> list[str]:

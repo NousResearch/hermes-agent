@@ -31,11 +31,15 @@ def world(tmp_path, monkeypatch):
         state["calls"].append("cancel")
         return {"cancelled": True}
 
+    def systemctl(args, **_kw):
+        state["calls"].append(args[0])
+        return subprocess.CompletedProcess(args, 0, "enabled\n", "")
+
     monkeypatch.setattr(gw, "user_systemd_unit_dir", lambda: units)
     monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", tmp_path / "system")
     monkeypatch.setattr(gw, "_prepare_service_launcher", lambda: None)
     monkeypatch.setattr(local_agent, "get_real_home", lambda: str(tmp_path))
-    monkeypatch.setattr(local_agent, "_systemctl", lambda *args, **_kw: state["calls"].append(args[0]))
+    monkeypatch.setattr(gw, "_run_systemctl", systemctl)
     monkeypatch.setattr(local_agent, "live_gateway_pid_for_home", lambda _h: proc.pid if proc.poll() is None else None)
     monkeypatch.setattr(local_agent, "_exe", lambda pid: state["exe"] if pid == proc.pid else None)
     monkeypatch.setattr(local_agent, "query_gateway_control",
@@ -71,6 +75,53 @@ def test_removal_stops_the_idle_gateway_and_its_service_only(world):
     assert proc.poll() is not None and not unit.exists()
     assert state["calls"][0] == "pause" and "disable" in state["calls"]
     assert other.exists() and (home / "state.db").read_text() == "kept"
+
+
+@pytest.mark.parametrize("failure", ["disable", "partial-disable", "daemon-reload"])
+def test_failed_removal_restores_services_before_restarting_only_the_running_gateway(world, monkeypatch, failure):
+    store, home, unit, proc, _state = world
+    files = {unit: unit.read_bytes()}
+    for profile in ("work", "manual"):
+        other = home / "profiles" / profile
+        other.mkdir(parents=True)
+        (other / "config.yaml").touch()
+        path = unit.with_name(f"hermes-gateway-{profile}.service")
+        path.write_text(unit.read_text().replace(f"HERMES_HOME={home}", f"HERMES_HOME={other}"))
+        files[path] = path.read_bytes()
+    initial = {unit.name, "hermes-gateway-work.service"}
+    enabled = initial.copy()
+    restarted = []
+    missing_during_disable = []
+
+    def systemctl(args, **_kw):
+        action, name = args[0], args[-1]
+        if action == "is-enabled":
+            if name not in enabled:
+                return subprocess.CompletedProcess(args, 1, "disabled\n", "")
+            return subprocess.CompletedProcess(args, 0, "enabled\n", "")
+        if action == "disable":
+            missing_during_disable.extend(p for p in files if not p.exists())
+            if failure != "disable" or name != unit.name:
+                enabled.discard(name)
+            if failure.endswith("disable") and name == unit.name:
+                return subprocess.CompletedProcess(args, 1, "", "removal refused")
+        if action == failure == "daemon-reload":
+            return subprocess.CompletedProcess(args, 1, "", "removal refused")
+        if action == "enable":
+            assert name in initial and name not in enabled
+            enabled.add(name)
+        if action == "start":
+            assert enabled == initial
+            assert {p: p.read_bytes() for p in files} == files
+            restarted.append(name)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(gw, "_run_systemctl", systemctl)
+    with pytest.raises(local_agent.Refused, match="removal refused"):
+        local_agent.retire(store, home)
+    assert proc.poll() is not None
+    assert restarted == [unit.name]
+    assert not missing_during_disable
 
 
 def test_late_holder_refusal_preserves_login_service(world, monkeypatch):

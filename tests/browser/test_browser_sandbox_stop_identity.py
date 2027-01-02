@@ -16,10 +16,22 @@ pytestmark = pytest.mark.platforms("linux")
 
 _SIGTERM_BIT = 1 << (signal.SIGTERM - 1)
 
+# Rewrite argv in place so Linux exposes the Chromium process-title shape in /proc.
+_REWRITE_TITLE = textwrap.dedent("""\
+    import ctypes
+    with open("/proc/self/stat", encoding="ascii") as fh:
+        fields = fh.read().rsplit(")", 1)[1].split()
+    arg_start, arg_end = int(fields[45]), int(fields[46])
+    block = ctypes.string_at(arg_start, arg_end - arg_start - 1).replace(b"\\0", b" ")
+    ctypes.memmove(arg_start, block, len(block))
+    """)
+
 _STUB = textwrap.dedent("""\
     #!{python}
     import os, signal, socket, sys, time
     signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
+    if os.path.exists(__file__ + ".rewrite-title"):
+    {rewrite_title}
     udd = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--user-data-dir="))
     s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(8)
     tmp = os.path.join(udd, "DevToolsActivePort.tmp")
@@ -43,6 +55,12 @@ def _sigterm_pending(pid: int) -> bool:
     return bool(int(fields["ShdPnd"].strip(), 16) & _SIGTERM_BIT)
 
 
+def _assert_rewritten_title(pid: int) -> None:
+    with open(f"/proc/{pid}/cmdline", "rb") as fh:
+        args = fh.read().split(b"\0")
+    assert len(args) == 2 and args[0] and args[1] == b"", "the fixture did not rewrite its title"
+
+
 @pytest.fixture
 def local_sandbox(tmp_path, monkeypatch):
     from browser import session_sandbox as browser_session_sandbox
@@ -50,7 +68,10 @@ def local_sandbox(tmp_path, monkeypatch):
     from terminal_backends import streams
 
     stub = tmp_path / "chromium"
-    stub.write_text(_STUB.format(python=sys.executable), encoding="utf-8")
+    stub.write_text(
+        _STUB.format(python=sys.executable, rewrite_title=textwrap.indent(_REWRITE_TITLE.rstrip(), "    ")),
+        encoding="utf-8",
+    )
     stub.chmod(0o755)
     env = _LocalSandbox()
     monkeypatch.setattr(browser_session_sandbox, "_launched", {})
@@ -84,12 +105,25 @@ def _launched_pid(sandbox_module, info) -> int:
     return sandbox_module._launched[info["launcher_key"]][1]
 
 
-def test_stop_signals_the_chromium_it_launched(local_sandbox, tmp_path):
+@pytest.mark.parametrize(
+    ("rewrite_title", "correct_start"),
+    [(False, True), (True, True), (True, False)],
+    ids=["argv", "rewritten-title", "rewritten-title-wrong-start"],
+)
+def test_stop_signals_only_the_chromium_it_launched(local_sandbox, tmp_path, rewrite_title, correct_start):
+    if rewrite_title:
+        (tmp_path / "chromium.rewrite-title").touch()
     info = local_sandbox.create_sandbox_session("task-A")
-    pid = _launched_pid(local_sandbox, info)
+    key = info["launcher_key"]
+    env, pid, start, udd = local_sandbox._launched[key]
     try:
+        if rewrite_title:
+            _assert_rewritten_title(pid)
+        if not correct_start:
+            assert start is not None
+            local_sandbox._launched[key] = (env, pid, str(int(start) + 1), udd)
         local_sandbox.stop_sandbox_browser(info)
-        assert _sigterm_pending(pid)
+        assert _sigterm_pending(pid) == correct_start
     finally:
         _kill_if_ours(pid, tmp_path)
 
@@ -140,21 +174,28 @@ def test_start_clears_stale_singleton_files_from_replaced_container(local_sandbo
         _kill_if_ours(pid, tmp_path)
 
 
-def test_start_preserves_singleton_lock_held_by_live_local_chromium(local_sandbox, tmp_path):
-    """If a live Chromium on this host holds SingletonLock with --user-data-dir=<profile>, launch
-    must not unlink its Singleton* files."""
+@pytest.mark.parametrize(
+    ("rewrite_title", "same_profile"),
+    [(False, True), (True, True), (True, False)],
+    ids=["argv", "rewritten-title", "rewritten-title-other-profile"],
+)
+def test_start_preserves_live_local_singleton_lock_for_its_profile(local_sandbox, tmp_path, rewrite_title, same_profile):
+    """Preserve a live local Chromium's lock, but not one pointing to a different profile."""
     import os
     import socket
 
     profile = tmp_path / "profile"
     profile.mkdir()
+    holder_profile = profile if same_profile else profile.with_name("profile-other")
+    holder_script = (_REWRITE_TITLE if rewrite_title else "") + "import time; print('ready', flush=True); time.sleep(120)"
     holder = subprocess.Popen(
-        [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(120)",
-         f"--user-data-dir={profile}"],
+        [sys.executable, "-c", holder_script, f"--user-data-dir={holder_profile}"],
         stdout=subprocess.PIPE, text=True,
     )
     try:
         assert holder.stdout is not None and holder.stdout.readline().strip() == "ready"
+        if rewrite_title:
+            _assert_rewritten_title(holder.pid)
         os.symlink(f"{socket.gethostname()}-{holder.pid}", profile / "SingletonLock")
         os.symlink("1234567890", profile / "SingletonCookie")
         os.symlink("/tmp/live-chromium/SingletonSocket", profile / "SingletonSocket")
@@ -163,7 +204,7 @@ def test_start_preserves_singleton_lock_held_by_live_local_chromium(local_sandbo
         pid = _launched_pid(local_sandbox, info)
         try:
             for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
-                assert os.path.lexists(profile / name), f"live local browser's {name} was deleted"
+                assert os.path.lexists(profile / name) == same_profile, name
         finally:
             _kill_if_ours(pid, tmp_path)
     finally:

@@ -2,6 +2,8 @@
 dragged/pasted absolute paths from being mistaken for slash commands."""
 
 
+import re
+
 import pytest
 
 from cli import _detect_file_drop
@@ -127,6 +129,15 @@ class TestEscapedSpaces:
         assert result["is_image"] is True
         assert result["remainder"] == ""
 
+
+    @pytest.mark.platforms("posix")  # on Windows the backslash is the path separator
+    @pytest.mark.parametrize("trailing", ["", "what is this?"])
+    def test_every_shell_escape_a_terminal_adds_is_undone(self, tmp_path, trailing):
+        img = tmp_path / "Shot (1) & [final]'s.png"
+        img.write_bytes(b"\x89PNG\r\n\x1a\n")
+        dropped = re.sub(r"([^\w/.-])", r"\\\1", str(img))
+        result = _detect_file_drop(f"{dropped} {trailing}")
+        assert result is not None and (result["path"], result["remainder"]) == (img, trailing)
 
     def test_mixed_escaped_and_literal_spaces_in_path(self, tmp_path):
         img = tmp_path / "Screenshot 2026-04-21 at 1.04.43 PM.png"

@@ -15,6 +15,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Optional
 
+from agent import peer_messages
 from agent.delegation_context import owned_kanban_task
 from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import process_cwd
@@ -671,7 +672,7 @@ def inject_new_comments_from_env(agent: Any) -> bool:
     try:
         with _board(None, quiet_close=True) as (kb, conn):
             if tid not in _watched_cards:
-                from hermes_cli.kanban_swarm import swarm_root_of
+                from hermes_cli.kanban_swarm import swarm_root_of  # health: allow PLC0415 -- it loads kanban_db, which _board keeps lazy
                 root = swarm_root_of(conn, tid)
                 _watched_cards[tid] = (tid, root) if root else (tid,)
             fresh = []
@@ -682,7 +683,7 @@ def inject_new_comments_from_env(agent: Any) -> bool:
                 _comment_watermark[card] = max((c.id for c in rows), default=seen or 0)
                 fresh += rows if seen is not None else []
         notes = [c for c in fresh if (c.body or "").strip() and not _is_own_comment(c, tid)]
-        by_person = [c for c in notes if _written_by_person(c)]
+        by_person = [c for c in notes if _written_by_person(kb, c)]
         delivered = [_deliver_agent_note(agent, c, tid) for c in notes if c not in by_person]
         return bool(by_person and agent.steer(_person_notes(by_person, tid))) or any(delivered)
     except Exception:
@@ -699,12 +700,11 @@ def _is_own_comment(comment: Any, tid: str) -> bool:
     return (comment.author or "").strip() == _persisted_identity()
 
 
-def _written_by_person(comment: Any) -> bool:
+def _written_by_person(kb: Any, comment: Any) -> bool:
     """A comment with no recorded writer signed as one of this machine's profiles counts as an agent's."""
     if comment.origin:
         return comment.origin == USER
-    from hermes_cli.kanban_db import list_profiles_on_disk
-    return (comment.author or "").strip() not in list_profiles_on_disk()
+    return (comment.author or "").strip() not in kb.list_profiles_on_disk()
 
 
 def _person_notes(comments: list, tid: str) -> str:
@@ -720,11 +720,10 @@ def _person_notes(comments: list, tid: str) -> str:
 
 
 def _deliver_agent_note(agent: Any, comment: Any, tid: str) -> bool:
-    from agent.peer_messages import PeerMessage, deliver_to_running
     card = agent_card(comment.origin)
     sender = f"{comment.author} on {card}" if card else comment.author
     where = "your kanban card" if comment.task_id == tid else f"the swarm's shared card {comment.task_id}"
-    return deliver_to_running(agent, PeerMessage(
+    return peer_messages.deliver_to_running(agent, peer_messages.PeerMessage(
         id=f"comment-{comment.id}", sender=sender, body=f"Note on {where}:\n{comment.body.strip()}"))
 
 

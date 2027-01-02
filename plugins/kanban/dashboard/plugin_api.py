@@ -37,7 +37,6 @@ from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_diagnostics as kd
-from hermes_cli.kanban_comment_origin import USER
 from hermes_cli.kanban_db import KANBAN_ATTACHMENT_MAX_BYTES, _collision_free_path, _safe_attachment_name
 
 log = logging.getLogger(__name__)
@@ -894,7 +893,7 @@ def add_comment(task_id: str, payload: CommentBody, request: Request, board: Opt
     with _board_conn(board) as (board, conn):
         _require_task(conn, task_id)
         kanban_db.add_comment(conn, task_id, author=_dashboard_author(request, payload.author),
-                              body=payload.body, origin=USER)
+                              body=payload.body, origin="user")
         return {"ok": True}
 
 

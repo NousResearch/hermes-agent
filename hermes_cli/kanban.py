@@ -939,8 +939,10 @@ def _goal_gate_error(conn, tid: str, evidence: str, handoff: str, blocked_hint: 
 
 def _completed_line(conn, tid: str) -> str:
     """A swarm's failed check is accepted without the card being done: say where it went instead."""
-    status = kb.get_task(conn, tid).status
-    return f"Completed {tid}" if status == "done" else f"Failed check recorded on {tid}: the card is now {status}"
+    task = kb.get_task(conn, tid)
+    if task is None or task.status == "done":
+        return f"Completed {tid}"
+    return f"Failed check recorded on {tid}: the card is now {task.status}"
 
 
 def _cmd_complete(args: argparse.Namespace) -> int:
@@ -999,7 +1001,7 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                                      f"complete the parents first, or `hermes kanban unlink <parent> {tid}`.")
             return done
 
-        return _bulk_apply(ids, op, lambda tid: _completed_line(conn, tid), fail_msg.__getitem__)
+        return _bulk_apply(ids, op, lambda tid: _completed_line(conn, tid) if metadata else f"Completed {tid}", fail_msg.__getitem__)
 
 
 def _cmd_edit(args: argparse.Namespace) -> int:

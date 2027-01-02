@@ -416,6 +416,22 @@ function ToolTargetHint({ target, title }: { target: null | string; title: strin
   )
 }
 
+function CodeOutputPreview({ toolName, view }: { toolName: string; view: ToolView }) {
+  if (toolName !== 'execute_code' || view.status !== 'success' || !view.subtitle) {
+    return null
+  }
+
+  return (
+    <span
+      className="min-w-0 max-w-[40%] shrink-0 truncate text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] text-(--ui-text-secondary)"
+      data-slot="tool-code-output"
+      title={view.subtitle}
+    >
+      {view.subtitle}
+    </span>
+  )
+}
+
 function ToolDismissButton({ disclosureId, label, open }: { disclosureId: string; label: string; open: boolean }) {
   return (
     <Button
@@ -461,12 +477,22 @@ function useServiceInputInfo(
   serviceSubject: ConnectorLogoSubject | null,
   showPayload: boolean,
   isFileEdit: boolean,
-  args: unknown
+  part: ToolPart
 ) {
-  const inputEntries = useMemo(
-    () => (serviceSubject && !showPayload ? toolInputEntries(args) : []),
-    [args, serviceSubject, showPayload]
-  )
+  const { args, toolName } = part
+  const inputEntries = useMemo(() => {
+    if (showPayload) {
+      return []
+    }
+
+    if (toolName === 'execute_code') {
+      const { code } = parseMaybeObject(args)
+
+      return typeof code === 'string' && code.trim() ? [{ key: 'code', value: code, multiline: true }] : []
+    }
+
+    return serviceSubject ? toolInputEntries(args) : []
+  }, [args, serviceSubject, showPayload, toolName])
   const primaryTarget = useMemo(
     () => (serviceSubject && !isFileEdit ? toolPrimaryTarget(args) : null),
     [args, isFileEdit, serviceSubject]
@@ -772,9 +798,8 @@ function ToolEntry({ part }: ToolEntryProps) {
   // read_file / terminal result can be huge. Memoize on the view fields so it
   // recomputes only when the tool's content changes, not on every parent
   // re-render (tool rows re-render on every stream tick of the running message).
-  // Only the title: the header never draws the subtitle, so for a command whose
-  // whole output is one line (`du -sh`, `--version`), matching it against the
-  // subtitle hid the only place that output appears.
+  // Compare only the title. A short header preview must never suppress the
+  // full output when the user expands the row.
   const detailMatchesTitle = useMemo(() => looksRedundant(view.title, view.detail), [view.title, view.detail])
 
   const showDetail =
@@ -794,7 +819,7 @@ function ToolEntry({ part }: ToolEntryProps) {
     serviceSubject,
     showPayload,
     isFileEdit,
-    stablePart.args
+    stablePart
   )
 
   const hasExpandableContent = hasExpandableToolContent({
@@ -913,6 +938,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               titleAction={view.titleAction}
             />
             <ToolTargetHint target={primaryTarget} title={view.title} />
+            <CodeOutputPreview toolName={toolName} view={view} />
             <ToolOutcomeLabel isPending={isPending} label={view.outcomeLabel} />
             {!isPending && view.countLabel && (
               <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">

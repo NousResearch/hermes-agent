@@ -1,9 +1,9 @@
 import { translateNow } from '@/i18n'
-import { summarizeShellCommand } from '@/lib/summarize-command'
 import { firstStringField } from '@/lib/text'
 import { externalServiceIdentity, resolveEffectiveToolNames } from '@/lib/tool-service-logo'
 
 import {
+  commandLabel,
   compactPreview,
   fileEditBasename,
   findFirstUrl,
@@ -178,7 +178,7 @@ function toolTarget(tool: ToolCallLike): string {
   const category = callCategory(tool)
 
   if (category === 'run' || category === 'blocked') {
-    return summarizeShellCommand(firstStringField(args, ['command', 'code']))
+    return commandLabel(tool.toolName, firstStringField(args, ['command', 'code']))
   }
 
   // A lone search names what its own row names — the quoted query for

@@ -53,6 +53,9 @@ describe('summarizeToolRun', () => {
 
   it('names the command that is still running', () => {
     expect(running([tool('terminal', { command: 'npm run typecheck' })])).toMatch(/^Running /)
+    expect(running([tool('execute_code', { code: 'import sys; print(sys.version)' })])).toBe(
+      'Running print(sys.version)'
+    )
   })
 
   // Sequential calls leave a gap where the run is still going but nothing is

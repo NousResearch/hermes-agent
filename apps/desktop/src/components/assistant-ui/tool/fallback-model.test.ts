@@ -192,6 +192,47 @@ describe('buildToolView calls sealed without a result', () => {
   })
 })
 
+describe('execute_code previews', () => {
+  const run = (code: string, stdout = '') =>
+    buildToolView(part({ args: { code }, result: { stdout }, toolName: 'execute_code' }), '')
+
+  it('shows the loop after a long import and keeps the complete output', () => {
+    const code = [
+      'from hermes_tools import web_search,web_extract,read_file,write_file,search_files,patch,terminal',
+      'results = [[], [], [], [], []]',
+      'for i, r in enumerate(results):',
+      '    print(i, r)'
+    ].join('\n')
+    const stdout = '0 []\n1 []\n2 []\n3 []\n4 []'
+    const view = run(code, stdout)
+
+    expect(view.title).toContain('for i, r in enumerate(results):')
+    expect(view.title).not.toContain('import')
+    expect(view.subtitle).toBe('0 [] · 1 [] · 2 []…')
+    expect(view.stdout).toBe(stdout)
+  })
+
+  it('keeps the pending action and a descriptive comment', () => {
+    const code = '# Compare invoices\nimport csv\nprint(rows)'
+    const view = buildToolView(part({ args: { code }, result: undefined, toolName: 'execute_code' }), '')
+
+    expect(view.title).toContain('Compare invoices')
+    expect(view.title).not.toContain('commands')
+    expect(view.titleAction?.text).toBeTruthy()
+    expect(view.subtitle).toBe('')
+  })
+
+  it.each(['from data import (\n    left,\n    right\n)', 'from data import left, \\\n    right'])(
+    'skips continued imports and preserves Python comparisons after %s',
+    imports => {
+      const view = run(`${imports}\nprint(left > right)`)
+
+      expect(view.title).toContain('print(left > right)')
+      expect(view.subtitle).toBe('')
+    }
+  )
+})
+
 describe('buildToolView browser_exec step label', () => {
   const bexec = (code: string) =>
     buildToolView(part({ args: { code }, result: undefined, toolName: 'browser_exec' }), '')

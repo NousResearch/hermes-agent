@@ -20,6 +20,7 @@ export function requestMcpInstallFromDeepLink(params: Record<string, string | un
   if (!result.ok) {
     notify({
       kind: 'error',
+      durationMs: 0,
       title: translateNow('settings.mcp.deepLinkErrorTitle'),
       message: translateNow(`settings.mcp.${MCP_DEEPLINK_ERROR_KEYS[result.error]}`)
     })

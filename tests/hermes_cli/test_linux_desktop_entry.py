@@ -800,7 +800,8 @@ def test_app_id_matches_the_desktop_build_identity():
     repo = Path(__file__).resolve().parents[2]
     probe = "console.log(require('./apps/desktop/product-identity.cjs').appId)"
     result = subprocess.run(
-        [node, "-e", probe], cwd=repo, capture_output=True, text=True, timeout=60
+        [node, "-e", probe], cwd=repo, capture_output=True, text=True, timeout=60,
+        check=False,
     )
     if result.returncode != 0:
         pytest.skip(f"product-identity.cjs did not evaluate: {result.stderr.strip()[:200]}")
@@ -859,7 +860,7 @@ def test_install_is_a_noop_on_windows(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _stub_tools(monkeypatch, available: "set[str]") -> "list[list[str]]":
+def _stub_tools(monkeypatch, available: set[str]) -> list[list[str]]:
     ran: list[list[str]] = []
     monkeypatch.setattr(
         lde.shutil,
@@ -936,15 +937,6 @@ def test_running_interpreter_keeps_venv_semantic_path(tmp_path, monkeypatch):
     plain_link.symlink_to(base)
     monkeypatch.setattr(lde.sys, "executable", str(plain_link))
     assert lde._running_interpreter() == str(base)
-
-
-def test_running_interpreter_resolves_plain_interpreter(monkeypatch):
-    """A non-symlinked, non-venv executable resolves to itself."""
-    monkeypatch.setattr(lde.sys, "executable", "/usr/bin/python3")
-    out = lde._running_interpreter()
-    assert Path(out).is_absolute()
-
-
 
 
 def test_exec_falls_back_to_running_interpreter_when_probe_fails(

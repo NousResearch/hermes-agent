@@ -6,12 +6,13 @@ cached token without re-entering _provider_state_transaction (two
 cross-process file locks + state reads) or triggering a network refresh.
 """
 
+import base64
 import json
 import time
 
 import pytest
 
-import hermes_cli.auth as auth
+from hermes_cli import auth
 
 
 @pytest.fixture(autouse=True)
@@ -132,3 +133,16 @@ def test_memo_does_not_leak_across_multiplex_profile_contexts(tmp_path):
     assert token_b == "token-b", (
         "profile B's context must not receive profile A's cached access token"
     )
+
+
+def test_a_refused_or_expired_bearer_is_never_served_from_the_memo_or_the_store(monkeypatch, tmp_path):
+    monkeypatch.setattr(auth, "_refresh_nous_or_quarantine",
+                        lambda **_kw: {"access_token": "token-new", "expires_in": 3600})
+    _write_valid_auth_file(tmp_path, token="token-a")
+    assert auth.resolve_nous_access_token() == "token-a"  # memoized
+    assert auth.resolve_nous_access_token(stale_access_token="token-a") == "token-new"
+
+    claims = base64.urlsafe_b64encode(json.dumps({"exp": int(time.time()) - 60}).encode()).decode().rstrip("=")
+    _write_valid_auth_file(tmp_path, token=f"h.{claims}.s")  # stored expires_at is still an hour out
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    assert auth.resolve_nous_access_token() == "token-new"

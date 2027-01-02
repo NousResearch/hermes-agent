@@ -1,12 +1,17 @@
 // Cross-window transcript freshness. Each desktop window owns its own gateway
 // transport for a session, so a turn that completes in window A never streams
 // into window B. This bus pings peers with the stored session id so a window
-// viewing that chat can re-pull history before the user sends into an
-// out-of-date context. Distinct from hermes:sessions (sidebar list).
+// viewing that chat re-pulls history and stays current. Sends never wait on it:
+// the backend folds other surfaces' rows into the model's context itself.
+// Distinct from hermes:sessions (sidebar list).
 
 export type TranscriptChangedPayload = {
   /** Stored session id shared across Desktop windows. */
   sessionId: string
+  /** Connection owning the session, when known (keeps local and relayed ids apart). */
+  connectionId?: null | string
+  /** Profile owning the session, when known. */
+  profile?: null | string
   /** Chat-message length after the completed turn, when the sender has one. */
   messageCount?: number
 }
@@ -36,6 +41,14 @@ export function onTranscriptChanged(handler: (payload: TranscriptChangedPayload)
     }
 
     if (data.messageCount !== undefined && typeof data.messageCount !== 'number') {
+      return
+    }
+
+    if (data.connectionId !== undefined && data.connectionId !== null && typeof data.connectionId !== 'string') {
+      return
+    }
+
+    if (data.profile !== undefined && data.profile !== null && typeof data.profile !== 'string') {
       return
     }
 

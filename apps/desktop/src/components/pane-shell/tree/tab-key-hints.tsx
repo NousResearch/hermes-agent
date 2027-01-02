@@ -4,8 +4,11 @@ import { type ReactNode } from 'react'
 import { $registryVersion } from '@/contrib/registry'
 import { $comboIndex } from '@/store/keybinds'
 
-import { $activeTreeGroup, $hiddenTreePanes, $hoveredTreeGroup, $layoutTree, treeTabSlotTarget } from './store'
+import { $layoutEditMode } from '../edit-mode'
+
+import { $activeTreeGroup, $collapsedTreeSides, $hiddenTreePanes, $hoveredTreeGroup, $layoutTree } from './store'
 import { $heldTabModifier } from './tab-key-hint-state'
+import { treeTabSlotTarget } from './tab-zone-target'
 
 /** Subscribe in the tiny lead, not the pane/transcript subtree. */
 export function TabKeyHint({ children, groupId, slot }: { children: ReactNode; groupId: string; slot: number }) {
@@ -24,6 +27,8 @@ function HeldTabKeyHint({ groupId, slot }: { groupId: string; slot: number }) {
   useStore($hoveredTreeGroup)
   useStore($layoutTree)
   useStore($hiddenTreePanes)
+  useStore($collapsedTreeSides)
+  useStore($layoutEditMode)
   useStore($registryVersion)
   const bindings = useStore($comboIndex)
 

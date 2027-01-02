@@ -1,10 +1,45 @@
 import { describe, expect, it } from 'vitest'
 
+import { linuxOzoneBackend } from './hud-windowing'
+import { readDesktopLaunchConfig } from './renderer-heap-flags'
 import { wslgLaunchArgs } from './wslg-launch'
 
 const env = { WSL_DISTRO_NAME: 'Ubuntu', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }
 
 describe('WSLg launch arguments', () => {
+  it('honors a packaged desktop hint after explicit flags and the environment', () => {
+    const config = readDesktopLaunchConfig('desktop:\n  ozone_platform_hint: "x11" # prefer XWayland')
+    const hint = config.ozonePlatformHint
+
+    expect(wslgLaunchArgs([], env, 'linux', [], false, hint)).toEqual(['--ozone-platform=x11'])
+    expect(wslgLaunchArgs([], { ...env, ELECTRON_OZONE_PLATFORM_HINT: 'wayland' }, 'linux', [], false, hint)).toEqual([
+      '--ozone-platform=wayland'
+    ])
+    expect(wslgLaunchArgs([], env, 'linux', ['--ozone-platform=wayland'], false, hint)).toEqual([
+      '--ozone-platform=wayland'
+    ])
+  })
+
+  it('never forces X11 on a session without an X server unless the platform flag says so', () => {
+    const noX = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' }
+    const wayland = ['--ozone-platform=wayland']
+
+    expect(wslgLaunchArgs([], noX, 'linux', [], false, 'x11')).toEqual(wayland)
+    expect(wslgLaunchArgs([], { ...noX, ELECTRON_OZONE_PLATFORM_HINT: 'x11' }, 'linux')).toEqual(wayland)
+    expect(wslgLaunchArgs([], noX, 'linux', [], true)).toEqual(wayland)
+    expect(wslgLaunchArgs([], noX, 'linux', ['--ozone-platform=x11'])).toEqual(['--ozone-platform=x11'])
+    expect(wslgLaunchArgs(['--ozone-platform=x11'], noX, 'linux')).toBeNull()
+  })
+
+  it('keeps the driver default for auto or invalid hints and accepts a Wayland override', () => {
+    for (const value of ['auto', 'invalid', 'wayland']) {
+      const config = readDesktopLaunchConfig(`desktop:\n  ozone_platform_hint: ${value}`)
+      const args = wslgLaunchArgs([], env, 'linux', [], true, config.ozonePlatformHint)
+
+      expect(args).toEqual([value === 'wayland' ? '--ozone-platform=wayland' : '--ozone-platform=x11'])
+    }
+  })
+
   it('preserves the invocation and restarts only once with native Wayland', () => {
     const args = ['.', '--inspect=9229', 'hermes://session/example']
     const next = wslgLaunchArgs(args, env, 'linux')!
@@ -39,6 +74,15 @@ describe('WSLg launch arguments', () => {
     expect(wslgLaunchArgs([], { ...env, SSH_CONNECTION: 'remote' }, 'linux')).toBeNull()
     expect(wslgLaunchArgs([], { ...env, DISPLAY: 'localhost:10.0' }, 'linux')).toBeNull()
   })
+
+  // main.ts keys the WSL GPU-blocklist override off linuxOzoneBackend: forcing GPU
+  // compositing on WSLg's Wayland ozone segfaults the GPU process (no DRM render node).
+  it('is the backend main.ts sees after the relaunch', () => {
+    expect(linuxOzoneBackend(env, wslgLaunchArgs([], env, 'linux')!)).toBe('wayland')
+
+    const x11 = { ...env, ELECTRON_OZONE_PLATFORM_HINT: 'x11' }
+    expect(linuxOzoneBackend(x11, wslgLaunchArgs([], x11, 'linux')!)).toBe('x11')
+  })
 })
 
 const nativeWayland = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }
@@ -53,21 +97,6 @@ describe('native Wayland launch arguments', () => {
       '--ozone-platform=wayland'
     ])
     expect(wslgLaunchArgs(['--ozone-platform=wayland'], nativeWayland, 'linux')).toBeNull()
-  })
-
-  it('keeps an explicit x11 platform already on the command line', () => {
-    expect(wslgLaunchArgs(['--ozone-platform=x11'], nativeWayland, 'linux')).toBeNull()
-    expect(wslgLaunchArgs(['--ozone-platform', 'x11'], nativeWayland, 'linux')).toBeNull()
-  })
-
-  it('lets an x11 hint win over the automatic wayland platform', () => {
-    expect(wslgLaunchArgs([], { ...nativeWayland, ELECTRON_OZONE_PLATFORM_HINT: 'x11' }, 'linux')).toEqual([
-      '--ozone-platform=x11'
-    ])
-    expect(wslgLaunchArgs(['--ozone-platform-hint=x11'], nativeWayland, 'linux')).toEqual([
-      '--ozone-platform-hint=x11',
-      '--ozone-platform=x11'
-    ])
   })
 
   it('lets desktop.electron_flags choose the ozone platform instead of forcing wayland', () => {

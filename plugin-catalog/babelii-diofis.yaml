@@ -1,0 +1,18 @@
+name: babelii-diofis
+title: Babelii-Diofis
+repo: https://github.com/diofis-enterprise/babelii-hermes
+sha: 0e298681c14bd9df5f4cc2b19a81a3b178fe3a28
+version: "0.4.4"
+description: "Buy Indonesian digital products (pulsa, data vouchers and packages, PLN tokens, bill payments, e-wallet top-ups, game vouchers) plus physical goods, food, hotspot vouchers and services from other vendors, on Babelii, an Indonesian commerce platform, through its hosted commerce MCP server (Streamable HTTP at https://babelii.diofis.net/mcp/commerce/, no sign-in, no keys in config) plus two skills (a buying workflow and a signed-in account guide). Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, no local code. Disclosure — Hosted tools at babelii.diofis.net receive buyer, destination, order and support details and can create real payable orders, open or reopen tickets and issue payment links. Optional account authorization enables customer and financial record reads, balance spending and top-up links; Hermes manages OAuth. A requested scheduled watch can check top-up status. The MCP server is marked untrusted; direct HTTP fallback where permitted does not use MCP approval prompts. Remote tools and limits can change outside this pin."
+maintainer: diofis-enterprise
+tier: community
+category: tools
+docs_url: https://github.com/diofis-enterprise/babelii-hermes#readme
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

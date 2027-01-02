@@ -6,6 +6,8 @@ tests produce the orphan with a real owner process against a real temp ``state.d
 (``now=``) or written into the row, never raced against the wall clock.
 """
 
+import json
+import logging
 import os
 import queue
 import sqlite3
@@ -18,8 +20,10 @@ from pathlib import Path
 import pytest
 
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
-from tools import async_delegation as ad
-from tools.process_registry import process_registry
+from agent.subagents import background as ad
+from tests.waiting import wait_until
+from terminal_backends.process_registry import process_registry
+from agent.completion_notices.awaiting import release, take_ready
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -27,7 +31,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 # state='error'), the completion is persisted, and the process dies before anything delivers it.
 _OWNER = r'''
 import os, time
-from tools import async_delegation as ad
+from agent.subagents import background as ad
 def child():
     raise RuntimeError("interrupted: waiting for model response")
 r = ad.dispatch_async_delegation(
@@ -140,6 +144,71 @@ def test_row_owned_by_a_live_process_is_never_swept(tmp_path):
     assert q.empty()
 
 
+def test_live_owner_row_whose_queue_copy_was_lost_is_re_offered_after_a_lease(tmp_path, monkeypatch, caplog):
+    """The owner is alive but its one in-memory copy never reaches a drained queue (#140718, #144563):
+    the ledger re-offers it once nobody touched the row for a claim lease, never while a copy is queued
+    or held off-queue by a poller, never for another live process's row (its queue is out of sight),
+    and a copy handed back again waits out the re-offer's own lease; only the first re-offer warns."""
+    home = tmp_path / "home"
+    home.mkdir()
+    q, lost_q = queue.Queue(), queue.Queue()
+    monkeypatch.setattr(process_registry, "completion_queue", lost_q)  # nobody drains this one
+    with _Home(home):
+        handle = ad.dispatch_async_delegation(
+            goal="mine", context=None, toolsets=None, role="leaf", model="m", session_key="live",
+            runner=lambda: {"status": "completed", "summary": "done"})
+        wait_until(lambda: ad.active_count() == 0, timeout=10, what="delegation finished")
+        delegation_id = handle["delegation_id"]
+        row = _row(home, delegation_id)
+        assert row["owner_pid"] == os.getpid() and row["delivery_state"] == "pending"
+        monkeypatch.setattr(process_registry, "completion_queue", q)
+        lease = row["updated_at"] + ad._CLAIM_LEASE_S + 1
+        # A consumer may still hold the copy off-queue: leave it for a whole lease.
+        assert ad.sweep_orphaned_completions(q, now=row["updated_at"] + ad._ORPHAN_STALE_S + 1) == 0
+        held = take_ready(lost_q, 0)  # another session's poller is still routing the copy
+        assert ad.sweep_orphaned_completions(q, now=lease) == 0
+        release(held)  # ...and dropped it: the copy is gone
+        caplog.set_level(logging.DEBUG, logger="agent.subagents.background")
+        assert ad.sweep_orphaned_completions(q, now=lease) == 1
+        assert ad.sweep_orphaned_completions(q, now=lease + 60) == 0  # the re-offered copy is queued
+        (evt,) = _drain(q)
+        ad.return_completion_offer(evt)  # dropped and handed back again
+        assert ad.sweep_orphaned_completions(q, now=lease + 90) == 0  # within the re-offer's own lease
+        assert ad.sweep_orphaned_completions(q, now=lease + ad._CLAIM_LEASE_S + 1) == 1
+        assert [r.levelno for r in caplog.records if "Re-offering" in r.getMessage()] == [logging.WARNING,
+                                                                                          logging.DEBUG]
+        (evt,) = _drain(q)
+        assert evt["delegation_id"] == delegation_id and evt["summary"] == "done"
+        claim = ad.claim_event_delivery(evt, "first")
+        assert claim and ad.claim_event_delivery(evt, "second") is None
+        assert ad.complete_completion_delivery(delegation_id, claim)
+        # Another live process's row: its copy lives in that process's queue.
+        other = ad.dispatch_async_delegation(
+            goal="theirs", context=None, toolsets=None, role="leaf", model="m", session_key="live",
+            runner=lambda: {"status": "completed", "summary": "done"})
+        wait_until(lambda: ad.active_count() == 0, timeout=10, what="delegation finished")
+        _drain(q)
+        _set(home, other["delegation_id"], owner_pid=os.getppid(), owner_started_at=None)
+        assert ad.sweep_orphaned_completions(q, now=time.time() + 3600) == 0
+    assert q.empty()
+    assert _row(home, delegation_id)["delivery_state"] == "delivered"
+
+
+def test_offered_copy_lost_without_hand_back_is_re_offered_after_a_lease(tmp_path):
+    """A replayed copy discarded without ``return_completion_offer`` no longer pins the row until the
+    next restart: once it is off every queue for a lease, the sweep offers the row again."""
+    home = tmp_path / "home"
+    delegation_id = _orphan(home)
+    row = _row(home, delegation_id)
+    q = queue.Queue()
+    with _Home(home):
+        assert ad.restore_undelivered_completions(q) == 1
+        _drain(q)  # discarded without handing the offer back
+        assert ad.sweep_orphaned_completions(q, now=row["updated_at"] + ad._ORPHAN_STALE_S + 1) == 0
+        assert ad.sweep_orphaned_completions(q, now=row["updated_at"] + ad._CLAIM_LEASE_S + 1) == 1
+    assert [e["delegation_id"] for e in _drain(q)] == [delegation_id]
+
+
 def test_sweep_is_bound_to_the_profile_home_it_runs_under(tmp_path):
     """A→B→A: each profile's sweep reads only its own ledger and never adopts the other's row."""
     home_a, home_b = tmp_path / "a", tmp_path / "b"
@@ -246,7 +315,7 @@ def test_offer_dropped_by_a_session_that_cannot_own_it_is_re_offered_to_the_owne
     """Every TUI/Desktop poller drains one process-wide queue. A session that cannot prove it owns an
     async delegation drops its copy while the durable row stays pending, so the offer must not
     suppress the next sweep: the owning session, live later, still gets the row without a restart."""
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
     from tui_gateway import server
 
     home = tmp_path / "home"
@@ -256,7 +325,8 @@ def test_offer_dropped_by_a_session_that_cannot_own_it_is_re_offered_to_the_owne
     registry = type("Registry", (), {"completion_queue": q, "is_completion_consumed": lambda self, sid: False})()
     started = []
     monkeypatch.setattr(server, "_emit", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_run_prompt_submit", lambda rid, sid, session, text, **kw: started.append(sid))
+    monkeypatch.setattr(server, "_run_prompt_submit",
+                        lambda rid, sid, session, text, **kw: (started.append(sid), True)[1])  # accepted turn
 
     def drain(sid, session):
         server._notif_handle_ready(sid, session, _drain(q), session["_notification_emitted"], registry,
@@ -301,6 +371,202 @@ def test_offer_released_after_a_failed_tui_turn_is_re_offered(tmp_path, monkeypa
         assert (row["delivery_state"], row["delivery_claim"], row["delivery_attempts"]) == ("pending", None, 1)
         assert ad.sweep_orphaned_completions(q, now=row["updated_at"] + ad._ORPHAN_STALE_S + 1) == 1
     assert [e["delegation_id"] for e in _drain(q)] == [delegation_id]
+
+
+# ── An idle profile's sweep ─────────────────────────────────────────────────────────────────────────────────────
+def _settle(home: Path) -> None:
+    """Age the store's files past the same-tick window, as an idle profile's are."""
+    old = time.time() - 60
+    for path in home.glob("state.db*"):
+        os.utime(path, (old, old))
+
+
+@pytest.fixture
+def opens(monkeypatch):
+    """Every ledger handle the sweep opens: ``reader`` or ``writer``."""
+    seen, reader, writer = [], ad._ledger_reader, ad._ledger
+    monkeypatch.setattr(ad, "_ledger_reader", lambda: seen.append("reader") or reader())
+    monkeypatch.setattr(ad, "_ledger", lambda *a: seen.append("writer") or writer(*a))
+    return seen
+
+
+def _idle_home(tmp_path) -> Path:
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    with _Home(home), ad._ledger() as store:
+        store.coordination.list_inflight_delegations()
+    _settle(home)
+    return home
+
+
+def _insert_from_another_process(home: Path, delegation_id: str, **cols) -> None:
+    """A finished row a process that has since died left behind, committed by a real other process."""
+    row = {"delegation_id": delegation_id, "origin_session": "s", "state": "error", "dispatched_at": 1.0,
+           "completed_at": time.time(), "updated_at": time.time(), "delivery_state": "pending", "owner_pid": 2 ** 22 + 7,
+           "owner_started_at": 1, **cols}
+    row.setdefault("event_json", json.dumps({"type": "async_delegation", "delegation_id": delegation_id}))
+    code = ("import sqlite3, sys, json; c = sqlite3.connect(sys.argv[1]); r = json.loads(sys.argv[2]); "
+            "c.execute(f\"INSERT INTO async_delegations ({', '.join(r)}) VALUES ({', '.join('?' * len(r))})\", "
+            "tuple(r.values())); c.commit(); c.close()")
+    subprocess.run([sys.executable, "-c", code, str(home / "state.db"), json.dumps(row)], check=True, timeout=60)
+
+
+def test_an_idle_profile_is_swept_without_its_writer_and_then_without_opening_it(tmp_path, opens):
+    home, q = _idle_home(tmp_path), queue.Queue()
+    with _Home(home):
+        opens.clear()
+        assert ad.sweep_orphaned_completions(q) == 0
+        assert opens == ["reader"]
+        assert ad.sweep_orphaned_completions(q) == 0
+        assert opens == ["reader"]
+
+
+def test_a_row_another_process_writes_after_an_idle_sweep_is_still_offered(tmp_path, opens):
+    home, q = _idle_home(tmp_path), queue.Queue()
+    with _Home(home):
+        assert ad.sweep_orphaned_completions(q) == ad.sweep_orphaned_completions(q) == 0
+        _insert_from_another_process(home, "d-late")
+        # Too fresh to offer now, and nothing will be written again before it is due: seeing it must not read as idle,
+        # even once the files have settled.
+        assert ad.sweep_orphaned_completions(q) == 0
+        _settle(home)
+        assert ad.sweep_orphaned_completions(q) == 0
+        assert ad.sweep_orphaned_completions(q, now=time.time() + ad._ORPHAN_STALE_S + 1) == 1
+        assert [evt["delegation_id"] for evt in _drain(q)] == ["d-late"]
+
+
+@pytest.mark.parametrize("row", [
+    {"state": "running", "completed_at": None, "event_json": None},
+    {"delivery_claim": "tui:1:x", "delivery_claimed_at": 9e9},
+], ids=["running", "claimed"])
+def test_a_row_that_can_come_due_by_the_clock_alone_keeps_the_profile_from_reading_as_idle(tmp_path, opens, row):
+    """A running unit whose owner dies, or a claim whose holder does, writes nothing more."""
+    home, q = _idle_home(tmp_path), queue.Queue()
+    row.setdefault("owner_pid", os.getpid())  # alive now
+    _insert_from_another_process(home, "d-1", **{**row, "owner_started_at": None})
+    _settle(home)
+    with _Home(home):
+        for _ in range(3):
+            opens.clear()
+            assert ad.sweep_orphaned_completions(q) == 0
+            assert opens and not ad._nothing_owed_at
+
+
+def test_a_store_written_in_the_last_moments_is_read_again(tmp_path, opens):
+    """A second commit in the timestamp tick of the first moves no signature, so a fresh one is never trusted."""
+    home, q = _idle_home(tmp_path), queue.Queue()
+    with _Home(home):
+        now = time.time()
+        os.utime(home / "state.db", (now, now))
+        ad.sweep_orphaned_completions(q)
+        ad.sweep_orphaned_completions(q)
+        assert opens.count("reader") == 2 and not ad._nothing_owed_at
+
+
+def test_the_idle_answer_is_per_profile_and_expires(tmp_path, opens, monkeypatch):
+    one, q = _idle_home(tmp_path / "one"), queue.Queue()
+    two = _idle_home(tmp_path / "two")
+    for home in (one, two):
+        with _Home(home):
+            ad.sweep_orphaned_completions(q)
+    assert opens.count("reader") == 2
+    clock = time.monotonic() + ad._NOTHING_OWED_MAX_AGE_S + 1
+    monkeypatch.setattr(ad.time, "monotonic", lambda: clock)
+    with _Home(one):
+        ad.sweep_orphaned_completions(q)
+    assert opens.count("reader") == 3
+
+
+def _link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+
+def _linked_home(tmp_path) -> tuple[Path, Path]:
+    """An idle home whose ``state.db`` is the operator's link to a store kept elsewhere under another name."""
+    home, target = _idle_home(tmp_path), tmp_path / "disk" / "ledger.db"
+    target.parent.mkdir()
+    (home / "state.db").rename(target)
+    _link(home / "state.db", target)
+    return home, target
+
+
+# Opens the store, then commits one finished row whose owner is dead, and keeps the store open until told to exit.
+_OPEN_WRITER = r'''
+import json, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+assert c.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+c.execute("PRAGMA wal_autocheckpoint=0")
+c.execute("SELECT count(*) FROM async_delegations").fetchone()
+print("open", flush=True)
+sys.stdin.readline()
+event = json.dumps({"type": "async_delegation", "delegation_id": "d-linked"})
+c.execute("INSERT INTO async_delegations (delegation_id, origin_session, state, dispatched_at, completed_at, updated_at,"
+          " delivery_state, owner_pid, owner_started_at, event_json) VALUES ('d-linked', 's', 'error', 1, ?, ?,"
+          " 'pending', ?, 1, ?)", (float(sys.argv[2]), float(sys.argv[2]), 2 ** 22 + 7, event))
+c.commit()
+print("committed", flush=True)
+sys.stdin.readline()
+'''
+
+
+@pytest.mark.platforms("posix")  # SQLite itself follows a linked database only there
+def test_a_row_an_open_writer_commits_to_a_linked_store_is_offered(tmp_path, opens):
+    """The commit reaches only the WAL, which SQLite keeps beside the file the link leads to."""
+    (home, target), q = _linked_home(tmp_path), queue.Queue()
+    wal = target.with_name("ledger.db-wal")
+    writer = subprocess.Popen([sys.executable, "-c", _OPEN_WRITER, str(home / "state.db"), str(time.time())],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert writer.stdout.readline() == "open\n"
+        with _Home(home):
+            assert ad.sweep_orphaned_completions(q) == ad.sweep_orphaned_completions(q) == 0
+            assert opens.count("reader") == 1 and ad._nothing_owed_at  # the idle answer is in use
+            before = target.stat()
+            writer.stdin.write("\n")
+            writer.stdin.flush()
+            assert writer.stdout.readline() == "committed\n"
+            after = target.stat()
+            assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns, before.st_size)
+            assert wal.stat().st_size and not (home / "state.db-wal").exists()
+            assert ad.sweep_orphaned_completions(q, now=time.time() + ad._ORPHAN_STALE_S + 1) == 1
+        assert [evt["delegation_id"] for evt in _drain(q)] == ["d-linked"]
+    finally:
+        writer.communicate("\n", timeout=60)
+
+
+def test_a_linked_store_is_known_by_the_files_it_leads_to(tmp_path):
+    home, target = _linked_home(tmp_path)
+    link, old = home / "state.db", time.time() - 60
+
+    def put(path: Path, data: bytes) -> None:
+        path.write_bytes(data)
+        os.utime(path, (old, old))
+
+    idle = ad._ledger_signature(link)
+    assert idle is not None and idle == ad._ledger_signature(target)
+    put(home / "state.db-wal", b"not this store's")
+    assert ad._ledger_signature(link) == idle
+    put(target.with_name("ledger.db-wal"), b"frames")
+    assert ad._ledger_signature(link) not in (None, idle)
+    other = tmp_path / "other.db"
+    put(other, b"another store")
+    link.unlink()
+    _link(link, other)
+    assert ad._ledger_signature(link) == ad._ledger_signature(other) != idle
+
+
+@pytest.mark.parametrize("target", ["gone.db", "state.db"], ids=["broken", "loop"])
+def test_a_link_that_leads_nowhere_sweeps_nothing(tmp_path, target):
+    home = tmp_path / "home"
+    home.mkdir()
+    _link(home / "state.db", home / target)
+    assert not any(ad._ledger_signature(home / "state.db") or ())
+    with _Home(home):
+        assert ad.sweep_orphaned_completions(queue.Queue()) == 0
+    assert not ad._nothing_owed_at and not (home / "gone.db").exists()
 
 
 def test_throttle_runs_at_most_one_sweep_per_home_per_interval(tmp_path, monkeypatch):

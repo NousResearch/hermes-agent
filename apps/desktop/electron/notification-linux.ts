@@ -1,4 +1,6 @@
+import { execFile } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { promisify } from 'node:util'
 
 import { createClient, type Message, Variant } from 'dbus-native'
 
@@ -6,6 +8,7 @@ const SERVICE = 'org.freedesktop.Notifications'
 const PATH = '/org/freedesktop/Notifications'
 const DBUS = 'org.freedesktop.DBus'
 const DELIVERY_TIMEOUT_MS = 5000
+const DO_NOT_DISTURB_TIMEOUT_MS = 100
 const RETRY_COOLDOWN_MS = 10_000
 const MAX_PENDING = 32
 
@@ -331,9 +334,71 @@ export function createLinuxNotifications() {
     return Object.assign(notification, { show, close })
   }
 
+  // Whether a notification service could show one: running now, or startable on demand.
+  // Asked, never polled, and never starts the service. A service that appears later is
+  // seen only by the next ask (a new window), so that gap errs toward notifying the phone.
+  async function available(): Promise<boolean> {
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), DELIVERY_TIMEOUT_MS)
+    const options = { signal: abort.signal, timeout: DELIVERY_TIMEOUT_MS }
+
+    try {
+      const state = connect()
+      await state.ready
+      const { bus } = state
+
+      if (await bus.invokeDbus<boolean>({ member: 'NameHasOwner', signature: 's', body: [SERVICE] }, options)) {
+        return true
+      }
+
+      const names = await bus.invokeDbus<string[]>({ member: 'ListActivatableNames' }, options)
+
+      return Array.isArray(names) && names.includes(SERVICE)
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  // Do Not Disturb, for sounds the app plays itself. Never starts the service. The sound waits
+  // on this, so anything unreadable or slower than the cap reads as off.
+  function doNotDisturb(): Promise<boolean> {
+    const options = { timeout: DO_NOT_DISTURB_TIMEOUT_MS }
+
+    const probe = async () => {
+      // GNOME has no `Inhibited`; its switch turns banners off.
+      if (/gnome/i.test(process.env.XDG_CURRENT_DESKTOP ?? '')) {
+        const args = ['get', 'org.gnome.desktop.notifications', 'show-banners']
+
+        return (await promisify(execFile)('gsettings', args, options)).stdout.trim() === 'false'
+      }
+
+      const { bus, ready } = connect()
+      await ready
+      const owner = await bus.invokeDbus<string>({ member: 'GetNameOwner', signature: 's', body: [SERVICE] }, options)
+
+      const message = {
+        destination: owner,
+        path: PATH,
+        interface: 'org.freedesktop.DBus.Properties',
+        member: 'Get',
+        signature: 'ss',
+        body: [SERVICE, 'Inhibited']
+      }
+
+      return (await bus.invoke<unknown>(message, options)) === true
+    }
+
+    return Promise.race([
+      probe().catch(() => false),
+      new Promise<boolean>(resolve => setTimeout(resolve, DO_NOT_DISTURB_TIMEOUT_MS, false))
+    ])
+  }
+
   // Quit teardown: the close event fails every live notification and drops the
   // connection, the same path a daemon crash takes.
   const dispose = () => connection?.bus.connection.stream.destroy()
 
-  return { create, dispose }
+  return { create, available, doNotDisturb, dispose }
 }

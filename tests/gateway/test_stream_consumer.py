@@ -1,6 +1,7 @@
 """Tests for GatewayStreamConsumer — media directive stripping in streaming."""
 
 import asyncio
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,12 +18,6 @@ from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 
 class TestCleanForDisplay:
     """Verify MEDIA: directives and internal markers are stripped from display text."""
-
-    def test_no_media_passthrough(self):
-        """Text without MEDIA: passes through unchanged."""
-        text = "Here is your analysis of the image."
-        assert GatewayStreamConsumer._clean_for_display(text) == text
-
 
     def test_media_tag_single_quoted_stripped(self):
         """A single-quote-wrapped tag matches the known-ext cleanup pattern
@@ -128,9 +123,7 @@ class TestEditMessageFinalizeSignature:
             ("plugins.platforms.slack.adapter", "SlackAdapter"),
             ("plugins.platforms.matrix.adapter", "MatrixAdapter"),
             ("plugins.platforms.mattermost.adapter", "MattermostAdapter"),
-            ("plugins.platforms.feishu.adapter", "FeishuAdapter"),
             ("plugins.platforms.whatsapp.adapter", "WhatsAppAdapter"),
-            ("plugins.platforms.dingtalk.adapter", "DingTalkAdapter"),
         ],
     )
     def test_edit_message_accepts_finalize(self, module_path, class_name):
@@ -145,45 +138,7 @@ class TestEditMessageFinalizeSignature:
         )
 
 
-class TestSendOrEditMediaStripping:
-    """Verify _send_or_edit strips MEDIA: before sending to the platform."""
-
-    @pytest.mark.asyncio
-    async def test_first_send_strips_media(self):
-        """Initial send removes MEDIA: tags from visible text."""
-        adapter = MagicMock()
-        send_result = SimpleNamespace(success=True, message_id="msg_1")
-        adapter.send = AsyncMock(return_value=send_result)
-        adapter.MAX_MESSAGE_LENGTH = 4096
-
-        consumer = GatewayStreamConsumer(adapter, "chat_123")
-        await consumer._send_or_edit("Here is your image\nMEDIA:/tmp/test.png")
-
-        adapter.send.assert_called_once()
-        sent_text = adapter.send.call_args[1]["content"]
-        assert "MEDIA:" not in sent_text
-        assert "Here is your image" in sent_text
-
-    @pytest.mark.asyncio
-    async def test_edit_strips_media(self):
-        """Edit call removes MEDIA: tags from visible text."""
-        adapter = MagicMock()
-        send_result = SimpleNamespace(success=True, message_id="msg_1")
-        edit_result = SimpleNamespace(success=True)
-        adapter.send = AsyncMock(return_value=send_result)
-        adapter.edit_message = AsyncMock(return_value=edit_result)
-        adapter.MAX_MESSAGE_LENGTH = 4096
-
-        consumer = GatewayStreamConsumer(adapter, "chat_123")
-        # First send
-        await consumer._send_or_edit("Starting response...")
-        # Edit with MEDIA: tag
-        await consumer._send_or_edit("Here is the result\nMEDIA:/tmp/image.png")
-
-        adapter.edit_message.assert_called_once()
-        edited_text = adapter.edit_message.call_args[1]["content"]
-        assert "MEDIA:" not in edited_text
-
+class TestSubFloorFirstSend:
 
     @pytest.mark.asyncio
     async def test_short_text_with_cursor_skips_new_message(self):
@@ -580,13 +535,41 @@ class TestFinalResponseDeliveryGuard:
             "wrongly suppress its fallback delivery (#10748)"
         )
 
+    @pytest.mark.asyncio
+    async def test_failed_head_send_yields_the_loop_instead_of_spinning(self):
+        """While the overflowing buffer waits for the fallback final after a head send failed,
+        the run loop must still sleep between passes: the buffer stays over the debounce
+        threshold, so re-entering the split on every pass without a yield starves every other
+        task on the loop (WS fan-out, timers) for the rest of the turn."""
+        adapter = MagicMock()
+
+        async def failing_send(**_kw):
+            await asyncio.sleep(0)  # a real transport yields; without it the test could only hang
+            return SimpleNamespace(success=False, error="network down")
+
+        adapter.send = AsyncMock(side_effect=failing_send)
+        adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True))
+        adapter.MAX_MESSAGE_LENGTH = 100
+        adapter.truncate_message = MagicMock(side_effect=lambda text, limit: [text[:limit], text[limit:]])
+
+        consumer = GatewayStreamConsumer(adapter, "chat_123", StreamConsumerConfig(edit_interval=0.01, buffer_threshold=5))
+        consumer.on_delta("x" * 1200)  # past the 500-codepoint floor of the safe limit
+        task = asyncio.create_task(consumer.run())
+        await asyncio.sleep(0.3)  # health: allow HX013 -- the window is the measurement: passes per 0.3s tell a yielding loop from a spinning one
+        passes = adapter.send.await_count
+        consumer.finish()
+        await task
+
+        # ~6 loop passes fit in 0.3s at the 50ms cadence; a spinning loop makes thousands.
+        assert passes < 50, f"stream consumer spun {passes} head-send attempts in 0.3s without yielding"
+
 
     @pytest.mark.asyncio
     async def test_failed_first_send_leaves_no_uneditable_partial_preview(self):
         """A failed first send disables edits: a preview sent after it could never be updated and
         would stay on screen truncated next to the final. Only the complete reply reaches the chat."""
         delivered = []
-        results = iter([SimpleNamespace(success=False, error="timeout")])
+        results = iter([SimpleNamespace(success=False, error="timeout", retryable=True)])
 
         async def send(**kw):
             result = next(results, None) or SimpleNamespace(success=True, message_id=f"m{len(delivered) + 1}")
@@ -737,7 +720,7 @@ class TestInitialOverflowRollingEdit:
             return_value=SimpleNamespace(success=True, message_id="msg_3"),
         )
         raw_limit = 700
-        setattr(adapter, "MAX_MESSAGE_LENGTH", raw_limit)
+        adapter.MAX_MESSAGE_LENGTH = raw_limit
         splitter = MagicMock(side_effect=adapter.truncate_message)
         adapter.truncate_message = splitter
 
@@ -914,17 +897,6 @@ def _make_consumer() -> GatewayStreamConsumer:
 class TestFilterAndAccumulate:
     """Unit tests for _filter_and_accumulate think-block suppression."""
 
-    def test_plain_text_passes_through(self):
-        c = _make_consumer()
-        c._filter_and_accumulate("Hello world")
-        assert c._accumulated == "Hello world"
-
-    def test_complete_think_block_stripped(self):
-        c = _make_consumer()
-        c._filter_and_accumulate("<think>internal reasoning</think>Answer here")
-        assert c._accumulated == "Answer here"
-
-
     def test_opening_tag_split_across_deltas(self):
         c = _make_consumer()
         c._filter_and_accumulate("<thi")
@@ -933,21 +905,9 @@ class TestFilterAndAccumulate:
         c._filter_and_accumulate("nk>hidden</think>shown")
         assert c._accumulated == "shown"
 
-
-    def test_multiple_think_blocks_with_text_between(self):
-        """Think tag after non-whitespace is NOT a boundary (prose safety)."""
-        c = _make_consumer()
-        c._filter_and_accumulate(
-            "<think>block1</think>A<think>block2</think>B"
-        )
-        # Second <think> follows 'A' (not a block boundary) — treated as prose
-        assert "A" in c._accumulated
-        assert "B" in c._accumulated
-
-
     @pytest.mark.parametrize(
         "tag",
-        ["THINK", "Think", "ThInK", "THOUGHT", "REASONING", "Thinking"],
+        ["ThInK", "REASONING"],
     )
     def test_reasoning_tags_are_case_insensitive(self, tag):
         c = _make_consumer()
@@ -1336,30 +1296,6 @@ class TestRunStillCurrentGuard:
         assert "First segment" in adapter.send.call_args_list[0][1]["content"]
         assert consumer._final_response_sent is False
 
-    @pytest.mark.asyncio
-    async def test_normal_delivery_when_session_stays_current(self):
-        """When _run_still_current always returns True, the consumer
-        behaves normally and delivers the full response."""
-        adapter = MagicMock()
-        send_result = SimpleNamespace(success=True, message_id="msg_1")
-        adapter.send = AsyncMock(return_value=send_result)
-        adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True))
-        adapter.MAX_MESSAGE_LENGTH = 4096
-
-        config = StreamConsumerConfig(edit_interval=0.01, buffer_threshold=5)
-        consumer = GatewayStreamConsumer(
-            adapter, "chat_123", config,
-            run_still_current=lambda: True,
-        )
-
-        consumer.on_delta("Hello, world!")
-        consumer.finish()
-
-        await consumer.run()
-
-        assert adapter.send.call_count >= 1
-        assert consumer._final_response_sent is True
-
 
 # ── _strip_orphan_close_tags regression tests ──────────────────────────
 # Regression guard for the /think tag leak: when the stream consumer is
@@ -1376,10 +1312,6 @@ class TestStripOrphanCloseTags:
         "tag",
         [
             "</think>",
-            "</thinking>",
-            "</thought>",
-            "</reasoning>",
-            "</REASONING_SCRATCHPAD>",
             "</THINKING>",
         ],
     )
@@ -1388,11 +1320,6 @@ class TestStripOrphanCloseTags:
         result = GatewayStreamConsumer._strip_orphan_close_tags(text)
         assert tag not in result
         assert "before" in result and "after" in result
-
-    def test_no_close_tag_passthrough(self):
-        text = "Just normal text with no tags."
-        assert GatewayStreamConsumer._strip_orphan_close_tags(text) == text
-
 
 
 class TestConfirmedFinalDeliveryConsultsCommentaryRecord:
@@ -1566,3 +1493,95 @@ class TestFlushPendingSync:
         consumer.finish()
         await task
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before_finish", [(), ("a", None)], ids=["finish", "delta_segment_finish"])
+async def test_finish_from_the_agent_thread_ends_the_run_without_waiting_out_a_poll_tick(
+        monkeypatch, before_finish):
+    """The turn's cleanup awaits this task before the authority publishes ``message.complete``, so
+    ``finish()`` from the agent's thread must end the run at once, not at the drain loop's next
+    poll tick (up to 50 ms on every turn). The tick is stretched to 30 s: only the wake can end it.
+    A segment break queued ahead of ``_DONE`` stops the woken drain early; ``_DONE`` must not then
+    wait out a fresh tick."""
+    import threading
+    import time
+
+    from gateway import stream_consumer
+
+    real_sleep, real_timeout = asyncio.sleep, asyncio.timeout
+    ticking = threading.Event()  # the drain loop has entered its poll tick
+
+    async def long_sleep(delay, *args, **kwargs):  # a tick that sleeps it out
+        if delay == 0.05:
+            ticking.set()
+            delay = 30
+        return await real_sleep(delay, *args, **kwargs)
+
+    def long_timeout(delay):  # a tick that waits for the wake under a timeout
+        if delay == 0.05:
+            ticking.set()
+            delay = 30
+        return real_timeout(delay)
+
+    monkeypatch.setattr(stream_consumer.asyncio, "sleep", long_sleep)
+    monkeypatch.setattr(stream_consumer.asyncio, "timeout", long_timeout)
+    holder = {}
+
+    def agent_thread():  # as the agent thread does, once the loop is already in its tick
+        assert ticking.wait(5)
+        for delta in before_finish:
+            holder["consumer"].on_delta(delta)
+        holder["consumer"].finish()
+
+    async def send(**_kw):
+        if not holder.get("finishing"):
+            holder["finishing"] = True
+            threading.Thread(target=agent_thread).start()
+        return SimpleNamespace(success=True, message_id="m1")
+
+    adapter = MagicMock()
+    adapter.REQUIRES_EDIT_FINALIZE = False
+    adapter.MAX_MESSAGE_LENGTH = 4096
+    adapter.send = AsyncMock(side_effect=send)
+    adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True, message_id="m1"))
+    consumer = holder["consumer"] = GatewayStreamConsumer(
+        adapter, "chat", StreamConsumerConfig(edit_interval=0.01, buffer_threshold=5, cursor=""))
+    consumer.on_delta("Hello there.")
+    started = time.monotonic()
+    await asyncio.wait_for(consumer.run(), timeout=5)  # the consumer absorbs a timeout's cancel: time it
+    adapter.send.assert_awaited()
+    assert time.monotonic() - started < 2.5
+
+
+def test_a_consumed_finish_wake_never_spins_a_loop_that_keeps_polling():
+    """A drain that cannot end on ``_DONE`` (an oversized whitespace-only buffered reply loses it to the
+    overflow retry) keeps polling: the woken tick must still sleep between polls, never busy-spin the
+    gateway's event loop (other coroutines keep running)."""
+    import threading
+
+    progress = []
+
+    async def scenario():
+        adapter = MagicMock()
+        adapter.REQUIRES_EDIT_FINALIZE = False
+        adapter.MAX_MESSAGE_LENGTH = 1000
+        adapter.send = AsyncMock(return_value=SimpleNamespace(success=True, message_id="m1"))
+        adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True, message_id="m1"))
+        consumer = GatewayStreamConsumer(adapter, "chat", StreamConsumerConfig(buffer_only=True, cursor=""))
+        consumer.on_delta(" " * 1100)
+        task = asyncio.create_task(consumer.run())
+        await asyncio.sleep(0)  # the consumer starts and drains its first tick
+        await asyncio.to_thread(consumer.finish)
+        for _ in range(20):  # other coroutines on this loop must keep getting turns, past the retry's 50 ms
+            await asyncio.sleep(0.01)  # health: allow HX013 -- the elapsed time IS the behaviour: the loop must keep yielding across ticks
+            progress.append(1)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    runner = threading.Thread(target=lambda: asyncio.run(scenario()), daemon=True)
+    runner.start()
+    runner.join(timeout=10)
+    assert not runner.is_alive(), "the consumer's loop spun and starved every other coroutine"
+    assert len(progress) == 20

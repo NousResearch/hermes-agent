@@ -9,7 +9,9 @@ import locale
 import logging
 import os
 import re
+import sys
 import threading
+import time
 from datetime import datetime
 from typing import Dict, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -25,11 +27,29 @@ logger = logging.getLogger(__name__)
 # ``identity -> (name, ZoneInfo | None)`` value, so racing resolvers can never publish a mixed
 # identity/value pair. Call reset_cache() after in-place config changes.
 _cache_lock = threading.Lock()
-_tz_cache: Dict[Tuple[str, str], Tuple[str, Optional[ZoneInfo]]] = {}
+_tz_cache: dict[tuple[str, str], tuple[str, Optional[ZoneInfo]]] = {}
 
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 # ASCII plus surrogateescape'd bytes only: the shape of native text decoded with the wrong codec.
 _ESCAPED_BYTES_RE = re.compile(r"[\x00-\x7f\udc80-\udcff]*")
+
+
+# Linux CLOCK_MONOTONIC excludes suspend; Darwin's includes it, unlike Python's
+# mach_absolute_time-based monotonic(). Windows QueryPerformanceCounter includes
+# suspend already. Select once, so an armed deadline never changes clock domains.
+_CLOCK_ID = (time.CLOCK_MONOTONIC if sys.platform == "darwin"
+             else getattr(time, "CLOCK_BOOTTIME", None))
+
+
+def deadline_clock() -> float:
+    """Process-local expiry clock, including suspend on Linux, macOS and Windows.
+
+    The epoch is unspecified: never persist it or compare it with time.monotonic().
+    Platforms without a supported native clock use Python's monotonic clock.
+    """
+    if _CLOCK_ID is not None:
+        return time.clock_gettime(_CLOCK_ID)
+    return time.monotonic()
 
 
 def _repair_surrogates(text: str, encoding: Optional[str] = None) -> str:
@@ -75,7 +95,7 @@ def _env_timezone() -> str:
     return os.getenv("HERMES_TIMEZONE", "").strip()
 
 
-def _timezone_cache_identity() -> Tuple[str, str]:
+def _timezone_cache_identity() -> tuple[str, str]:
     tz_env = _env_timezone()
     return ("environment", tz_env) if tz_env else ("config", str(get_config_path()))
 
@@ -89,14 +109,15 @@ def _resolve_timezone_name() -> str:
         # Prefer the shared cached effective-config loader (mtime-keyed + libyaml, managed overlay
         # included so an administrator can pin ``timezone``): a direct safe_load of a large
         # config.yaml costs ~100 ms and this ran inside the FIRST system prompt build. The bare
-        # parse is the stdlib-safe fallback for bootstrap consumers without hermes_cli importable.
+        # parse through the config backend is the fallback when the effective loader cannot be
+        # imported (any failure there lands in the outer except: no configured timezone).
         try:
             from hermes_cli.config_effective import load_user_config_effective
             cfg = load_user_config_effective(get_config_path())
         except Exception:
-            import hermes_yaml as yaml
+            from hermes_cli.config_backend import config_exists, read_config_doc
             config_path = get_config_path()
-            cfg = (yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}) if config_path.exists() else {}
+            cfg = (read_config_doc(config_path) or {}) if config_exists(config_path) else {}
         if cfg:
             tz_cfg = cfg.get("timezone", "")
             if isinstance(tz_cfg, str) and tz_cfg.strip():
@@ -106,7 +127,7 @@ def _resolve_timezone_name() -> str:
     return ""
 
 
-def _timezone_entry() -> Tuple[str, Optional[ZoneInfo]]:
+def _timezone_entry() -> tuple[str, Optional[ZoneInfo]]:
     """Cached ``(configured name, ZoneInfo | None)`` for the active profile."""
     cache_identity = _timezone_cache_identity()
     with _cache_lock:

@@ -30,7 +30,9 @@ import {
   installFirstRunSampler,
   installProcesses,
   launchInstalledApp,
-  startInstallSession
+  nonGatewayProcesses,
+  startInstallSession,
+  stopInstallGateway
 } from './harness'
 
 const RUN = Date.now().toString(36)
@@ -62,7 +64,7 @@ function startInstallerSampler(facts: InstallFacts): { stop: () => string[] } {
 }
 
 test('a healthy local install opens straight to chat on every launch: no setup chooser, no bootstrap installer', async () => {
-  const session = await startInstallSession()
+  const session = await startInstallSession({ seedDiscoverySplashes: false })
   const { facts, provider, env } = session
 
   try {
@@ -80,7 +82,9 @@ test('a healthy local install opens straight to chat on every launch: no setup c
         try {
           await installFirstRunSampler(page)
           const ws = recordWebSockets(page)
-          await waitForInteractive(app, page, 180_000).catch(error => {
+          await waitForInteractive(app, page, 180_000, {
+            discoverySplash: launch === 1 ? 'dismiss' : 'forbid'
+          }).catch(error => {
             throw new Error(`${(error as Error).message}\n${diagnostics(facts, logTail())}`)
           })
 
@@ -112,9 +116,17 @@ test('a healthy local install opens straight to chat on every launch: no setup c
         }
 
         await expect
+          .poll(() => nonGatewayProcesses(facts).map(p => `${p.pid} ${p.cmdline.slice(0, 160)}`), {
+            timeout: 30_000,
+            message: 'quitting the app leaves nothing of the install running but its gateway'
+          })
+          .toEqual([])
+        const stopped = stopInstallGateway(facts)
+        expect(stopped.code, `hermes gateway stop\n${stopped.output}`).toBe(0)
+        await expect
           .poll(() => installProcesses(facts).map(p => `${p.pid} ${p.cmdline.slice(0, 160)}`), {
             timeout: 30_000,
-            message: 'quitting the app leaves nothing of the install running'
+            message: 'stopping the gateway leaves nothing of the install running'
           })
           .toEqual([])
       })

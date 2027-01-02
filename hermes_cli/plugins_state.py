@@ -11,13 +11,13 @@ from pathlib import Path
 from typing import Any, Dict, Mapping
 
 from hermes_constants import get_hermes_home
-from hermes_cli.plugins_manifest import _portable_skill_namespace
+from hermes_cli.plugins_manifest import _portable_data_namespace
 
 _PLUGIN_SETTING_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _PLUGIN_SETTING_RESERVED_ROOTS = frozenset({"model", "plugins", "security", "settings"})
 _PLUGIN_STATE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _PLUGIN_STATE_QUOTA_BYTES = 10 * 1024 * 1024
-_PLUGIN_STATE_LOCKS: Dict[str, threading.RLock] = {}
+_PLUGIN_STATE_LOCKS: dict[str, threading.RLock] = {}
 _PLUGIN_STATE_LOCKS_GUARD = threading.Lock()
 
 
@@ -90,15 +90,30 @@ def save_plugin_setting(plugin_id: str, segments: tuple[str, ...], value: Any) -
         config_mod.save_config(partial, preserve_keys={full_path}, merge_existing=True)
 
 
-def _plugin_data_namespace(plugin_id: str, skill_namespace: str) -> str:
-    """Return one Windows-safe directory component for plugin-owned data. Portable Agent Plugins already
-    receive this exact PLUGIN_DATA path; otherwise the fixed prefix avoids Windows reserved device names and
-    the digest prevents fold collisions."""
-    candidate = skill_namespace or plugin_id
-    portable = skill_namespace and candidate.startswith("agent-plugin-")
+def _state_namespace(plugin_id: str, data_namespace: str) -> str:
+    """Return one Windows-safe directory component for managed ``PluginState`` files. Portable Agent
+    Plugins already receive this exact ``PLUGIN_DATA`` path; otherwise the fixed prefix avoids Windows
+    reserved device names and prevents colliding with a native ``plugin_data_dir(name) / state.json``."""
+    candidate = data_namespace or plugin_id
+    if data_namespace and candidate.startswith("agent-plugin-") and re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]{0,191}", candidate
+    ):
+        return candidate
+    return _portable_data_namespace(candidate)
+
+
+def _plugin_data_namespace(plugin_id: str, data_namespace: str) -> str:
+    """Keep canonical native package IDs for SDK file paths. Reserve the hashed namespace for unsafe or portable IDs."""
+    candidate = data_namespace or plugin_id
+    portable = data_namespace and candidate.startswith("agent-plugin-")
     if portable and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,191}", candidate):
         return candidate
-    return _portable_skill_namespace(candidate)
+    if (not data_namespace and not candidate.startswith("agent-plugin-")
+            and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", candidate)
+            and ".." not in candidate and not candidate.endswith(".")
+            and not re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", candidate.partition(".")[0])):
+        return candidate
+    return _portable_data_namespace(candidate)
 
 
 @contextmanager
@@ -134,13 +149,23 @@ def _locked_plugin_state(path: Path):
 class PluginState:
     """Atomic, quota-bounded JSON key/value state owned by one plugin."""
 
-    def __init__(self, plugin_id: str, skill_namespace: str = "") -> None:
-        self._data_namespace = _plugin_data_namespace(plugin_id, skill_namespace)
+    def __init__(self, plugin_id: str, data_namespace: str = "") -> None:
+        self._state_namespace = _state_namespace(plugin_id, data_namespace)
+        self._sdk_namespace = _plugin_data_namespace(plugin_id, data_namespace)
+
+    @property
+    def profile_home(self) -> Path:
+        return get_hermes_home()
 
     @property
     def data_dir(self) -> Path:
-        """Profile-scoped directory matching portable plugins' PLUGIN_DATA."""
-        return get_hermes_home() / "plugin-data" / self._data_namespace
+        """Profile-scoped directory holding managed ``state.json`` (kept in the original state namespace)."""
+        return self.profile_home / "plugin-data" / self._state_namespace
+
+    @property
+    def sdk_data_dir(self) -> Path:
+        """Clean ``plugin-data/<name>`` directory exposed to SDK ``Services.data_dir`` and ``ModelServices``."""
+        return self.profile_home / "plugin-data" / self._sdk_namespace
 
     @property
     def path(self) -> Path:
@@ -191,5 +216,16 @@ class PluginState:
                     f"Plugin state quota exceeded: {len(encoded)} bytes is greater "
                     f"than the {self.quota_bytes}-byte per-plugin quota"
                 )
+            from utils import atomic_json_write
+            atomic_json_write(self.path, data, mode=0o600)
+
+    def delete(self, key: str) -> None:
+        """Atomically remove one key when present; no-op when absent."""
+        self._validate_key(key)
+        with _locked_plugin_state(self.path):
+            data = self._read_unlocked()
+            if key not in data:
+                return
+            del data[key]
             from utils import atomic_json_write
             atomic_json_write(self.path, data, mode=0o600)

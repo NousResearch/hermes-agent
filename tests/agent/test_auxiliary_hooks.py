@@ -24,22 +24,25 @@ def manager(monkeypatch):
 
 
 @pytest.fixture
-def aux_client(monkeypatch):
+def aux_client(request, monkeypatch):
     client = MagicMock()
     client.base_url = "https://openrouter.ai/api/v1"
     client.chat.completions.create.return_value = SimpleNamespace(
-        model="mock-model",
+        model="mock-model", service_tier="ultrafast",
         choices=[SimpleNamespace(message=SimpleNamespace(role="assistant", content="A title", tool_calls=None),
                                  finish_reason="stop")],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
+    api_mode = getattr(request, "param", None)
     monkeypatch.setattr("agent.auxiliary_client._resolve_task_provider_model",
-                        lambda *a, **k: ("openrouter", "mock-model", None, None, None))
+                        lambda *a, **k: ("openrouter", "mock-model", None, None, api_mode))
     monkeypatch.setattr("agent.auxiliary_client._get_cached_client", lambda *a, **k: (client, "mock-model"))
     monkeypatch.setattr("agent.auxiliary_client._validate_llm_response", lambda resp, _task, **_kw: resp)
     return client
 
 
+# Native adapters hand back chat-shaped usage whatever wire they speak to the provider.
+@pytest.mark.parametrize("aux_client", [None, "codex_responses", "anthropic_messages"], indirect=True)
 def test_call_llm_emits_auxiliary_events_not_api_request_events(manager, aux_client):  # manager: PluginContext
     fired = []
     for name in ("pre_auxiliary_call", "post_auxiliary_call", "pre_api_request", "post_api_request"):
@@ -56,6 +59,7 @@ def test_call_llm_emits_auxiliary_events_not_api_request_events(manager, aux_cli
     assert pre["request_messages"] == [{"role": "user", "content": "hello"}]
     assert pre["request"]["body"]["messages"] == [{"role": "user", "content": "hello"}]
     assert post["finish_reason"] == "stop" and post["error"] is None
+    assert post["usage"]["service_tier"] == "ultrafast" and "raw_usage" not in post["usage"]
     assert post["usage"]["input_tokens"] == 10 and post["usage"]["output_tokens"] == 5
     assert post["response"]["assistant_message"]["content"] == "A title"
 

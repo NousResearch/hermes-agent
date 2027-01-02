@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import base64
 import os
+from typing import Any
 import statistics
 import sys
 import tempfile
@@ -106,7 +107,8 @@ def main() -> int:
     server._start_agent_build = lambda sid, session: None
 
     # Keep the run readable: session.info frames go to the transport, not stdout.
-    server._emit = lambda *a, **k: None
+    server_mod: Any = server
+    server_mod._emit = lambda *a, **k: False
 
     home = Path(os.environ["HERMES_HOME"])
     home.mkdir(parents=True, exist_ok=True)
@@ -184,7 +186,7 @@ def main() -> int:
             start = time.perf_counter()
             try:
                 server.dispatch(req, transport)
-            except Exception as exc:  # noqa: BLE001 - report, don't mask
+            except Exception as exc:
                 print(f"  ! {method} raised {type(exc).__name__}: {exc}")
             samples.append(time.perf_counter() - start)
 
@@ -196,7 +198,7 @@ def main() -> int:
         verdict = "no (pooled)" if pooled else ("YES" if mean > 1.0 else "no")
 
         print(
-            f"{method:<22} {str(pooled):<19} {mean:>7.2f}s {worst:>7.2f}s   {verdict}"
+            f"{method:<22} {pooled!s:<19} {mean:>7.2f}s {worst:>7.2f}s   {verdict}"
         )
 
     print(
@@ -254,7 +256,6 @@ def _report_surfaces() -> None:
         "  while a fresh session's agent is still building. A TUI user launches\n"
         "  once and the build finishes while they type."
     )
-    return None
 
 
 if __name__ == "__main__":

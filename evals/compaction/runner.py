@@ -27,12 +27,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from evals.compaction.fixtures import (  # noqa: E402
+from evals.compaction.fixtures import (
     estimate_tokens,
     load_transcript,
     total_tokens,
 )
-from evals.compaction.policies import EVAL_MODEL, POLICIES, apply_policy  # noqa: E402
+from evals.compaction.policies import EVAL_MODEL, POLICIES, apply_policy
 
 QUESTION_PROMPT = """You are building a factual recall exam from an AI-agent work session transcript.
 
@@ -177,7 +177,7 @@ def _call(prompt: str, max_tokens: int = 2000) -> str:
 
 
 def _extract_json(text: str):
-    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL)
     if m:
         text = m.group(1)
     start = min([i for i in (text.find("["), text.find("{")) if i >= 0], default=0)
@@ -204,7 +204,7 @@ def serialize_for_exam(messages, char_cap: int = 600_000) -> str:
 def summarized_region(compressor_module, messages):
     """The middle region the current policy would summarize: everything
     between the protected head and the tail cut. Questions come from here."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     comp = ContextCompressor(model=EVAL_MODEL, quiet_mode=True)
     head_end = comp.protect_first_n
@@ -215,7 +215,7 @@ def summarized_region(compressor_module, messages):
 def generate_questions(messages, n: int, cache_path: Path) -> list:
     if cache_path.exists():
         return json.loads(cache_path.read_text(encoding="utf-8"))
-    import agent.context_compressor as cc
+    import agent.compaction.context_compressor as cc
 
     region = summarized_region(cc, messages)
     text = serialize_for_exam(region)
@@ -259,7 +259,7 @@ class _AuxMeter:
         self.models: list = []
 
     def __enter__(self):
-        import agent.context_compressor as cc
+        import agent.compaction.context_compressor as cc
         self._cc, self._orig = cc, cc.call_llm
 
         def metered(*args, **kwargs):
@@ -317,7 +317,7 @@ def _compress_with_policy(spec: dict, messages) -> tuple:
         }
         return compressed, comp, cost
 
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     comp = apply_policy(ContextCompressor(model=EVAL_MODEL, quiet_mode=True), spec)
     for key, value in (spec.get("ctor") or {}).items():
@@ -421,14 +421,13 @@ def main():
 
     messages = load_transcript(args.transcript, cap_tokens=args.cap_tokens)
     out_dir = Path(args.out)
-    tid = hashlib.md5(f"{args.transcript}@{args.cap_tokens}".encode()).hexdigest()[:10]
+    tid = hashlib.md5(f"{args.transcript}@{args.cap_tokens}".encode(), usedforsecurity=False).hexdigest()[:10]
     qcache = out_dir / f"questions-{tid}.json"
     questions = generate_questions(messages, args.questions, qcache)
     print(f"{len(questions)} questions ready ({qcache})")
 
     summaries = []
     if args.also_uncompacted:
-        spec = {"ctor": {}, "attrs": {"tail_token_budget": 10**9}}
         # control: no compression at all — answer from the full transcript
         context_text = serialize_for_exam(messages, char_cap=900_000)
         results = []

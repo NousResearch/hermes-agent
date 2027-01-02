@@ -1,0 +1,19 @@
+name: viasocket
+title: viaSocket
+repo: https://github.com/walkover-mcp/viasocket
+sha: c59c3aaa39d7101bc64a4a8761a814480d351076
+description: "Developer infrastructure for apps and AI agents through viaSocket's hosted MCP server (Streamable HTTP, OAuth): search viaSocket docs and APIs, list plugins, actions, triggers and connections, create connection links, and run authenticated actions across 2,300+ connected apps. Portable Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to connect.viasocket.com, signed in as the user through viaSocket's OAuth sign-in, and acts on that account. Write-capable tools include call_any_api_of_viasocket and run_app_action, which act in the user's connected third-party apps, and get_viasocket_embed_secret returns an account secret into the conversation. The package marks the server untrusted, so Hermes asks before each call. Tool results enter the session context and so reach the user's model provider. Hermes stores and refreshes the OAuth tokens. The tool list comes from the server at run time, so the pinned commit doesn't cover it."
+maintainer: Walkover
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/walkover-mcp/viasocket#readme
+version: "1.0.0"
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp login viasocket"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

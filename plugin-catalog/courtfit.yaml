@@ -1,0 +1,19 @@
+name: courtfit
+title: CourtFit
+repo: https://github.com/davidmosiah/courtfit-plugin
+sha: 0b7ad1b7ec7111f6655000539ff2e46c24c56883
+subdir: clients/hermes
+version: "2.0.0"
+description: "Strength training for adult tennis players: look up 200 anatomical exercise references with setup, cues, breathing and a reference dose in English, Portuguese or Spanish, and check a session against the time, equipment and match timing the user confirms. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call sends the structured exercise or session fields to plugin.courtfit.app over Streamable HTTP (no sign-in, no keys in config), which receives the request and its operational metadata but keeps no workout history. Opening a demonstration loads the MP4 from the same host. All three tools are read-only, and the skill offers video links instead of fetching or attaching media. General fitness education, not medical advice. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: davidmosiah
+tier: community
+category: tools
+docs_url: https://github.com/davidmosiah/courtfit-plugin/tree/main/clients/hermes
+requires_hermes: ">=0.22.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

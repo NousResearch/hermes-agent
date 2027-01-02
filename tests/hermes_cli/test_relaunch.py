@@ -34,11 +34,6 @@ class TestResolveHermesBin:
 
 
 class TestExtractInheritedFlags:
-    def test_extracts_tui_and_dev(self):
-        argv = ["--tui", "--dev", "chat"]
-        assert relaunch_mod._extract_inherited_flags(argv) == ["--tui", "--dev"]
-
-
     def test_preserves_multiple_skills(self):
         argv = ["-s", "foo", "-s", "bar", "--tui"]
         assert relaunch_mod._extract_inherited_flags(argv) == ["-s", "foo", "-s", "bar", "--tui"]

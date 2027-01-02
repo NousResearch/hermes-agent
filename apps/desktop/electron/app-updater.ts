@@ -55,10 +55,10 @@ export interface AppInstallerCheck {
 export interface PayloadPythonRunner {
   /** Absolute path to the bundled payload python (tools/<entry>/python.exe). */
   python: string
-  /** The checker script's absolute path. */
-  script: string
-  /** Run the script; resolve with {code, stdout}. */
-  run: (python: string, script: string) => Promise<{ code: number; stdout: string }>
+  /** The checker's module name. */
+  module: string
+  /** Run the module; resolve with {code, stdout}. */
+  run: (python: string, module: string) => Promise<{ code: number; stdout: string }>
 }
 
 /**
@@ -68,7 +68,7 @@ export interface PayloadPythonRunner {
  * installed version; it does NOT download anything.
  */
 export async function checkAppInstallerUpdate(runner: PayloadPythonRunner): Promise<AppInstallerCheck> {
-  const { code, stdout } = await runner.run(runner.python, runner.script)
+  const { code, stdout } = await runner.run(runner.python, runner.module)
 
   return parseCheckOutput(code, stdout)
 }
@@ -95,32 +95,4 @@ export function parseCheckOutput(code: number, stdout: string): AppInstallerChec
     available: null,
     error: parsed?.error || (code !== 0 ? `checker exited ${code}` : 'checker returned no availability')
   }
-}
-
-/** Open a local descriptor. The ms-appinstaller protocol is disabled by default. */
-export async function triggerAppInstallerUpdate(
-  feedBaseUrl: string,
-  channel: string,
-  light: boolean,
-  installer: { prepare: (url: string) => Promise<string>; open: (file: string) => Promise<string> },
-  beforeInstall?: () => void | Promise<void>,
-  sourceUri?: string
-): Promise<{ ok: true }> {
-  const appinstallerUrl =
-    sourceUri ||
-    `${feedBaseUrl.replace(/\/+$/, '')}/${win32AppInstallerFeedPath(channel, light)}${channel}.appinstaller`
-
-  const file = await installer.prepare(appinstallerUrl)
-
-  if (beforeInstall) {
-    await beforeInstall()
-  }
-
-  const error = await installer.open(file)
-
-  if (error) {
-    throw new Error(`App Installer could not open: ${error}`)
-  }
-
-  return { ok: true }
 }

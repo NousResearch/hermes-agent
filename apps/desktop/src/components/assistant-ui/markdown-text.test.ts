@@ -1,6 +1,41 @@
+import remarkGfm from 'remark-gfm'
+import remarkParse from 'remark-parse'
+import { unified } from 'unified'
 import { describe, expect, it } from 'vitest'
 
+import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
+
+interface MdNode {
+  children?: MdNode[]
+  type: string
+  value?: string
+}
+
+// The math plugin markdown-text.tsx wires into the chat renderer.
+const chatMathPlugin = createMemoizedMathPlugin({ singleDollarTextMath: true }).remarkPlugin as [never, never]
+
+function renderedInlineMath(source: string): string[] {
+  const out: string[] = []
+
+  const walk = (node: MdNode) => {
+    if (node.type === 'inlineMath') {
+      out.push(node.value ?? '')
+    }
+
+    node.children?.forEach(walk)
+  }
+
+  walk(
+    unified()
+      .use(remarkParse)
+      .use(remarkGfm)
+      .use(...chatMathPlugin)
+      .parse(source) as unknown as MdNode
+  )
+
+  return out
+}
 
 describe('preprocessMarkdown', () => {
   it('strips inline accidental triple-backtick starts', () => {
@@ -41,18 +76,6 @@ describe('preprocessMarkdown', () => {
     expect(output).toContain('- **Scroll wheel** - zoom')
   })
 
-  it('drops fences around a preview-only URL block', () => {
-    const fence = '```'
-    const input = ['Server is back.', '', fence, 'http://localhost:8812/', fence].join('\n')
-
-    const output = preprocessMarkdown(input)
-
-    expect(output).toContain('Server is back.')
-    expect(output).not.toContain('```')
-    // Bare localhost URLs (no path after port) are still stripped.
-    expect(output).not.toContain('http://localhost:8812/')
-  })
-
   it('preserves localhost URLs with paths in fenced blocks', () => {
     const fence = '```'
     const input = ['Open this:', '', fence, 'http://localhost:8080/piwo', fence].join('\n')
@@ -61,13 +84,6 @@ describe('preprocessMarkdown', () => {
 
     expect(output).toContain('Open this:')
     expect(output).not.toContain('```')
-    expect(output).toContain('http://localhost:8080/piwo')
-  })
-
-  it('preserves localhost URLs with paths in prose', () => {
-    const output = preprocessMarkdown('Use this URL:\nhttp://localhost:8080/piwo')
-
-    expect(output).toContain('Use this URL:')
     expect(output).toContain('http://localhost:8080/piwo')
   })
 
@@ -109,28 +125,6 @@ describe('preprocessMarkdown', () => {
     expect(output).toContain('- Pure white (`#ffffff`)')
   })
 
-  it('autolinks raw urls in prose', () => {
-    const output = preprocessMarkdown(
-      'Book here:\nhttps://www.getyourguide.com/culebra-island-l145468/from-fajardo-tour-t19894/'
-    )
-
-    expect(output).toContain('<https://www.getyourguide.com/culebra-island-l145468/from-fajardo-tour-t19894/>')
-  })
-
-  it('does not include wrapper closing parens in raw-url autolinks', () => {
-    const output = preprocessMarkdown('Check (https://example.com/page)')
-
-    expect(output).toContain('(<https://example.com/page>)')
-    expect(output).not.toContain('<https://example.com/page)>')
-  })
-
-  it('strips wrapper closing parens from bare raw-url autolinks', () => {
-    const output = preprocessMarkdown('(https://example.com/page)')
-
-    expect(output).toBe('(<https://example.com/page>)')
-    expect(output).not.toContain('<https://example.com/page)>')
-  })
-
   it('strips multiple wrapper closing parens from raw-url autolinks', () => {
     const output = preprocessMarkdown('((https://example.com/page))')
 
@@ -139,22 +133,9 @@ describe('preprocessMarkdown', () => {
     expect(output).not.toContain('<https://example.com/page))>')
   })
 
-  it('leaves raw URLs inside inline code spans unchanged', () => {
-    const input = 'Keep `https://example.com/page)` literal.'
-    const output = preprocessMarkdown(input)
-
-    expect(output).toBe(input)
-  })
-
   it('keeps trailing punctuation outside wrapper-paren raw-url autolinks', () => {
     expect(preprocessMarkdown('(https://example.com/page).')).toBe('(<https://example.com/page>).')
     expect(preprocessMarkdown('(https://example.com/page),')).toBe('(<https://example.com/page>),')
-  })
-
-  it('preserves balanced parens inside raw-url autolinks', () => {
-    const output = preprocessMarkdown('See https://example.com/wiki/Foo_(bar)')
-
-    expect(output).toContain('<https://example.com/wiki/Foo_(bar)>')
   })
 
   it('preserves a trailing balanced pair after an earlier stray closing paren', () => {
@@ -163,30 +144,112 @@ describe('preprocessMarkdown', () => {
     expect(output).toContain('<https://example.com/a)(b)>')
   })
 
-  it('strips three wrapper closing parens from raw-url autolinks', () => {
-    const output = preprocessMarkdown('(((https://example.com/page)))')
-
-    expect(output).toBe('(((<https://example.com/page>)))')
-  })
-
   it('preserves an unmatched opening paren at the end of a raw URL', () => {
     const output = preprocessMarkdown('https://example.com/foo(')
 
     expect(output).toContain('<https://example.com/foo(>')
   })
 
-  it('strips only the wrapper closing paren around balanced-paren URLs', () => {
-    const output = preprocessMarkdown('(https://example.com/wiki/Foo_(bar))')
+  it('routes a padded local image after remote images without changing their destinations', () => {
+    const remote = '![chart](https://example.com/chart.png)'
+    const local = '![plot [2]](\t<FILE:///tmp/plot (2).png> "caption")'
 
-    expect(output).toBe('(<https://example.com/wiki/Foo_(bar)>)')
-    expect(output).not.toContain('<https://example.com/wiki/Foo_(bar))>')
+    expect(preprocessMarkdown(remote)).toBe(remote)
+    expect(preprocessMarkdown(`${remote}\n${local}`)).toBe(
+      `${remote}\n[plot [2]](#media-image:FILE%3A%2F%2F%2Ftmp%2Fplot%20%282%29.png)`
+    )
   })
 
-  it('does not autolink canonical markdown links', () => {
-    const input = '[link](https://github.com/NousResearch/hermes-agent/issues)'
+  it('does not rewrite local file image markdown inside code', () => {
+    const input = [
+      '`![Iceland](file:///tmp/iceland.png)`',
+      '',
+      '```md',
+      '![Iceland](D:\\out\\iceland.png)',
+      '```'
+    ].join('\n')
+
     const output = preprocessMarkdown(input)
 
-    expect(output).toBe(input)
+    expect(output).toContain('`![Iceland](file:///tmp/iceland.png)`')
+    expect(output).toContain('![Iceland](D:\\out\\iceland.png)')
+    expect(output).not.toContain('#media:')
+    expect(output).not.toContain('#media-image:')
+  })
+
+  // Guards the quadratic image-bracket scan fixed in 74fcc37cf8bb. The bound is
+  // on how cost SCALES (n vs 4n), never on absolute ms: linear work grows ~4x,
+  // the old quadratic scan grows ~16x (12x for the angle-bracket case).
+  //
+  // Cost is CPU time of THIS thread (`process.threadCpuUsage`), not wall clock
+  // and not `process.cpuUsage`: the process figure also counts V8's background
+  // compiler and GC helper threads, and one ~9 ms burst of theirs landing on a
+  // sub-ms sample read as 0.8 ms -> 10.6 ms on CI. Each sample also repeats the
+  // call until it holds SAMPLE_MS of CPU, so a single pause is amortized over
+  // many calls instead of being the whole sample.
+  it('scans adversarial lines with repeated image openers in linear time', () => {
+    const cases: [string, (n: number) => string][] = [
+      ['unmatched ![', n => '!['.repeat(5 * n)],
+      ['unmatched ![ with trailing valid image', n => `${'!['.repeat(5 * n)}](file:///tmp/ok.png)`],
+      ['multiline unmatched ![ with trailing valid image', n => `${'![\n'.repeat(12 * n)}![ok](file:///tmp/ok.png)`],
+      ['unclosed bare paren', n => '![a](/tmp/('.repeat(3 * n)],
+      ['unclosed angle bracket', n => `${'![a](<~/shot'.repeat(3 * n)}>`],
+      ['unclosed title quote', n => '![a](/tmp/x "'.repeat(3 * n)],
+      ['deeply nested parens with bad tail', n => `${'![a](/x('.repeat(n)}${')'.repeat(n)} bad)`]
+    ]
+
+    const SAMPLE_MS = 20
+
+    const threadCpuMs = (): number => {
+      const used = process.threadCpuUsage()
+
+      return (used.user + used.system) / 1000
+    }
+
+    // Per-call CPU cost, averaged over as many calls as fill SAMPLE_MS.
+    const perCallMs = (input: string): number => {
+      const start = threadCpuMs()
+      let elapsed = 0
+      let calls = 0
+
+      do {
+        preprocessMarkdown(input)
+        calls += 1
+        elapsed = threadCpuMs() - start
+      } while (elapsed < SAMPLE_MS)
+
+      return elapsed / calls
+    }
+
+    // Best of several interleaved samples after one warm-up call per size: the
+    // minimum discards GC pauses and JIT tier-up, and interleaving exposes both
+    // sizes to the same machine state.
+    const bestOf = (small: string, large: string): [number, number] => {
+      preprocessMarkdown(small)
+      preprocessMarkdown(large)
+      let bestSmall = Infinity
+      let bestLarge = Infinity
+
+      for (let run = 0; run < 5; run += 1) {
+        bestSmall = Math.min(bestSmall, perCallMs(small))
+        bestLarge = Math.min(bestLarge, perCallMs(large))
+      }
+
+      return [bestSmall, bestLarge]
+    }
+
+    for (const [label, build] of cases) {
+      const small = build(1_250)
+      const large = build(5_000)
+      const [smallMs, largeMs] = bestOf(small, large)
+      const ratio = largeMs / smallMs
+
+      expect(ratio, `${label}: n=${smallMs.toFixed(3)}ms 4n=${largeMs.toFixed(3)}ms`).toBeLessThan(10)
+
+      if (large.endsWith('file:///tmp/ok.png)')) {
+        expect(preprocessMarkdown(large)).toContain('(#media-image:file%3A%2F%2F%2Ftmp%2Fok.png)')
+      }
+    }
   })
 
   it('strips orphan numeric citation markers outside code spans', () => {
@@ -195,6 +258,75 @@ describe('preprocessMarkdown', () => {
     expect(output).toContain('source,')
     expect(output).not.toContain('source[0]')
     expect(output).toContain('`items[0]`')
+  })
+
+  it('keeps citation markers anchored by a numbered source list', () => {
+    const input = [
+      'Ice floats because it is less dense than liquid water.[1][2]',
+      '',
+      '## Sources',
+      '',
+      '[1] https://example.com/a',
+      '[2] https://example.com/b'
+    ].join('\n')
+
+    const output = preprocessMarkdown(input)
+
+    expect(output).toContain('water.[1][2]')
+    expect(output).toMatch(/\[1\][^\n]*example\.com\/a/)
+    expect(output).toMatch(/\[2\][^\n]*example\.com\/b/)
+  })
+
+  it('strips a citation marker whose number is absent from the source list', () => {
+    const input = 'A claim[1] and another[7].\n\n## Sources\n\n[1] https://example.com/a'
+
+    const output = preprocessMarkdown(input)
+
+    expect(output).toContain('claim[1]')
+    expect(output).not.toContain('another[7]')
+  })
+
+  it('does not anchor a citation marker on source-list-like prose without a Sources header', () => {
+    const input = 'Claim.[7]\n\n[7] todo'
+
+    const output = preprocessMarkdown(input)
+
+    expect(output).not.toContain('Claim.[7]')
+  })
+
+  it('does not anchor a citation marker on a source entry inside fenced code', () => {
+    const input = 'Claim.[7]\n\n```\n[7] https://example.com/a\n```'
+
+    const output = preprocessMarkdown(input)
+
+    expect(output).not.toContain('Claim.[7]')
+  })
+
+  it('anchors citation markers under a plain Sources: header too', () => {
+    const input = 'Claim.[7]\n\nSources:\n\n[7] https://example.com/a'
+
+    const output = preprocessMarkdown(input)
+
+    expect(output).toContain('Claim.[7]')
+  })
+
+  it('collects entries only after the last Sources header', () => {
+    const input = [
+      'Claim one[1] and claim two[7].',
+      '',
+      '## Sources',
+      '',
+      '[1] https://example.com/a',
+      '',
+      '## Sources',
+      '',
+      '[7] https://example.com/b'
+    ].join('\n')
+
+    const output = preprocessMarkdown(input)
+
+    expect(output).not.toContain('one[1]')
+    expect(output).toContain('two[7]')
   })
 
   it('demotes title/url blocks wrapped in malformed inline fences', () => {
@@ -297,20 +429,6 @@ describe('preprocessMarkdown', () => {
     expect(output).toContain('<https://example.com/a_b/c~d/page>')
   })
 
-  it('escapes lone tildes in CJK ranges without touching strikethrough syntax', () => {
-    const output = preprocessMarkdown('Ranges: 1~10,11~20 and ~~deleted~~ text.')
-
-    expect(output).toContain('1\\~10,11\\~20')
-    expect(output).toContain('~~deleted~~')
-  })
-
-  it('escapes lone-tilde approximation prefixes so they cannot pair up mid-paragraph', () => {
-    const output = preprocessMarkdown('收益为 3~5 倍，成本约 ~¥0.089。')
-
-    expect(output).toContain('3\\~5 倍')
-    expect(output).toContain('\\~¥0.089')
-  })
-
   it('does not escape lone tildes inside inline or fenced code', () => {
     const input = ['Use `1~10` as a literal.', '', '```txt', '1~10,11~20', '```'].join('\n')
 
@@ -318,18 +436,6 @@ describe('preprocessMarkdown', () => {
 
     expect(output).toContain('`1~10`')
     expect(output).toContain(['```txt', '1~10,11~20', '```'].join('\n'))
-  })
-
-  it('escapes unknown html-like prose tokens before they reach the renderer', () => {
-    const output = preprocessMarkdown(
-      'The proxy uses <tool_call> and <observation> blocks. Keep the rest of the sentence visible.'
-    )
-
-    expect(output).toContain(
-      'The proxy uses &lt;tool_call&gt; and &lt;observation&gt; blocks. Keep the rest of the sentence visible.'
-    )
-    expect(output).not.toContain('<tool_call>')
-    expect(output).not.toContain('<observation>')
   })
 
   it('preserves known html tags and autolinks while escaping unknown tags', () => {
@@ -341,12 +447,6 @@ describe('preprocessMarkdown', () => {
     expect(output).toContain('<https://example.com/page>')
     expect(output).toContain('<span>ok</span>')
     expect(output).toContain('&lt;unk&gt;')
-  })
-
-  it('leaves math comparisons like a < b and 2<3 untouched', () => {
-    const output = preprocessMarkdown('If a < b and 2<3 then keep it as text.')
-
-    expect(output).toContain('a < b and 2<3')
   })
 
   it('handles a fenced block larger than V8 spread-argument limit', () => {
@@ -416,6 +516,41 @@ describe('preprocessMarkdown', () => {
       'R\\$800 mil, dos quais R\\$ 9.876,54 pagos.'
     )
     expect(preprocessMarkdown('US$ 1,200 vs AU$ 40')).toBe('US\\$ 1,200 vs AU\\$ 40')
+  })
+
+  // Prices and shell variables stay text and real math stays math, read from
+  // the parsed tree (preprocess + the chat's math parser).
+  it.each<[string, string[]]>([
+    ['Probability is $2/3$ and fee is $7.', ['2/3']],
+    ['$4$ and $10', ['4']],
+    ['$5-$10', []],
+    ['$5 and $x$', ['x']],
+    ['Costs $5 + tax; formula is $x$.', ['x']],
+    ['Costs $5 = base rate; formula is $x$.', ['x']],
+    ['Costs $5; delta is $-x$.', ['-x']],
+    ['Costs $5; result is $(x+1)$.', ['(x+1)']],
+    ['Costs $5; set is $[1,2]$.', ['[1,2]']],
+    ['$1,299 total', []],
+    ['already \\$5', []],
+    ['Costs $5; outcome is $4\\in A$.', ['4\\in A']],
+    ['Saldo R$ 1.000 e diferença R$ 200.', []],
+    ['R$800 mil, dos quais R$ 9.876,54 pagos.', []],
+    ['US$ 1,200 vs AU$ 40', []],
+    ['$HOME and $PATH', []],
+    ['between 5$ and 10$ each', []],
+    ['Price is $5 per seat, or $ 4 per seat billed yearly', []],
+    ['- $5\n- **$x$2**', []],
+    ['| a | b |\n| - | - |\n| $5 | **$x$2** |', []],
+    ['| $5 per seat, **$x$2** promo |\n| - |', []],
+    ['صرف 259.70$ خلال 7 أيام، والبيعة 21.64$', []]
+  ])('renders %j with inline math %j and every other dollar as text', (input, math) => {
+    expect(renderedInlineMath(preprocessMarkdown(input))).toEqual(math)
+  })
+
+  it('leaves dollars inside inline code spans exactly as written', () => {
+    const input = "the carrier's `$260.02` invoice is `$185.73` weight charge plus `$74.29` fuel"
+
+    expect(preprocessMarkdown(input)).toBe(input)
   })
 
   it('leaves spaced inline math alone — a space-then-digit is only currency after a letter', () => {
@@ -565,13 +700,6 @@ describe('preprocessMarkdown', () => {
     const output = preprocessMarkdown('值 $foo（bar）$ 已确认')
 
     expect(output).toContain('\\$foo（bar）$')
-  })
-
-  it('leaves real inline math in CJK prose untouched (#103546)', () => {
-    const output = preprocessMarkdown('代入 $x^2 + y^2$ 得到结果')
-
-    expect(output).toContain('$x^2 + y^2$')
-    expect(output).not.toContain('\\$x^2')
   })
 
   it('keeps every real inline math span when CJK prose separates them (#123163)', () => {

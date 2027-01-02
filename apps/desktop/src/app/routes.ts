@@ -4,23 +4,35 @@ import type { ReactNode } from 'react'
 import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
+import {
+  NEW_CHAT_ROUTE,
+  type ParsedSessionRouteOwner,
+  routePathname,
+  type SessionRouteOwner,
+  sessionRouteOwner
+} from '@/lib/route-owner'
 import type { InterfaceTier } from '@/store/interface-mode'
 
 type NavigateLike = (to: string, options?: { replace?: boolean }) => void
 
+export { NEW_CHAT_ROUTE, type ParsedSessionRouteOwner, routePathname, type SessionRouteOwner, sessionRouteOwner }
+
 export const SESSION_ROUTE_PREFIX = '/'
-export const NEW_CHAT_ROUTE = '/'
 export const SETTINGS_ROUTE = '/settings'
 export const COMMAND_CENTER_ROUTE = '/command-center'
 export const SESSION_IMPORT_ROUTE = '/session-import'
+export const CONNECTIONS_ROUTE = '/connections'
 export const CAPABILITIES_ROUTE = '/capabilities'
 export const MESSAGING_ROUTE = '/messaging'
 export const WEBHOOKS_ROUTE = '/webhooks'
 export const ARTIFACTS_ROUTE = '/artifacts'
 export const CRON_ROUTE = '/cron'
+export const INBOX_ROUTE = '/inbox'
+export const MAIL_ROUTE = '/mail'
 export const PROFILES_ROUTE = '/profiles'
 export const AGENTS_ROUTE = '/agents'
 export const STARMAP_ROUTE = '/starmap'
+export const DESIGN_SYSTEM_ROUTE = '/design-system'
 
 export type AppView =
   | 'session-import'
@@ -29,12 +41,16 @@ export type AppView =
   | 'capabilities'
   | 'chat'
   | 'command-center'
+  | 'connections'
   | 'cron'
+  | 'design-system'
   // A contributed (plugin) full page at its own route — NOT chat. Without this
   // distinction contributed paths fell through appViewForPath's 'chat' default,
   // so the sidebar kept a session highlighted and the titlebar kept the
   // session-title dropdown while a plugin page was showing.
   | 'extension'
+  | 'inbox'
+  | 'mail'
   | 'messaging'
   | 'profiles'
   | 'settings'
@@ -47,7 +63,11 @@ export type AppRouteId =
   | 'artifacts'
   | 'capabilities'
   | 'command-center'
+  | 'connections'
   | 'cron'
+  | 'design-system'
+  | 'inbox'
+  | 'mail'
   | 'messaging'
   | 'new'
   | 'profiles'
@@ -66,14 +86,18 @@ export const APP_ROUTES = [
   { id: 'new', path: NEW_CHAT_ROUTE, view: 'chat' },
   { id: 'settings', path: SETTINGS_ROUTE, view: 'settings' },
   { id: 'command-center', path: COMMAND_CENTER_ROUTE, view: 'command-center' },
+  { id: 'connections', path: CONNECTIONS_ROUTE, view: 'connections' },
   { id: 'capabilities', path: CAPABILITIES_ROUTE, view: 'capabilities' },
   { id: 'messaging', path: MESSAGING_ROUTE, view: 'messaging' },
   { id: 'webhooks', path: WEBHOOKS_ROUTE, view: 'webhooks' },
   { id: 'artifacts', path: ARTIFACTS_ROUTE, view: 'artifacts' },
   { id: 'cron', path: CRON_ROUTE, view: 'cron' },
+  { id: 'inbox', path: INBOX_ROUTE, view: 'inbox' },
+  { id: 'mail', path: MAIL_ROUTE, view: 'mail' },
   { id: 'profiles', path: PROFILES_ROUTE, view: 'profiles' },
   { id: 'agents', path: AGENTS_ROUTE, view: 'agents' },
-  { id: 'starmap', path: STARMAP_ROUTE, view: 'starmap' }
+  { id: 'starmap', path: STARMAP_ROUTE, view: 'starmap' },
+  { id: 'design-system', path: DESIGN_SYSTEM_ROUTE, view: 'design-system' }
 ] as const satisfies readonly AppRoute[]
 
 const APP_VIEW_BY_PATH = new Map<string, AppView>(APP_ROUTES.map(route => [route.path, route.view]))
@@ -185,18 +209,6 @@ export function hidesFixedTitlebarClusters(view: AppView): boolean {
   return isOverlayView(view) || view === 'extension'
 }
 
-/** The pathname of a router target. Every classifier below reasons about a
- *  PATH, but callers navigate to full targets (`/capabilities?tab=connectors`), and an
- *  unstripped query reaches the session-id parser — `/capabilities?tab=connectors` reads
- *  as the session `skills?tab=connectors`, so Capabilities classifies as a chat.
- *  `sessionRoute` percent-encodes ids, so `?`/`#` can only start a query or a
- *  hash. */
-export function routePathname(to: string): string {
-  const cut = to.search(/[?#]/)
-
-  return cut === -1 ? to : to.slice(0, cut)
-}
-
 export function isNewChatRoute(pathname: string): boolean {
   return routePathname(pathname) === NEW_CHAT_ROUTE
 }
@@ -230,8 +242,41 @@ export function primaryRouteSelectedSessionId(pathname: string, storeSelectedSes
   return routeSessionId(pathname) ?? storeSelectedSessionId
 }
 
-export function sessionRoute(sessionId: string): string {
-  return `${SESSION_ROUTE_PREFIX}${encodeURIComponent(sessionId)}`
+export function sessionRoute(sessionId: string, owner?: SessionRouteOwner | null): string {
+  const base = `${SESSION_ROUTE_PREFIX}${encodeURIComponent(sessionId)}`
+
+  if (!owner) {
+    return base
+  }
+
+  const connectionId = owner.connectionId?.trim() || ''
+  const profile = (owner.targetProfile ?? owner.profile ?? '').trim()
+
+  if (connectionId && connectionId !== 'local') {
+    const params = new URLSearchParams({ connection: connectionId, profile: profile || 'default' })
+
+    return `${base}?${params.toString()}`
+  }
+
+  if (profile) {
+    return `${base}?${new URLSearchParams({ profile }).toString()}`
+  }
+
+  return base
+}
+
+export function routeSessionOwnerFromHash(
+  hash = typeof window === 'undefined' ? '' : window.location.hash
+): ParsedSessionRouteOwner | null {
+  const raw = hash.replace(/^#/, '')
+
+  if (!routeSessionId(raw)) {
+    return null
+  }
+
+  const queryIndex = raw.indexOf('?')
+
+  return queryIndex === -1 ? null : sessionRouteOwner(raw.slice(queryIndex))
 }
 
 export function appViewForPath(pathname: string): AppView {
@@ -264,15 +309,47 @@ export function isWorkspacePageRoute(to: string): boolean {
  *  (settings/…) don't count — the chat stays beneath them. */
 export const $workspaceIsPage = atom(false)
 
+/** True while a full-screen page (settings, agents, …) covers the chats. Published with it. */
+export const $routeOverlayOpen = atom(false)
+
+/** The main pane's last chat address, machine and profile included: what a page opened over it hides. */
+let chatAddress = NEW_CHAT_ROUTE
+
+export function noteChatAddress(pathname: string, search: string): void {
+  if (appViewForPath(pathname) === 'chat') {
+    chatAddress = pathname + search
+  }
+}
+
+/** The way back from a page to the main pane's chat (null: a new chat) as it was addressed. */
+export const chatAddressFor = (sessionId: null | string): string =>
+  routeSessionId(chatAddress) === sessionId ? chatAddress : sessionId ? sessionRoute(sessionId) : NEW_CHAT_ROUTE
+
 /** Page-owned controls (kanban's board switcher) projected into the workspace
  *  panel's tab-header space while `$workspaceIsPage` holds — the page's title
  *  row, not the native band. Distinct from `titleBar.*`, whose slots stay
  *  mounted on every route so plugin components never remount on navigation. */
 export const WORKSPACE_PAGE_HEADER_AREA = 'workspace.pageHeader'
 
+let workspaceReveals = 0
+
 function revealWorkspacePane(): void {
-  noteActiveTreeGroup(null)
-  revealTreePane('workspace')
+  // A reveal lands the workspace pane in front exactly like a click back into the main chat does.
+  // The difference is intent: a page taking the stage is not the user choosing main, so focus
+  // watchers must be able to tell the two apart.
+  workspaceReveals += 1
+
+  try {
+    noteActiveTreeGroup(null)
+    revealTreePane('workspace')
+  } finally {
+    workspaceReveals -= 1
+  }
+}
+
+/** True while a route-driven reveal is switching the focused pane to the workspace. */
+export function isWorkspaceRevealInProgress(): boolean {
+  return workspaceReveals > 0
 }
 
 /**
@@ -294,6 +371,8 @@ export function syncWorkspaceRoute(pathname: string): void {
   if (isPage !== $workspaceIsPage.get()) {
     $workspaceIsPage.set(isPage)
   }
+
+  $routeOverlayOpen.set(isOverlayView(appViewForPath(pathname)))
 
   if (isPage) {
     revealWorkspacePane()

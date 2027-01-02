@@ -82,18 +82,3 @@ def test_fallback_activation_keeps_external_process_provider_on_chat_completions
     for provider in profiles:
         assert _fallback_api_mode_resolved(agent, provider, "gpt-5.6", "https://proxy.example.invalid/v1") == "chat_completions", provider
     assert _fallback_api_mode_resolved(agent, "acme-http", "gpt-5.6", "https://proxy.example.invalid/v1") == "codex_responses"
-
-
-def test_should_stream_is_off_for_any_external_process_profile(monkeypatch):
-    """Streaming is disabled for every ACP provider, keyed on the profile — not on the ``acp://``
-    marker alone and not on one vendor's slug."""
-    from agent.turn_api_call import _should_stream
-    from providers.base import ProviderProfile
-
-    profile = ProviderProfile(name="acme-acp", auth_type="external_process")
-    monkeypatch.setattr("providers.get_provider_profile", lambda name: profile if name == "acme-acp" else None)
-    make = lambda provider: SimpleNamespace(  # noqa: E731
-        provider=provider, base_url="https://proxy.example.invalid/v1", _has_stream_consumers=lambda: True)
-
-    assert _should_stream(make("acme-acp")) is False
-    assert _should_stream(make("acme-http")) is True

@@ -15,7 +15,14 @@ from typing import Any, Callable, Optional
 logger = logging.getLogger(__name__)
 
 DEFAULT_SCRIPT_TIMEOUT_SECONDS = 30
+# Declarative filters nest all/any/not; cap the recursion so a hostile or broken route
+# config is rejected instead of escaping as an unhandled ``RecursionError``.
+_MAX_FILTER_DEPTH = 32
 _MISSING = object()
+
+
+class _FilterDepthExceeded(Exception):
+    """Internal signal: a filter spec nests deeper than ``_MAX_FILTER_DEPTH``."""
 
 
 def _stringify_filter_value(value: Any) -> str:
@@ -132,13 +139,26 @@ class WebhookRouteProcessor:
         return value
 
     def filter_matches(self, spec: Any, payload: dict, event_type: str, headers: Any) -> bool:
-        """Evaluate one declarative webhook filter spec (``all``/``any``/``not`` combinators, then field ops)."""
+        """Evaluate one declarative webhook filter spec (``all``/``any``/``not`` combinators, then field ops).
+
+        Specs nesting deeper than ``_MAX_FILTER_DEPTH`` are rejected as a whole — never negated by
+        an enclosing ``not`` — with a single warning instead of an unhandled ``RecursionError``.
+        """
+        try:
+            return self._filter_matches(spec, payload, event_type, headers, 0)
+        except _FilterDepthExceeded:
+            logger.warning("[webhook] Ignoring filter spec nested deeper than %d levels", _MAX_FILTER_DEPTH)
+            return False
+
+    def _filter_matches(self, spec: Any, payload: dict, event_type: str, headers: Any, depth: int) -> bool:
+        if depth > _MAX_FILTER_DEPTH:
+            raise _FilterDepthExceeded
         if not isinstance(spec, dict):
             logger.warning("[webhook] Ignoring invalid filter spec: %r", spec)
             return False
 
         def _sub(item) -> bool:
-            return self.filter_matches(item, payload, event_type, headers)
+            return self._filter_matches(item, payload, event_type, headers, depth + 1)
 
         for key, combine in (("all", all), ("any", any)):
             if key in spec:
@@ -181,18 +201,19 @@ class WebhookRouteProcessor:
         if is_shell:
             # ``shutil.which("bash")`` inherits PATH order and returns System32's WSL stub on
             # Windows hosts where System32 precedes Git (#116818); ``_find_bash`` probes Git Bash first.
-            from tools.environments.local import _find_bash
+            from terminal_backends.local import _find_bash
             try:
                 interpreter = _find_bash()
             except RuntimeError as exc:
                 logger.warning("[webhook] script ignored webhook: %s", exc)
                 return False, None
         try:
-            from tools.environments.local import build_subprocess_env
+            from terminal_backends.local import build_subprocess_env
             popen_kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
             result = subprocess.run(
                 [interpreter, str(path)], input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=self.script_timeout_seconds, cwd=str(path.parent), env=build_subprocess_env(), **popen_kwargs,
+                check=False,
             )
         except subprocess.TimeoutExpired:
             logger.warning("[webhook] script timed out: %s", path)

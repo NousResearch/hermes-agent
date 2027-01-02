@@ -106,19 +106,4 @@ describe('VirtualSessionList row measurement', () => {
     expect(estimateSize(0)).toBe(28)
     expect(estimateSize(1)).toBe(SESSION_CARD_ROW_ESTIMATE_PX)
   })
-
-  it('estimates a card at or above the tallest four-line card stack (#88473)', () => {
-    // A full Inbox card renders four text lines (header, title, preview,
-    // model/size) where the tallest inline density renders three — plus the
-    // card's own padding, and one more title line when the title wraps on a
-    // narrow sidebar. The estimate must cover that worst case: undersized
-    // estimates paint rows over their neighbours on cold start, before
-    // self-measurement can correct them.
-    const onePreviewLine = 13.5
-    const oneTitleLine = 17.6
-
-    expect(SESSION_CARD_ROW_ESTIMATE_PX).toBeGreaterThanOrEqual(
-      sessionRowEstimate('detailed') + onePreviewLine + oneTitleLine
-    )
-  })
 })

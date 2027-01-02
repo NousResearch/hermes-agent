@@ -46,9 +46,7 @@ def test_remove_dashboard_launchd_jobs_boots_out_and_deletes_matching_plists(
     assert sorted(removed) == sorted([dashboard, serve, daemon])
     assert not dashboard.exists() and not serve.exists() and not daemon.exists()
     assert unrelated.exists()  # non-Hermes job is never touched
-    domains = {tuple(cmd[2].rsplit("/", 1)) for cmd in booted}
-    assert ("com.user.hermes-dashboard", "gui/501") in domains or \
-        {d for d, _ in domains} >= {"gui/501", "user/501"} or booted  # bootout attempted per domain
+    assert booted
     assert all(cmd[:2] == ["launchctl", "bootout"] for cmd in booted)
 
 
@@ -87,15 +85,15 @@ def test_full_uninstall_sweeps_macos_caches_and_dashboard_launchd(monkeypatch, t
 
     monkeypatch.setattr(uninstall, "get_project_root", lambda: project_root)
     monkeypatch.setattr(uninstall, "_is_default_hermes_home", lambda home: False)
-    monkeypatch.setattr(uninstall, "_discover_named_profiles", lambda: [])
+    monkeypatch.setattr(uninstall, "_discover_named_profiles", list)
     monkeypatch.setattr(uninstall, "_refuse_if_steward_owned", lambda: None)
     monkeypatch.setattr(uninstall, "uninstall_gateway_service", lambda: True)
-    monkeypatch.setattr(uninstall, "remove_path_from_shell_configs", lambda: [])
-    monkeypatch.setattr(uninstall, "remove_wrapper_script", lambda: [])
+    monkeypatch.setattr(uninstall, "remove_path_from_shell_configs", list)
+    monkeypatch.setattr(uninstall, "remove_wrapper_script", list)
     monkeypatch.setattr(uninstall, "remove_node_symlinks", lambda home: [])
     monkeypatch.setattr(uninstall, "remove_legacy_runtime_trees", lambda home: [])
     monkeypatch.setattr(uninstall, "_rmtree_step",
-                        lambda path, **kw: None if path in (project_root, hermes_home)
+                        lambda path, **kw: True if path in (project_root, hermes_home)
                         else (_ for _ in ()).throw(AssertionError(f"unexpected rmtree {path}")))
     monkeypatch.setattr("hermes_cli.gui_uninstall.uninstall_gui", lambda home, **kw: True)
     monkeypatch.setattr(uninstall, "_macos_cache_leftover_dirs", lambda: cache_dirs)

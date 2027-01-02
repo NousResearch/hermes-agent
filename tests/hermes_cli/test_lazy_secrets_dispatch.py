@@ -6,9 +6,7 @@ These tests invoke the real CLI paths as subprocesses to verify:
 3. `hermes secrets bitwarden disable` works (handler execution)
 4. `hermes secrets onepassword status` works (lazy backend loads on demand)
 
-Unlike test_lazy_secrets_import.py (which inspects sys.modules), these
-run the actual commands and verify exit codes — the exact paths the
-reviewer flagged as unproven.
+These run the actual commands and verify exit codes.
 """
 
 import os
@@ -46,6 +44,12 @@ def _run_hermes(args: list[str], timeout: int = 30) -> subprocess.CompletedProce
             "GIT_CONFIG_VALUE_0": "https://",
             "GIT_CONFIG_KEY_1": "url.file:///nonexistent-hermes-test-remote/.insteadOf",
             "GIT_CONFIG_VALUE_1": "git@",
+            # The channel resolver reads GitHub's API over urllib, which the git
+            # rewrite cannot reach: a dead local proxy fails it just as fast.
+            "HTTPS_PROXY": "http://127.0.0.1:9",
+            "https_proxy": "http://127.0.0.1:9",
+            "NO_PROXY": "",
+            "no_proxy": "",
         }
     )
     return subprocess.run(
@@ -55,6 +59,7 @@ def _run_hermes(args: list[str], timeout: int = 30) -> subprocess.CompletedProce
         cwd=str(repo_root),
         env=env,
         timeout=timeout,
+        check=False,
     )
 
 
@@ -207,6 +212,7 @@ sys.exit(0)
                 text=True,
                 cwd=str(repo_root),
                 timeout=60,
+                check=False,
             )
             assert result.returncode == 0, (
                 f"Decisive main()-level probe failed:\n"

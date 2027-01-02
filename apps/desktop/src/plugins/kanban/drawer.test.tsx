@@ -4,16 +4,17 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Test harness drives the host's request scope, as a connection switch does.
-// eslint-disable-next-line no-restricted-imports
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+import { pluginRest } from '@/api/plugins'
 // Test harness supplies the host's locale registration, as plugin loading does.
-// eslint-disable-next-line no-restricted-imports
 import { registerPluginLocales } from '@/i18n/plugin-i18n'
 // Test harness reads the host's toast stack.
-// eslint-disable-next-line no-restricted-imports
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
+// Test harness brings chats to the front, as the chat list does.
+import { $selectedStoredSessionId, $sessions, setConnection } from '@/store/session'
 
-import { bindApi, taskKey } from './api'
+import { bindApi, fetchTask, taskKey } from './api'
 import { TaskDrawer } from './drawer'
 import { en, KANBAN_LOCALES } from './i18n'
 import type { KanbanTaskDetail } from './types'
@@ -73,9 +74,15 @@ beforeEach(() => {
   )
 })
 
+/** The window goes to another agent: its own agent and the request scope move together. */
+function switchAgent(profile: null | string) {
+  $activeGatewayProfile.set(profile ?? 'default')
+  setApiRequestProfile(profile)
+}
+
 afterEach(() => {
   setApiRequestConnection(null)
-  setApiRequestProfile(null)
+  switchAgent(null)
   clearNotifications()
   vi.unstubAllGlobals()
   cleanup()
@@ -98,7 +105,7 @@ describe('task attachment compatibility', () => {
     const save = vi.fn().mockResolvedValue({ saved: true })
     vi.stubGlobal('hermesDesktop', { saveGatewayFile: save })
     setApiRequestConnection('remote-owner')
-    setApiRequestProfile('research')
+    switchAgent('research')
     detail = {
       ...legacyDetail,
       attachments: [{ id: 42, filename: 'report.md', stored_path: '/persisted/attachments/report.md' }]
@@ -106,7 +113,7 @@ describe('task attachment compatibility', () => {
     openDrawer()
     const download = await screen.findByRole('button', { name: 'Download report.md' })
     setApiRequestConnection('other-host')
-    setApiRequestProfile('other-profile')
+    switchAgent('other-profile')
     fireEvent.click(download)
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith({
@@ -135,9 +142,71 @@ describe('task attachment compatibility', () => {
       expect(save).toHaveBeenCalledWith({
         connectionId: 'local',
         path: '/home/me/.hermes/kanban/notes.txt',
+        profile: 'default',
         suggestedName: 'notes.txt'
       })
     )
+  })
+
+  // `ctx.rest` reads the task from the machine and agent of the chat in front, not from the window's.
+  describe('with a chat of another machine in front', () => {
+    const asked: string[] = []
+    const save = vi.fn().mockResolvedValue({ saved: true })
+    const file = { path: '/studio/report.md', suggestedName: 'report.md' }
+
+    beforeEach(() => {
+      asked.length = 0
+      setConnection({ connectionId: 'local', mode: 'local' } as never)
+      setApiRequestConnection('local')
+      $sessions.set([
+        { connection_id: 'studio', id: 'studio-work', profile: 'work' },
+        { connection_id: 'studio', id: 'studio-default', profile: 'default' },
+        { connection_id: 'local', id: 'here', profile: 'default' }
+      ] as never)
+      $selectedStoredSessionId.set('studio-work')
+      detail = { ...legacyDetail, attachments: [{ id: 1, filename: 'report.md', stored_path: file.path }] }
+      vi.stubGlobal('hermesDesktop', {
+        api: (request: { connectionId?: string; path: string; profile?: string }) => {
+          const path = request.path.replace('/api/plugins/kanban', '')
+
+          if (path === '/tasks/t_example') {
+            asked.push(`${request.connectionId}/${request.profile}`)
+          }
+
+          return rest(path)
+        },
+        saveGatewayFile: save
+      })
+      disposeApi()
+      disposeApi = bindApi(
+        (path, options) => pluginRest('kanban', path, options),
+        { get: (_key, fallback) => fallback, set: vi.fn(), remove: vi.fn() },
+        () => vi.fn()
+      )
+    })
+
+    afterEach(() => {
+      $selectedStoredSessionId.set(null)
+      $sessions.set([])
+      setConnection(null)
+    })
+
+    it.each(['studio-work', 'studio-default'])('downloads from where the task was read, %s in front', async front => {
+      openDrawer()
+      const download = await screen.findByRole('button', { name: 'Download report.md' })
+      expect(new Set(asked)).toEqual(new Set(['studio/work']))
+      act(() => $selectedStoredSessionId.set(front))
+      fireEvent.click(download)
+      await waitFor(() => expect(save).toHaveBeenCalledWith({ connectionId: 'studio', profile: 'work', ...file }))
+    })
+
+    it('keeps the machine of the read when the chat changes while it runs and before Download', async () => {
+      const reading = fetchTask('t_example')
+      $selectedStoredSessionId.set('here')
+      await (await reading).downloadAttachment(file.path, file.suggestedName)
+      expect(asked).toEqual(['studio/work'])
+      expect(save).toHaveBeenCalledWith({ connectionId: 'studio', profile: 'work', ...file })
+    })
   })
 
   it('disables downloads with no persisted path instead of guessing a workspace path', async () => {

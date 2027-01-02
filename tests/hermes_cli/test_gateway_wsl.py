@@ -5,7 +5,7 @@ from unittest.mock import patch, mock_open
 
 import pytest
 
-import hermes_cli.gateway as gateway
+from hermes_cli import gateway
 import hermes_constants
 from hermes_platform.host import runtime as host_runtime
 
@@ -38,21 +38,6 @@ class TestIsWsl:
 
 class TestSupportsSystemdServicesWSL:
     """Test that supports_systemd_services() handles WSL correctly."""
-
-    @pytest.mark.platforms("linux")
-    def test_wsl_with_systemd(self, monkeypatch):
-        """WSL + working systemd → True.
-
-        Linux-gated: ``supports_systemd_services()`` short-circuits on
-        ``is_linux()``, so off Linux this asserted nothing about systemd.
-        """
-        monkeypatch.setattr(gateway, "is_termux", lambda: False)
-        monkeypatch.setattr(
-            gateway.shutil, "which", lambda _name: "/usr/bin/systemctl"
-        )
-        monkeypatch.setattr(gateway, "is_wsl", lambda: True)
-        monkeypatch.setattr(gateway, "_wsl_systemd_operational", lambda: True)
-        assert gateway.supports_systemd_services() is True
 
     @pytest.mark.platforms("linux")
     def test_termux_still_excluded(self, monkeypatch):

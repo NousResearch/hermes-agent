@@ -7,6 +7,8 @@ implementation in this same file once that phase ships.
 """
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from hermes_cli.service_manager import (
@@ -19,17 +21,9 @@ from hermes_cli.service_manager import (
 # ---------------------------------------------------------------------------
 
 
-
-
-
-
 # ---------------------------------------------------------------------------
 # detect_service_manager
 # ---------------------------------------------------------------------------
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -37,17 +31,9 @@ from hermes_cli.service_manager import (
 # ---------------------------------------------------------------------------
 
 
-
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # Backend wrappers — kind + registration unsupported on hosts
 # ---------------------------------------------------------------------------
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -55,17 +41,9 @@ from hermes_cli.service_manager import (
 # ---------------------------------------------------------------------------
 
 
-
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # get_service_manager factory
 # ---------------------------------------------------------------------------
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -176,14 +154,6 @@ def test_seed_supervise_skeleton_sets_setgid_on_event_dirs(tmp_path) -> None:
         assert mode == 0o3730, f"{rel}/ mode = {oct(mode)}, want 0o3730"
 
 
-
-
-
-
-
-
-
-
 def test_render_run_script_uses_replace_to_take_over_stale_holder() -> None:
     """NS-505: the supervised gateway must exec ``gateway run --replace``.
 
@@ -223,8 +193,6 @@ def test_render_run_script_uses_replace_to_take_over_stale_holder() -> None:
     )
 
 
-
-
 def test_render_finish_script_does_not_restart_on_clean_exit(tmp_path) -> None:
     """Behavioral: the rendered finish script, executed for each run-exit
     code, must exit 125 (no restart) for clean exit 0 and EX_CONFIG 78,
@@ -238,7 +206,7 @@ def test_render_finish_script_does_not_restart_on_clean_exit(tmp_path) -> None:
 
     def finish_exit(run_exit_code: int) -> int:
         proc = subprocess.run(["sh", str(script), str(run_exit_code)],
-                              capture_output=True)
+                              capture_output=True, check=False)
         return proc.returncode
 
     assert finish_exit(0) == 125   # clean stop — no restart
@@ -247,21 +215,9 @@ def test_render_finish_script_does_not_restart_on_clean_exit(tmp_path) -> None:
     assert finish_exit(137) == 0   # SIGKILL crash — s6 restarts
 
 
-
-
-
-
 # ---------------------------------------------------------------------------
 # Lifecycle errors — friendly messages, not raw CalledProcessError
 # ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -274,7 +230,143 @@ def test_render_finish_script_does_not_restart_on_clean_exit(tmp_path) -> None:
 # the marker, the gateway's shutdown handler can't tell an operator
 # stop from a restart kill, and the gateway_state=stopped suppression
 # (run.py) would never engage for explicit stops.
+#
+# The fake below replays what s6 2.15.0.0 (s6-overlay 3.2.3.0, pinned in the
+# Dockerfile) actually prints, captured from the real binary:
+#   s6-svstat <dir>         -> up (pid 26 pgid 26) 1 seconds
+#   s6-svstat -o pid <dir>  -> 26          (-1 when not up)
+#   s6-svstat -o up <dir>   -> true|false
+#   after s6-svc -d         -> down (signal SIGTERM) 1 seconds, normally up, ready 1 seconds
 # ---------------------------------------------------------------------------
+
+_S6_PID = 4242
+
+
+@pytest.fixture
+def real_s6(monkeypatch: pytest.MonkeyPatch):
+    """Emulate s6 2.15 ``s6-svstat`` (legacy line and ``-o`` fields) plus ``s6-svc``.
+
+    ``state["up"]`` toggles the supervised process; ``state["svstat"]`` may be set
+    to a ``(returncode, stdout)`` override or an exception to raise.
+    """
+    _sp = subprocess
+    state: dict = {"up": True, "svstat": None, "calls": []}
+
+    def _fake(cmd, **kw):
+        seq = list(cmd)
+        name = seq[0].rsplit("/", 1)[-1]
+        state["calls"].append([name, *seq[1:]])
+        if name != "s6-svstat":
+            return _sp.CompletedProcess(cmd, 0, "", "")
+        override = state["svstat"]
+        if isinstance(override, BaseException):
+            raise override
+        if override is not None:
+            rc, out = override
+            return _sp.CompletedProcess(cmd, rc, out, "")
+        up = state["up"]
+        if "-o" in seq:
+            fields = seq[seq.index("-o") + 1].split(",")
+            table = {
+                "up": "true" if up else "false",
+                "pid": str(_S6_PID) if up else "-1",
+                "pgid": str(_S6_PID) if up else "-1",
+                "exitcode": "-1" if up else "0",
+            }
+            assert all(f in table for f in fields), f"unknown s6-svstat field in {fields}"
+            return _sp.CompletedProcess(cmd, 0, " ".join(table[f] for f in fields) + "\n", "")
+        line = (
+            f"up (pid {_S6_PID} pgid {_S6_PID}) 5 seconds\n"
+            if up
+            else "down (signal SIGTERM) 1 seconds, normally up, ready 1 seconds\n"
+        )
+        return _sp.CompletedProcess(cmd, 0, line, "")
+
+    monkeypatch.setattr("subprocess.run", _fake)
+    return state
+
+
+@pytest.fixture
+def marker_calls(monkeypatch: pytest.MonkeyPatch):
+    marked: list[int] = []
+    monkeypatch.setattr(
+        "gateway.status.write_planned_stop_marker", lambda pid: marked.append(pid) or True
+    )
+    return marked
+
+
+def _svc_down_issued(state) -> bool:
+    return any(c[:2] == ["s6-svc", "-d"] for c in state["calls"])
+
+
+def test_s6_stop_writes_planned_stop_marker_for_supervised_pid(
+    s6_scandir, real_s6, marker_calls
+) -> None:
+    (s6_scandir / "gateway-coder").mkdir()
+    mgr = S6ServiceManager(scandir=s6_scandir)
+
+    mgr.stop("gateway-coder")
+
+    assert marker_calls == [_S6_PID]
+    assert _svc_down_issued(real_s6)
+    svc_idx = next(i for i, c in enumerate(real_s6["calls"]) if c[:2] == ["s6-svc", "-d"])
+    assert any(c[0] == "s6-svstat" for c in real_s6["calls"][:svc_idx])
+
+
+def test_s6_stop_when_down_writes_no_marker_but_still_stops(
+    s6_scandir, real_s6, marker_calls
+) -> None:
+    (s6_scandir / "gateway-coder").mkdir()
+    real_s6["up"] = False
+
+    S6ServiceManager(scandir=s6_scandir).stop("gateway-coder")
+
+    assert marker_calls == []
+    assert _svc_down_issued(real_s6)
+
+
+def test_s6_stop_marker_write_failure_still_stops(
+    s6_scandir, real_s6, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (s6_scandir / "gateway-coder").mkdir()
+    attempted: list[int] = []
+
+    def _boom(pid):
+        attempted.append(pid)
+        raise OSError("disk gone")
+
+    monkeypatch.setattr("gateway.status.write_planned_stop_marker", _boom)
+
+    S6ServiceManager(scandir=s6_scandir).stop("gateway-coder")
+
+    assert attempted == [_S6_PID]
+    assert _svc_down_issued(real_s6)
+
+
+@pytest.mark.parametrize(
+    "svstat",
+    [
+        (1, "s6-svstat: fatal: unable to read status\n"),
+        (0, "garbage\n"),
+        (0, ""),
+        (0, "4242 17\n"),
+        (0, "0\n"),
+        FileNotFoundError("/command/s6-svstat"),
+        subprocess.TimeoutExpired("s6-svstat", 5),
+    ],
+)
+def test_s6_supervised_pid_none_on_unusable_svstat(s6_scandir, real_s6, svstat) -> None:
+    real_s6["svstat"] = svstat
+    assert S6ServiceManager(scandir=s6_scandir)._supervised_pid("gateway-coder") is None
+
+
+def test_s6_is_running_follows_svstat_up_field(s6_scandir, real_s6) -> None:
+    mgr = S6ServiceManager(scandir=s6_scandir)
+    assert mgr.is_running("gateway-coder") is True
+    real_s6["up"] = False
+    assert mgr.is_running("gateway-coder") is False
+    real_s6["svstat"] = (1, "")
+    assert mgr.is_running("gateway-coder") is False
 
 
 def _log_run_setup_fragment(rendered: str) -> str:
@@ -449,5 +541,3 @@ def test_s6_log_run_never_invokes_chown_with_symlinked_log_dir(tmp_path) -> None
     assert after.st_gid == before.st_gid
     assert (victim / "marker").read_text(encoding="utf-8") == "keep"
     assert (victim / "lock").read_text(encoding="utf-8") == "keep-lock"
-
-

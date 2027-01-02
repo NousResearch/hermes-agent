@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
-from datetime import datetime, timezone
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
+from hermes_cli.auth_constants import jwt_expiring
 from hermes_constants import get_hermes_home
 from tools.tool_backend_helpers import managed_nous_tools_enabled
 
@@ -17,6 +18,8 @@ logger = logging.getLogger(__name__)
 _DEFAULT_TOOL_GATEWAY_DOMAIN = "nousresearch.com"
 _DEFAULT_TOOL_GATEWAY_SCHEME = "https"
 _NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120
+# sha256 of every bearer a managed gateway answered 401 in this process; never the token itself.
+_REFUSED_BEARERS: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -38,7 +41,7 @@ def auth_json_path():
 
 
 def _read_nous_provider_state() -> Optional[dict]:
-    """The profile's Nous state, or None. A free-tier identity counts only while the free tier is on:
+    """The profile's Nous state, or None. A free-tier identity counts only while guests are allowed:
     with ``nous.guest: false`` it is invisible here, so no cached or refreshed token of it is ever
     attached to a request.
 
@@ -52,29 +55,13 @@ def _read_nous_provider_state() -> Optional[dict]:
         nous_provider = get_provider_auth_state("nous")
         if not isinstance(nous_provider, dict):
             return None
-        from hermes_cli.anon_auth import guest_enabled, is_guest_state
+        from hermes_cli.anon_auth import guest_allowed, is_guest_state
 
-        if is_guest_state(nous_provider) and not guest_enabled():
+        if is_guest_state(nous_provider) and not guest_allowed():
             return None
         return nous_provider
     except Exception:
         return None
-
-
-def _parse_timestamp(value: object) -> Optional[datetime]:
-    normalized = _clean(value)
-    if normalized is None:
-        return None
-    try:
-        parsed = datetime.fromisoformat(normalized[:-1] + "+00:00" if normalized.endswith("Z") else normalized)
-    except ValueError:
-        return None
-    return (parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
-
-
-def _access_token_is_expiring(expires_at: object, skew_seconds: int) -> bool:
-    expires = _parse_timestamp(expires_at)
-    return expires is None or (expires - datetime.now(timezone.utc)).total_seconds() <= max(0, int(skew_seconds))
 
 
 def _read_user_token_override() -> Optional[str]:
@@ -94,29 +81,49 @@ def _read_user_token_override() -> Optional[str]:
 def peek_nous_access_token() -> Optional[str]:
     """Cheap token probe: env override or cached auth-store token, no expiry check and no network —
     availability scans must stay off the synchronous OAuth refresh path (:func:`read_nous_access_token`)."""
-    return _read_user_token_override() or _clean((_read_nous_provider_state() or {}).get("access_token"))
+    from hermes_cli.anon_auth import held_connectors_token
+
+    return _read_user_token_override() or _clean(held_connectors_token(_read_nous_provider_state()))
+
+
+def reject_nous_access_token(token: Optional[str]) -> None:
+    """A managed gateway answered *token* 401: no reader hands it out again in this process."""
+    if token := _clean(token):
+        _REFUSED_BEARERS.add(hashlib.sha256(token.encode()).hexdigest())
+
+
+def _live(token: Optional[str], skew_seconds: int = 0) -> Optional[str]:
+    """*token* unless it is known dead: a JWT whose own ``exp`` falls within *skew_seconds*, or a
+    bearer a gateway refused. An opaque token (a custom endpoint's override) has no exp to read."""
+    if not token or hashlib.sha256(token.encode()).hexdigest() in _REFUSED_BEARERS or jwt_expiring(token, skew_seconds):
+        return None
+    return token
 
 
 def read_nous_access_token() -> Optional[str]:
     """Read a Nous Subscriber OAuth access token from auth store or env override.
 
     A read: with no Nous identity there is no bearer and the answer is None. The free-tier identity
-    is created by the boot bootstrap (``hermes_cli.free_tier_bootstrap``), never on a token-read
+    is created by the boot bootstrap or the first hosted connector action, never on a token-read
     path (NS-845 Q1.2). A retired free-tier credential IS replaced here, once: that is the explicit
-    dead-credential rule, shared with inference.
+    dead-credential rule, shared with inference. Every answer passes :func:`_live`: a dead override
+    reads as no token (it cannot be refreshed), and a failed refresh keeps only a token still live.
     """
     if explicit := _read_user_token_override():
-        return explicit
+        return _live(explicit)
     nous_provider = _read_nous_provider_state() or {}
     if not nous_provider:
         return None
-    cached_token = peek_nous_access_token()
-    if cached_token and not _access_token_is_expiring(nous_provider.get("expires_at"), _NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS):
-        return cached_token
+    from hermes_cli.anon_auth import held_connectors_token
+
+    held = _clean(held_connectors_token(nous_provider, skew_seconds=_NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS))
+    if fresh_token := _live(held, _NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS):
+        return fresh_token
     try:
         from hermes_cli.auth import resolve_nous_access_token
 
-        if refreshed_token := _clean(resolve_nous_access_token(refresh_skew_seconds=_NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS)):
+        if refreshed_token := _live(_clean(resolve_nous_access_token(
+                refresh_skew_seconds=_NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, stale_access_token=held))):
             return refreshed_token
     except Exception as exc:
         # Same dead-credential rule as inference (one place decides it: anon_auth): a retired free-tier
@@ -124,9 +131,9 @@ def read_nous_access_token() -> Optional[str]:
         from hermes_cli.anon_auth import AnonCredentialDead
 
         if isinstance(exc, AnonCredentialDead):
-            return _replace_dead_guest_token(nous_provider, str(exc.code or "anon_credential_dead"))
+            return _live(_replace_dead_guest_token(nous_provider, str(exc.code or "anon_credential_dead")))
         logger.debug("Nous access token refresh failed: %s", exc)
-    return cached_token
+    return _live(_clean(held_connectors_token(nous_provider, skew_seconds=0, dead=lambda token: _live(token) is None)))
 
 
 def _replace_dead_guest_token(dead_state: dict, code: str = "anon_credential_dead") -> Optional[str]:
@@ -162,17 +169,38 @@ def build_vendor_gateway_url(vendor: str) -> str:
     return f"{get_tool_gateway_scheme()}://{vendor}-gateway.{shared_domain}"
 
 
-def resolve_managed_tool_gateway(
-    vendor: str, gateway_builder: Optional[Callable[[str], str]] = None,
-    token_reader: Optional[Callable[[], Optional[str]]] = None) -> Optional[ManagedToolGatewayConfig]:
-    """Resolve shared managed-tool gateway config for a vendor."""
-    if not managed_nous_tools_enabled():
-        return None
+def build_vendor_passthrough_url(vendor: str) -> str:
+    """The vendor's route on the tool gateway host itself (``tool-gateway.<domain>/api/passthrough/<vendor>``),
+    for vendors the portal serves as a path rather than a ``<vendor>-gateway`` host. The same
+    ``<VENDOR>_GATEWAY_URL`` override wins."""
+    if explicit_vendor_url := os.getenv(f"{vendor.upper().replace('-', '_')}_GATEWAY_URL", "").strip().rstrip("/"):
+        return explicit_vendor_url
+    return f"{build_vendor_gateway_url('tool')}/api/passthrough/{vendor}"
+
+
+def _vendor_gateway(vendor: str, gateway_builder, token_reader) -> Optional[ManagedToolGatewayConfig]:
     gateway_origin = (gateway_builder or build_vendor_gateway_url)(vendor)
     nous_user_token = (token_reader or read_nous_access_token)()
     if not gateway_origin or not nous_user_token:
         return None
     return ManagedToolGatewayConfig(vendor=vendor, gateway_origin=gateway_origin, nous_user_token=nous_user_token, managed_mode=True)
+
+
+def resolve_managed_tool_gateway(
+    vendor: str, gateway_builder: Optional[Callable[[str], str]] = None,
+    token_reader: Optional[Callable[[], Optional[str]]] = None) -> Optional[ManagedToolGatewayConfig]:
+    """Resolve shared managed-tool gateway config for a vendor (entitled accounts only)."""
+    if not managed_nous_tools_enabled():
+        return None
+    return _vendor_gateway(vendor, gateway_builder, token_reader)
+
+
+def resolve_free_search_gateway(token_reader: Optional[Callable[[], Optional[str]]] = None) -> Optional[ManagedToolGatewayConfig]:
+    """Perplexity ``search_type: "fast"`` is served to every Nous identity with no funding check, the
+    anonymous guest tier included, so it needs a token this profile may use (guest-disabled and refresh
+    rules live in the reader), not paid entitlement or a registered account. Search only: every other
+    vendor route goes through :func:`resolve_managed_tool_gateway`."""
+    return _vendor_gateway("perplexity", None, token_reader)
 
 
 def is_managed_tool_gateway_ready(
@@ -182,3 +210,38 @@ def is_managed_tool_gateway_ready(
     :func:`peek_nous_access_token` (no OAuth refresh); callers about to make a real request use
     :func:`resolve_managed_tool_gateway` instead."""
     return resolve_managed_tool_gateway(vendor, gateway_builder=gateway_builder, token_reader=token_reader or peek_nous_access_token) is not None
+
+
+@dataclass(frozen=True)
+class NousRouteReadiness:
+    """Whether this profile's Nous login can use one managed route, read passively (never refreshes
+    the login, never fetches): the one check every managed voice route shares (speech-to-text,
+    GPT-Live), so the same login reads the same for each wherever the routes' coverage is the same
+    (an expired login is judged against the route's own coverage too). A call resolves the login
+    for real."""
+    vendor: str
+    # The account as this machine knows it (``local_nous_portal_account_info``); None = unknown.
+    account: Optional[Any]
+    # The route's URL with the peeked token; None without a token (or a URL).
+    gateway: Optional[ManagedToolGatewayConfig]
+    # An expired login the next real request refreshes: startable, not verified yet.
+    refresh: bool
+
+    @property
+    def entitled(self) -> bool:
+        return self.refresh or bool(self.account and self.account.logged_in
+                                    and self.account.tool_gateway_entitled_for(self.vendor))
+
+    @property
+    def ready(self) -> bool:
+        return self.gateway is not None and self.entitled
+
+
+def nous_route_readiness(vendor: str, gateway_builder: Optional[Callable[[str], str]] = None) -> NousRouteReadiness:
+    """:class:`NousRouteReadiness` for ``vendor``'s route. Raises ``ValueError`` for a bad
+    ``TOOL_GATEWAY_SCHEME``."""
+    from hermes_cli import nous_account  # health: allow PLC0415 -- the account module pulls in auth
+
+    account = nous_account.local_nous_portal_account_info()
+    refresh = account is None and nous_account.nous_login_refreshable(vendor)
+    return NousRouteReadiness(vendor, account, _vendor_gateway(vendor, gateway_builder, peek_nous_access_token), refresh)

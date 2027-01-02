@@ -170,7 +170,7 @@ def _model_flow_azure_foundry(config, current_model=""):
     if cur.auth_mode == "entra_id":
         print("  Current auth mode: Microsoft Entra ID (keyless)")
     elif cur.api_key:
-        print(f"  Current auth mode: API key ({cur.api_key[:8]}...)")
+        print("  Current auth mode: API key")
     print()
 
     # Step 1: endpoint URL
@@ -212,7 +212,8 @@ def _model_flow_azure_foundry(config, current_model=""):
             token_provider, entra_overrides = preflight
     if not use_entra:
         print()
-        api_key = _ask(f"API key [{cur.api_key[:8] + '...' if cur.api_key else 'required'}]: ", secret=True)
+        prompt = "API key [Enter to keep current]: " if cur.api_key else "API key [required]: "
+        api_key = _ask(prompt, secret=True)
         if api_key is None:
             return
         effective_key = api_key or cur.api_key

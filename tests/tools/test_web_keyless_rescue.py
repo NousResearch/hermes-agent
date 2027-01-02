@@ -11,6 +11,7 @@ Covers:
 - extract dispatcher: whole-batch failure rescues; partial failure passes
   through untouched
 - rescue failure: original backend error survives, rescue note appended
+- key shapes are masked in the backend's error on every one of these paths
 """
 
 import json
@@ -18,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-import tools.web_tools as web_tools
+from tools import web_tools
 from tools import web_tools_rescue
 from plugins.web import keyless_mcp
 from plugins.web.keenable.provider import KeenableWebSearchProvider
@@ -287,3 +288,57 @@ class TestExtractRescue:
                 monkeypatch, _KeyedBoomProvider(), ["https://a", "https://b"]
             )
         assert all("HTTP 500" in r.get("error", "") for r in results)
+
+
+KEY = "pplx-" + "Q7" * 12
+
+
+class _QuotingProvider(_KeyedBoomProvider):
+    """Builds its error by hand or raises it, as a third-party provider may; the text quotes the request key."""
+
+    def __init__(self, how, padding=0):
+        self.how, self.message = how, f"{'.' * padding}Invalid credentials: Bearer {KEY}. Upgrade your plan"
+
+    def search(self, query, limit=5):
+        if self.how == "raised":
+            raise RuntimeError(self.message)
+        return {"success": False, "error": self.message}
+
+    def extract(self, urls, **kwargs):
+        if self.how == "raised":
+            raise RuntimeError(self.message)
+        return [{"url": u, "title": "", "content": "", "error": self.message} for u in urls]
+
+
+class TestKeyMasking:
+    @pytest.fixture(autouse=True)
+    def _redaction_preference_off(self, monkeypatch):
+        monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+
+    @pytest.mark.parametrize("how", ["returned", "raised"])
+    @pytest.mark.parametrize("rescue", ["off", "served", "failed"])
+    @pytest.mark.asyncio
+    async def test_backend_error_reaches_the_model_without_the_key(self, monkeypatch, how, rescue):
+        monkeypatch.setattr(web_tools_rescue, "_keyless_rescue_enabled", lambda: rescue != "off")
+        served = rescue == "served"
+        page = {"url": "https://a", "title": "A", "content": "x" if served else "", "error": None if served else "ring dead"}
+        provider = _QuotingProvider(how)
+        with patch.object(keyless_mcp, "search_with_failover",
+                          return_value=_ring_ok() if served else {"success": False, "error": "ring dead"}), \
+             patch.object(keyless_mcp, "extract_with_failover", return_value=[page]):
+            search = TestSearchRescue()._dispatch(monkeypatch, provider)
+            extract = await TestExtractRescue()._dispatch(monkeypatch, provider, ["https://a"])
+
+        assert KEY[:12] not in json.dumps([search, extract])
+        shown = [search["data"]["backend_error"]] if served else [search["error"], json.dumps(extract)]
+        for error in shown:
+            assert "Invalid credentials: Bearer " in error
+            assert "Upgrade your plan" in error  # the vendor's own words still reach the model
+
+    @pytest.mark.parametrize("how", ["returned", "raised"])
+    def test_key_across_the_backend_error_cut_leaves_no_fragment(self, monkeypatch, how):
+        """backend_error keeps 300 characters: masked after the cut, a short rest of the key has no known shape."""
+        provider = _QuotingProvider(how, padding=300 - len(f"Invalid credentials: Bearer {KEY[:13]}"))
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
+            out = TestSearchRescue()._dispatch(monkeypatch, provider)
+        assert KEY[:13] not in out["data"]["backend_error"]

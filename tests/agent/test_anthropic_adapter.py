@@ -28,6 +28,11 @@ class TestIsOAuthToken:
     def test_api_key(self):
         assert _is_oauth_token("sk-ant-api03-abcdef1234567890") is False
 
+    def test_user_scoped_api_key(self):
+        # sk-ant-usr* is a pay-per-token API key accepted as x-api-key — not an OAuth/setup
+        # token (#133856): classifying it as OAuth rides the Claude Code identity on it.
+        assert _is_oauth_token("sk-ant-usr01-abcdef1234567890") is False
+
 
 def test_missing_sdk_error_reports_why_the_lazy_install_did_not_land(monkeypatch):
     """A completed install that needs a restart must not tell the user to install it again."""
@@ -480,6 +485,41 @@ class TestWriteClaudeCodeCredentials:
         assert data["otherField"] == "keep-me"
         assert data["claudeAiOauth"]["accessToken"] == "new-tok"
 
+    def test_preserves_claude_code_subscription_metadata(self, tmp_path, monkeypatch):
+        """Regression for #83338: a Hermes refresh replaced the whole ``claudeAiOauth`` object,
+        dropping ``subscriptionType``/``rateLimitTier``, so Claude Code fell back to API billing
+        (``claude auth status``: ``subscriptionType: null``) until the user ran ``/login`` again."""
+        monkeypatch.setattr("agent.anthropic_credentials.Path.home", lambda: tmp_path)
+        cred_file = tmp_path / ".claude" / ".credentials.json"
+        cred_file.parent.mkdir()
+        cred_file.write_text(json.dumps({"claudeAiOauth": {
+            "accessToken": "old-tok", "refreshToken": "old-ref", "expiresAt": 1,
+            "refreshTokenExpiresAt": 2, "scopes": ["user:inference", "user:profile"],
+            "subscriptionType": "pro", "rateLimitTier": "default_claude_ai",
+            "accountUuid": "acct", "organizationUuid": "org", "subscriptionTypeSource": "profile",
+        }}))
+        _write_claude_code_credentials("new-tok", "new-ref", 99999, spent_refresh_token="old-ref")
+        oauth = json.loads(cred_file.read_text())["claudeAiOauth"]
+        assert oauth == {
+            "accessToken": "new-tok", "refreshToken": "new-ref", "expiresAt": 99999,
+            "scopes": ["user:inference", "user:profile"],
+            "subscriptionType": "pro", "rateLimitTier": "default_claude_ai",
+            "accountUuid": "acct", "organizationUuid": "org", "subscriptionTypeSource": "profile",
+        }  # refreshTokenExpiresAt described the spent refresh token, so it must not survive
+
+    def test_explicit_scopes_replace_stored_scopes_and_keep_metadata(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("agent.anthropic_credentials.Path.home", lambda: tmp_path)
+        cred_file = tmp_path / ".claude" / ".credentials.json"
+        cred_file.parent.mkdir()
+        cred_file.write_text(json.dumps({"claudeAiOauth": {
+            "accessToken": "old", "refreshToken": "old", "expiresAt": 1,
+            "scopes": ["user:profile"], "subscriptionType": "max",
+        }}))
+        _write_claude_code_credentials("tok", "ref", 5, scopes=["user:inference"], spent_refresh_token="old")
+        oauth = json.loads(cred_file.read_text())["claudeAiOauth"]
+        assert oauth["scopes"] == ["user:inference"]
+        assert oauth["subscriptionType"] == "max"
+
     @pytest.mark.platforms("posix")  # POSIX mode bits not enforced on Windows
     def test_credentials_file_created_with_0o600(self, tmp_path, monkeypatch):
         """Refreshed Claude Code credentials must land on disk at 0o600.
@@ -550,7 +590,7 @@ class TestRunOauthSetupToken:
 
     def test_returns_token_from_credential_files(self, monkeypatch, tmp_path):
         """After subprocess completes, reads credentials from Claude Code files."""
-        monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/claude")
+        monkeypatch.setattr("agent.anthropic_adapter.find_claude_code_cli", lambda _: "/usr/bin/claude")
         monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
         monkeypatch.delenv("ANTHROPIC_TOKEN", raising=False)
 
@@ -580,7 +620,7 @@ class TestRunOauthSetupToken:
 
     def test_returns_none_when_no_creds_found(self, monkeypatch, tmp_path):
         """Returns None when subprocess completes but no credentials are found."""
-        monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/claude")
+        monkeypatch.setattr("agent.anthropic_adapter.find_claude_code_cli", lambda _: "/usr/bin/claude")
         monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
         monkeypatch.delenv("ANTHROPIC_TOKEN", raising=False)
         monkeypatch.setattr("agent.anthropic_credentials.Path.home", lambda: tmp_path)
@@ -723,7 +763,7 @@ class TestConvertMessages:
             },
             {"role": "user", "content": "Hi"},
         ]
-        system, result = convert_messages_to_anthropic(messages)
+        system, _result = convert_messages_to_anthropic(messages)
         # When cache_control is present, system should be a list of blocks
         assert isinstance(system, list)
         assert system[0]["cache_control"] == {"type": "ephemeral"}
@@ -758,7 +798,7 @@ class TestConvertMessages:
         ], native_anthropic=True)
 
         _, result = convert_messages_to_anthropic(messages)
-        assistant_msg = [m for m in result if m["role"] == "assistant"][0]
+        assistant_msg = next(m for m in result if m["role"] == "assistant")
         tool_use = assistant_msg["content"][-1]
 
         assert tool_use["type"] == "tool_use"
@@ -847,7 +887,7 @@ class TestConvertMessages:
         ], native_anthropic=True)
 
         _, result = convert_messages_to_anthropic(messages)
-        assistant_msg = [m for m in result if m["role"] == "assistant"][0]
+        assistant_msg = next(m for m in result if m["role"] == "assistant")
         thinking, tool_use = assistant_msg["content"]
 
         assert thinking["type"] == "thinking"
@@ -1854,3 +1894,85 @@ def test_unsupported_inline_image_subtype_downgrades_to_text_for_anthropic(monke
     assert blocks[0]["source"] == {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}
     assert "image/svg+xml" in blocks[1]["text"]
     assert blocks[2]["source"]["media_type"] == "image/jpeg"
+
+
+def test_inline_image_media_type_follows_the_bytes_for_anthropic():
+    """Anthropic checks ``media_type`` against the payload's magic bytes, so a JPEG screenshot embedded
+    as ``data:image/png`` (a caller's mime hint passed through unchanged) 400s the request on every
+    replay. The block is labeled by what the bytes are; an unsupported label keeps its placeholder; bytes Anthropic
+    cannot take become the same text placeholder as an unsupported label; unrecognised or non-base64
+    payloads keep their label without failing the conversion."""
+    import base64
+    jpeg, png, bmp = (base64.b64encode(magic + bytes(16)).decode()
+                      for magic in (b"\xff\xd8\xff\xe0", b"\x89PNG\r\n\x1a\n", b"BM"))
+    messages = [
+        {"role": "user", "content": "screenshot please"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_1", "function": {"name": "browser_exec", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": [
+            {"type": "text", "text": "The screenshot from this call is attached."},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{jpeg}"}},
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{png}"}},
+            {"type": "image_url", "image_url": {"url": f"data:image/bmp;base64,{png}"}},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{bmp}"}},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,éAAA"}},
+        ]},
+    ]
+    _, result = convert_messages_to_anthropic(messages)
+    tool_result = next(b for m in result if isinstance(m["content"], list)
+                       for b in m["content"] if b.get("type") == "tool_result")
+    blocks = tool_result["content"][1:]
+    assert [b["type"] for b in blocks] == ["image", "image", "text", "text", "image", "image"]
+    assert blocks[0]["source"] == {"type": "base64", "media_type": "image/jpeg", "data": jpeg}
+    assert blocks[1]["source"]["media_type"] == "image/png"
+    assert "image/bmp" in blocks[2]["text"] and "image/bmp" in blocks[3]["text"]
+    assert blocks[4]["source"]["media_type"] == blocks[5]["source"]["media_type"] == "image/png"
+
+
+def test_tool_result_whose_only_image_is_rejected_keeps_the_placeholder_for_anthropic():
+    """When conversion rejects a tool result's only image, the tool_result carries the placeholder. Falling
+    back to the source parts dumped as JSON resends the whole base64 payload as text on every request."""
+    import base64
+    bmp = base64.b64encode(b"BM" + bytes(64)).decode()
+    messages = [
+        {"role": "user", "content": "screenshot please"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_1", "function": {"name": "browser_exec", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": [
+            {"type": "text", "text": "The screenshot from this call is attached."},
+            {"type": "image_url", "image_url": {"url": f"data:image/bmp;base64,{bmp}"}},
+        ]},
+    ]
+    _, result = convert_messages_to_anthropic(messages)
+    tool_result = next(b for m in result if isinstance(m["content"], list)
+                       for b in m["content"] if b.get("type") == "tool_result")
+    assert [b["type"] for b in tool_result["content"]] == ["text", "text"]
+    assert "image/bmp" in tool_result["content"][1]["text"]
+    assert bmp not in json.dumps(tool_result)
+
+
+def _thinking_request(model, effort, *, max_tokens=None, base_url=None):
+    return build_anthropic_kwargs(
+        model=model, messages=[{"role": "user", "content": "hi"}], tools=None, max_tokens=max_tokens,
+        reasoning_config={"enabled": True, "effort": effort}, base_url=base_url)
+
+
+@pytest.mark.parametrize("base_url", [None, "https://bedrock-runtime.us-east-1.amazonaws.com"])
+@pytest.mark.parametrize("max_tokens", [None, 64_000])
+def test_older_claude_thinking_stays_inside_the_models_own_maximum(max_tokens, base_url):
+    """Claude refuses ``max_tokens`` above its maximum on every turn, whether Hermes raised it to fit the
+    thinking budget or the user configured it; the budget is what gives, and a reply still fits."""
+    kwargs = _thinking_request("claude-opus-4-1-20250805", "xhigh", max_tokens=max_tokens, base_url=base_url)
+    assert kwargs["max_tokens"] == 32_000
+    assert 1024 <= kwargs["thinking"]["budget_tokens"] <= 32_000 - 4096
+    # No room for the 1024-token minimum budget plus a reply: a plain request, still inside the maximum.
+    plain = _thinking_request("claude-3-opus-20240229", "low", max_tokens=max_tokens, base_url=base_url)
+    assert plain["max_tokens"] == 4096 and "thinking" not in plain
+
+
+def test_a_custom_hosts_output_limit_is_left_alone():
+    """A relay sets its own limits, and other vendors' manual-thinking models have no Claude maximum."""
+    for model, url in (("claude-opus-4-1", "https://relay.example.com/anthropic"), ("minimax-m3", "https://api.minimax.io/anthropic")):
+        kwargs = _thinking_request(model, "xhigh", max_tokens=200_000, base_url=url)
+        assert (kwargs["max_tokens"], kwargs["thinking"]["budget_tokens"]) == (200_000, 32_000)

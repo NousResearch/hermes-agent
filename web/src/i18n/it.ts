@@ -92,9 +92,18 @@ export const it: Translations = {
     webUi: "Web UI",
   },
 
+  // ── System page: Memory section ──
+  systemMemory: {
+    activeProvider: "Provider di memoria attivo",
+    noProvider: "nessuno — solo integrata",
+    builtinLayer: "Livello integrato",
+    builtinNote: "MEMORY.md e USER.md sono la memoria propria di Hermes, indipendente da qualsiasi provider esterno. Entrambi vengono caricati nelle sessioni per impostazione predefinita; le opzioni di configurazione (memory.memory_enabled / memory.user_profile_enabled) disattivano ciascuno. Un provider si aggiunge a essi; non li sostituisce mai.",
+  },
+
   status: {
     actionFailed: "Azione non riuscita",
     actionFinished: "Completata",
+    actionFinishedOwed: "Aggiornato, ma ancora in sospeso (riesegui `hermes update` per completare)",
     actions: "Azioni",
     agent: "Agente",
     activeSessions: "Sessioni attive",
@@ -140,6 +149,7 @@ export const it: Translations = {
     noMatch: "Nessuna sessione corrisponde alla ricerca",
     startConversation: "Avvia una conversazione per vederla qui",
     noMessages: "Nessun messaggio",
+    showEarlier: "Mostra messaggi precedenti",
     untitledSession: "Sessione senza titolo",
     deleteSession: "Elimina sessione",
     confirmDeleteTitle: "Eliminare la sessione?",
@@ -208,7 +218,6 @@ export const it: Translations = {
 
   models: {
     modelsUsed: "Modelli utilizzati",
-    estimatedCost: "Costo stim.",
     tokens: "token",
     sessions: "sessioni",
     avgPerSession: "media/sessione",
@@ -361,6 +370,13 @@ export const it: Translations = {
     authRequired: "Autenticazione richiesta",
     authRequiredHint: "Esegui questo comando per autenticarti:",
     updateGit: "Git pull",
+    updateAll: "Aggiorna tutto",
+    updatingAll: "Aggiornamento plugin…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Aggiornati ${updated}, da rivedere ${needsReview}, non riusciti ${failed}`,
+    autoUpdate: "Aggiornamento automatico",
+    autoUpdateDesc: (hours: number) =>
+      `Applica automaticamente gli aggiornamenti dei plugin quando il gateway controlla (ogni ${hours} h). Il codice aggiornato viene caricato nelle nuove sessioni.`,
     versionBadge: "Versione",
     showInSidebar: "Mostra nella barra laterale",
     hideFromSidebar: "Nascondi dalla barra laterale",
@@ -781,5 +797,26 @@ export const it: Translations = {
       "percorso del workspace (facoltativo, derivato dall'assegnatario se vuoto)",
     logTruncated: "(mostrando ultimi 100 KB — log completo in ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `L'accesso precedente a ${name} è ancora in uso.`,
+    keep: "Mantieni",
+    signOut: "Esci",
+    signedOut: (name: string) => `Disconnesso da ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Disponibile per l’installazione",
+    hint: "Piattaforme di messaggistica dal catalogo plugin di Hermes. L’installazione aggiunge e attiva il plugin, poi ne apre la configurazione.",
+    badgeOfficial: "Ufficiale",
+    badgeVerified: "Verificato",
+    disclosure: "Avvertenza:",
+    lazyInstallsOff: "Le installazioni automatiche dei plugin sono disattivate (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Questo plugin richiede il pacchetto Python ${module}, che non è installato. Aggiorna o reinstalla il plugin, poi riavvia il gateway.`,
+    pluginNotLoaded: "Impossibile caricare questo plugin. Consulta il log del gateway per la causa.",
+    run: "Esegui:",
+    install: "Installa",
+    installing: "Installazione…",
+    installed: (title: string) => `${title} installato. Inserisci le credenziali per collegarlo.`,
+    installFailed: (title: string) => `Impossibile installare ${title}`,
   },
 };

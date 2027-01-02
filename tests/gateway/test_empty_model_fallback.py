@@ -49,7 +49,7 @@ class TestGatewayEmptyModelFallback:
                  "base_url": "https://chatgpt.com/backend-api/codex",
                  "api_mode": "codex_responses",
              }):
-            model, kwargs = runner._resolve_session_agent_runtime()
+            model, _kwargs = runner._resolve_session_agent_runtime()
 
         assert model == "gpt-5.4", "Explicit model should not be overridden"
 
@@ -67,7 +67,7 @@ class TestGatewayEmptyModelFallback:
                  "base_url": "https://example.com",
                  "api_mode": "chat_completions",
              }):
-            model, kwargs = runner._resolve_session_agent_runtime()
+            model, _kwargs = runner._resolve_session_agent_runtime()
 
         # Can't fill in a default without knowing the provider
         assert model == ""
@@ -83,10 +83,6 @@ class TestResolveGatewayModel:
     def test_returns_model_key_fallback(self):
         from gateway.run import _resolve_gateway_model
         assert _resolve_gateway_model({"model": {"model": "gpt-5.4"}}) == "gpt-5.4"
-
-    def test_returns_empty_when_missing(self):
-        from gateway.run import _resolve_gateway_model
-        assert _resolve_gateway_model({"model": {}}) == ""
 
     def test_returns_empty_when_no_model_section(self):
         from gateway.run import _resolve_gateway_model

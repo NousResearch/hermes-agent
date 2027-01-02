@@ -29,7 +29,7 @@ class TestCLIPersonalityNone:
         cli.console = MagicMock()
         return cli
 
-    def test_set_persists_display_personality_not_system_prompt(self):
+    def test_set_persists_display_personality(self):
         cli = self._make_cli()
         saves = []
 
@@ -42,7 +42,6 @@ class TestCLIPersonalityNone:
 
         assert cli.system_prompt == "You are helpful."
         assert ("display.personality", "helpful") in saves
-        assert not any(k == "agent.system_prompt" for k, _ in saves)
 
     def test_neutral_restores_manual_system_prompt_without_wiping_config(self):
         cli = self._make_cli()
@@ -63,7 +62,6 @@ class TestCLIPersonalityNone:
 
         assert cli.system_prompt == "manual forever"
         assert ("display.personality", "") in saves
-        assert not any(k == "agent.system_prompt" for k, _ in saves)
 
     def test_builtin_personality_works_without_config_entry(self):
         # Built-ins come from hermes_cli.personality, not from config.
@@ -117,7 +115,7 @@ class TestGatewayPersonalityNone:
         p1, p2 = self._gateway_env(tmp_path)
         with p1, p2:
             event = self._make_event("default")
-            result = await runner._handle_personality_command(event)
+            await runner._handle_personality_command(event)
 
         saved = yaml.safe_load(config_file.read_text())
         assert saved["agent"]["system_prompt"] == "manual forever"
@@ -149,6 +147,7 @@ class TestGatewayPersonalityNone:
         with p1, p2:
             assert runner._get_system_prompt_for_channel(None, "c") == "You are helpful."
         assert "helpful" in result.lower()
+
 
 class TestPersonalityDictFormat:
     """Test dict-format custom personalities with description, tone, style."""

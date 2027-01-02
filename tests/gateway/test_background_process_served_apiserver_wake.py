@@ -13,12 +13,16 @@ own the session never gets a wake in anyone's store.
 """
 
 import asyncio
+import threading
+from collections import OrderedDict
 from types import SimpleNamespace
+
+import pytest
 
 from gateway.config import Platform
 from gateway.run import GatewayRunner
 from tests.gateway.test_kanban_notifier_served_apiserver_wake import (
-    RecordingApiServerAdapter, _FakeHttpSession, _own_session, served,  # noqa: F401 (fixture)
+    RecordingApiServerAdapter, _FakeHttpSession, _own_session, served,
 )
 
 SESSION = "20260918_090000_aa11bb"  # a served profile's api_server session (raw id)
@@ -77,6 +81,61 @@ def test_served_profile_completion_wakes_in_process_only_for_the_session_it_owns
     assert adapter.turns == []
     assert [c["headers"]["X-Hermes-Session-Id"] for c in _FakeHttpSession.calls] == ["default-owned"]
     assert _FakeHttpSession.calls[0]["url"].endswith("/v1/chat/completions")
+
+
+@pytest.mark.parametrize("recorded_on", ["event", "process"])
+@pytest.mark.parametrize("starter", ["root", "atlas", "builder"])
+def test_event_wakes_the_session_of_the_profile_that_started_the_process(
+        served, monkeypatch, starter, recorded_on):  # health: allow F811 -- pytest injects the imported served fixture by parameter name
+    """An API client names its session, so ``main`` can exist in every profile: the store that holds it proves nothing."""
+    import aiohttp
+
+    from terminal_backends.process_owner import profile_record
+    from terminal_backends.process_registry import ProcessSession, process_registry
+
+    for home, profile in ((served.root, "default"), (served.builder, "builder"), (served.atlas, "atlas")):
+        _own_session(home, "main", profile)
+    _FakeHttpSession.calls = []
+    monkeypatch.setattr(aiohttp, "ClientSession", _FakeHttpSession)
+    adapter = RecordingApiServerAdapter()
+    adapter._api_key, adapter._host, adapter._port, adapter._model_name = "k" * 20, "127.0.0.1", 8642, "hermes"
+    evt, record = _completion_event("main"), profile_record(getattr(served, starter))
+    if recorded_on == "event":
+        evt["owner_home"] = record
+    else:  # a gateway watcher's event names the process only
+        monkeypatch.setitem(process_registry._finished, "proc_1", ProcessSession(
+            id="proc_1", command="make build", owner_home=record, exited=True))
+    assert _wake(_make_runner(adapter=adapter), evt) is True
+    assert adapter.profiles == ([] if starter == "root" else [starter])
+    assert len(_FakeHttpSession.calls) == (1 if starter == "root" else 0)
+
+
+def test_results_of_two_profiles_same_named_sessions_are_not_one_batch(
+        served):  # health: allow F811 -- pytest injects the imported served fixture by parameter name
+    """Jobs of ``main`` in two profiles that end in the same moment: each session is told about its own only."""
+    from terminal_backends.process_owner import profile_record
+    from terminal_backends.process_registry import ProcessSession
+
+    adapter = RecordingApiServerAdapter()
+    runner = _make_runner(adapter=adapter)
+    runner._completion_delivery_lock, runner._completion_delivery_retention = threading.Lock(), 100
+    runner._completion_deliveries_inflight, runner._completion_deliveries_delivered = set(), OrderedDict()
+    events = []
+    for home, profile in ((served.builder, "builder"), (served.atlas, "atlas")):
+        _own_session(home, "main", profile)
+        job = ProcessSession(id=f"proc_{profile}", command="make", owner_home=profile_record(home), exited=True,
+                             exit_code=0, output_buffer=f"RESULT-{profile}")
+        events.append(runner._build_process_completion_event(
+            {"session_key": "main", "platform": "api_server", "chat_id": "main"}, job, job.id))
+
+    async def both_end():
+        return await asyncio.gather(*(
+            runner._enqueue_process_completion_notification(evt["output"], evt) for evt in events))
+
+    assert asyncio.run(both_end()) == [True, True]
+    told = {profile: turn["text"] for profile, turn in zip(adapter.profiles, adapter.turns, strict=True)}
+    assert sorted(told) == ["atlas", "builder"]
+    assert all(f"RESULT-{other}" in text and "2 background" not in text for other, text in told.items())
 
 
 def test_single_profile_gateway_keeps_the_http_self_post(served, monkeypatch):

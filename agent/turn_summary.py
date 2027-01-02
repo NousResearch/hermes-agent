@@ -13,12 +13,14 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from agent.display import diff_file_header_rows
+
 __all__ = [
     "TurnSummaryCollector",
     "TurnTally",
-    "format_turn_summary",
-    "format_token_flow",
     "format_elapsed",
+    "format_token_flow",
+    "format_turn_summary",
 ]
 
 
@@ -93,7 +95,9 @@ def _extract_line_deltas(tool_name: str, result: Any) -> tuple[int, int] | None:
     diff = payload.get("diff")
     if not isinstance(diff, str) or not diff.strip():
         return None
-    body = [ln for ln in diff.splitlines() if not ln.startswith(("+++", "---"))]
+    lines = diff.splitlines()
+    headers = diff_file_header_rows(lines)
+    body = [ln for i, ln in enumerate(lines) if i not in headers]
     added = sum(ln.startswith("+") for ln in body)
     removed = sum(ln.startswith("-") for ln in body)
     # A diff with no +/- content lines tells us nothing: unknown, not "+0 -0".
@@ -147,9 +151,9 @@ class TurnSummaryCollector:
 def format_elapsed(seconds: float) -> str:
     """``12.4s`` / ``2m05s``."""
     seconds = max(seconds, 0.0)
-    if seconds < 60:
+    if round(seconds, 1) < 60:
         return f"{seconds:.1f}s"
-    minutes, rest = divmod(int(round(seconds)), 60)
+    minutes, rest = divmod(round(seconds), 60)
     return f"{minutes}m{rest:02d}s"
 
 
@@ -204,6 +208,6 @@ def format_token_flow(output_tokens: Any, *, arrow: str = "↓") -> str:
         return ""
     if count < 1000:
         return f"{arrow} {count} tok"
-    if count < 1_000_000:
+    if count < 999_950:  # 999_950 would round to "1000.0k"
         return f"{arrow} {count / 1000:.1f}k tok"
     return f"{arrow} {count / 1_000_000:.1f}M tok"

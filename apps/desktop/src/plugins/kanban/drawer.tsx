@@ -33,14 +33,15 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
-  useValue
+  useValue,
+  writeClipboardText
 } from '@hermes/plugin-sdk'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
+import { activityEvents, ActivityFeed } from './activity'
 import {
   $boardSlug,
   addComment,
-  boardKeyPrefix,
   deleteTask,
   estimateTask,
   fetchLog,
@@ -51,6 +52,7 @@ import {
   profilesKey,
   reassignTask,
   reclaimTask,
+  rereadBoards,
   routedToScope,
   taskKey,
   uploadAttachment,
@@ -61,7 +63,6 @@ import {
   type Diagnostic,
   type DiagnosticAction,
   type KanbanAttachment,
-  type KanbanEvent,
   type KanbanTaskDetail,
   SEVERITY_TONE,
   type TaskEstimate,
@@ -71,11 +72,9 @@ import {
   ago,
   Avatar,
   Callout,
-  columnLabel,
   duration,
   errText,
   isLockedTarget,
-  type KanbanText,
   lockedReason,
   PriorityGlyph,
   ScrollFade,
@@ -85,102 +84,6 @@ import {
   useDefaultAssignee,
   useKanban
 } from './ui'
-
-/**
- * Turn a task_events row into an operator-readable line. The backend logs
- * machine payloads ("status" + {"status":"ready"}); rendering the raw kind
- * made the feed useless ("status · 2 sec. ago" after a drag). Known kinds get
- * prose with the payload folded in; unknown kinds fall back to kind + compact
- * key=value detail so new backend events still say something.
- */
-function eventText(event: KanbanEvent, k: KanbanText): { detail?: string; label: string } {
-  let p: Record<string, unknown> = {}
-
-  if (typeof event.payload === 'string' && event.payload) {
-    try {
-      p = JSON.parse(event.payload) as Record<string, unknown>
-    } catch {
-      return { label: event.kind.replace(/_/g, ' '), detail: event.payload }
-    }
-  } else if (event.payload && typeof event.payload === 'object') {
-    p = event.payload as Record<string, unknown>
-  }
-
-  const str = (key: string): null | string => {
-    const value = p[key]
-
-    return typeof value === 'string' && value ? value : null
-  }
-
-  const col = (key: string) => {
-    const value = str(key)
-
-    return value ? columnLabel(k, value) : null
-  }
-
-  switch (event.kind) {
-    case 'created':
-      return { label: k.evtCreated(col('status') ?? '', str('assignee') ?? '') }
-    case 'status': {
-      const reason = str('reason')
-
-      return {
-        label: k.evtMovedTo(col('status') ?? '?'),
-        detail: reason === 'parent_reopened' ? k.evtParentReopened(str('parent') ?? '') : (reason ?? undefined)
-      }
-    }
-
-    case 'assigned': {
-      const assignee = str('assignee')
-
-      return { label: assignee ? k.evtAssignedTo(assignee) : k.evtUnassigned }
-    }
-
-    case 'commented':
-      return { label: k.evtCommentBy(str('author') ?? k.someone) }
-
-    case 'claimed':
-      return { label: str('source_status') === 'review' ? k.evtClaimedReview : k.evtClaimedWorker }
-
-    case 'spawned':
-      return { label: k.evtWorkerStarted, detail: p.pid != null ? `pid ${p.pid}` : undefined }
-
-    case 'completed':
-      return { label: k.evtCompleted }
-
-    case 'blocked':
-      return { label: k.evtBlocked, detail: str('reason') ?? undefined }
-
-    case 'unblocked':
-      return { label: k.evtUnblocked(col('status') ?? '') }
-
-    case 'reclaimed':
-      return { label: k.evtReclaimed, detail: str('reason') ?? undefined }
-
-    case 'specified':
-      return { label: k.evtSpecified }
-
-    case 'promoted':
-      return { label: k.evtPromoted }
-
-    case 'scheduled':
-      return { label: k.evtScheduled, detail: str('reason') ?? undefined }
-
-    case 'archived':
-      return { label: k.evtArchived }
-
-    case 'reprioritized':
-      return { label: k.evtReprioritized(String(p.priority ?? '?')) }
-    default: {
-      const detail = Object.entries(p)
-        .filter(([, value]) => value != null && typeof value !== 'object')
-        .map(([key, value]) => `${key}=${String(value)}`)
-        .join(' ')
-
-      return { label: event.kind.replace(/_/g, ' '), detail: detail || undefined }
-    }
-  }
-}
 
 // Task bodies, results, summaries and comments are agent-written markdown;
 // rendering them raw left `**Goal:**` and backticks literal. Same renderer as
@@ -249,7 +152,7 @@ function Diagnostics({
     } else if (action.kind === 'unblock') {
       onUnblock()
     } else if (action.kind === 'cli_hint') {
-      void navigator.clipboard.writeText(String(action.payload?.command ?? action.label))
+      void writeClipboardText(String(action.payload?.command ?? action.label))
       host.notify({ kind: 'info', message: k.commandCopied })
     }
   }
@@ -703,17 +606,18 @@ function FeedTabs({
   const [tab, setTab] = useState<'activity' | 'comments' | 'log' | 'runs'>('comments')
 
   const hasLog = !!log?.exists && !!log.content
-  const switchable = detail.events.length > 0 || detail.runs.length > 0 || hasLog
+  const events = activityEvents(detail.events)
+  const switchable = events.length > 0 || detail.runs.length > 0 || hasLog
 
   const tabs = [
     { id: 'comments' as const, label: k.comments(detail.comments.length) },
-    { id: 'activity' as const, label: k.activity(detail.events.length) },
+    { id: 'activity' as const, label: k.activity(events.length) },
     { id: 'runs' as const, label: k.runs(detail.runs.length) },
     { id: 'log' as const, label: k.workerLog }
   ].filter(
     t =>
       t.id === 'comments' ||
-      (t.id === 'activity' ? detail.events.length > 0 : t.id === 'runs' ? detail.runs.length > 0 : hasLog)
+      (t.id === 'activity' ? events.length > 0 : t.id === 'runs' ? detail.runs.length > 0 : hasLog)
   )
 
   const help = (
@@ -744,27 +648,7 @@ function FeedTabs({
           <CommentComposer onRequeue={onRequeue} onSubmit={onComment} pending={commentPending} running={running} />
         </>
       )}
-      {tab === 'activity' && (
-        <ScrollFade deps={detail.events.length} max="7rem">
-          <ul className="flex flex-col gap-1">
-            {detail.events.map(event => {
-              const { detail: extra, label } = eventText(event, k)
-
-              return (
-                <li className="flex items-baseline gap-2 text-[0.6875rem]" key={event.id}>
-                  <span className="shrink-0 text-(--ui-text-secondary)">{label}</span>
-                  {extra && (
-                    <span className="min-w-0 truncate text-[0.625rem] text-(--ui-text-quaternary)" title={extra}>
-                      {extra}
-                    </span>
-                  )}
-                  <span className="ml-auto shrink-0 text-(--ui-text-quaternary)">{ago(event.created_at)}</span>
-                </li>
-              )
-            })}
-          </ul>
-        </ScrollFade>
-      )}
+      {tab === 'activity' && <ActivityFeed events={events} linkTasks={detail.link_tasks} />}
       {tab === 'runs' && (
         <ScrollFade max="11rem">
           <ul className="flex flex-col gap-1.5">
@@ -867,7 +751,7 @@ export function TaskDrawer({
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: taskKey(scope, slug, id!) })
-    void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
+    void rereadBoards(scope)
   }
 
   // Optimistic status change against the task cache; rolls back + toasts on a
@@ -894,18 +778,19 @@ export function TaskDrawer({
     onSettled: invalidate
   })
 
+  // The description editor closes and the note field empties before the answer, so a refusal stays.
   const mutate = (fn: () => Promise<unknown>, onDone?: () => void) => () =>
     fn().then(
       () => {
         invalidate()
         onDone?.()
       },
-      (err: unknown) => host.notify({ kind: 'error', message: errText(err) })
+      (err: unknown) => host.notify({ kind: 'error', durationMs: 0, message: errText(err) })
     )
 
   const commentMut = useMutation({
     mutationFn: (body: string) => addComment(id!, body),
-    onError: err => host.notify({ kind: 'error', message: errText(err) }),
+    onError: err => host.notify({ kind: 'error', durationMs: 0, message: errText(err) }),
     onSuccess: invalidate
   })
 
@@ -917,7 +802,7 @@ export function TaskDrawer({
       await addComment(id!, body)
       await reclaimTask(id!)
     },
-    onError: err => host.notify({ kind: 'error', message: errText(err) }),
+    onError: err => host.notify({ kind: 'error', durationMs: 0, message: errText(err) }),
     onSuccess: () => {
       host.notify({ kind: 'info', message: k.notePosted })
       invalidate()
@@ -996,7 +881,7 @@ export function TaskDrawer({
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem
                       onSelect={() => {
-                        void navigator.clipboard.writeText(task.id)
+                        void writeClipboardText(task.id)
                         host.notify({ kind: 'info', message: k.copiedId(task.id) })
                       }}
                     >
@@ -1005,7 +890,7 @@ export function TaskDrawer({
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       onSelect={() => {
-                        void navigator.clipboard.writeText(task.title || task.id)
+                        void writeClipboardText(task.title || task.id)
                         host.notify({ kind: 'info', message: k.copiedTitle })
                       }}
                     >

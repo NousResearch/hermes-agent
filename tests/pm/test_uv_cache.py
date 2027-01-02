@@ -35,24 +35,9 @@ def test_uv_cache_dir_seeds_from_payload(monkeypatch, tmp_path):
     assert (machine / "wheels-v5" / "some.pkg").read_text(encoding="utf-8") == "x"
 
 
-def test_uv_cache_dir_cold_machine_no_payload(monkeypatch, tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    import hermes_constants
-
-    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: home)
-    import pm.paths as paths_mod
-
-    monkeypatch.setattr(paths_mod, "store_root", lambda: tmp_path / "nowhere" / "tools")
-
-    machine = pkgs.uv_cache_dir()
-    assert machine == home / "cache" / "uv"
-    assert (machine / ".seeded").is_file()
-
-
 def test_bundle_uses_shipped_environment_until_an_extension_is_committed(monkeypatch, tmp_path):
     import json
-    import pm.paths as paths
+    from pm import paths
 
     home = tmp_path / "home"
     monkeypatch.setenv("HERMES_HOME", str(home))

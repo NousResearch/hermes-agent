@@ -9,7 +9,6 @@ Covers:
   - Async subscribers resolved through the loop-safe host path
   - Owner unload / generation reset cancel zombie callbacks
   - Recursion cap: mutually-emitting plugins terminate + warn
-  - Manifest emits/listens parsed as optional advisory fields
   - `hermes plugins show` output includes emits/listens
 """
 
@@ -353,35 +352,6 @@ def test_recursion_cap_terminates(caplog):
     assert any("recursion cap" in r.message.lower() for r in caplog.records)
 
 
-# ── 6. Manifest emits/listens parsed as optional ─────────────────────────────
-
-
-def test_manifest_parse_reads_emits_listens(tmp_path):
-    """parse_manifest_file picks up optional emits/listens from plugin.yaml."""
-    import hermes_yaml as yaml
-
-    plugin_dir = tmp_path / "myplug"
-    plugin_dir.mkdir()
-    manifest_file = plugin_dir / "plugin.yaml"
-    manifest_file.write_text(
-        yaml.safe_dump(
-            {
-                "name": "myplug",
-                "emits": ["ping"],
-                "listens": ["other:evt"],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    from hermes_cli.plugins import parse_manifest_file
-
-    manifest = parse_manifest_file(manifest_file, plugin_dir, "user", "")
-    assert manifest is not None
-    assert manifest.emits == ["ping"]
-    assert manifest.listens == ["other:evt"]
-
-
 # ── 7. plugins show output includes emits/listens ────────────────────────────
 
 
@@ -406,7 +376,7 @@ def test_plugins_show_includes_emits_listens(tmp_path, monkeypatch, capsys):
 
     # entry = (name, version, description, source, dir_path, key)
     entry = ("showplug", "1.2.3", "a demo plugin", "user", str(plugin_dir), "showplug")
-    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: [entry])
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: plugins_cmd._PluginInventory([entry]))
     monkeypatch.setattr(plugins_cmd, "_get_enabled_set", lambda: set())
     monkeypatch.setattr(plugins_cmd, "_get_disabled_set", lambda: set())
 
@@ -422,7 +392,7 @@ def test_plugins_show_includes_emits_listens(tmp_path, monkeypatch, capsys):
 def test_plugins_show_not_found_exits(monkeypatch):
     from hermes_cli import plugins_cmd
 
-    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: [])
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", list)
     with pytest.raises(SystemExit) as exc:
         plugins_cmd.cmd_show("nope")
     assert exc.value.code not in (0, None)

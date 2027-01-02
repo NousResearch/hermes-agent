@@ -16,7 +16,7 @@ import pytest
 
 SETUP_PATH = (
     Path(__file__).resolve().parents[2]
-    / "skills/productivity/google-workspace/scripts/setup.py"
+    / "optional-skills/productivity/google-workspace/scripts/setup.py"
 )
 
 
@@ -57,6 +57,7 @@ def test_standalone_without_hermes_reports_setup_not_ambient_installs(command, t
         capture_output=True,
         text=True,
         timeout=15,
+        check=False,
     )
     assert result.returncode == 1
     assert "Hermes environment" in result.stdout

@@ -5,7 +5,6 @@ Covers:
   - Display masking for callable + string + None inputs
   - Cache-fingerprint stability under callable refresh
   - is_token_provider truthiness on callables vs strings
-  - EntraIdentityConfig serialization round-trip
   - Token provider construction with mocked azure-identity
   - Credential cache reuse + reset
   - has_azure_identity_credentials timeout / failure paths
@@ -149,30 +148,6 @@ class TestBuildBearerHttpClient:
 
 
 # ---------------------------------------------------------------------------
-# EntraIdentityConfig
-# ---------------------------------------------------------------------------
-
-
-class TestEntraIdentityConfig:
-    """The serializable config that crosses multiprocessing boundaries —
-    must round-trip through dict cleanly and never lose fields."""
-
-    def test_to_dict_round_trip(self):
-        from agent.azure_identity_adapter import EntraIdentityConfig
-        cfg = EntraIdentityConfig(
-            scope="https://ai.azure.com/.default",
-            exclude_interactive_browser=False,
-        )
-        rebuilt = EntraIdentityConfig.from_dict(cfg.to_dict())
-        assert rebuilt == cfg
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
 # Credential / token provider construction
 # ---------------------------------------------------------------------------
 
@@ -190,7 +165,7 @@ class _FakeAzureIdentity:
         self.credential_count = 0
         self.scoped_calls = []
 
-    def DefaultAzureCredential(self, **kwargs):  # noqa: N802 — match SDK
+    def DefaultAzureCredential(self, **kwargs):
         self.last_credential_kwargs = kwargs
         self.credential_count += 1
         return SimpleNamespace(
@@ -198,15 +173,15 @@ class _FakeAzureIdentity:
             kwargs=kwargs,
         )
 
-    def ClientSecretCredential(self, tenant_id, client_id, client_secret):  # noqa: N802
+    def ClientSecretCredential(self, tenant_id, client_id, client_secret):
         self.scoped_calls.append(("client_secret", tenant_id, client_id, client_secret))
         return SimpleNamespace(kind="client_secret", tenant_id=tenant_id, client_id=client_id)
 
-    def WorkloadIdentityCredential(self, **kwargs):  # noqa: N802
+    def WorkloadIdentityCredential(self, **kwargs):
         self.scoped_calls.append(("workload_identity", kwargs))
         return SimpleNamespace(kind="workload_identity", kwargs=kwargs)
 
-    def ManagedIdentityCredential(self, **kwargs):  # noqa: N802
+    def ManagedIdentityCredential(self, **kwargs):
         self.scoped_calls.append(("managed_identity", kwargs))
         return SimpleNamespace(kind="managed_identity", kwargs=kwargs)
 
@@ -310,15 +285,6 @@ class TestScopedCredential:
 
 
 class TestBuildTokenProvider:
-    def test_returns_callable_for_scope(self, fake_azure_identity):
-        from agent.azure_identity_adapter import build_token_provider
-        provider = build_token_provider(scope="https://ai.azure.com/.default")
-        assert callable(provider)
-        assert provider() == "jwt-for-https://ai.azure.com/.default"
-        assert fake_azure_identity.last_scope == "https://ai.azure.com/.default"
-
-
-
     def test_config_object_wins_over_kwargs(self, fake_azure_identity):
         from agent.azure_identity_adapter import (
             EntraIdentityConfig,

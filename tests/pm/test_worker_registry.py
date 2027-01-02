@@ -12,13 +12,15 @@ import subprocess
 import sys
 import tarfile
 import textwrap
+import threading
 
 import pytest
 
 import pm
 from pm import registry
-from tests.pm._fixtures import isolated_python as worker_python  # noqa: F401
-from tests.pm._range_server import RangeHandler, dl_server, url  # noqa: F401
+from tests.pm._fixtures import isolated_python as worker_python
+from tests.pm._range_server import RangeHandler, dl_server, url
+from tests.waiting import wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -100,6 +102,7 @@ def _child(definitions, code, *, setup=""):
     return subprocess.run(
         [sys.executable, "-I", "-B", "-c", script],
         input=json.dumps(definitions), capture_output=True, text=True, timeout=30,
+        check=False,
     )
 
 
@@ -213,3 +216,39 @@ def test_namespaced_definition_keeps_relative_sibling_imports(tmp_path, monkeypa
     definitions = registry.package_definitions([module.ExternalPackage.name])
     result = _child(definitions, "assert get_package('namespaced-worker-test').name == 'namespaced-worker-test'")
     assert result.returncode == 0, result.stderr
+
+
+def test_a_lookup_waits_for_packages_another_thread_is_still_loading(tmp_path, monkeypatch):
+    """Two voice notes right after a start: the second found the catalogue half loaded and no speech engine in it."""
+    (tmp_path / "slow_catalogue.py").write_text(textwrap.dedent("""\
+        import threading
+        from pm import Package, register
+        go = threading.Event()
+        go.wait(30)
+
+        @register
+        class Slow(Package):
+            name = "slow-package"
+        """), encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(registry, "_BUILTIN_MODULES", ("slow_catalogue",))
+    found = []
+
+    def look_up():
+        try:
+            found.append(registry.get_package("slow-package").name)
+        except KeyError as exc:
+            found.append(str(exc))
+
+    first, second = threading.Thread(target=look_up), threading.Thread(target=look_up)
+    try:
+        first.start()
+        wait_until(lambda: hasattr(sys.modules.get("slow_catalogue"), "go"), timeout=30)
+        second.start()
+        second.join(0.5)  # a lookup that does not wait has answered by now
+        sys.modules["slow_catalogue"].go.set()
+        first.join(30)
+        second.join(30)
+    finally:
+        sys.modules.pop("slow_catalogue", None)
+    assert found == ["slow-package"] * 2

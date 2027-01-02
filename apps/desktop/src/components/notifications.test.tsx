@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { I18nProvider } from '@/i18n'
-import { $notifications, clearNotifications, notify, notifyError } from '@/store/notifications'
-import { $poolLimitsSettingsRequest } from '@/store/pool-limits'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import { TOAST_FLOOR_HEIGHT } from '@/lib/toast-floor'
+import { clearNotifications, notify } from '@/store/notifications'
 import { stubResizeObserver } from '@/test/jsdom'
 
 import { NotificationStack } from './notifications'
@@ -13,13 +14,11 @@ beforeAll(stubResizeObserver)
 describe('toast titles', () => {
   beforeEach(() => {
     clearNotifications()
-    $poolLimitsSettingsRequest.set(0)
   })
 
   afterEach(() => {
     cleanup()
     clearNotifications()
-    $poolLimitsSettingsRequest.set(0)
   })
 
   it.each(['default', 'bottom-right'] as const)(
@@ -40,37 +39,95 @@ describe('toast titles', () => {
     }
   )
 
-  it('makes a local pool-slot timeout actionable without changing ordinary errors', () => {
-    notifyError(
-      new Error(
-        `Error invoking remote method 'hermes:connection': Error: Local backend start for "research" timed out while waiting for a free slot.`
-      ),
-      'Failed to switch to profile "research"'
-    )
+  it('keeps Details collapsed and an action click dismissing its own toast by default', async () => {
+    const onClick = vi.fn()
+    notify({ action: { label: 'Retry', onClick }, detail: 'stack trace', kind: 'error', message: 'It failed' })
+    render(<NotificationStack />)
 
-    render(
-      <I18nProvider configClient={null} initialLocale="en">
+    expect(screen.getByText('Details').closest('details')?.open).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByText('It failed')).toBeNull())
+    expect(onClick).toHaveBeenCalledOnce()
+  })
+})
+
+describe('notices while a sheet or dialog is open', () => {
+  const onOpenChange = vi.fn()
+  // Radix starts listening for outside presses, and answers them, a task later.
+  const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 10)))
+
+  function press(target: HTMLElement) {
+    fireEvent.pointerDown(target, { button: 0 })
+    fireEvent.pointerUp(target, { button: 0 })
+    fireEvent.click(target, { button: 0 })
+  }
+
+  function Page({ dialog = false, sheet = false }: { dialog?: boolean; sheet?: boolean }) {
+    return (
+      <>
         <NotificationStack />
-      </I18nProvider>
+        <Sheet onOpenChange={onOpenChange} open={sheet}>
+          <SheetContent aria-describedby={undefined}>
+            <SheetTitle>Agent</SheetTitle>
+            <div data-sheet-footer="">
+              <button type="button">Add agent</button>
+            </div>
+          </SheetContent>
+        </Sheet>
+        <Dialog onOpenChange={onOpenChange} open={dialog}>
+          <DialogContent aria-describedby={undefined}>
+            <DialogTitle>Name</DialogTitle>
+          </DialogContent>
+        </Dialog>
+      </>
     )
+  }
 
-    expect(screen.getByText(/Too many bots are running at once/)).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Open Advanced Settings' }))
-
-    expect($poolLimitsSettingsRequest.get()).toBe(1)
-    expect($notifications.get()).toHaveLength(0)
-
-    notifyError(new Error('gateway unavailable'), 'Failed to switch profile')
-    expect($notifications.get()[0]?.action).toBeUndefined()
+  beforeEach(() => {
+    onOpenChange.mockClear()
+    notify({ id: 'removed', kind: 'warning', message: 'Agent removed' })
   })
 
-  it('keeps background pool-slot timeouts quiet if they reach the renderer', () => {
-    notifyError(
-      new Error('Local backend start for "background" timed out while waiting for a free slot. (background)'),
-      'Background profile warm-up failed'
-    )
+  afterEach(() => {
+    vi.restoreAllMocks()
+    cleanup()
+    clearNotifications()
+  })
 
-    expect($notifications.get()[0]?.action).toBeUndefined()
+  it.each(['sheet', 'dialog'] as const)('dismisses a notice without closing the open %s', async kind => {
+    const { baseElement } = render(<Page {...{ [kind]: true }} />)
+    await settle()
+    press(screen.getByRole('button', { name: 'Dismiss notification' }))
+    await waitFor(() => expect(screen.queryByText('Agent removed')).toBeNull())
+    await settle()
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    press(baseElement.querySelector<HTMLElement>(`[data-slot="${kind}-overlay"]`)!)
+    await settle()
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it("rests notices on an open sheet's footer, also with a dialog over it, and lets go after", async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(72)
+    const { baseElement, rerender } = render(<Page />)
+    const root = baseElement.ownerDocument.documentElement
+    const floor = () => root.style.getPropertyValue(TOAST_FLOOR_HEIGHT)
+    const stackHeight = () => root.style.getPropertyValue('--notice-stack-height')
+    expect(floor()).toBe('')
+    expect(stackHeight()).toBe('72px')
+
+    for (const dialog of [false, true]) {
+      rerender(<Page dialog={dialog} sheet />)
+      await waitFor(() => expect(floor()).toBe('72px'))
+      expect(root.hasAttribute('data-sheet-open')).toBe(true)
+    }
+
+    rerender(<Page />)
+    await waitFor(() => expect(floor()).toBe(''))
+    expect(root.hasAttribute('data-sheet-open')).toBe(false)
+
+    act(clearNotifications)
+    await waitFor(() => expect(stackHeight()).toBe(''))
+    expect(root.hasAttribute('data-notice-stack')).toBe(false)
   })
 })

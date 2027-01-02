@@ -30,6 +30,7 @@ import re
 import sys
 import tempfile
 import time
+from typing import Any
 
 ARM, TASK_KEY, MODEL, REP = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 
@@ -76,7 +77,7 @@ import logging
 
 logging.disable(logging.CRITICAL)
 
-import run_agent  # noqa: E402
+import run_agent
 
 _loaded = os.path.normcase(os.path.normpath(run_agent.__file__))
 _want = os.path.normcase(os.path.normpath(WT))
@@ -84,18 +85,19 @@ assert _loaded.startswith(_want), f"wrong tree: {run_agent.__file__}"
 
 if ARM == "prns":
     # Strip the helpers digest from the schema: header-only description.
-    import tools.browser_use_cli as bu  # noqa: E402
+    import tools.browser_use_cli as bu
 
     bu._skill_text_fetched = True
     bu._skill_text_cache = None
     bu.BROWSER_EXEC_SCHEMA["description"] = bu._description_header()
 
-from run_agent import AIAgent  # noqa: E402
+from run_agent import AIAgent
 
 # Provider resolution: default openrouter (original battery), but allow the
 # Nous-subscription path on boxes without an OpenRouter key. Credentials are
 # resolved through the product's own auth state, never printed.
 _or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+_agent_auth: dict[str, Any]
 if _or_key:
     _agent_auth = dict(
         base_url="https://openrouter.ai/api/v1",
@@ -115,7 +117,7 @@ else:
     )
 
 agent = AIAgent(
-    **_agent_auth,
+    **_agent_auth,  # ty: ignore[invalid-argument-type] -- a mixed-value dict
     model=MODEL,
     max_iterations=30,
     quiet_mode=True,
@@ -131,7 +133,7 @@ agent = AIAgent(
 
 schema_desc_len = 0
 try:
-    from model_tools import get_tool_definitions
+    from tools.schemas import get_tool_definitions
 
     for t in get_tool_definitions(agent.enabled_toolsets):
         if t["function"]["name"].startswith("browser"):
@@ -151,7 +153,7 @@ try:
         else str(result)
     )
     messages = result.get("messages", []) if isinstance(result, dict) else []
-except Exception as e:  # noqa: BLE001
+except Exception as e:
     error = f"{type(e).__name__}: {e}"
     messages = getattr(agent, "messages", []) or []
 wall = time.time() - t0

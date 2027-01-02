@@ -11,6 +11,7 @@ export type DeepLinkAction =
   /** `hermes://plugin/install?catalog=<name>` — resolved against the curated
    *  catalog by the caller; the raw name is never treated as a git identifier. */
   | { type: 'plugin-catalog-install'; name: string }
+  | { type: 'agent-catalog-install'; name: string }
   | { type: 'skill-install'; identifier: string }
   | { type: 'composer-blueprint'; name: string; params: Record<string, string> }
   | { type: 'connection-done'; op: string; status: string }
@@ -51,6 +52,12 @@ export function resolveDeepLinkAction(payload: DeepLinkPayload | null | undefine
     return { type: 'plugin-catalog-install', name: payload.params.catalog.trim() }
   }
 
+  if (payload.kind === 'agent' && payload.name === 'install') {
+    const name = (payload.params?.id ?? payload.params?.catalog ?? '').trim()
+
+    return name ? { type: 'agent-catalog-install', name } : { type: 'ignore' }
+  }
+
   if (payload.kind === 'skill') {
     const identifier = payload.params?.identifier
 
@@ -59,6 +66,10 @@ export function resolveDeepLinkAction(payload: DeepLinkPayload | null | undefine
       : { type: 'ignore' }
   }
 
+  return resolvePluginRepo(payload)
+}
+
+function resolvePluginRepo(payload: DeepLinkPayload): DeepLinkAction {
   const repo = (
     payload.params?.repo ||
     payload.params?.identifier ||

@@ -10,8 +10,10 @@
 import { host, LruCache } from '@hermes/plugin-sdk'
 
 import { botHandle, clearBotAttention, noteBotAttention } from './data'
-import { RELAY_DELIVER_TIMEOUT_MS } from './relay-budget'
-import { ID } from './shared'
+import { RELAY_DELIVER_TIMEOUT_MS, RELAY_REPLY_WAIT_MS } from './relay-budget'
+import { rpcMethodMissing } from './rpc-errors'
+import { sha256Hex } from './sha256-hex'
+import { ID, isRelayedBrowserSecondaryWindow } from './shared'
 import type { ProfileRoute, RosterRow } from './types'
 
 // ── cross-connection bot relay ────────────────────────────────────────────
@@ -28,7 +30,13 @@ import type { ProfileRoute, RosterRow } from './types'
 //    sender gateway (bot_relay.reply) where a waiter wakes the sender.
 // Older backends without the RPCs fail per-call and are skipped — the
 // relay degrades to whatever subset of connections supports it.
+// bots/relay.py ROSTER_FRESH_SECONDS (600 s) counts a roster this loop has not
+// refreshed for that long as "no Desktop relays here" and refuses DMs to its
+// targets, so this cadence must stay well inside it. relay.test.ts ('never
+// conflates a transient fetch failure with an empty connection') runs this loop
+// on fake timers and expects the next roster.sync 60 s after the first.
 const RELAY_ROSTER_INTERVAL_MS = 60_000
+const RELAY_CLEAR_MAX_TICKS = 8
 // Backstop cadence only (#93594): the push path below carries envelope latency,
 // so the interval poll exists for older backends that cannot signal
 // `bot_relay.outbox.pending`. On a shell with that door, the tick must not
@@ -42,33 +50,57 @@ const RELAY_DRAIN_INTERVAL_MS = 30_000
 // to ONE drain. The interval poll above stays as the backstop for older
 // backends (and connections whose events don't reach the tap).
 const RELAY_PUSH_DEBOUNCE_MS = 250
+// #147756: the target finishing a turn is not an outbox event, so while an
+// envelope awaits its reply the relay asks the target again itself, backing
+// off from MIN to MAX. A repeated id answers with that delivery's receipt,
+// never a second turn. Nothing is scheduled once no envelope is outstanding.
+const RELAY_FOLLOW_UP_MIN_MS = 2_000
+const RELAY_FOLLOW_UP_MAX_MS = 10_000
+
+/** A successful clear is remembered as null until peers return. */
+interface ClearRetry {
+  delayTicks: number
+  skipTicks: number
+}
 
 /** Everything the two loops mutate. */
 interface RelayLifecycle {
   disposed: boolean
   drainBusy: boolean
+  /** This Desktop's relay identity; '' until a fetch answers one (a failed fetch is asked again). */
+  ownerId: string
   /** A push landing while a drain is ALREADY running would be lost forever —
    *  the gateway signature is monotone (one event per new envelope, never
    *  re-broadcast) — so remember it and re-schedule after the drain finishes. */
   drainRerun: boolean
   drainTimer: null | ReturnType<typeof setInterval>
+  followUpDelayMs: number
+  followUpTimer: null | ReturnType<typeof setTimeout>
   pushDebounceTimer: null | ReturnType<typeof setTimeout>
   pushUnsub: (() => void) | null
   rosterBusy: boolean
+  /** Invalidates pending roster reads when the relay stops or restarts. */
+  rosterGeneration: number
   /** Id of the sole connection whose roster clear went out; null once the peer set relays again. */
   rosterClearedFor: null | string
+  rosterClears: Map<string, ClearRetry | null>
   rosterTimer: null | ReturnType<typeof setInterval>
 }
 
 const relay: RelayLifecycle = {
   disposed: false,
   drainBusy: false,
+  ownerId: '',
   drainRerun: false,
   drainTimer: null,
+  followUpDelayMs: RELAY_FOLLOW_UP_MIN_MS,
+  followUpTimer: null,
   pushDebounceTimer: null,
   pushUnsub: null,
   rosterBusy: false,
+  rosterGeneration: 0,
   rosterClearedFor: null,
+  rosterClears: new Map(),
   rosterTimer: null
 }
 
@@ -80,6 +112,24 @@ const relay: RelayLifecycle = {
 // leases. Local routes get a no-op release inside the host (idle-reaper
 // exemption). stopBotRelay releases everything.
 const relayRouteRetentions = new Map<string, () => void>()
+// Claimed envelopes remain pinned to their sender until terminal reply ACK.
+// The sender's durable claimed directory restores these after renderer restart.
+const pendingRelays = new Map<string, Map<string, RelayPin>>()
+
+/** One claimed envelope held until its reply is posted to the sender. */
+interface RelayPin {
+  state: 'fresh' | 'uncertain' | 'canonical' | 'legacy'
+  envelope: RelayEnvelope
+  expiresAt: number
+}
+
+function pendingRelaysFor(sender: RelayConnection): Map<string, RelayPin> {
+  const senderKey = JSON.stringify(sender.route)
+  const pending = pendingRelays.get(senderKey) || new Map<string, RelayPin>()
+  pendingRelays.set(senderKey, pending)
+
+  return pending
+}
 
 // Routes whose gateway has signaled `bot_relay.outbox.pending` since the last
 // drain pass. `*` means the event carried no connection id (local/legacy
@@ -88,6 +138,13 @@ const relayRouteRetentions = new Map<string, () => void>()
 // opening a socket to drain it is the idle dial.
 const RELAY_OUTBOX_ANY = '*'
 const routesWithOutboxWork = new Set<string>()
+// Routes drained since they joined the relay set. The gateway signals a NEW
+// outbox file only, so an envelope a previous Desktop claimed is announced by
+// nothing: one drain per route when it appears is what finds it (#147756).
+const drainedRelayRoutes = new Set<string>()
+// `senderRoute::envelopeId` of every delivery waiting in or running on a lane,
+// so a drain that re-offers a pinned envelope never stacks a second check.
+const relayDeliveriesInLane = new Set<string>()
 
 function relayBotModeOn(): boolean {
   const decisions = host.pluginDecisions?.get() ?? {}
@@ -127,6 +184,9 @@ interface RelayAgentRow {
   connection_label: string
   description: string
   handle: string
+  /** Hash of the answering machine's install id: lets a gateway tell two Desktops naming ONE
+   *  machine from two Desktops whose registries merely share a connection id. */
+  install?: string
   profile: string
   title: string
 }
@@ -187,6 +247,8 @@ function relayEligibleRoutes(routes: ProfileRoute[]): ProfileRoute[] {
 
 /** A queued cross-connection message drained from a gateway's outbox. */
 interface RelayEnvelope {
+  created_at?: number
+  canonical_delivery_v1?: boolean
   id?: string
   message?: string
   from_profile?: string
@@ -202,7 +264,7 @@ function syncRelayRetention(connections: RelayConnection[]) {
     return
   }
 
-  const live = new Set(connections.map(connection => connection.id))
+  const live = new Set(connections.map(connection => JSON.stringify(connection.route)))
 
   for (const [id, release] of [...relayRouteRetentions]) {
     if (!live.has(id)) {
@@ -221,8 +283,8 @@ function syncRelayRetention(connections: RelayConnection[]) {
   }
 
   for (const connection of connections) {
-    if (!relayRouteRetentions.has(connection.id)) {
-      relayRouteRetentions.set(connection.id, host.retainProfileSocket(connection.route))
+    if (!relayRouteRetentions.has(JSON.stringify(connection.route))) {
+      relayRouteRetentions.set(JSON.stringify(connection.route), host.retainProfileSocket(connection.route))
     }
   }
 }
@@ -240,7 +302,9 @@ function releaseRelayRetention() {
   relayRouteRetentions.clear()
 }
 
-/** One representative route per reachable connection id. */
+/** Every relay-eligible profile route, once each. The canonical gateway keeps a
+ *  roster and an outbox per profile home, so drain/roster/pins are per ROUTE;
+ *  the peer set (is there anything to relay between?) is per connection id. */
 async function relayConnections(): Promise<RelayConnection[]> {
   if (typeof host.profileRoutes !== 'function' || typeof host.requestProfile !== 'function') {
     return []
@@ -254,13 +318,15 @@ async function relayConnections(): Promise<RelayConnection[]> {
     for (const route of routes) {
       const id = String(route?.connectionId || '')
 
-      if (id && !byConnection.has(id)) {
-        byConnection.set(id, route)
+      const key = JSON.stringify(route)
+
+      if (id && !byConnection.has(key)) {
+        byConnection.set(key, route)
       }
     }
 
-    return [...byConnection.entries()].map(([id, route]) => ({
-      id,
+    return [...byConnection.values()].map(route => ({
+      id: route.connectionId,
       route
     }))
   } catch {
@@ -268,9 +334,56 @@ async function relayConnections(): Promise<RelayConnection[]> {
   }
 }
 
+/** Distinct connections among the relay routes: profiles of one connection are not peers. */
+function peerCount(connections: RelayConnection[]): number {
+  return new Set(connections.map(connection => connection.id)).size
+}
+
+/** Read registered connection ids without triggering `host.profileRoutes()`'s
+ *  profile inventory fetch or disk/remote enumeration. Returns `null` on older
+ *  shells without `host.connections` (or on read error) so callers fall back
+ *  to `relayConnections()`. */
+async function registeredConnectionIds(): Promise<string[] | null> {
+  if (typeof host.connections !== 'function') {
+    return null
+  }
+
+  try {
+    const rows = await host.connections()
+
+    if (!Array.isArray(rows)) {
+      return null
+    }
+
+    return [...new Set(rows.map(row => String(row?.id || '').trim()).filter(Boolean))]
+  } catch {
+    return null
+  }
+}
+
+async function canSkipEmptyRelaySync(): Promise<boolean> {
+  if (relayRouteRetentions.size !== 0 || relayAgentsCache.size !== 0) {
+    return false
+  }
+
+  const ids = await registeredConnectionIds()
+
+  return Boolean(ids && (ids.length === 0 || (ids.length === 1 && ids[0] === relay.rosterClearedFor)))
+}
+
+async function canSkipEmptyRelayDrain(): Promise<boolean> {
+  if (relayRouteRetentions.size !== 0 || drainedRelayRoutes.size !== 0 || relayRoutesWithoutOwner.size !== 0) {
+    return false
+  }
+
+  const ids = await registeredConnectionIds()
+
+  return Boolean(ids && ids.length < 2)
+}
+
 /** Human label per connection id, from the registry — the only place that has one.
  *  A `host.profileRoutes()` route carries identity alone, so without this the roster a
- *  peer gateway shows its bots ("@chii on 127-0-0-1-9119", tools/bot_mode_probe.py) and
+ *  peer gateway shows its bots ("@chii on 127-0-0-1-9119", bots/roster_probe.py) and
  *  its refusal text name machines by raw connection id. A build with no registry rejects
  *  the call, and ids stay. */
 async function connectionLabels(): Promise<Map<string, string>> {
@@ -291,6 +404,100 @@ async function connectionLabels(): Promise<Map<string, string>> {
   }
 }
 
+/** This Desktop's relay identity. The gateway keeps a roster per publishing Desktop and hands
+ *  each Desktop back only the envelopes addressed through it: connection ids are registry-local
+ *  — every Desktop calls its own machine `local` — so without this a second Desktop on the same
+ *  gateway erased the first's roster and could claim, and then deliver to its OWN machine, a
+ *  message addressed to the other's. '' on a shell without the door. */
+async function relayOwnerId(): Promise<string> {
+  if (!relay.ownerId && typeof host.relayOwnerId === 'function') {
+    relay.ownerId = await host.relayOwnerId()
+  }
+
+  return relay.ownerId
+}
+
+/** Routes whose gateway refused `desktop` — a backend older than the field. They are asked
+ *  without it, the single-Desktop behaviour they implement, until the route leaves the relay set
+ *  or the relay restarts. */
+const relayRoutesWithoutOwner = new Set<string>()
+
+/** Trace the final outcome, not a refused compatibility probe. The host writes only changes
+ *  (including recovery) to desktop.log. Neither a raw connection id nor an RPC message is safe. */
+async function mailboxRequest<T>(
+  route: ProfileRoute,
+  method: 'bot_relay.outbox.drain' | 'bot_relay.roster.sync' | 'bot_relay.reply',
+  params: Record<string, unknown> = {}
+): Promise<T> {
+  const trace = (outcome: string) => {
+    try {
+      const connection = host.safeConnectionId?.(route.connectionId) ?? '-'
+      const profile = /^[\w.-]+$/.test(route.profile) ? route.profile : '-'
+
+      host.traceIdentityChange?.('bot-relay', `${method} ${connection}/${profile}`, outcome)
+    } catch {
+      // A closed log bridge must never turn a claimed envelope into a lost drain response.
+    }
+  }
+
+  try {
+    const result = method === 'bot_relay.reply'
+      ? await host.requestProfile<T>(route, method, params)
+      : await relayOwnedRequest<T>(route, method, params)
+
+    trace('ok')
+
+    return result
+  } catch (error: any) {
+    if (!rpcMethodMissing(error)) {
+      const reason = error?.data?.reason
+      const known = ['invalid_params', 'profile_mismatch', 'relay_busy', 'permission_denied', 'runtime_draining']
+
+      trace(`failed code=${Number.isSafeInteger(error?.code) ? error.code : 'transport'}${known.includes(reason) ? ` ${reason}` : ''}`)
+    }
+
+    throw error
+  }
+}
+
+/** `bot_relay.roster.sync` / `bot_relay.outbox.drain`, naming this Desktop. Every call that
+ *  writes or reads the gateway's per-Desktop state goes through here, so none can forget to. */
+async function relayOwnedRequest<T>(
+  route: ProfileRoute,
+  method: 'bot_relay.outbox.drain' | 'bot_relay.roster.sync',
+  params: Record<string, unknown> = {}
+): Promise<T> {
+  const routeKey = JSON.stringify(route)
+  const desktop = relayRoutesWithoutOwner.has(routeKey) ? '' : await relayOwnerId()
+
+  if (!desktop) {
+    return host.requestProfile<T>(route, method, params)
+  }
+
+  try {
+    return await host.requestProfile<T>(route, method, { ...params, desktop })
+  } catch (error: any) {
+    // The params were refused (4000 on the legacy door, 4001 `invalid_params` on the session
+    // authority's; its other 4001s are about the profile, not the request). Only a gateway that
+    // predates `desktop` then accepts the same request without it.
+    if (error?.code !== 4000 && !(error?.code === 4001 && error?.data?.reason === 'invalid_params')) {
+      throw error
+    }
+
+    const res = await host.requestProfile<T>(route, method, params)
+
+    relayRoutesWithoutOwner.add(routeKey)
+
+    return res
+  }
+}
+
+/** The machine a connection reaches, as its peers may see it: a hash, so the install id itself
+ *  is never copied onto other gateways. */
+async function relayInstallKey(installId: string): Promise<string> {
+  return installId ? sha256Hex(`${installId}\0bot_relay`, 32) : ''
+}
+
 /** The agents living on one connection, as relay roster rows.
  *  Returns null on FAILURE (transient RPC blip, slow socket) — distinct from
  *  a genuine empty profile list. Conflating the two would push a fresh union
@@ -302,26 +509,58 @@ async function relayAgentsOn(
   labels: Map<string, string>
 ): Promise<RelayAgentRow[] | null> {
   try {
-    const res = await host.requestProfile<{ profiles?: RosterRow[] }>(connection.route, 'profiles.list', {
-      include_sessions: false
-    })
+    const res = await host.requestProfile<{ install_id?: string; profiles?: RosterRow[] }>(
+      connection.route,
+      'profiles.list',
+      {
+        include_sessions: false
+      }
+    )
 
     const profiles = Array.isArray(res?.profiles) ? res.profiles : []
+    // This connection's default is @hermes only while it has no real 'hermes' profile.
+    const hermesTaken = profiles.some(profile => profile?.name === 'hermes')
     const label = labels.get(connection.id) || connection.id
+    const install = await relayInstallKey(String(res?.install_id || ''))
 
-    return profiles
+    const rows = profiles
       .map(profile => ({
         profile: String(profile?.name || ''),
-        handle: botHandle(profile?.name, profile),
+        handle: botHandle(
+          profile?.name,
+          hermesTaken && profile?.name === 'default' ? { ...profile, hermesHandleTaken: true } : profile
+        ),
         connection_id: connection.id,
         connection_label: label,
         title: String(profile?.ui_meta?.['hermes-bots']?.title || profile?.display_name || ''),
-        description: String(profile?.description || '')
+        description: String(profile?.description || ''),
+        ...(install ? { install } : {})
       }))
       .filter(row => row.profile)
+
+    host.traceIdentityChange?.('bot-relay', `rows ${connection.id}`, rosterTrace(rows, String(res?.install_id || '')))
+
+    return rows
   } catch {
     return null
   }
+}
+
+/** Which connection last answered from each install: a second connection
+ *  answering from the same machine is a misrouted request (or one machine
+ *  registered twice) and is flagged in the trace. */
+const answeringInstall = new Map<string, string>()
+
+function rosterTrace(rows: RelayAgentRow[], installId: string): string {
+  const connectionId = rows[0]?.connection_id ?? ''
+  const other = installId ? answeringInstall.get(installId) : undefined
+  const flag = other && other !== connectionId ? `MISROUTED (same install as ${other}) ` : ''
+
+  if (installId && connectionId && !flag) {
+    answeringInstall.set(installId, connectionId)
+  }
+
+  return `${flag}install=${installId.slice(0, 8) || '-'} n=${rows.length} [${rows.map(row => `${row.connection_id}/${row.profile}=${JSON.stringify(row.title)}`).join(' ')}]`
 }
 
 /** Last good agent rows per connection id — reused when a fetch blips so a
@@ -333,6 +572,27 @@ async function relayAgentsOn(
 const RELAY_AGENTS_CACHE_MAX = 32
 const relayAgentsCache = new LruCache<string, RelayAgentRow[]>(RELAY_AGENTS_CACHE_MAX)
 
+async function clearRelayRoster(route: ProfileRoute, retry: ClearRetry | null | undefined): Promise<ClearRetry | null> {
+  if (retry === null) {
+    return null
+  }
+
+  if (retry && retry.skipTicks > 0) {
+    return { ...retry, skipTicks: retry.skipTicks - 1 }
+  }
+
+  try {
+    await mailboxRequest(route, 'bot_relay.roster.sync', { agents: [] })
+
+    return null
+  } catch {
+    // A cold socket gets the next tick. A parked profile backs off independently.
+    const delayTicks = retry ? Math.min(2 * retry.delayTicks, RELAY_CLEAR_MAX_TICKS) : 1
+
+    return { delayTicks, skipTicks: delayTicks - 1 }
+  }
+}
+
 /** Push every gateway the union roster of agents on the OTHER connections. */
 async function syncRelayRosters() {
   if (relay.disposed || relay.rosterBusy || !relayBotModeOn()) {
@@ -340,37 +600,57 @@ async function syncRelayRosters() {
   }
 
   relay.rosterBusy = true
+  const generation = relay.rosterGeneration
+  const isCurrent = () => !relay.disposed && relay.rosterGeneration === generation && relayBotModeOn()
 
   try {
+    if (await canSkipEmptyRelaySync()) {
+      return
+    }
+
     const connections = await relayConnections()
+
+    if (!isCurrent()) {
+      return
+    }
+
+    // A connection removed and re-added under a new id answers from the same
+    // install; remembering the departed id flagged the replacement MISROUTED.
+    const live = new Set(connections.map(connection => connection.id))
+
+    for (const [install, connectionId] of answeringInstall) {
+      if (!live.has(connectionId)) {
+        answeringInstall.delete(install)
+      }
+    }
+
     const labels = await connectionLabels()
 
-    if (connections.length < 2) {
-      // Nothing to relay — but the gateways that remain still hold the last
-      // pushed roster, so a departed machine's agents would stay in every
-      // bot's prompt (and as message_agent targets) until a second connection
-      // reappears. Push the now-empty roster once per sole connection so it
-      // forgets it — a replacement sole connection has never been told. An
-      // empty route list (registry not loaded yet) must not spend the clear.
-      if (connections.length === 1 && connections[0].id !== relay.rosterClearedFor) {
-        const cleared = await Promise.all(
-          connections.map(async connection => {
-            try {
-              await host.requestProfile(connection.route, 'bot_relay.roster.sync', { agents: [] })
+    // Fetched on this side of the fence, before the pushes fan out.
+    await relayOwnerId()
 
-              return true
-            } catch {
-              // An older backend without the relay RPCs, but also a socket that is not up yet —
-              // requestProfile throws for both. Either way this gateway still holds the departed
-              // machine's agents, so the clear is NOT spent and the next tick tries again.
-              return false
+    if (!isCurrent()) {
+      return
+    }
+
+    if (peerCount(connections) < 2) {
+      // Each profile owns its own roster. Keep only the current routes, and don't
+      // let a late response from a stopped relay spend the new generation's clear.
+      if (connections.length) {
+        const clears = new Map<string, ClearRetry | null>()
+        await Promise.all(
+          connections.map(async ({ route }) => {
+            if (isCurrent()) {
+              const key = JSON.stringify(route)
+
+              clears.set(key, await clearRelayRoster(route, relay.rosterClears.get(key)))
             }
           })
         )
 
-        // Spend it only once every gateway has actually forgotten.
-        if (cleared.every(Boolean)) {
-          relay.rosterClearedFor = connections[0].id
+        if (isCurrent()) {
+          relay.rosterClears = clears
+          relay.rosterClearedFor = [...clears.values()].every(value => value === null) ? connections[0].id : null
         }
       }
 
@@ -378,11 +658,18 @@ async function syncRelayRosters() {
     }
 
     relay.rosterClearedFor = null
+    relay.rosterClears.clear()
 
     const agentsByConnection = new Map<string, RelayAgentRow[]>()
+    // One profiles.list per connection: its routes share a socket and answer one profile set.
+    const firstRoutes = connections.filter((connection, index) => connections.findIndex(other => other.id === connection.id) === index)
     await Promise.all(
-      connections.map(async connection => {
+      firstRoutes.map(async connection => {
         const agents = await relayAgentsOn(connection, labels)
+
+        if (!isCurrent()) {
+          return
+        }
 
         if (agents === null) {
           // Transient fetch failure: reuse the last good rows for this
@@ -397,6 +684,10 @@ async function syncRelayRosters() {
       })
     )
 
+    if (!isCurrent()) {
+      return
+    }
+
     // Connections gone from profileRoutes are genuinely disconnected — drop
     // their cache so a later reconnect starts from live data.
     const liveIds = new Set(connections.map(connection => connection.id))
@@ -409,6 +700,10 @@ async function syncRelayRosters() {
 
     await Promise.all(
       connections.map(async connection => {
+        if (!isCurrent()) {
+          return
+        }
+
         const others: RelayAgentRow[] = []
 
         for (const [id, agents] of agentsByConnection) {
@@ -418,17 +713,55 @@ async function syncRelayRosters() {
         }
 
         try {
-          await host.requestProfile(connection.route, 'bot_relay.roster.sync', {
-            agents: others
-          })
+          await mailboxRequest(connection.route, 'bot_relay.roster.sync', { agents: others })
         } catch {
-          // Older backend without the relay RPCs — skip this connection.
+          // Retry this route next tick without blocking its siblings.
         }
       })
     )
   } finally {
-    relay.rosterBusy = false
+    if (relay.rosterGeneration === generation) {
+      relay.rosterBusy = false
+    }
   }
+}
+
+/** A route that left the relay set is asked afresh when it returns. */
+function forgetDepartedRelayRoutes(connections: RelayConnection[]) {
+  const live = new Set(connections.map(connection => JSON.stringify(connection.route)))
+
+  for (const key of [...drainedRelayRoutes]) {
+    if (!live.has(key)) {
+      drainedRelayRoutes.delete(key)
+    }
+  }
+
+  // A returning route may be an updated gateway: offer it the identity again.
+  for (const key of [...relayRoutesWithoutOwner]) {
+    if (!live.has(key)) {
+      relayRoutesWithoutOwner.delete(key)
+    }
+  }
+}
+
+function pinRelayEnvelopes(pending: Map<string, RelayPin>, envelopes: RelayEnvelope[] | undefined, recovering: boolean) {
+  const before = pending.size
+
+  for (const envelope of Array.isArray(envelopes) ? envelopes : []) {
+    if (envelope.id && !pending.has(envelope.id)) {
+      const sentAt = typeof envelope.created_at === 'number' ? envelope.created_at * 1000 : Date.now()
+
+      pending.set(envelope.id, {
+        // Every drain can mix new mail and older canonical claims, even on a push.
+        // A sender's replay flag says nothing about the target's ability to deduplicate.
+        state: recovering || envelope.canonical_delivery_v1 ? 'uncertain' : 'fresh',
+        envelope: structuredClone(envelope),
+        expiresAt: Math.min(sentAt, Date.now()) + RELAY_REPLY_WAIT_MS
+      })
+    }
+  }
+
+  return pending.size > before
 }
 
 /** Drain every gateway's outbox and deliver each envelope on the target
@@ -448,16 +781,25 @@ async function drainRelayOutboxes() {
     return
   }
 
+  const generation = relay.rosterGeneration
+
   relay.drainBusy = true
 
   try {
+    if (await canSkipEmptyRelayDrain()) {
+      return
+    }
+
     const connections = await relayConnections()
 
-    // Retention follows the relay-eligible set: with fewer than two
-    // connections there is nothing to relay, so nothing stays pinned.
-    syncRelayRetention(connections.length >= 2 ? connections : [])
+    if (generation !== relay.rosterGeneration) {return}
 
-    if (connections.length < 2) {
+    const eligible = peerCount(connections) >= 2 ? connections : []
+
+    forgetDepartedRelayRoutes(eligible)
+    syncRelayRetention(eligible)
+
+    if (!eligible.length) {
       return
     }
 
@@ -478,24 +820,39 @@ async function drainRelayOutboxes() {
     // past the TTL before it was even claimed, and that sender's waiter got
     // `queued_expired` for a message nothing was wrong with.
     const queued: RelayQueuedEnvelope[] = []
+    let claimedNew = false
 
     for (const sender of connections) {
-      if (pushDoor && !routeSignaledOutboxWork(sender.id, work)) {
+      const routeKey = JSON.stringify(sender.route)
+
+      // A route not asked since it joined is asked once, signal or not.
+      const recovering = pushDoor && !routeSignaledOutboxWork(sender.id, work)
+
+      if (recovering && drainedRelayRoutes.has(routeKey)) {
         continue
       }
 
       try {
-        const res = await host.requestProfile<{ envelopes?: RelayEnvelope[] }>(
-          sender.route,
-          'bot_relay.outbox.drain',
-          {}
-        )
+        const res = await mailboxRequest<{ envelopes?: RelayEnvelope[] }>(sender.route, 'bot_relay.outbox.drain')
 
-        for (const envelope of Array.isArray(res?.envelopes) ? res.envelopes : []) {
-          queued.push({ envelope, sender })
+        if (generation !== relay.rosterGeneration) {return}
+
+        const pending = pendingRelaysFor(sender)
+
+        drainedRelayRoutes.add(routeKey)
+
+        claimedNew = pinRelayEnvelopes(pending, res?.envelopes, recovering) || claimedNew
+
+        // Every claimed-but-unACKed envelope rides again: a delivery that
+        // settled without an exact identity, or whose ACK was lost, retries
+        // from the sender's pin instead of being silently dropped.
+        for (const pin of pending.values()) {
+          queued.push({ envelope: pin.envelope, sender })
         }
       } catch {
-        // Older backend without the relay RPCs — skip this connection.
+        // A lost drain response can leave a claim with no further push.
+        if (generation !== relay.rosterGeneration) {return}
+        drainedRelayRoutes.delete(routeKey)
       }
     }
 
@@ -511,16 +868,81 @@ async function drainRelayOutboxes() {
     for (const { envelope, sender } of queued) {
       enqueueRelayDelivery(sender, envelope, byId)
     }
-  } finally {
-    relay.drainBusy = false
 
-    if (relay.drainRerun && !relay.disposed) {
-      // Envelopes signaled mid-drain: schedule one follow-up pass (debounced)
-      // instead of leaving them to the interval poll.
-      relay.drainRerun = false
-      scheduleRelayPushDrain()
+    scheduleRelayFollowUp(connections, claimedNew)
+  } finally {
+    finishRelayDrain(generation)
+  }
+}
+
+function finishRelayDrain(generation: number) {
+  if (generation !== relay.rosterGeneration) {return}
+
+  relay.drainBusy = false
+  if (relay.drainRerun && !relay.disposed) {
+    // A push raced the drain. Don't leave the new mail until the next tick.
+    relay.drainRerun = false
+    scheduleRelayPushDrain()
+  }
+}
+
+/** Ask again while any sender still has an envelope without its reply. A newly
+ *  claimed envelope restarts the short delay an older turn has backed off. */
+function scheduleRelayFollowUp(connections: RelayConnection[], claimedNew: boolean) {
+  if (!connections.some(connection => pendingRelaysFor(connection).size > 0)) {
+    relay.followUpDelayMs = RELAY_FOLLOW_UP_MIN_MS
+
+    return
+  }
+
+  if (relay.disposed || (relay.followUpTimer !== null && (!claimedNew || relay.followUpDelayMs === 2 * RELAY_FOLLOW_UP_MIN_MS))) {
+    return
+  }
+
+  if (relay.followUpTimer !== null) {
+    clearTimeout(relay.followUpTimer)
+  }
+
+  const delay = claimedNew ? RELAY_FOLLOW_UP_MIN_MS : relay.followUpDelayMs
+
+  relay.followUpDelayMs = Math.min(delay * 2, RELAY_FOLLOW_UP_MAX_MS)
+  relay.followUpTimer = setTimeout(() => {
+    relay.followUpTimer = null
+    void recheckPinnedRelays()
+  }, delay)
+}
+
+/** Ask each target for the receipt of every envelope still pinned. No sender
+ *  gateway is dialed: the pins are this Desktop's own record of what is owed. */
+async function recheckPinnedRelays() {
+  if (relay.disposed || !relayBotModeOn()) {
+    return
+  }
+
+  const generation = relay.rosterGeneration
+  const connections = await relayConnections()
+
+  if (relay.disposed || generation !== relay.rosterGeneration) {
+    return
+  }
+
+  const byId = new Map(connections.map(connection => [connection.id, connection]))
+  const relaying = peerCount(connections) >= 2
+
+  for (const sender of connections) {
+    const pending = pendingRelaysFor(sender)
+
+    for (const [id, pin] of [...pending]) {
+      if (Date.now() >= pin.expiresAt) {
+        // The sender's waiter has stopped watching: nobody is owed this reply.
+        pending.delete(id)
+      } else if (relaying && pin.state !== 'legacy') {
+        enqueueRelayDelivery(sender, pin.envelope, byId)
+      }
     }
   }
+
+  scheduleRelayFollowUp(connections, false)
 }
 
 interface RelayQueuedEnvelope {
@@ -537,17 +959,105 @@ const relayLanes = new Map<string, Promise<void>>()
  *  same target profile; other targets are untouched. */
 function enqueueRelayDelivery(sender: RelayConnection, envelope: RelayEnvelope, byId: Map<string, RelayConnection>) {
   const key = `${String(envelope?.target_connection || '')}::${String(envelope?.target_profile || '')}`
+  const inLane = `${JSON.stringify(sender.route)}::${String(envelope?.id || '')}`
+
+  if (relayDeliveriesInLane.has(inLane)) {
+    return
+  }
+
+  const generation = relay.rosterGeneration
+
+  relayDeliveriesInLane.add(inLane)
 
   const tail = (relayLanes.get(key) ?? Promise.resolve()).then(() =>
-    relay.disposed ? undefined : deliverRelayEnvelope(sender, envelope, byId)
+    relay.disposed || generation !== relay.rosterGeneration ? undefined : deliverRelayEnvelope(sender, envelope, byId)
   )
 
   relayLanes.set(key, tail)
   void tail.finally(() => {
+    if (generation === relay.rosterGeneration) {relayDeliveriesInLane.delete(inLane)}
+
     if (relayLanes.get(key) === tail) {
       relayLanes.delete(key)
     }
   })
+}
+
+function relayDeliverParams(sender: RelayConnection, envelope: RelayEnvelope, envelopeId: string) {
+  return {
+    id: envelopeId,
+    profile: String(envelope?.target_profile || ''),
+    message: String(envelope?.message || ''),
+    from_profile: String(envelope?.from_profile || ''),
+    from_handle: String(envelope?.from_handle || ''),
+    from_connection: String(sender.id)
+  }
+}
+
+type RelayDeliverResult = {
+  status?: string
+  delivery_id?: string
+  admission_id?: string | null
+  refused?: true | null
+  reply?: string
+  error?: string
+  reason?: string
+}
+
+/** Act on a `bot_relay.deliver` answer: only a settled/failed receipt for THIS
+ *  envelope posts back; anything else stays retained for recovery. A receipt
+ *  names its admission, or is `refused` (terminal `failed`, nothing admitted). */
+async function settleRelayDelivery(
+  res: RelayDeliverResult,
+  envelopeId: string,
+  attentionKey: string,
+  postReply: (payload: { error?: string; reason?: string; reply?: string }) => Promise<void>
+) {
+  const refused = res.refused === true && res.status === 'failed'
+
+  if (res.delivery_id !== envelopeId || !(res.admission_id || refused)) {
+    noteBotAttention(attentionKey, 'Delivery identity unavailable; retained for recovery')
+
+    return
+  }
+
+  if (res.status !== 'settled' && res.status !== 'failed') {
+    if (res.status === 'ambiguous') {noteBotAttention(attentionKey, 'unknown_execution')}
+
+    return
+  }
+
+  if (res.status === 'failed') {
+    noteBotAttention(attentionKey, res.reason || res.error || 'delivery failed')
+    await postReply({ error: res.error || res.reply || 'delivery failed', reason: res.reason })
+
+    return
+  }
+
+  clearBotAttention(attentionKey)
+  await postReply({
+    reply: String(res?.reply || '')
+  })
+}
+
+async function supportsRelayReceipts(route: ProfileRoute) {
+  // Canonical sockets advertise durable admission even before the delivery list
+  // existed. Older gateways without the delivery method refuse it on this socket.
+  try {
+    const owner = await host.requestProfile<{ capabilities?: string[] }>(route, 'runtime.describe', {})
+
+    if (owner?.capabilities?.includes('durable-admission-v1')) {return true}
+  } catch {
+    // A bridge need not expose the canonical owner's describe method.
+  }
+
+  try {
+    const result = await host.requestProfile<{ deliveries?: unknown[] }>(route, 'bot_delivery.list', {})
+
+    return Array.isArray(result?.deliveries)
+  } catch {
+    return false
+  }
 }
 
 /** Deliver one claimed envelope on the target connection's own socket and post
@@ -559,23 +1069,37 @@ async function deliverRelayEnvelope(
 ) {
   const envelopeId = String(envelope?.id || '')
   const target = byId.get(String(envelope?.target_connection || ''))
+  const pending = pendingRelaysFor(sender)
+  const pin = pending.get(envelopeId)
 
+  // A later drain re-queues every pinned envelope; the lane serialises them, so
+  // one already ACKed by an earlier delivery in this lane must not ride twice.
+  if (!envelopeId || !pin || pin.state === 'legacy' || Date.now() >= pin.expiresAt) {
+    return
+  }
+
+  const generation = relay.rosterGeneration
   const postReply = async (payload: { error?: string; reason?: string; reply?: string }) => {
+    if (generation !== relay.rosterGeneration) {return}
+
     try {
-      await host.requestProfile(sender.route, 'bot_relay.reply', {
+      await mailboxRequest(sender.route, 'bot_relay.reply', {
         id: envelopeId,
         ...payload
       })
+      pending.delete(envelopeId)
     } catch {
       // Sender gateway unreachable — its waiter times out with guidance.
     }
   }
 
-  if (!envelopeId) {
-    return
-  }
-
   if (!target) {
+    // The first reply written for an id is final, so "not connected" must not
+    // beat the answer of a turn the target already admitted: wait for it.
+    if (pin.state !== 'fresh') {
+      return
+    }
+
     await postReply({
       error: `connection '${envelope?.target_connection}' is not connected to this Desktop right now`
     })
@@ -583,28 +1107,45 @@ async function deliverRelayEnvelope(
     return
   }
 
+  await requestRelayReceipt(sender, target, pin, envelopeId, postReply, generation)
+}
+
+async function requestRelayReceipt(
+  sender: RelayConnection,
+  target: RelayConnection,
+  pin: RelayPin,
+  envelopeId: string,
+  postReply: (payload: { error?: string; reason?: string; reply?: string }) => Promise<void>,
+  generation: number
+) {
+  const { envelope } = pin
+
   // Needs-attention hook (#93091 item 3): a delivered background DM is
   // this bot's "good turn"; a classified delivery failure badges it.
   const attentionKey = `${target.id}::${String(envelope?.target_profile || '')}`
 
+  const profile = String(envelope.target_profile)
+  const route = { ...target.route, profile, targetProfile: profile }
+
+  // A lost first response or a recovered claim isn't proof of idempotence.
+  // The read-only delivery list shipped after the gateway adopted receipt IDs.
+  if (pin.state === 'uncertain' && !await supportsRelayReceipts(route)) {return}
+  if (generation !== relay.rosterGeneration || Date.now() >= pin.expiresAt) {return}
+
+  if (pin.state === 'fresh') {pin.state = 'uncertain'}
+
   try {
-    const res = await host.requestProfile<{ reply?: string }>(
-      target.route,
+    const res = await host.requestProfile<RelayDeliverResult>(
+      route,
       'bot_relay.deliver',
-      {
-        profile: String(envelope?.target_profile || ''),
-        message: String(envelope?.message || ''),
-        from_profile: String(envelope?.from_profile || ''),
-        from_handle: String(envelope?.from_handle || ''),
-        from_connection: String(sender.id)
-      },
+      relayDeliverParams(sender, envelope, envelopeId),
       RELAY_DELIVER_TIMEOUT_MS
     )
 
-    clearBotAttention(attentionKey)
-    await postReply({
-      reply: String(res?.reply || '')
-    })
+    // Old targets execute on every call and return only {reply}. Never poll them.
+    pin.state = res.delivery_id === envelopeId && (res.admission_id || res.refused) ? 'canonical' : 'legacy'
+
+    await settleRelayDelivery(res, envelopeId, attentionKey, postReply)
   } catch (error: any) {
     // #93091: bot_relay.deliver classifies the failed turn and ships the
     // typed code in the JSON-RPC error's `data.reason`; forward it into
@@ -613,6 +1154,9 @@ async function deliverRelayEnvelope(
     // classified codes beat free-text re-parsing.
     const reason = String(error?.data?.reason || '').trim()
     noteBotAttention(attentionKey, reason || error?.message || error)
+
+    // A transport exception can follow a committed admission; never settle it as failure.
+    if (!reason || reason === 'runtime_unavailable') {return}
     await postReply({
       error: String(error?.message || error || 'delivery failed'),
       ...(reason
@@ -644,6 +1188,16 @@ function scheduleRelayPushDrain() {
 export function startBotRelay() {
   relay.disposed = false
   relay.rosterClearedFor = null
+  relay.rosterClears.clear()
+
+  // A relayed Webapp session pop-out tab connects only to its pinned gateway
+  // through the hub's /api/relay/<id> proxy and must not start the hub-wide
+  // cross-connection bot relay (which dials the hub's local /api/ws). Native
+  // Electron secondary windows still run the relay so closing the main window
+  // does not halt cross-machine bot delivery in surviving pop-outs.
+  if (isRelayedBrowserSecondaryWindow()) {
+    return
+  }
 
   // Source-shape test harnesses evaluate plugin.js without DOM timers —
   // the relay only runs where a real event loop exists.
@@ -663,7 +1217,7 @@ export function startBotRelay() {
   // Push path: the gateway change watcher broadcasts when an envelope hits
   // the outbox; drain immediately (debounced) instead of waiting the poll
   // out. Feature-detected — older shells have no host.onEvent — and only
-  // those shells still open a socket from the interval. A signaled event
+  // those shells need ongoing drains after initial recovery. A signaled event
   // names its connection when the renderer stamped one; an untagged event
   // (local/legacy primary) may belong to any route.
   if (relay.pushUnsub === null && typeof host.onEvent === 'function') {
@@ -676,10 +1230,17 @@ export function startBotRelay() {
 
 export function stopBotRelay() {
   relay.disposed = true
+  relay.rosterGeneration += 1
+  relay.rosterBusy = false
+  relay.drainBusy = false
+  pendingRelays.clear()
   // A rerun remembered mid-drain must not leak into the next start —
   // it would fire one stale drain after restart.
   relay.drainRerun = false
   routesWithOutboxWork.clear()
+  drainedRelayRoutes.clear()
+  relayRoutesWithoutOwner.clear()
+  relayDeliveriesInLane.clear()
   // Queued deliveries check `disposed` before they run; forget the lane tails
   // so a restart starts every target fresh instead of behind stale chains.
   relayLanes.clear()
@@ -701,6 +1262,13 @@ export function stopBotRelay() {
     clearTimeout(relay.pushDebounceTimer)
     relay.pushDebounceTimer = null
   }
+
+  if (relay.followUpTimer !== null) {
+    clearTimeout(relay.followUpTimer)
+    relay.followUpTimer = null
+  }
+
+  relay.followUpDelayMs = RELAY_FOLLOW_UP_MIN_MS
 
   if (relay.pushUnsub !== null) {
     try {

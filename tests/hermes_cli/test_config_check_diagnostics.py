@@ -4,7 +4,7 @@ from pathlib import Path
 
 import hermes_cli.config as config_mod
 import hermes_cli.plugins as plugins_mod
-from hermes_cli.config import DEFAULT_CONFIG, _cmd_config_check, _warn_invalid_platform_toolsets
+from hermes_cli.config import DEFAULT_CONFIG, _cmd_config_check, _warn_invalid_platform_toolsets, read_raw_config
 
 
 def _write_home(home: Path, body: str, env: str = "") -> Path:
@@ -22,13 +22,14 @@ def _check(home: Path, monkeypatch, capsys) -> str:
 
 
 def test_config_check_and_migrate_agree_on_stale_platform_toolsets(tmp_path, monkeypatch, capsys):
-    # No plugin provides 'ghost'; keep host-installed plugins out of the verdict.
+    # Only a plugin MCP server named 'portable' exists; keep host-installed plugins out of the verdict.
     monkeypatch.setattr(plugins_mod, "get_plugin_toolset_keys_nowait", set)
-    monkeypatch.setattr(plugins_mod, "get_portable_mcp_server_names_nowait", set)
+    monkeypatch.setattr(plugins_mod, "get_plugin_toolset_view_nowait", lambda: (set(), {}))
+    monkeypatch.setattr(plugins_mod, "get_portable_mcp_server_names_nowait", lambda: {"portable"})
     stale = _write_home(
         tmp_path / "stale",
         "platform_toolsets:\n"
-        "  cli: [hermes-cli, messaging, linear, ghost]\n"
+        "  cli: [hermes-cli, messaging, linear, mcp-linear, mcp-portable, mcp-ghost, ghost]\n"
         "  teams: [hermes-teams]\n"
         "mcp_servers:\n"
         "  linear:\n"
@@ -41,13 +42,13 @@ def test_config_check_and_migrate_agree_on_stale_platform_toolsets(tmp_path, mon
     # A malformed mcp_servers section must not crash the check.
     clean = _write_home(tmp_path / "clean", "platform_toolsets:\n  cli: [hermes-cli]\nmcp_servers: [a]\n")
 
-    for home, expected in ((stale, {"messaging", "ghost"}), (clean, set()), (stale, {"messaging", "ghost"})):
+    for home, expected in ((stale, {"messaging", "ghost", "mcp-ghost"}), (clean, set()), (stale, {"messaging", "ghost", "mcp-ghost"})):
         output = _check(home, monkeypatch, capsys)
-        for name in ("messaging", "ghost", "linear", "hermes-teams"):
+        for name in ("messaging", "ghost", "mcp-ghost", "linear", "mcp-linear", "mcp-portable", "hermes-teams"):
             assert (f"unknown toolset '{name}'" in output) is (name in expected), (home.name, name)
 
         results = {"warnings": []}
-        _warn_invalid_platform_toolsets(results, quiet=True)
+        _warn_invalid_platform_toolsets(read_raw_config(), results, quiet=True)
         assert {w for w in results["warnings"] if "unknown toolset" in w} == {
             line.strip().removeprefix("⚠ ") for line in output.splitlines() if "unknown toolset" in line
         }

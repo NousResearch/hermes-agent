@@ -18,19 +18,24 @@ the executor attributes.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import threading
 import time
 
 import pytest
 
 from gateway.run import GatewayRunner
+from gateway.turn_setup_io import (
+    GATEWAY_POOLS, ExecutorShutdownError, read_display_settings, run_compression_probe_io, run_setup_io,
+)
+from tests.gateway.pool_helpers import _park_pool
 
 
 def _runner(cleanup=None, *, cleanup_timeout=0.5):
     runner = GatewayRunner.__new__(GatewayRunner)
     runner._executor_lock = threading.Lock()
-    runner._executor = None
-    runner._housekeeping_executor = None
+    for attr in GATEWAY_POOLS:
+        setattr(runner, attr, None)
     runner._executor_closing = False
     runner._CLEANUP_TIMEOUT_S = cleanup_timeout
     if cleanup is not None:
@@ -47,7 +52,7 @@ async def _abandon_housekeeping(runner, count, timeout):
                 runner._run_housekeeping_in_executor(runner._cleanup_agent_resources, object()),
                 timeout=timeout,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass  # exactly what the production callers do
 
     await asyncio.gather(*(one() for _ in range(count)))
@@ -73,33 +78,113 @@ def test_abandoned_housekeeping_stays_off_the_turn_pool():
         runner._shutdown_executor()
 
 
-def test_shutdown_stops_the_housekeeping_pool():
-    """A pool nobody drains must still be shut down, or its threads outlive the runner — and a
-    wedged housekeeping worker must be counted as live, or the #101093 skip-close heuristic in
-    ``_stop_quiesce_and_close_session_dbs`` closes SessionDB under a mid-write worker."""
-    wedge = threading.Event()
-    entered = threading.Event()
+_CV = contextvars.ContextVar("_setup_cv", default="unset")
 
-    def wedged(_agent):
-        entered.set()
-        assert wedge.wait(60), "wedge never released"
 
+def test_setup_io_preserves_context_and_kwargs_on_its_own_pool():
     runner = _runner()
-    hk = runner._get_housekeeping_executor()
-    assert not hk._shutdown
-    hk.submit(wedged, object())
-    assert entered.wait(5), "wedged housekeeping item never started"
+
+    def probe(a, *, b):
+        return a, b, _CV.get(), threading.current_thread().name
+
+    async def main():
+        _CV.set("session-1")
+        return await run_setup_io(runner, probe, 1, b=2)
 
     try:
+        a, b, cv, name = asyncio.run(main())
+        assert (a, b, cv) == (1, 2, "session-1")
+        assert name.startswith("hermes-gateway-setup"), name
+        assert runner._executor is None and runner._housekeeping_executor is None
+    finally:
+        runner._shutdown_executor()
+
+
+@pytest.mark.parametrize("attr", ["_turn_setup_executor", "_compression_probe_executor", "_display_executor"])
+def test_wedged_pool_does_not_block_other_work(attr):
+    wedge = threading.Event()
+    runner = _runner()
+    pool = runner._get_or_create_pool(attr)
+
+    async def main():
+        if attr != "_turn_setup_executor":
+            assert await asyncio.wait_for(run_setup_io(runner, lambda: "setup"), 5) == "setup"
+        if attr != "_display_executor":
+            runner._run_agent_display_settings = lambda source: threading.current_thread().name
+            worker = await asyncio.wait_for(read_display_settings(runner, None), 5)
+            assert worker.startswith("hermes-gateway-display")
+        assert await asyncio.wait_for(runner._run_in_executor_with_context(lambda: "turn"), 5) == "turn"
+        assert await asyncio.wait_for(runner._run_housekeeping_in_executor(lambda: "hk"), 5) == "hk"
+
+    try:
+        _park_pool(pool, wedge, timeout=60)
+        asyncio.run(main())
+    finally:
+        wedge.set()
+        runner._shutdown_executor()
+
+
+def test_compression_probe_io_preserves_context_on_its_own_pool():
+    runner = _runner()
+
+    def probe(*, b):
+        return b, _CV.get(), threading.current_thread().name
+
+    async def main():
+        _CV.set("session-2")
+        return await run_compression_probe_io(runner, probe, b=3)
+
+    try:
+        b, cv, name = asyncio.run(main())
+        assert (b, cv) == (3, "session-2")
+        assert name.startswith("hermes-gateway-compress"), name
+        assert runner._turn_setup_executor is None
+    finally:
+        runner._shutdown_executor()
+
+
+@pytest.mark.parametrize("attr", [name for name in GATEWAY_POOLS if name != "_executor"])
+def test_shutdown_drains_and_fences_each_bounded_pool(attr):
+    """Live workers must count towards the SessionDB skip-close decision (#101093)."""
+    runner = _runner()
+    pool = runner._get_or_create_pool(attr)
+    assert getattr(runner, attr) is pool
+    wedge = threading.Event()
+    try:
+        _park_pool(pool, wedge, timeout=60)
+        queued = pool.submit(lambda: None)
         started = time.monotonic()
         live = runner._shutdown_executor(drain_timeout=0.2)
         elapsed = time.monotonic() - started
     finally:
         wedge.set()
-
-    assert live == 1, f"wedged housekeeping worker not reported as live (got {live})"
-    assert elapsed < 5, f"drain deadline not honoured for the housekeeping pool ({elapsed:.2f}s)"
-    assert hk._shutdown, "housekeeping pool was left running at shutdown"
-    assert runner._housekeeping_executor is None
+    assert live == pool._max_workers and elapsed < 5
+    assert queued.cancelled()
+    assert pool._shutdown and getattr(runner, attr) is None
     with pytest.raises(RuntimeError):
-        runner._get_housekeeping_executor()
+        pool.submit(lambda: None)
+    with pytest.raises(ExecutorShutdownError):
+        runner._get_or_create_pool(attr)
+
+
+@pytest.mark.parametrize("offload", [run_setup_io, run_compression_probe_io])
+def test_offload_after_shutdown_cannot_reopen_pool(offload):
+    runner = _runner()
+    runner._shutdown_executor()
+    with pytest.raises(ExecutorShutdownError):
+        asyncio.run(offload(runner, lambda: None))
+
+
+def test_submit_to_a_pool_shut_down_under_the_caller_is_a_shutdown_error():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gateway.turn_setup_io import run_pool_io
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    pool.shutdown()
+
+    async def main():
+        await run_pool_io(pool, lambda: None)
+
+    with pytest.raises(ExecutorShutdownError):
+        asyncio.run(main())

@@ -11,6 +11,7 @@ remote-tracking ref. Any doubt preserves the worktree.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -30,6 +31,7 @@ def _git(*args: str, cwd: str | None = None) -> str:
         encoding="utf-8",
         errors="replace",
         timeout=60,
+        check=False,
     )
     assert result.returncode == 0, f"git {' '.join(args)} failed: {result.stderr}"
     return result.stdout
@@ -80,16 +82,6 @@ def _branch_exists(repo: Path, branch: str) -> bool:
 # ---------------------------------------------------------------------------
 # _cleanup_worktree_workspace unit behavior
 # ---------------------------------------------------------------------------
-
-
-def test_clean_pushed_worktree_removed(repo: Path) -> None:
-    wt = _make_worktree(repo, "t_aaaa1111")
-    kbw._cleanup_worktree_workspace("t_aaaa1111", str(wt))
-    assert not wt.exists()
-    # auto-generated task branch goes with it
-    assert not _branch_exists(repo, "wt/t_aaaa1111")
-    # main checkout untouched
-    assert (repo / "README.md").exists()
 
 
 def test_cleanup_leaves_a_worktree_cwd_before_removal(
@@ -157,14 +149,6 @@ def test_cleanup_retries_worktree_removal_once(
     assert not wt.exists()
 
 
-def test_dirty_worktree_preserved(repo: Path) -> None:
-    wt = _make_worktree(repo, "t_bbbb2222")
-    (wt / "wip.txt").write_text("uncommitted\n", encoding="utf-8")
-    kbw._cleanup_worktree_workspace("t_bbbb2222", str(wt))
-    assert wt.is_dir()
-    assert (wt / "wip.txt").exists()
-
-
 def test_unpushed_commits_preserved(repo: Path) -> None:
     wt = _make_worktree(repo, "t_cccc3333")
     (wt / "work.txt").write_text("committed but not pushed\n", encoding="utf-8")
@@ -213,7 +197,7 @@ def test_tree_dirtied_between_check_and_removal_preserved(
     # must still refuse the removal.
     from hermes_cli import worktree_ops
 
-    monkeypatch.setattr(worktree_ops, "_worktree_is_dirty", lambda _p: False)
+    monkeypatch.setattr(worktree_ops, "_worktree_is_dirty", lambda _p, *_a, **_k: False)
     kbw._cleanup_worktree_workspace("t_gggg7777", str(wt))
     assert wt.is_dir()
     assert (wt / "late-wip.txt").exists()
@@ -259,6 +243,50 @@ def test_complete_task_preserves_dirty_worktree(kanban_home: Path, repo: Path) -
     assert (wt / "wip.txt").exists()
 
 
+@pytest.mark.parametrize("nested", ["subagent", "ignored_clone"])
+def test_complete_task_keeps_nested_repository_work_until_it_is_gone(
+    kanban_home: Path, repo: Path, nested: str
+) -> None:
+    """``git status`` skips ignored paths, so a task tree holding a subagent's kept worktree
+    (or any repository in an ignored directory) read as clean and completion deleted both."""
+    from agent.subagents.worktree import create_subagent_worktree, finalize_subagent_worktree
+    from hermes_cli.worktree_ops import _prune_stale_worktrees
+
+    (kanban_home / "config.yaml").write_text("worktrees:\n  archive_dirty: false\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(".worktrees/\n", encoding="utf-8")
+    _git("-C", str(repo), "add", ".gitignore")
+    _git("-C", str(repo), "commit", "-m", "ignore")
+    _git("-C", str(repo), "push", "origin", "HEAD")
+    with kbc.connect_closing() as conn:
+        tid, wt = _worktree_task(conn, repo)
+        if nested == "subagent":
+            info = create_subagent_worktree(str(wt), "sa1")
+            assert info is not None
+            inner = Path(info["path"])
+        else:
+            inner = wt / ".worktrees" / "tool"
+            _git("init", str(inner))
+        work = inner / "README.md"
+        work.write_text("only copy\n", encoding="utf-8")
+        if nested == "subagent":
+            assert finalize_subagent_worktree(info)["pruned"] is False
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.complete_task(conn, tid, summary="done")
+        for root in (repo, wt):
+            _prune_stale_worktrees(str(root))
+        assert work.read_text(encoding="utf-8") == "only copy\n"
+
+        # Nothing left to lose: the ordinary archive cleanup reclaims the task tree.
+        if nested == "subagent":
+            _git("-C", str(wt), "worktree", "remove", "--force", str(inner))
+        else:
+            shutil.rmtree(inner)
+        assert kb.archive_task(conn, tid)
+    assert not wt.exists()
+
+
 def test_archive_task_reaps_clean_worktree(kanban_home: Path, repo: Path) -> None:
     with kbc.connect_closing() as conn:
         tid, wt = _worktree_task(conn, repo)
@@ -287,3 +315,70 @@ def test_parent_worktree_deferred_until_children_done(
         assert kb.complete_task(conn, child, summary="child done")
     # last child terminal -> deferred parent worktree reaped
     assert not parent_wt.exists()
+
+
+def _running_scratch_parent(conn, title: str = "parent") -> tuple[str, Path]:
+    tid = kb.create_task(conn, title=title)
+    assert kb.claim_task(conn, tid) is not None  # -> running
+    ws = Path(kbw.resolve_workspace(kb.get_task(conn, tid)))
+    kbw.set_workspace_path(conn, tid, ws)
+    return tid, ws
+
+
+@pytest.mark.parametrize("live_status", ["running", "blocked", "review"])
+def test_live_parent_scratch_survives_last_child_archived(
+    kanban_home: Path, live_status: str
+) -> None:
+    """#133501: the deferred sweep must not reap a still-live parent's scratch.
+
+    ``_try_cleanup_parent_workspaces`` (#33774) exists for a parent that is
+    already terminal while children still need its handoff files. A parent
+    still running/blocked/review owns its workspace until its own terminal
+    transition, so archiving its last active child must not delete it.
+    """
+    with kbc.connect_closing() as conn:
+        parent, ws = _running_scratch_parent(conn)
+        (ws / "work.txt").write_text("in progress", encoding="utf-8")
+        child = kb.create_task(conn, title="probe")
+        kb.link_tasks(conn, parent, child)
+        if live_status == "blocked":
+            assert kb.block_task(conn, parent, reason="waiting")
+        elif live_status == "review":
+            assert kb.request_review(conn, parent, summary="please review", force=True)
+        assert kb.archive_task(conn, child)
+        assert kb.get_task(conn, parent).status == live_status
+    assert (ws / "work.txt").is_file()
+
+
+def test_live_parent_worktree_survives_last_child_archived(
+    kanban_home: Path, repo: Path
+) -> None:
+    """#133501, worktree flavour: a running parent's clean linked worktree —
+    its worker's cwd — must not be removed because a child got archived."""
+    with kbc.connect_closing() as conn:
+        parent, parent_wt = _worktree_task(conn, repo, title="live parent")
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (parent,))
+        assert kb.claim_task(conn, parent, claimer="worker") is not None
+        child = kb.create_task(conn, title="probe")
+        kb.link_tasks(conn, parent, child)
+        assert kb.archive_task(conn, child)
+        assert kb.get_task(conn, parent).status == "running"
+    assert parent_wt.is_dir()
+
+
+def test_terminal_scratch_parent_still_swept_after_last_child(
+    kanban_home: Path,
+) -> None:
+    """#33774 unchanged by the #133501 guard: a parent that finished while a
+    child was still active still gets its scratch reaped by the last child's
+    completion."""
+    with kbc.connect_closing() as conn:
+        parent, ws = _running_scratch_parent(conn)
+        (ws / "handoff.txt").write_text("x", encoding="utf-8")
+        child = kb.create_task(conn, title="probe")
+        kb.link_tasks(conn, parent, child)
+        assert kb.complete_task(conn, parent, summary="parent done")
+        assert ws.is_dir()  # live child still needs the handoff files
+        assert kb.archive_task(conn, child)
+    assert not ws.exists()

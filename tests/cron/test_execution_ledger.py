@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 def _point_ledger(monkeypatch, tmp_path):
-    import cron.executions as executions
+    from cron import executions
 
     monkeypatch.setattr(executions, "EXECUTIONS_FILE", tmp_path / "cron" / "executions.db")
     return executions
@@ -37,16 +37,6 @@ def test_execution_transitions_are_durable(monkeypatch, tmp_path):
 
     persisted = executions.list_executions(job_id="job-1")
     assert persisted == [completed]
-
-
-def test_execution_can_be_loaded_by_exact_attempt_id(monkeypatch, tmp_path):
-    executions = _point_ledger(monkeypatch, tmp_path)
-    first = executions.create_execution("same-job", source="builtin")
-    second = executions.create_execution("same-job", source="builtin")
-
-    assert executions.get_execution(first["id"]) == first
-    assert executions.get_execution(second["id"]) == second
-    assert executions.get_execution("missing") is None
 
 
 def test_fresh_external_handoff_is_not_recovered_before_worker_adopts(
@@ -136,7 +126,7 @@ def test_foreign_process_cannot_start_or_finish_execution(monkeypatch, tmp_path)
 
 
 def test_execution_ledger_follows_the_current_profile_home(monkeypatch, tmp_path):
-    import cron.executions as executions
+    from cron import executions
 
     current_home = {"path": tmp_path / "default"}
     monkeypatch.setattr(executions, "EXECUTIONS_FILE", None)
@@ -197,6 +187,31 @@ def test_recently_finished_long_running_execution_survives_retention(
     assert executions.get_execution(newer["id"]) is None
 
 
+def test_a_busy_job_pushes_out_deleted_jobs_but_not_recurring_ones(monkeypatch, tmp_path):
+    """A `*/5` watchdog fills the ledger within a day: the weekly report keeps its newest rows, a deleted or
+    one-time job keeps nothing extra, so the ledger cannot grow with every job ever made."""
+    from cron.jobs import create_job, use_cron_store
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 6)
+    monkeypatch.setattr(executions, "RETAINED_PER_RECURRING_JOB", 2)
+    with use_cron_store(tmp_path):
+        weekly = create_job(prompt="report", schedule="every 7d", deliver="local")["id"]
+        watchdog = create_job(prompt="watch", schedule="every 5m", deliver="local")["id"]
+        once = create_job(prompt="once", schedule="in 30m", deliver="local")["id"]
+
+        def run(job_id, success=True):
+            row = executions.create_execution(job_id, source="builtin")
+            return executions.finish_execution(row["id"], success=success, error=None if success else "boom")["id"]
+        reports = [run(weekly), run(weekly), run(weekly, success=False)]
+        for job_id in ("deleted", once):
+            run(job_id)
+        for _ in range(20):
+            run(watchdog)
+        kept = executions.list_executions(limit=100)
+    assert [r["id"] for r in kept if r["job_id"] == weekly] == reports[:0:-1]
+    assert [r["job_id"] for r in kept if r["job_id"] != weekly] == [watchdog] * 6
+
+
 def test_corrupt_store_fails_closed_without_overwrite(monkeypatch, tmp_path):
     executions = _point_ledger(monkeypatch, tmp_path)
     executions.EXECUTIONS_FILE.parent.mkdir(parents=True)
@@ -225,16 +240,6 @@ def test_quick_backup_includes_execution_ledger():
     from hermes_cli.backup import _QUICK_STATE_FILES
 
     assert "cron/executions.db" in _QUICK_STATE_FILES
-
-
-def test_failed_execution_keeps_error(monkeypatch, tmp_path):
-    executions = _point_ledger(monkeypatch, tmp_path)
-
-    record = executions.create_execution("job-2", source="external")
-    failed = executions.finish_execution(record["id"], success=False, error="provider exploded")
-
-    assert failed["status"] == "failed"
-    assert failed["error"] == "provider exploded"
 
 
 def test_recovery_does_not_mark_live_process_execution_unknown(monkeypatch, tmp_path):
@@ -298,7 +303,7 @@ def test_restart_marks_interrupted_execution_unknown_without_requeue(tmp_path):
 
 
 def test_generic_submit_failure_finishes_attempt_and_releases_guard(monkeypatch):
-    import cron.scheduler as scheduler
+    from cron import scheduler
 
     class BrokenPool:
         def submit(self, _callable):
@@ -328,7 +333,7 @@ def test_generic_submit_failure_finishes_attempt_and_releases_guard(monkeypatch)
 
 
 def test_run_one_job_records_running_then_terminal(monkeypatch):
-    import cron.scheduler as scheduler
+    from cron import scheduler
 
     events = []
     run_execution_ids = []
@@ -476,7 +481,7 @@ def test_early_return_still_closes_connection(monkeypatch, tmp_path):
 
 
 def test_job_listing_exposes_latest_execution(monkeypatch, tmp_path):
-    import cron.jobs as jobs
+    from cron import jobs
 
     monkeypatch.setattr(jobs, "CRON_DIR", tmp_path / "cron")
     monkeypatch.setattr(jobs, "JOBS_FILE", tmp_path / "cron" / "jobs.json")

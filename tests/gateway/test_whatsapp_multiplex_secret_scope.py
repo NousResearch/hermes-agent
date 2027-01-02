@@ -50,14 +50,6 @@ class TestWhatsAppEnvViaSecretScope:
         finally:
             ss.reset_secret_scope(tok)
 
-    def test_wenv_fallback_when_scope_absent(self, monkeypatch):
-        """When no scope is installed and multiplex is off, _wenv returns default."""
-        from plugins.platforms.whatsapp.adapter import _wenv
-
-        monkeypatch.delenv("WHATSAPP_MODE", raising=False)
-        result = _wenv("WHATSAPP_MODE", "self-chat")
-        assert result == "self-chat"
-
     def test_wenv_does_not_leak_cross_profile(self, tmp_path, monkeypatch):
         """Two different profiles under the same process see their own values."""
         from plugins.platforms.whatsapp.adapter import _wenv
@@ -143,16 +135,9 @@ class TestWhatsAppCloudAdapterUsesSecretScope:
         (tmp_path / ".env").write_text("WHATSAPP_DM_POLICY=allowlist\n")
         tok = ss.set_secret_scope(ss.build_profile_secret_scope(tmp_path))
         try:
-            from gateway.platforms.whatsapp_cloud import WhatsAppCloudAdapter
+            from plugins.platforms.whatsapp_cloud.adapter import WhatsAppCloudAdapter
 
-            cfg = type("C", (), {
-                "extra": {},
-                "enabled": True,
-            })()
-            # Cloud adapter won't fully init without creds, but we can at least
-            # verify the dm_policy assignment path doesn't crash under scope.
-            # We test via the mixin's behavior instead.
-            from gateway.platforms.whatsapp_common import _get_wsecret
-            assert _get_wsecret("WHATSAPP_DM_POLICY", default="pairing") == "allowlist"
+            adapter = WhatsAppCloudAdapter(PlatformConfig(enabled=True, extra={"phone_number_id": "1", "access_token": "t"}))
+            assert adapter._dm_policy == "allowlist"
         finally:
             ss.reset_secret_scope(tok)

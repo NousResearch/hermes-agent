@@ -27,7 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from email.utils import parsedate_to_datetime
 from html import escape as xml_escape
 from pathlib import Path
@@ -131,6 +131,8 @@ def _load_dotenv_values(path: Path | None = None) -> dict[str, str]:
         value = value.strip()
         if value.startswith('"') and value.endswith('"') and len(value) >= 2:
             value = value[1:-1].replace('\\"', '"').replace('\\\\', '\\')
+        elif value.startswith("'") and value.endswith("'") and len(value) >= 2:
+            value = value[1:-1]
         values[key] = value
     return values
 
@@ -232,7 +234,7 @@ def _parse_twilio_date(value: str | None) -> datetime | None:
         return None
     try:
         dt = parsedate_to_datetime(value)
-        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
     except Exception:
         return None
 
@@ -296,7 +298,7 @@ def _twilio_creds() -> tuple[str, str]:
 
 def _twilio_basic_headers() -> dict[str, str]:
     sid, token = _twilio_creds()
-    auth = base64.b64encode(f"{sid}:{token}".encode("utf-8")).decode("ascii")
+    auth = base64.b64encode(f"{sid}:{token}".encode()).decode("ascii")
     return {"Authorization": f"Basic {auth}"}
 
 

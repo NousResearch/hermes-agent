@@ -65,18 +65,30 @@ class TestResolveProviderClientMainAlias:
             ],
         })
         from agent.auxiliary_client import resolve_provider_client
-        client, model = resolve_provider_client("main", "test")
+        client, _model = resolve_provider_client("main", "test")
         assert client is not None
         assert "beans.local" in str(client.base_url)
 
-    def test_main_resolves_github_copilot_alias(self, tmp_path):
+    def test_main_resolves_plugin_provider_alias(self, tmp_path, request):
+        import hermes_cli.auth
+        import providers
+        from providers.base import ProviderProfile
+
+        providers.register_provider(ProviderProfile(
+            name="acme-hub", aliases=("acme-hub-alias",), env_vars=("ACME_HUB_API_KEY",),
+            base_url="https://api.acme-hub.test/v1"))
+        request.addfinalizer(lambda: (
+            providers._REGISTRY.pop("acme-hub", None),
+            providers._ALIASES.pop("acme-hub-alias", None),
+            hermes_cli.auth.PROVIDER_REGISTRY.pop("acme-hub", None),
+            hermes_cli.auth.PROVIDER_REGISTRY.pop("acme-hub-alias", None)))
         _write_config(tmp_path, {
-            "model": {"default": "gpt-5.4", "provider": "github-copilot"},
+            "model": {"default": "gpt-5.4", "provider": "acme-hub-alias"},
         })
         with (
             patch("hermes_cli.auth.resolve_api_key_provider_credentials", return_value={
-                "api_key": "ghu_test_token",
-                "base_url": "https://api.githubcopilot.com",
+                "api_key": "acme_test_token",
+                "base_url": "https://api.acme-hub.test/v1",
             }),
             patch("agent.auxiliary_client.OpenAI") as mock_openai,
         ):
@@ -427,7 +439,7 @@ class TestResolveProviderClientMainRuntimeCustom:
 
         from agent.auxiliary_client import resolve_provider_client
         # main_runtime with key but no base_url → must fall through
-        client, model = resolve_provider_client(
+        client, _model = resolve_provider_client(
             "custom",
             main_runtime={"api_key": "k", "base_url": ""},
         )
@@ -508,6 +520,22 @@ class TestBareNamedAuxCredentialSurvivesAsyncRebuild:
         headers = self._wire_headers(async_client)
         assert headers["authorization"] == "Bearer vk-test-1234"
         assert headers["x-gw-session"] == "aux-session-tag"
+
+    def test_entry_authorization_in_any_case_replaces_the_key_bearer(self, tmp_path):
+        """An entry's ``extra_headers`` Authorization wins over the global one and the SDK bearer
+        whatever its spelling: the request carries exactly one Authorization, sync and async."""
+        import asyncio
+        cfg = self._cfg()
+        cfg["model"]["default_headers"] = {"authorization": "Bearer global-TEST"}
+        cfg["providers"]["hermes-gw"]["extra_headers"] = {"AUTHORIZATION": "Bearer gw-TEST"}
+        _write_config(tmp_path, cfg)
+        from agent.auxiliary_client import _to_async_client, resolve_provider_client
+        sync_client, model = resolve_provider_client("hermes-gw", "aux-model", task="compression")
+        sync_client._refresh_api_key()
+        assert self._wire_headers(sync_client).get_list("authorization") == ["Bearer gw-TEST"]
+        async_client, _ = _to_async_client(sync_client, model)
+        asyncio.run(async_client._refresh_api_key())
+        assert self._wire_headers(async_client).get_list("authorization") == ["Bearer gw-TEST"]
 
 
 class TestKeyedCustomProviderReasoningWire:

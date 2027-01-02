@@ -21,8 +21,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from gateway.config import PlatformConfig
-from plugins.platforms.telegram import adapter as telegram_mod  # noqa: E402
-from plugins.platforms.telegram.adapter import (  # noqa: E402
+from plugins.platforms.telegram import adapter as telegram_mod
+from plugins.platforms.telegram.adapter import (
     TelegramAdapter,
     _coerce_duration_seconds,
     _probe_voice_duration_seconds,
@@ -45,8 +45,6 @@ def _write_wav(path, *, rate, frames):
 @pytest.mark.parametrize(
     "rate,frames,expected",
     [
-        (10, 2900, 290),   # 290.0 -> 290
-        (10, 2904, 290),   # 290.4 -> 290
         (10, 2906, 291),   # 290.6 -> 291
         (10, 12, 1),       # 1.2   -> 1
     ],

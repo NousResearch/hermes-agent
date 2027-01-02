@@ -66,7 +66,7 @@ def test_warning_opt_out_preserves_other_delivery(tmp_path, monkeypatch, platfor
     gateway._delivery_adapter_for = lambda source: adapter
     gateway._thread_metadata_for_source = lambda source: {"thread_id": source.thread_id} if source.thread_id else {}
     ctx = TurnContext(source=source, user_config=config, _run_still_current=lambda: True,
-                      _status_adapter=adapter, _status_chat_id=source.chat_id,
+                      _status_adapter_pinned=adapter, _status_chat_id=source.chat_id,
                       _status_thread_metadata=gateway._thread_metadata_for_source(source))
     turn = TurnRunner(gateway, ctx)
     monkeypatch.setattr(run, "safe_schedule_threadsafe", lambda coro, *a, **k: asyncio.run(coro))
@@ -81,7 +81,7 @@ def test_warning_opt_out_preserves_other_delivery(tmp_path, monkeypatch, platfor
         ("lifecycle", "↻ Switched to fallback: secondary (provider)"),
         ("lifecycle", "Content filter terminated stream; switching to fallback..."),
         ("lifecycle", "🔐 Authentication failed and could not be refreshed — switching to fallback provider..."),
-        ("lifecycle", "ℹ️ Estimated cost of these empty attempts: ~$1.25"),
+        ("lifecycle", "ℹ️ These empty attempts sent 1,250 input tokens"),
         ("lifecycle", "⏳ Your Nous account has hit its rate limit; it resets in 1m."),
         ("lifecycle", "📐 Compression could not reduce the request further — removed retained vision payloads and retrying..."),
     ]

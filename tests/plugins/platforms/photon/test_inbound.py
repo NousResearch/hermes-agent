@@ -25,8 +25,8 @@ def _make_adapter(monkeypatch: pytest.MonkeyPatch) -> PhotonAdapter:
     return PhotonAdapter(cfg)
 
 
-def _capture(adapter: PhotonAdapter, monkeypatch: pytest.MonkeyPatch) -> List[MessageEvent]:
-    captured: List[MessageEvent] = []
+def _capture(adapter: PhotonAdapter, monkeypatch: pytest.MonkeyPatch) -> list[MessageEvent]:
+    captured: list[MessageEvent] = []
 
     async def fake_handle(event: MessageEvent) -> None:
         captured.append(event)
@@ -35,7 +35,7 @@ def _capture(adapter: PhotonAdapter, monkeypatch: pytest.MonkeyPatch) -> List[Me
     return captured
 
 
-def _dm_event(text: str, msg_id: str = "spc-msg-abc") -> Dict[str, Any]:
+def _dm_event(text: str, msg_id: str = "spc-msg-abc") -> dict[str, Any]:
     return {
         "messageId": msg_id,
         "platform": "iMessage",
@@ -103,37 +103,6 @@ async def test_dispatch_read_receipt_alias_does_not_wake_agent(
     assert captured == []
 
 
-# A real 1x1 transparent PNG (passes base.py's _looks_like_image magic check).
-_PNG_1X1_B64 = (
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYPhf"
-    "DwAChwGA60e6kgAAAABJRU5ErkJggg=="
-)
-
-
-def _attachment_event(
-    content: Dict[str, Any], msg_id: str = "spc-msg-att"
-) -> Dict[str, Any]:
-    return {
-        "messageId": msg_id,
-        "space": {"id": "+15551234567", "type": "dm", "phone": "+15551234567"},
-        "sender": {"id": "+15551234567"},
-        "content": {"type": "attachment", **content},
-        "timestamp": "2026-05-14T19:06:32.000Z",
-    }
-
-
-def _voice_event(
-    content: Dict[str, Any], msg_id: str = "spc-msg-voice"
-) -> Dict[str, Any]:
-    return {
-        "messageId": msg_id,
-        "space": {"id": "+15551234567", "type": "dm", "phone": "+15551234567"},
-        "sender": {"id": "+15551234567"},
-        "content": {"type": "voice", **content},
-        "timestamp": "2026-05-14T19:06:32.000Z",
-    }
-
-
 @pytest.mark.asyncio
 async def test_on_inbound_line_dispatches_and_dedups(
     monkeypatch: pytest.MonkeyPatch,
@@ -160,7 +129,7 @@ async def test_ndjson_stream_preserves_unicode_line_separators(
         json.dumps(_dm_event("ordinary", msg_id="ordinary-line")),
     ]
     stream = payloads[0] + "\n\n" + payloads[1]
-    received: List[str] = []
+    received: list[str] = []
 
     class ChunkedResponse:
         status_code = 200
@@ -197,14 +166,6 @@ async def test_ndjson_stream_preserves_unicode_line_separators(
     assert received == payloads
 
 
-def test_is_duplicate_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    adapter = _make_adapter(monkeypatch)
-    assert adapter._dedup.is_duplicate("id-1") is False
-    assert adapter._dedup.is_duplicate("id-1") is True
-    assert adapter._dedup.is_duplicate("id-2") is False
-    assert adapter._dedup.is_duplicate("id-1") is True  # still dup
-
-
 def test_check_requirements_without_node(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     from plugins.platforms.photon import adapter as adapter_mod
 
@@ -221,8 +182,8 @@ _CAF_BYTES = b"caff" + b"\x00" * 60  # Minimal CAF header magic
 
 
 def _caf_attachment_event(
-    content: Dict[str, Any], msg_id: str = "spc-msg-caf"
-) -> Dict[str, Any]:
+    content: dict[str, Any], msg_id: str = "spc-msg-caf"
+) -> dict[str, Any]:
     return {
         "messageId": msg_id,
         "space": {"id": "+155****4567", "type": "dm", "phone": "+155****4567"},

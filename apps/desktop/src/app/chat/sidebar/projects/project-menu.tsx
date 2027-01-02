@@ -10,7 +10,6 @@ import {
   renderActionItem
 } from '@/components/ui/actions-menu'
 import { Codicon } from '@/components/ui/codicon'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,9 +19,11 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { useI18n } from '@/i18n'
-import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
+import { isDesktopFsRemoteMode, shouldOfferLocalReveal } from '@/lib/desktop-fs'
 import { cn } from '@/lib/utils'
-import { $panesFlipped, dismissAutoProject } from '@/store/layout'
+import { confirm } from '@/store/confirm'
+import { $panesFlipped, dismissAutoProject, restoreAutoProject } from '@/store/layout'
+import { notify } from '@/store/notifications'
 import {
   copyPath,
   deleteProject,
@@ -32,6 +33,8 @@ import {
   setActiveProject,
   setProjectAppearance
 } from '@/store/projects'
+
+import { SIDEBAR_FOCUS_VISIBLE } from '../chrome'
 
 import { ProjectAppearancePicker } from './project-appearance'
 import type { SidebarProjectTree } from './workspace-groups'
@@ -56,14 +59,26 @@ function useProjectActions({
   const { t } = useI18n()
   const p = t.sidebar.projects
   const target = { id: project.id, name: project.label }
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
 
   const removeAuto = () => {
-    dismissAutoProject(project.id)
+    // Capture the id now: the row unmounts (and, when scoped, the scope exits)
+    // the moment we dismiss, so Undo can't read it back off live menu state.
+    const id = project.id
+
+    dismissAutoProject(id)
 
     if (scoped) {
       onExitScope?.()
     }
+
+    // The hide is persisted and otherwise irreversible — there is no other
+    // restore control — so offer a short undo window (mirrors restoreWorktree).
+    notify({
+      action: { label: p.undoHide, onClick: () => restoreAutoProject(id) },
+      durationMs: 8_000,
+      kind: 'success',
+      message: p.hiddenFromSidebar
+    })
   }
 
   const confirmDelete = async () => {
@@ -87,23 +102,34 @@ function useProjectActions({
           label: p.menuAddFolder,
           onSelect: () => openProjectAddFolder(target)
         },
-        {
-          disabled: isActive,
-          icon: 'target',
-          key: 'set-active',
-          label: p.menuSetActive,
-          onSelect: () => void setActiveProject(project.id)
-        }
+        isActive
+          ? {
+              icon: 'circle-slash',
+              key: 'clear-active',
+              label: p.menuClearActive,
+              onSelect: () => void setActiveProject(null)
+            }
+          : {
+              icon: 'target',
+              key: 'set-active',
+              label: p.menuSetActive,
+              onSelect: () => void setActiveProject(project.id)
+            }
       ]
 
   // The OS file manager needs the local filesystem; a remote backend's
   // project is not on this computer (the file trees hide reveal the same way).
+  // Another gateway's project names its own machine: one on This device opens
+  // even from a remote window; one elsewhere stays listed but disabled, as no
+  // file manager here can show it. In a browser tab `local` is the serving gateway.
+  const onThisComputer = shouldOfferLocalReveal(project.connectionId)
+
   const pathItems: ActionItemSpec[] = [
-    ...(isDesktopFsRemoteMode()
+    ...(!project.connectionId && isDesktopFsRemoteMode()
       ? []
       : [
           {
-            disabled: !project.path,
+            disabled: !project.path || !onThisComputer,
             icon: 'folder-opened',
             key: 'reveal',
             label: p.reveal,
@@ -119,29 +145,29 @@ function useProjectActions({
     }
   ]
 
+  // The question is owned by the shell-level confirm() host: this menu renders
+  // inside the sidebar, which unmounts when the window crosses the narrow
+  // breakpoint — a dialog held here would disappear mid-resize.
+  const requestDelete = () =>
+    void confirm({
+      confirmLabel: p.menuDelete,
+      description: p.deleteConfirm,
+      destructive: true,
+      onConfirm: confirmDelete,
+      title: `${p.menuDelete} "${project.label}"?`
+    })
+
   const dangerItem: ActionItemSpec = project.isAuto
     ? { icon: 'trash', key: 'remove', label: p.removeFromSidebar, onSelect: removeAuto, variant: 'destructive' }
     : {
         icon: 'trash',
         key: 'delete',
         label: `${p.menuDelete}…`,
-        onSelect: () => setConfirmDeleteOpen(true),
+        onSelect: requestDelete,
         variant: 'destructive'
       }
 
-  const confirmDialog = (
-    <ConfirmDialog
-      confirmLabel={p.menuDelete}
-      description={p.deleteConfirm}
-      destructive
-      onClose={() => setConfirmDeleteOpen(false)}
-      onConfirm={confirmDelete}
-      open={confirmDeleteOpen}
-      title={`${p.menuDelete} "${project.label}"?`}
-    />
-  )
-
-  return { confirmDialog, dangerItem, identityItems, pathItems }
+  return { dangerItem, identityItems, pathItems }
 }
 
 // Per-project actions. The kebab keeps its row-anchored Appearance popover; the
@@ -173,7 +199,7 @@ export function ProjectMenu({
   // when the panes are flipped (sidebar on the right).
   const panesFlipped = useStore($panesFlipped)
 
-  const { confirmDialog, dangerItem, identityItems, pathItems } = useProjectActions({
+  const { dangerItem, identityItems, pathItems } = useProjectActions({
     isActive,
     onExitScope,
     project,
@@ -206,7 +232,8 @@ export function ProjectMenu({
       <button
         aria-label={p.menu}
         className={cn(
-          'grid size-4 shrink-0 place-items-center rounded-sm bg-transparent text-(--ui-text-quaternary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground data-[state=open]:opacity-100',
+          'grid size-4 shrink-0 place-items-center rounded-sm bg-transparent text-(--ui-text-quaternary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:opacity-100 data-[state=open]:opacity-100',
+          SIDEBAR_FOCUS_VISIBLE,
           // In the project header reveal on the whole header hover; in overview
           // rows reveal on the row hover.
           scoped ? 'group-hover/section:opacity-100' : 'group-hover/workspace:opacity-100'
@@ -275,7 +302,6 @@ export function ProjectMenu({
           onIcon={icon => void applyAppearance({ icon })}
         />
       </PopoverContent>
-      {confirmDialog}
     </Popover>
   )
 }
@@ -301,7 +327,7 @@ export function ProjectContextMenu({
   const { t } = useI18n()
   const p = t.sidebar.projects
 
-  const { confirmDialog, dangerItem, identityItems, pathItems } = useProjectActions({
+  const { dangerItem, identityItems, pathItems } = useProjectActions({
     isActive,
     onExitScope,
     project,
@@ -346,7 +372,6 @@ export function ProjectContextMenu({
       <ActionsContextMenu ariaLabel={p.menu} contentClassName="w-48" items={items}>
         {children}
       </ActionsContextMenu>
-      {confirmDialog}
     </>
   )
 }

@@ -10,7 +10,8 @@ import tempfile
 import pytest
 
 from hermes_cli.web_routers import display
-from tools.bot_desktop import lease
+from bots.desktop import lease
+from tests.bot_desktop_lease import reset_lease
 
 
 class _Ws:
@@ -56,11 +57,11 @@ async def _bridge_once(close_code: int, home: str) -> lease.Lease:
 # the server keeps the lease; the Desktop sends an explicit 1000 when the pane is closed on purpose.
 @pytest.mark.parametrize(("close_code", "human_keeps_control"), [(1006, True), (1005, True), (1000, False)])
 def test_only_a_clean_viewer_close_hands_the_screen_back(monkeypatch, close_code, human_keeps_control):
-    lease._reset_for_tests()
+    reset_lease()
     with tempfile.TemporaryDirectory() as home:
         lease.acquire("desk-1", profile_key=home)
         after = asyncio.run(_bridge_once(close_code, home))
-    lease._reset_for_tests()
+    reset_lease()
     assert (after.holder == lease.HUMAN) is human_keeps_control, after
 
 
@@ -92,7 +93,7 @@ class _OpenWs(_Ws):
 def test_a_takeover_made_by_another_process_stops_input_within_the_refresh_interval(monkeypatch):
     """The bridge caches the input decision instead of reading lease.json per message; a takeover
     written by ANOTHER process (no in-process listener fires) must still be seen quickly."""
-    from tools.bot_desktop import rfb_filter
+    from bots.desktop import rfb_filter
     captured = {}
 
     class _Filter(rfb_filter.RfbClientFilter):
@@ -114,7 +115,7 @@ def test_a_takeover_made_by_another_process_stops_input_within_the_refresh_inter
             # Another process takes over: the file changes, no listener in this process is told.
             lease._write(lease._path(home), lease.Lease(holder=lease.HUMAN, viewer_id="desk-2", epoch=2))
             t0 = asyncio.get_running_loop().time()
-            while captured["allow"]() and asyncio.get_running_loop().time() - t0 < 2.0:
+            while captured["allow"]() and asyncio.get_running_loop().time() - t0 < 10.0:
                 await asyncio.sleep(0.02)
             return asyncio.get_running_loop().time() - t0
         finally:
@@ -122,12 +123,15 @@ def test_a_takeover_made_by_another_process_stops_input_within_the_refresh_inter
             await task
             server.close()
 
-    lease._reset_for_tests()
+    reset_lease()
     with tempfile.TemporaryDirectory() as home:
         lease.acquire("desk-1", profile_key=home)
         elapsed = asyncio.run(_run(home))
-    lease._reset_for_tests()
-    assert elapsed < 0.5, elapsed
+    reset_lease()
+    # Without the periodic re-read the cached decision never flips (the loop runs out at 10 s). The bound
+    # only separates "re-read" from "never": a 0.5 s bound on a 0.25 s refresh failed at 0.527 s on a
+    # loaded runner (main run 37689165345).
+    assert elapsed < 5.0, elapsed
 
 
 def test_no_bridge_task_or_socket_outlives_the_bridge():
@@ -154,7 +158,7 @@ def test_no_bridge_task_or_socket_outlives_the_bridge():
         finally:
             server.close()
 
-    lease._reset_for_tests()
+    reset_lease()
     with tempfile.TemporaryDirectory() as home:
         leftover = asyncio.run(_run(home))
     assert leftover == set(), [t.get_coro() for t in leftover]

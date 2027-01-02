@@ -6,15 +6,29 @@
  * keys (dialogs, menus, terminal, …) are left alone.
  */
 
+import { $floatingComposerOwner } from '@/app/chat/composer/floating-state'
 import { $workspaceIsPage } from '@/app/routes'
 import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
-import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
+import { $expandedPane } from '@/components/pane-shell/tree/expanded-pane'
+import { $activeTreeGroup } from '@/components/pane-shell/tree/store'
 import { switcherActive } from '@/store/session-switcher'
 
-import { isEditableTarget, isFocusWithin, OVERLAY_SURFACE } from './combo'
+import { isEditableTarget, isFocusWithin, OVERLAY_SURFACE, overlayIsOpen } from './combo'
 
 /** `composer.focus` defaults that need the surface/target gate. */
 export const isComposerFocusSoftCombo = (combo: string) => combo === '/' || combo === 'enter'
+
+/**
+ * Character a soft `composer.focus` press (`/`) should forward into the composer.
+ * Uses the event's own printable key when present rather than hardcoding `'/'`,
+ * because `comboFromEvent` falls back to physical `Slash` → `'/'` whenever an
+ * unshifted non-US layout (e.g. AZERTY `'!'`) or synthetic input (Playwright
+ * `keyboard.type('?')` with `shiftKey: false`) produces a non-token glyph on
+ * that physical key.
+ */
+export function composerFocusSoftTypeChar(event: KeyboardEvent, combo: string): string | undefined {
+  return combo === '/' ? (typeToFocusChar(event) ?? '/') : undefined
+}
 
 const ENTER_ACTIVATES = [
   'a[href]',
@@ -56,37 +70,29 @@ const TREE_GROUP = '[data-tree-group]'
  * resolver yields to the VISIBLE card, while a handler keyed on anything else
  * (mount order, say) answers one the user cannot see.
  *
- * Visible is not by itself an identity, though. A split layout puts two chat
- * surfaces on screen at once, so both cards clear the hidden-pane filter and
- * taking the first remaining DOM match would pick document ORDER — the earlier
- * zone would own the keys permanently and the other visible card could never
- * receive its shortcut. Break that tie on the SAME hovered → focused zone
- * ladder every tab verb already runs (`tabTargetGroup` in `tree/store`,
- * mirrored for the model hotkey by `composerTargetInHoveredZone`, #74447)
- * rather than inventing a second notion of which surface is "the" one.
- *
- * The last resort stays document order rather than null on purpose: when
- * neither rung names a zone that holds a card (pointer off every zone, nothing
- * interacted with yet) returning null would leave Enter doing nothing at all,
- * which is a worse regression than the single-card behaviour it replaces.
+ * Visible is not by itself an identity, though: a split shows two chats, each
+ * with its own question. The answer goes where the typing goes: the card that
+ * holds the focus, else the one in the zone in use, else the one beside the
+ * chat in use. Never the one under the pointer, and never a sibling chat's
+ * because it is the only card: then the key is free for the chat in use.
  */
 export const visibleClarifyCard = (): HTMLElement | null => {
   const cards = queryAllVisible<HTMLElement>(BLOCKING_IN_SURFACE)
+  const focused = cards.find(card => card.contains(document.activeElement))
+  const zones = [$activeTreeGroup.get(), $floatingComposerOwner.get()?.groupId].filter(Boolean)
 
-  // Overwhelmingly the common case — nothing to disambiguate, no store read.
-  if (cards.length < 2) {
-    return cards[0] ?? null
+  // No split to tell apart: document order.
+  if (focused || zones.length === 0) {
+    return focused ?? cards[0] ?? null
   }
 
-  for (const zone of [$hoveredTreeGroup.get(), $activeTreeGroup.get()]) {
-    const card = zone ? cards.find(el => el.closest<HTMLElement>(TREE_GROUP)?.dataset.treeGroup === zone) : undefined
+  const zoneOf = (card: HTMLElement) => card.closest<HTMLElement>(TREE_GROUP)?.dataset.treeGroup
 
-    if (card) {
-      return card
-    }
-  }
-
-  return cards[0]
+  return (
+    zones.map(zone => cards.find(card => zoneOf(card) === zone)).find(Boolean) ??
+    cards.find(card => !zoneOf(card)) ??
+    null
+  )
 }
 
 /** True when the focused control would normally handle Enter itself. */
@@ -99,8 +105,8 @@ export function isActivateOnEnterTarget(target: EventTarget | null): boolean {
 /**
  * True when a live clarify card binds THIS key, so type-to-focus must yield it.
  *
- * The card owns Enter plus the shortcuts it actually renders — `1..N+1` and
- * `A..` for its N choices and the trailing "Other" row. It does NOT own the
+ * The card owns Enter plus the shortcuts it actually renders — `1..N` and
+ * `A..` for its N choices. It does NOT own the
  * rest of the alphabet: typing a real message instead of picking an option is a
  * legitimate answer ("none of these"), and blanket-blocking every printable
  * left the user unable to start that message at all — the first letter vanished
@@ -121,8 +127,9 @@ export function clarifyCardOwnsKey(event: KeyboardEvent): boolean {
     return true
   }
 
-  // "Other" is the row past the last choice, hence the +1.
-  const rows = Number(card.getAttribute('data-clarify-choices')) + 1
+  // "Other" is the row past the last choice.
+  const rows =
+    Number(card.getAttribute('data-clarify-choices')) + (card.getAttribute('data-clarify-other') === 'false' ? 0 : 1)
 
   if (!Number.isFinite(rows)) {
     return false
@@ -147,12 +154,11 @@ export function clarifyCardOwnsKey(event: KeyboardEvent): boolean {
  * `clarifyCardOwnsKey`, not here — it only owns its own shortcuts.
  */
 export function composerFocusBlockedBySurface(): boolean {
-  return (
-    switcherActive() ||
-    $workspaceIsPage.get() ||
-    isFocusWithin('[data-terminal]') ||
-    Boolean(document.querySelector(OVERLAY_SURFACE))
-  )
+  return surfaceOwnsKeys() || Boolean(document.querySelector(OVERLAY_SURFACE))
+}
+
+function surfaceOwnsKeys(): boolean {
+  return switcherActive() || $workspaceIsPage.get() || $expandedPane.get() !== null || isFocusWithin('[data-terminal]')
 }
 
 /** Printable `event.key` for type-to-focus, or null (modifiers / non-printables / IME). */
@@ -178,7 +184,9 @@ export function composerFocusKeysAllowed(event: KeyboardEvent, combo: string): b
     event.defaultPrevented ||
     event.isComposing ||
     isEditableTarget(event.target) ||
-    composerFocusBlockedBySurface() ||
+    // A letter typed while a dropdown menu fades out is the message's: the pick is made. Enter waits for the
+    // menu to be gone, so a doubled Enter does not reach past it.
+    (combo === 'enter' ? composerFocusBlockedBySurface() : surfaceOwnsKeys() || overlayIsOpen()) ||
     clarifyCardOwnsKey(event)
   ) {
     return false

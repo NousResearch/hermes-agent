@@ -100,7 +100,15 @@ SERVE_REPO="$WORK_ROOT/serve.git"
 
 step() { printf '\n=== %s ===\n' "$*"; }
 ok()   { printf '  OK %s\n' "$*"; }
-fail() { printf 'E2E ASSERTION FAILED: %s\n' "$*" >&2; exit 1; }
+fail() {
+  # An in-app update's build error is only in the handoff log; owed-build.py prints its end
+  # when the update owes the build, and nothing otherwise (see its docstring).
+  # Only the sandbox home this driver selects: a fail() before that must not read the caller's.
+  [ "${HERMES_HOME:-}" != "${WORK_ROOT:-}/home/.hermes" ] \
+    || python3 -B "$REPO_ROOT/tests/install/e2e-assets/owed-build.py" "$HERMES_HOME" >&2 || true
+  printf 'E2E ASSERTION FAILED: %s\n' "$*" >&2
+  exit 1
+}
 # shellcheck source=../e2e-assets/ts-prefix.sh
 source "$(dirname "$0")/e2e-assets/ts-prefix.sh" 2>/dev/null || ts_prefix() { cat; }
 # shellcheck source=../e2e-assets/preserve-plugins.sh
@@ -119,6 +127,7 @@ source "$(dirname "$0")/e2e-assets/installer-common.sh"
 source "$(dirname "$0")/e2e-assets/source-update-command.sh"
 # shellcheck source=e2e-assets/source-build-env.sh
 source "$ASSETS/source-build-env.sh"
+drop_job_toolchain_env
 # Full transcript in the job log, collapsed (GitHub renders ::group:: as a
 # fold; plain text anywhere else). Win or lose -- a green install's log is
 # how you diagnose the leg that fails next.
@@ -358,6 +367,7 @@ desktop_checkpoint old "$OLD_SHA" "$INSTALL_METHOD"
 # must survive. Done as late as possible before the update so the window
 # verify() covers contains only the upgrade.
 HERMES="$(source_hermes "$INSTALL_DIR")" || fail "no installed command to drive"
+source_build_env pin_source_main_channel "$HERMES" || fail "could not record the main update channel"
 source_build_env user_state_produce "$HERMES"
 user_state_before_upgrade
 assert_redirect_is_transport_only

@@ -7,7 +7,7 @@ import pytest
 
 import hermes_cli.plugins as plugins_mod
 import tools.terminal_tool as terminal_tool_module
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 
 _UNSET = object()
@@ -21,7 +21,6 @@ def _make_env_config(tmp_path, **overrides):
         "host_cwd": None,
         "modal_mode": "auto",
         "docker_image": "",
-        "singularity_image": "",
         "modal_image": "",
         "daytona_image": "",
     }
@@ -83,14 +82,33 @@ def test_terminal_output_transform_still_runs_strip_and_redact(monkeypatch, tmp_
     )
 
     assert "\x1b" not in result["output"]
-    # Terminal output now passes code_file=True: ENV-assignment redaction is
-    # skipped (so code constants like MAX_TOKENS=100 aren't corrupted), but a
-    # real sk-/ghp_/JWT-shaped value is STILL masked by _PREFIX_RE. The full
-    # secret never survives; only the leading prefix marker remains. (#33801)
+    # Terminal output passes code_file=True: ENV-assignment redaction is skipped inside
+    # source (so code constants like MAX_TOKENS=100 aren't corrupted), but a real
+    # sk-/ghp_/JWT-shaped value is STILL masked by _PREFIX_RE (#33801), and a whole
+    # ``NAME=value`` line a program prints is masked like ``env`` output (#163227).
     assert secret not in result["output"]
     assert "OPENAI_API_KEY=" in result["output"]
-    assert "sk-pro" in result["output"]  # prefix marker from _mask_token
     assert "abc123def456" not in result["output"]  # secret body is gone
+
+
+@pytest.mark.parametrize(
+    "command,masked",
+    [
+        ("sudo env", True),
+        ("python3 dump_env.py | grep -i password", True),
+        ("bash -c env", True),
+        ("cat .env.example", False),
+        ("grep PASSWORD settings.py", False),
+    ],
+)
+def test_terminal_tool_masks_env_lines_a_program_prints(monkeypatch, tmp_path, command, masked):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    value = "Zq9xFAKEfakeFAKE1234abcd"
+    output = f"HOME=/root\nMY_DB_PASSWORD={value}\nLANG=C"
+
+    result, _mock_env = _run_terminal(monkeypatch, tmp_path, output=output, command=command)
+
+    assert result["output"] == (output.replace(value, "Zq9xFA...abcd") if masked else output)
 
 
 @pytest.mark.platforms("linux")
@@ -98,7 +116,7 @@ def test_large_process_output_is_bounded_before_sudo_and_plugin_hooks(
     monkeypatch, tmp_path
 ):
     limit = 10_000
-    monkeypatch.setattr("tools.tool_output_limits.get_max_bytes", lambda: limit)
+    monkeypatch.setattr("tools.results.get_max_bytes", lambda: limit)
     monkeypatch.setattr(
         terminal_tool_module, "_get_env_config", lambda: _make_env_config(tmp_path)
     )
@@ -122,7 +140,7 @@ def test_large_process_output_is_bounded_before_sudo_and_plugin_hooks(
         return []
 
     monkeypatch.setattr(
-        "tools.terminal_tool_sudo._sudo_wrong_password_failure", _sudo_spy
+        "terminal_backends.sudo._sudo_wrong_password_failure", _sudo_spy
     )
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", _hook_spy)
 

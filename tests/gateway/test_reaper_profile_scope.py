@@ -9,7 +9,7 @@ from hermes_constants import (
     reset_hermes_home_override,
     set_hermes_home_override,
 )
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 
 class _RunningAgent:
@@ -46,7 +46,7 @@ def test_interrupt_reaper_keeps_served_profile_home(tmp_path, monkeypatch):
     seen_homes = []
     reaped = threading.Event()
 
-    def _record_reap(_task_id, _baseline, *, source):
+    def _record_reap(_task_id, _baseline, *, source, home):
         assert source == "gateway_turn_interrupt"
         seen_homes.append(get_hermes_home())
         reaped.set()

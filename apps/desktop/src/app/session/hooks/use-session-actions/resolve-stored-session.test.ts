@@ -147,6 +147,15 @@ describe('resolveStoredSession profile ownership', () => {
     expect($unlistedSessionOwnerRows.get().find(s => s.id === 's1')?.hidden).toBe(true)
   })
 
+  it('returns an internal delegate child without promoting it into regular sessions', async () => {
+    mockGetSession.mockResolvedValueOnce(session({ id: 'child', is_internal_child: true }))
+
+    const resolved = await resolveStoredSession('child')
+
+    expect(resolved).toMatchObject({ id: 'child', is_internal_child: true, profile: 'meta' })
+    expect($sessions.get()).toEqual([])
+  })
+
   it('probed desktop profile overrides a remote backend answering as its own "default"', async () => {
     // Per-profile remote override: Electron strips the desktop alias before
     // forwarding, so the standalone backend stamps its backend-local root.
@@ -192,15 +201,41 @@ describe('resolveStoredSession profile ownership', () => {
     untombstoneSessions(['s1'])
   })
 
-  it('does not recache an archived by-id row', async () => {
+  it('parks an archived by-id row off-list instead of recaching it', async () => {
     // The direct lookup can also observe the archive itself: the backend row
     // already carries archived=true while the tombstone is still settling.
-    mockGetSession.mockResolvedValueOnce(session({ archived: true, id: 's1' }))
+    // It must never join the listed slices (that repaints a sidebar row), but
+    // it has to park on the owner atom: archived rows live in NO listed slice,
+    // and the tab-title lookups (`syncWorkspaceTitle`, `tileStoredRow`) read
+    // only recents+cron+messaging+this atom. Dropped entirely, every archived
+    // chat's tab sat on the "Untitled chat" placeholder forever while its
+    // archive-list row carried the real title.
+    mockGetSession.mockResolvedValueOnce(session({ archived: true, id: 's1', title: 'Kept chat' }))
 
     const resolved = await resolveStoredSession('s1')
 
     expect(resolved?.archived).toBe(true)
     expect($sessions.get()).toEqual([])
+    expect($unlistedSessionOwnerRows.get().find(s => s.id === 's1')?.title).toBe('Kept chat')
+  })
+
+  it("lists a machine's own row beside another machine's copy of the same id", async () => {
+    const laptop = session({ id: 's1', profile: 'default', title: 'Laptop copy' })
+    $sessions.set([laptop])
+    mockGetSession.mockResolvedValueOnce(session({ id: 's1', title: 'Studio copy' }))
+
+    await resolveStoredSession('s1', { connectionId: 'studio', profile: 'default' })
+
+    expect($sessions.get().map(row => row.title)).toEqual(['Studio copy', 'Laptop copy'])
+  })
+
+  it('names a chat on a mapped profile as the lists do, so a second read finds the same row', async () => {
+    const route = { connectionId: 'studio', profile: 'work', targetProfile: 'ceo' }
+    mockGetSession.mockResolvedValueOnce(session({ id: 's1', title: 'Mapped' }))
+
+    expect(await resolveStoredSession('s1', route)).toMatchObject({ connection_id: 'studio', profile: 'ceo' })
+    expect(await resolveStoredSession('s1', route)).toMatchObject({ profile: 'ceo' })
+    expect(mockGetSession).toHaveBeenCalledTimes(1)
   })
 
   it('does not recache a stale by-id row when its tombstone clears before the response', async () => {
@@ -324,12 +359,5 @@ describe('cachedSessionRow owner preference', () => {
     $projectTree.set([projectNode([], [session({ connection_id: 'rigremote', id: 's1', profile: 'default' })])])
 
     expect(cachedSessionRow('s1')).toMatchObject({ connection_id: 'rigremote' })
-  })
-
-  it('keeps the plain Recents row when nothing carries an owner', () => {
-    $sessions.set([session({ cwd: '/only', id: 's1' })])
-
-    expect(cachedSessionRow('s1')).toMatchObject({ cwd: '/only' })
-    expect(cachedSessionRow('missing')).toBeUndefined()
   })
 })

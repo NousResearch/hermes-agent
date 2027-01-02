@@ -213,6 +213,7 @@ class TestTelegramApprovalCallback:
         """
         adapter = _make_adapter()
         adapter._approval_state[5] = "agent:main:telegram:group:12345:99"
+        adapter._approval_request_ids[5] = "req-5"
         adapter.pause_typing_for_chat("12345")
         assert "12345" in adapter._typing_paused
 
@@ -231,7 +232,7 @@ class TestTelegramApprovalCallback:
         context = MagicMock()
 
         with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False):
-            with patch("tools.approval.resolve_gateway_approval", return_value=1):
+            with patch("approval.gate.resolve_gateway_approval", return_value=1):
                 await adapter._handle_callback_query(update, context)
 
         assert "12345" not in adapter._typing_paused
@@ -241,6 +242,7 @@ class TestTelegramApprovalCallback:
     async def test_approval_callback_escapes_dynamic_user_name(self):
         adapter = _make_adapter()
         adapter._approval_state[3] = "agent:main:telegram:group:12345:99"
+        adapter._approval_request_ids[3] = "req-3"
 
         query = AsyncMock()
         query.data = "ea:once:3"
@@ -257,7 +259,7 @@ class TestTelegramApprovalCallback:
         query.from_user.id = "12345"
 
         with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False):
-            with patch("tools.approval.resolve_gateway_approval", return_value=1):
+            with patch("approval.gate.resolve_gateway_approval", return_value=1):
                 await adapter._handle_callback_query(update, context)
 
         edit_kwargs = query.edit_message_text.call_args[1]
@@ -283,7 +285,7 @@ class TestTelegramApprovalCallback:
         update.callback_query = query
         context = MagicMock()
 
-        with patch("tools.approval.resolve_gateway_approval") as mock_resolve:
+        with patch("approval.gate.resolve_gateway_approval") as mock_resolve:
             with patch("hermes_constants.get_hermes_home", return_value=tmp_path):
                 # Allow the caller — the new fail-closed allowlist gate
                 # (#24457) rejects empty TELEGRAM_ALLOWED_USERS, but this
@@ -356,3 +358,103 @@ class TestTelegramApprovalCallback:
         assert runner.last_source.platform == Platform.TELEGRAM
         assert runner.last_source.user_id == "222"
 
+
+
+@pytest.mark.asyncio
+async def test_resolved_approval_keeps_the_request_and_appends_the_decision():
+    """The resolved prompt keeps its own rendering (command + reason, minus the moot deadline line) with the
+    decision appended; a prompt the appended line pushes past the cap falls back to the decision alone
+    instead of keeping live buttons."""
+    from telegram.error import BadRequest
+    for edit_fails in (False, True):
+        adapter = _make_adapter()
+        adapter._approval_state[7] = "agent:main:telegram:group:12345:99"
+        adapter._approval_request_ids[7] = "req-7"
+        query = AsyncMock()
+        query.data = "ea:once:7"
+        query.message = MagicMock()
+        query.message.chat_id = 12345
+        prompt_html = "<b>Dangerous command</b>\n<pre>rm -rf ./build &amp;&amp; ls</pre>\nReason: delete"
+        query.message.text_html = prompt_html + adapter._ea_deadline_line()  # moot once decided: dropped
+        query.from_user = MagicMock(first_name="Ana & Bo", id="12345")
+        query.edit_message_text = AsyncMock(side_effect=[BadRequest("Message is too long"), None] if edit_fails else None)
+        with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False), \
+                patch("approval.gate.resolve_gateway_approval", return_value=1):
+            await adapter._handle_callback_query(MagicMock(callback_query=query), MagicMock())
+        final = query.edit_message_text.call_args.kwargs
+        assert final["reply_markup"] is None
+        if edit_fails:
+            assert "MARKDOWN_V2" in repr(final["parse_mode"]) and "rm -rf" not in final["text"]
+        else:
+            assert final["parse_mode"] == "HTML"
+            assert final["text"].startswith(prompt_html + "\n\n— ")
+            assert "Ana &amp; Bo" in final["text"]
+
+
+@pytest.mark.asyncio
+async def test_resolved_approval_network_error_does_not_overwrite_the_prompt():
+    """Only a rejected edit falls back to the decision-only text; a network error after an edit that may
+    have landed must not replace the kept prompt."""
+    from telegram.error import TimedOut
+    adapter = _make_adapter()
+    adapter._approval_state[7] = "agent:main:telegram:group:12345:99"
+    adapter._approval_request_ids[7] = "req-7"
+    query = AsyncMock()
+    query.data = "ea:once:7"
+    query.message = MagicMock(chat_id=12345, text_html="<b>Dangerous command</b>\n<pre>rm -rf ./build</pre>")
+    query.from_user = MagicMock(first_name="Ana", id="12345")
+    query.edit_message_text = AsyncMock(side_effect=[TimedOut("timed out"), None])
+    with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False), \
+            patch("approval.gate.resolve_gateway_approval", return_value=1):
+        await adapter._handle_callback_query(MagicMock(callback_query=query), MagicMock())
+    assert query.edit_message_text.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 0])
+async def test_a_tapped_schedule_card_keeps_the_schedule_wording(count):
+    """The tap runs outside the runner's kind binding: the resolved schedule card must still drop the
+    schedule deadline line and, when expired, not claim a command was waiting."""
+    from gateway.platforms.base_exec_approval import with_approval_kind
+    adapter = _make_adapter()
+    adapter._bot.send_message = AsyncMock(return_value=MagicMock(message_id=42))
+    plan = 'Schedule "check-in" (tomorrow at 09:00): remind me to check in'
+    with patch("gateway.platforms.base_exec_approval.approval_timeout_seconds", return_value=300):
+        await with_approval_kind("schedule", adapter.send_exec_approval(
+            chat_id="12345", command=plan, session_key="agent:main:telegram:dm:12345", description=plan,
+            request_id="req-job"))
+        sent = adapter._bot.send_message.call_args.kwargs["text"]
+        approval_id = next(iter(adapter._approval_state))
+        query = AsyncMock()
+        query.data = f"ea:once:{approval_id}"
+        query.message = MagicMock(chat_id=12345, text_html=sent)
+        query.from_user = MagicMock(first_name="Ana", id="12345")
+        query.edit_message_text = AsyncMock()
+        with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False), \
+                patch("approval.gate.resolve_gateway_approval_card", return_value=count):
+            await adapter._handle_callback_query(MagicMock(callback_query=query), MagicMock())
+    final = query.edit_message_text.call_args.kwargs["text"]
+    assert "the job will NOT be created" in sent and "the job will NOT be created" not in final
+    assert "no command was waiting" not in final
+
+
+@pytest.mark.asyncio
+async def test_a_tapped_schedule_card_keeps_its_kind_without_a_request_id():
+    """The card's kind lives with the card itself, not in a store keyed by request id: a schedule card sent
+    with no request id (or after any number of other cards) still resolves as a schedule card."""
+    from gateway.platforms.base_exec_approval import with_approval_kind
+    adapter = _make_adapter()
+    adapter._bot.send_message = AsyncMock(return_value=MagicMock(message_id=42))
+    plan = 'Schedule "check-in" (tomorrow at 09:00): remind me to check in'
+    with patch("gateway.platforms.base_exec_approval.approval_timeout_seconds", return_value=300):
+        await with_approval_kind("schedule", adapter.send_exec_approval(
+            chat_id="12345", command=plan, session_key="agent:main:telegram:dm:12345", description=plan))
+        query = AsyncMock()
+        query.data = f"ea:once:{next(iter(adapter._approval_state))}"
+        query.message = MagicMock(chat_id=12345, text_html=adapter._bot.send_message.call_args.kwargs["text"])
+        query.from_user = MagicMock(first_name="Ana", id="12345")
+        query.edit_message_text = AsyncMock()
+        with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False), \
+                patch("approval.gate.resolve_gateway_approval_card", return_value=0):
+            await adapter._handle_callback_query(MagicMock(callback_query=query), MagicMock())
+    assert "no command was waiting" not in query.edit_message_text.call_args.kwargs["text"]

@@ -6,18 +6,22 @@ import { useGateway } from '../app/gatewayContext.js'
 import type { AppOverlaysProps } from '../app/interfaces.js'
 import { $overlayState, hasFloatingPanel, patchOverlayState } from '../app/overlayStore.js'
 import { $uiSessionId, $uiTheme } from '../app/uiStore.js'
+import { NATIVE_MODE } from '../config/env.js'
 
 import { ActiveSessionSwitcher } from './activeSessionSwitcher.js'
 import { FloatBox } from './appChrome.js'
 import { BillingOverlay } from './billingOverlay.js'
 import { ConnectionSetupOverlay } from './connectionSetupOverlay.js'
-import { SecretPrompt, SudoPrompt, VaultUnlockPrompt } from './maskedPrompt.js'
+import { ConnectorsOverlay } from './connectorsOverlay.js'
+import { MailOverlay } from './mailOverlay.js'
+import { SecretPrompt, SudoPrompt, VaultCodePrompt, VaultSaveLoginPrompt, VaultUnlockPrompt } from './maskedPrompt.js'
 import { ModelPicker } from './modelPicker.js'
 import { OverlayHint } from './overlayControls.js'
 import { listRowStyle } from './overlayPrimitives.js'
 import { PetPicker } from './petPicker.js'
 import { PluginsHub } from './pluginsHub.js'
 import { ApprovalPrompt, ClarifyPrompt, ConfirmPrompt } from './prompts.js'
+import { RewindBrowse } from './rewindBrowse.js'
 import { SkillsHub } from './skillsHub.js'
 import { SubscriptionOverlay } from './subscriptionOverlay.js'
 import { WidgetGrid, type WidgetGridWidget } from './widgetGrid.js'
@@ -59,19 +63,27 @@ function PromptCell({ children, cols, id }: { children: ReactNode; cols: number;
 export function PromptZone({
   cols,
   onApprovalChoice,
+  onApprovalTell,
+  onApprovalType,
   onClarifyCancel,
   onClarifyQuestionAnswer,
   onSecretSubmit,
   onSudoSubmit,
+  onVaultCodeSubmit,
+  onVaultSaveLoginSubmit,
   onVaultUnlockSubmit
 }: Pick<
   AppOverlaysProps,
   | 'cols'
   | 'onApprovalChoice'
+  | 'onApprovalTell'
+  | 'onApprovalType'
   | 'onClarifyCancel'
   | 'onClarifyQuestionAnswer'
   | 'onSecretSubmit'
   | 'onSudoSubmit'
+  | 'onVaultCodeSubmit'
+  | 'onVaultSaveLoginSubmit'
   | 'onVaultUnlockSubmit'
 >) {
   const overlay = useStore($overlayState)
@@ -80,7 +92,15 @@ export function PromptZone({
   if (overlay.approval) {
     return (
       <PromptCell cols={cols} id="approval">
-        <ApprovalPrompt cols={cols} onChoice={onApprovalChoice} req={overlay.approval} t={theme} />
+        <ApprovalPrompt
+          cols={cols}
+          key={overlay.approval.requestId}
+          onChoice={onApprovalChoice}
+          onTell={onApprovalTell}
+          onType={onApprovalType}
+          req={overlay.approval}
+          t={theme}
+        />
       </PromptCell>
     )
   }
@@ -122,6 +142,35 @@ export function PromptZone({
       <PromptCell cols={cols} id="connection">
         <ConnectionSetupOverlay cols={cols} t={theme} />
       </PromptCell>
+    )
+  }
+
+  if (overlay.rewind) {
+    const req = overlay.rewind
+    const close = () => patchOverlayState({ rewind: null })
+
+    const closeThen =
+      <A,>(fn: (arg: A) => void) =>
+      (arg: A) => {
+        close()
+        fn(arg)
+      }
+
+    return (
+      <Box flexDirection="column" flexShrink={0} paddingX={1}>
+        <RewindBrowse
+          cols={cols}
+          native={NATIVE_MODE}
+          onBack={close}
+          onClose={close}
+          onEdit={closeThen(req.onEdit)}
+          onFork={closeThen(req.onFork)}
+          onPaste={closeThen(req.onPaste)}
+          onType={closeThen(req.onType)}
+          req={req}
+          t={theme}
+        />
+      </Box>
     )
   }
 
@@ -185,6 +234,33 @@ export function PromptZone({
           cols={cols}
           displayName={overlay.vaultUnlock.displayName}
           onSubmit={onVaultUnlockSubmit}
+          t={theme}
+        />
+      </PromptCell>
+    )
+  }
+
+  if (overlay.vaultSaveLogin) {
+    return (
+      <PromptCell cols={cols} id="vault-save-login">
+        <VaultSaveLoginPrompt
+          cols={cols}
+          onReady={onVaultSaveLoginSubmit}
+          site={overlay.vaultSaveLogin.site}
+          t={theme}
+        />
+      </PromptCell>
+    )
+  }
+
+  if (overlay.vaultCode) {
+    return (
+      <PromptCell cols={cols} id="vault-code">
+        <VaultCodePrompt
+          cols={cols}
+          hint={overlay.vaultCode.hint}
+          onSubmit={onVaultCodeSubmit}
+          site={overlay.vaultCode.site}
           t={theme}
         />
       </PromptCell>
@@ -303,7 +379,13 @@ export function FloatingOverlays({
       id: 'skills-hub',
       render: width => (
         <FloatBox color={theme.color.border}>
-          <SkillsHub gw={gw} maxWidth={width} onClose={() => patchOverlayState({ skillsHub: false })} t={theme} />
+          <SkillsHub
+            gw={gw}
+            maxWidth={width}
+            onClose={() => patchOverlayState({ skillsHub: false })}
+            onReport={lines => patchOverlayState({ pager: { lines, offset: 0 }, skillsHub: false })}
+            t={theme}
+          />
         </FloatBox>
       )
     })
@@ -315,6 +397,33 @@ export function FloatingOverlays({
       render: width => (
         <FloatBox color={theme.color.border}>
           <PluginsHub gw={gw} maxWidth={width} onClose={() => patchOverlayState({ pluginsHub: false })} t={theme} />
+        </FloatBox>
+      )
+    })
+  }
+
+  if (overlay.connectors) {
+    widgets.push({
+      id: 'connectors',
+      render: width => (
+        <FloatBox color={theme.color.border}>
+          <ConnectorsOverlay
+            gw={gw}
+            maxWidth={width}
+            onClose={() => patchOverlayState({ connectors: false })}
+            t={theme}
+          />
+        </FloatBox>
+      )
+    })
+  }
+
+  if (overlay.mail) {
+    widgets.push({
+      id: 'mail',
+      render: width => (
+        <FloatBox color={theme.color.border}>
+          <MailOverlay gw={gw} maxWidth={width} onClose={() => patchOverlayState({ mail: false })} t={theme} />
         </FloatBox>
       )
     })

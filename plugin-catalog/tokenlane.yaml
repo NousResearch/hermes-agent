@@ -1,0 +1,21 @@
+name: tokenlane
+title: Tokenlane
+repo: https://github.com/dpa-plus/hermes-tokenlane
+sha: 8704133da7c901a6122ba826a0c868fa0cfb9944
+description: >-
+  Chat models with tool calling for Tokenlane business accounts.
+  Hermes sends the API key, conversation, tool definitions and results to
+  https://api.tokenlane.de/v1. Tokenlane routes requests to inference providers
+  according to the workspace policy. The plugin stores no credentials.
+maintainer: jannikhst
+tier: community
+category: models
+docs_url: https://github.com/dpa-plus/hermes-tokenlane#readme
+version: "0.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - TOKENLANE_API_KEY
+requires_hermes: ">=0.23.0"

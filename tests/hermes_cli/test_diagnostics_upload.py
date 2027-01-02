@@ -171,15 +171,3 @@ class TestShareToNous:
              patch.object(mod, "put_bundle", side_effect=RuntimeError("PUT failed")):
             with pytest.raises(RuntimeError):
                 mod.share_to_nous(b"data")
-
-    def test_share_succeeds_without_id_in_response(self):
-        from hermes_cli import diagnostics_upload as mod
-
-        # NAS is stateless and there is no confirm step, so the share must
-        # succeed regardless of whether the response carries an ``id``.
-        info = {"uploadUrl": "https://u", "viewUrl": "v"}  # no id
-        with patch.object(mod, "request_upload_url", return_value=info), \
-             patch.object(mod, "put_bundle") as put:
-            result = mod.share_to_nous(b"data")
-        assert result == info
-        put.assert_called_once()

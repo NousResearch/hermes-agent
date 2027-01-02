@@ -7,15 +7,18 @@ line count, trailing newline), so each proves the compound reply carries
 that answer.
 """
 
+import ntpath
 import os
 import sys
 import threading
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from tools.environments.local import LocalEnvironment
-from tools.file_operations import ExecuteResult, ShellFileOperations
+from terminal_backends.local import LocalEnvironment
+from tools.builtin.files import models
+from tools.builtin.files.operations import ExecuteResult, ShellFileOperations
 
 pytestmark = pytest.mark.platforms("posix")  # POSIX shell probes
 
@@ -110,12 +113,12 @@ class TestReadFileOneRoundTrip:
 
     def test_bom_stripped_on_first_page(self, shell, tmp_path):
         ops, calls = shell
-        r = ops.read_file(_write(tmp_path, "f.txt", "﻿hello\n".encode("utf-8")))
+        r = ops.read_file(_write(tmp_path, "f.txt", "﻿hello\n".encode()))
         assert len(calls) == 1
         assert r.content == "1|hello"
 
     def test_crlf_bytes_survive(self, shell, tmp_path):
-        ops, calls = shell
+        ops, _calls = shell
         r = ops.read_file(_write(tmp_path, "g.txt", b"x\r\ny\r\n"))
         assert r.content == "1|x\r\n2|y\r"
 
@@ -128,15 +131,15 @@ class TestReadFileOneRoundTrip:
         assert second == "2|short"
 
     def test_relative_path_resolves_against_env_cwd(self, shell, tmp_path):
-        ops, calls = shell
+        ops, _calls = shell
         _write(tmp_path, "rel.txt", b"here\n")
         r = ops.read_file("rel.txt")
         assert r.error is None and r.content == "1|here"
 
     def test_sentinel_lookalike_in_content_reads_intact(self, shell, tmp_path):
-        ops, calls = shell
+        ops, _calls = shell
         lookalike = "__HERMES_RF_" + "ab" * 16 + "__"
-        p = _write(tmp_path, "s.txt", f"x\n{lookalike}\ny\n".encode("utf-8"))
+        p = _write(tmp_path, "s.txt", f"x\n{lookalike}\ny\n".encode())
         r = ops.read_file(p)
         assert r.error is None and r.total_lines == 3
         assert r.content == f"1|x\n2|{lookalike}\n3|y"
@@ -150,8 +153,24 @@ class TestReadFileNonTextPaths:
         assert r.error and "File not found" in r.error
         assert any(s.endswith("notes.txt") for s in r.similar_files)
 
+    def test_missing_folder_names_nearest_existing_one(self, shell, tmp_path):
+        # A removed worktree / moved folder: the miss names the folder, not just the file.
+        ops, _calls = shell
+        (tmp_path / "src").mkdir()
+        r = ops.read_file(str(tmp_path / "sr" / "deep" / "app.ts"))
+        assert r.not_found
+        assert f"The folder {tmp_path / 'sr'} does not exist" in r.error
+        assert f"nearest folder that does is {tmp_path}." in r.error
+        assert r.similar_files == [str(tmp_path / "src")]
+
+    def test_folder_suggestions_keep_the_searched_filesystems_path_syntax(self, monkeypatch):
+        """On a Windows host an SSH/Docker folder keeps "/", a local drive folder keeps "\\"."""
+        monkeypatch.setattr(models, "os", SimpleNamespace(path=ntpath))
+        assert models.similar_names(["src"], "sr", "/repo") == ["/repo/src"]
+        assert models.similar_names(["src"], "sr", "D:\\") == ["D:\\src"]
+
     def test_unicode_variant_retry_still_works(self, shell, tmp_path):
-        ops, calls = shell
+        ops, _calls = shell
         # A curly apostrophe vs the ASCII one: visually identical in a
         # terminal, and — unlike NFC/NFD — never aliased by the filesystem
         # (APFS resolves NFD lookups to NFC files directly, which would skip
@@ -203,6 +222,30 @@ class TestReadFileNonTextPaths:
         assert "not a regular file" in box["r"].error
         assert len(calls) == 1
 
+    @pytest.mark.parametrize("fixture", ["shell", "native"])
+    def test_patch_on_fifo_fails_fast_with_reason(self, fixture, request, tmp_path):
+        # patch's byte-exact read went straight to ``base64 < fifo`` and sat out the exec timeout.
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("no mkfifo")
+        ops, _calls = request.getfixturevalue(fixture)
+        fifo = tmp_path / "pipe"
+        os.mkfifo(fifo)
+        box = {}
+        t = threading.Thread(target=lambda: box.update(r=ops.patch_replace(str(fifo), "a", "b")), daemon=True)
+        t.start()
+        t.join(20)
+        assert not t.is_alive(), "patch_replace blocked on a writer-less FIFO"
+        assert "not a regular file" in box["r"].error
+
+    def test_patch_error_never_carries_a_cut_off_transfer(self, shell, tmp_path, monkeypatch):
+        """A remote read stopped midway returns what arrived so far: the file itself, base64-encoded."""
+        ops, _calls = shell
+        target = _write(tmp_path, "a.txt", b"hello\n")
+        cut_off = ExecuteResult(stdout="__HERMES_RB_0__\naGVsbG8K\n[Command interrupted]", exit_code=130)
+        monkeypatch.setattr(ops, "_read_exact_bytes", lambda p: ops._read_exact_shell(p, None, None))
+        monkeypatch.setattr(ops, "_fenced_read", lambda *a: (None, None, cut_off))
+        assert ops.patch_replace(target, "hello", "bye").error == f"Failed to read file: {target}"
+
 class TestWriteFileRoundTrips:
     """write_file: one probe, one atomic write, one hash check (three calls)."""
 
@@ -229,10 +272,10 @@ class TestWriteFileRoundTrips:
     def test_bom_is_read_from_disk_and_preserved(self, shell, tmp_path):
         ops, calls = shell
         p = tmp_path / "bom.txt"
-        p.write_bytes("﻿old\n".encode("utf-8"))
+        p.write_bytes("﻿old\n".encode())
         r = ops.write_file(str(p), "new\n")
         assert r.error is None and len(calls) == 3
-        assert p.read_bytes() == "﻿new\n".encode("utf-8")
+        assert p.read_bytes() == "﻿new\n".encode()
 
     def test_pre_content_read_rides_the_same_probe(self, shell, tmp_path):
         """A lintable extension wants the old text (lint delta); it comes
@@ -256,7 +299,7 @@ class TestWriteFileRoundTrips:
         assert p.read_bytes() == b"hi\n"
 
     def test_unparseable_probe_reply_falls_back_to_separate_probes(self, shell, tmp_path):
-        ops, calls = shell
+        ops, _calls = shell
         p = tmp_path / "crlf.txt"
         p.write_bytes(b"a\r\nb\r\n")
         real_exec = ops._exec
@@ -341,7 +384,7 @@ class TestNativeRead:
         # file recovery's directory listing; the tilde probe is a fixed
         # ``echo $HOME`` that never embeds the path. Nothing else runs.
         for c in calls:
-            assert c == "echo $HOME" or c.startswith("ls -1 '~; echo PWNED"), c
+            assert c == "echo $HOME" or c.startswith("ls -1 -- '~; echo PWNED"), c
 
     def test_fifo_refused_without_a_shell_and_without_blocking(self, native, tmp_path):
         if not hasattr(os, "mkfifo"):
@@ -374,11 +417,11 @@ PARITY_CASES = [
     ("blank_tail", b"a\n\n", {}),
     ("crlf", b"x\r\ny\r\n", {}),
     ("lone_cr", b"a\rb\n", {}),
-    ("bom", "﻿hello\n".encode("utf-8"), {}),
+    ("bom", "﻿hello\n".encode(), {}),
     ("empty", b"", {}),
     ("single_no_newline", b"solo", {}),
     ("only_newline", b"\n", {}),
-    ("unicode", "héllo wörld\n汉字\n".encode("utf-8"), {}),
+    ("unicode", "héllo wörld\n汉字\n".encode(), {}),
     ("long_line", b"a" * 9000 + b"\nshort\n", {}),
     ("multibyte_long_line", ("汉" * 4000 + "\nx\n").encode("utf-8"), {}),
     ("multi_chunk_line", b"b" * 3_000_000 + b"\nz\n", {}),
@@ -454,7 +497,7 @@ class TestNativeReadParity:
 
 class TestCompoundFallback:
     def test_unparseable_reply_falls_back_to_sequential_probes(self, shell, tmp_path):
-        ops, calls = shell
+        ops, _calls = shell
         p = _write(tmp_path, "a.txt", b"one\ntwo\n")
         real_exec = ops._exec
 

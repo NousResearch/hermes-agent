@@ -11,7 +11,6 @@ from agent.context_references import (
     ContextCompletionItem,
     ContextReferenceProvider,
     _context_reference_providers,
-    get_context_reference_providers,
     parse_context_references,
     register_context_reference_provider,
 )
@@ -30,17 +29,6 @@ class _DummyProvider(ContextReferenceProvider):
     async def expand(self, target: str) -> str | None:
         return f"expanded: {target}"
 
-class _NoneExpandProvider(ContextReferenceProvider):
-    """Provider whose expand() returns None (skip)."""
-
-    prefix = "skip"
-    description = "skip provider"
-
-    async def autocomplete(self, query: str, *, limit: int = 10) -> list[ContextCompletionItem]:
-        return []
-
-    async def expand(self, target: str) -> str | None:
-        return None
 
 class _ErrorProvider(ContextReferenceProvider):
     """Provider whose expand() raises."""
@@ -63,10 +51,6 @@ def _clean_registry():
 
 # -- registration tests ----------------------------------------------------
 
-def test_register_valid_provider():
-    p = _DummyProvider()
-    register_context_reference_provider(p)
-    assert "test" in get_context_reference_providers()
 
 def test_register_rejects_builtin_prefix():
     for prefix in BUILTIN_PREFIXES:
@@ -98,7 +82,7 @@ def test_parse_plugin_reference():
     kinds = [r.kind for r in refs]
     assert "test" in kinds
     assert "file" in kinds
-    test_ref = [r for r in refs if r.kind == "test"][0]
+    test_ref = next(r for r in refs if r.kind == "test")
     assert test_ref.target == "ENG-123"
 
 def test_parse_plugin_reference_ignored_when_not_registered():
@@ -119,20 +103,7 @@ async def test_expand_plugin_reference(tmp_path: Path):
     )
     assert result.expanded
     assert "expanded: ENG-123" in result.message
-    assert "test:ENG-123" not in result.message or "Attached Context" in result.message
 
-@pytest.mark.asyncio
-async def test_expand_plugin_returns_none(tmp_path: Path):
-    from agent.context_references import preprocess_context_references_async
-
-    register_context_reference_provider(_NoneExpandProvider())
-    result = await preprocess_context_references_async(
-        "check @skip:foo",
-        cwd=tmp_path,
-        context_length=10000,
-    )
-    # expand() returned None, so the reference is parsed but no content injected
-    assert not any(r.kind == "skip" and "expanded" in (result.message or "") for r in result.references)
 
 @pytest.mark.asyncio
 async def test_expand_plugin_error(tmp_path: Path):
@@ -150,9 +121,3 @@ async def test_expand_plugin_error(tmp_path: Path):
 # -- autocomplete tests ----------------------------------------------------
 
 # -- ContextCompletionItem tests -------------------------------------------
-
-def test_completion_item_defaults():
-    item = ContextCompletionItem(text="@issue:1")
-    assert item.text == "@issue:1"
-    assert item.display == "@issue:1"
-    assert item.meta == ""

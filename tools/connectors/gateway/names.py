@@ -47,13 +47,16 @@ def parse_connector_name(name: object) -> Optional[ConnectorName]:
     prefix, connector, tool = parts
     if prefix != "connectors" or not connector or not tool:
         return None
+    if any(ch.isspace() or ch == "\ufeff" for ch in connector + tool):
+        # The gateway trims both, so `connectors__ linear__X` would reach `linear` past a per-agent off
+        # check that compares the untrimmed name. No real slug holds whitespace: reject it as malformed.
+        return None
     return ConnectorName(raw=name, connector=connector, tool=tool)
 
 
 def format_connector_name(connector: str, tool: str) -> str:
     prefix = f"{connector.upper()}_"
-    if tool.startswith(prefix):
-        tool = tool[len(prefix):]
+    tool = tool.removeprefix(prefix)
     return f"{CONNECTOR_NAME_PREFIX}{connector}__{tool}"
 
 

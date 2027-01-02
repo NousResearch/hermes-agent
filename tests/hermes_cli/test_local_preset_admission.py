@@ -35,7 +35,7 @@ def test_optional_draft_is_enabled_only_with_room_at_the_selected_window(tmp_pat
     from hermes_cli.local_runtime import bootstrap, catalog
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    entry = next(e for e in catalog.CATALOG if e.draft)
+    entry = next(e for e in catalog.CATALOG if e.draft and e.draft_spec_type == "draft-dspark")
     main = tmp_path / f"{entry.variants[0].model_id}.gguf"
     draft = bootstrap.assets_dir() / entry.draft.local_name
     draft.parent.mkdir(parents=True, exist_ok=True)
@@ -62,7 +62,7 @@ def test_optional_draft_is_enabled_only_with_room_at_the_selected_window(tmp_pat
     draft_cost = (draft_profile.weights_bytes
                   + ctx_bytes(draft_profile, result.window, flash_attention=False)
                   + RUNTIME_OVERHEAD_BYTES
-                  + ub_logits_bytes(draft_profile.n_vocab, mtp_capable=False))
+                  + ub_logits_bytes(draft_profile.n_vocab, mtp_capable=False, prefill=True))
     device_boundary = RUNTIME_OVERHEAD_BYTES + draft_cost
     exact = replace(roomy, usable_vram_bytes=device_boundary, total_device_bytes=device_boundary)
     assert "model-draft" in presets.preset_for_model(main, exact, set()).keys

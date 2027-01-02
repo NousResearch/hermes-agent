@@ -21,6 +21,10 @@ if TYPE_CHECKING:  # aiohttp is an optional dependency of every adapter using th
 
 logger = logging.getLogger(__name__)
 
+# ``(profile, path)`` -> the plugin adapter whose webhook Hermes serves there. Claimed before the adapter is
+# published: a profile's adapters connect at the same time.
+_plugin_paths: dict[tuple[str, str], Any] = {}
+
 _WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "*"})
 
 
@@ -55,9 +59,9 @@ def shared_listener_base(runner: Any) -> Optional[str]:
 
 
 async def bind_listener(
-    adapter: Any, app: "web.Application", host: Optional[str], port: int, ingress_path: str, *,
+    adapter: Any, app: web.Application, host: Optional[str], port: int, ingress_path: str, *,
     reuse_address: Optional[bool] = None, access_log: Any = ...,
-) -> Optional["web.AppRunner"]:
+) -> Optional[web.AppRunner]:
     """Start *app* on ``host:port`` and return its ``AppRunner`` — or, in shared-listener mode,
     publish *app* for ``/p/<profile>/`` forwarding and return None (nothing bound). ``ingress_path``
     is the adapter's primary callback path, used for the log line and runtime status."""
@@ -74,10 +78,17 @@ async def bind_listener(
     except BaseException:
         await runner.cleanup()
         raise
+    # The port actually bound (a requested 0 is the OS-picked one), for readers that must not load the
+    # adapter (the dashboard topology).
+    bound = next((addr[1] for addr in runner.addresses if isinstance(addr, tuple) and len(addr) >= 2), port)
+    adapter._bound_listener_base = listener_base_url(host, bound)  # _mark_connected stamps it again
+    write = getattr(adapter, "_write_runtime_status_safe", None)
+    if callable(write):
+        write("listener", listener_base=adapter._bound_listener_base)
     return runner
 
 
-def publish_shared_ingress(adapter: Any, app: "web.Application", ingress_path: str) -> None:
+def publish_shared_ingress(adapter: Any, app: web.Application, ingress_path: str) -> None:
     """Freeze *app* and expose it to the default listener; records the ``/p/<profile>/`` URL."""
     profile = shared_ingress_profile(adapter)
     app.freeze()
@@ -104,28 +115,69 @@ def publish_shared_ingress(adapter: Any, app: "web.Application", ingress_path: s
         write("shared_ingress", ingress_url=adapter._shared_ingress_url)
 
 
-def shared_ingress_apps(runner: Any, profile: Optional[str]) -> list[tuple[Any, "web.Application"]]:
+def _routes_path(app: web.Application, path: str) -> bool:
+    for resource in app.router.resources():
+        info = resource.get_info()
+        pattern = info.get("pattern")
+        if info.get("path") == path or (pattern is not None and pattern.fullmatch(path)):
+            return True
+    return False
+
+
+def claim_shared_path(adapter: Any, path: str) -> bool:
+    """Reserve *path* for a plugin's webhook in *adapter*'s profile. False when another platform of the profile
+    has it. A new adapter of the same platform takes it over. Always True outside shared-listener mode."""
+    profile = shared_ingress_profile(adapter)
+    if profile is None:
+        return True
+    holder = _plugin_paths.get((profile, path))
+    if holder is not None and holder.platform != adapter.platform:
+        return False
+    if any(other.platform != adapter.platform and _routes_path(app, path)
+           for other, app in shared_ingress_apps(adapter.gateway_runner, profile)):
+        return False
+    _plugin_paths[profile, path] = adapter
+    return True
+
+
+def release_shared_path(adapter: Any) -> None:
+    """Withdraw a plugin's webhook from the shared listener."""
+    adapter._shared_ingress_app = None
+    for key in [key for key, holder in _plugin_paths.items() if holder is adapter]:
+        del _plugin_paths[key]
+
+
+def shared_ingress_apps(runner: Any, profile: Optional[str]) -> list[tuple[Any, web.Application]]:
     """``(adapter, app)`` for every shared-listener adapter of a NAMED served profile. ``default`` and
     unknown profiles yield nothing: the default's port-binders own their own ports, and a profile
-    without a live adapter must never fall back to another profile's."""
+    without a live adapter must never fall back to another profile's. Plugin webhooks come last, so one never
+    takes a path from an adapter that published it later."""
     if not profile or profile == "default":
         return []
     adapters = (getattr(runner, "_profile_adapters", None) or {}).get(profile) or {}
-    return [
+    published = [
         (adapter, app) for adapter in adapters.values()
         if (app := getattr(adapter, "_shared_ingress_app", None)) is not None
     ]
+    plugins = {id(holder) for holder in _plugin_paths.values()}
+    return sorted(published, key=lambda entry: id(entry[0]) in plugins)
 
 
 async def dispatch_profile_ingress(
-    runner: Any, profile: Optional[str], tail: str, request: "web.Request", *, scoped: bool = False,
-) -> "web.StreamResponse":
+    runner: Any, profile: Optional[str], tail: str, request: web.Request, *, scoped: bool = False,
+) -> web.StreamResponse:
     """Forward ``/p/<profile>/<tail>`` to the served profile's adapter app that routes ``/<tail>``,
     under that profile's runtime scope (``scoped=True`` when the caller already entered it). 404 when
     no adapter of *profile* serves the path."""
     from aiohttp import web
     from aiohttp.web_urldispatcher import MatchInfoError
     candidates = shared_ingress_apps(runner, profile)
+    from gateway.run_runtime import profile_parked
+    if not candidates and profile_parked(runner, profile):
+        # Its adapters come back with it (a rescan or restart): the platform retries a 503.
+        from gateway.parked_route_refusal import ParkedRouteRefused
+        raise web.HTTPServiceUnavailable(text="Profile temporarily unavailable; retry",
+                                         headers=ParkedRouteRefused.headers)
     if not profile or not candidates:
         raise web.HTTPNotFound(text="Unknown or unconfigured profile")
     rel_url = request.rel_url.with_path("/" + tail.lstrip("/"), keep_query=True, keep_fragment=True)

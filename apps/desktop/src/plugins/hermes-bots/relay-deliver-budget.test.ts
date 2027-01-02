@@ -21,11 +21,11 @@ import {
 
 const repoRoot = join(process.cwd(), '..', '..')
 const configDefaults = readFileSync(join(repoRoot, 'hermes_cli/config_defaults.py'), 'utf8')
-const relayPlumbing = readFileSync(join(repoRoot, 'tools/bot_relay.py'), 'utf8')
+const relayPlumbing = readFileSync(join(repoRoot, 'bots/relay.py'), 'utf8')
 
 function pyConstant(name: string): number {
   const match = relayPlumbing.match(new RegExp(`^${name}\\s*=\\s*(\\d+)`, 'm'))
-  expect(match, `${name} must exist as a literal in tools/bot_relay.py`).toBeTruthy()
+  expect(match, `${name} must exist as a literal in bots/relay.py`).toBeTruthy()
 
   return Number(match![1])
 }
@@ -39,7 +39,7 @@ describe('bot_relay.deliver budget mirrors', () => {
   })
 
   it('mirrors the backend per-attempt turn timeout', () => {
-    // The backend names both numbers explicitly (tools/bot_relay.py) so the mirror is a
+    // The backend names both numbers explicitly (bots/relay.py) so the mirror is a
     // constant-to-constant check, not a count of textual subprocess.run(...) call sites.
     expect(RELAY_TURN_ATTEMPT_MS).toBe(pyConstant('TURN_ATTEMPT_TIMEOUT_SECONDS') * 1000)
     expect(RELAY_TURN_MAX_ATTEMPTS).toBe(pyConstant('TURN_MAX_ATTEMPTS'))

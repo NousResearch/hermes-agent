@@ -1,16 +1,18 @@
 import { act, cleanup, render } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, type NavigateFunction, useNavigate } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { $localModelsEnabled } from '@/store/local-models-flag'
+import { markOnboardingDecided } from '@/store/onboarding-presence'
 import { $awaitingResponse, $busy, $connection } from '@/store/session'
 import { $activeTip, $nextTipAt, $retiredTips, $tipsEnabled, $tipShownAt } from '@/store/tips'
 
-import { offerLocalSetupTip } from './local-setup-offer'
 import { useTipRotation } from './use-tip-rotation'
 
-vi.mock('./local-setup-offer', () => ({ offerLocalSetupTip: vi.fn(() => false) }))
+// Onboarding's due check answered "not due": first-run surfaces are free to show.
+markOnboardingDecided()
+
 vi.mock('@/store/tutorial-lifetime', () => ({ checkTutorialLifetime: vi.fn() }))
 
 const reply = async (request: { path: string }) =>
@@ -44,6 +46,8 @@ beforeEach(() => {
   vi.spyOn(Math, 'random').mockReturnValue(0)
   vi.spyOn(globalThis.document, 'hasFocus').mockReturnValue(true)
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 160, 32))
+  // jsdom has no hit testing: nothing covers the pill, so the pill is what a point on it hits.
+  window.document.elementFromPoint = () => window.document.querySelector('[data-tour="model-pill"]')
   $connection.set({ mode: 'local' } as never)
   $localModelsEnabled.set(true)
   $tipsEnabled.set(true)
@@ -69,7 +73,6 @@ it('offers the update at the first quiet moment despite tutorial settling and co
     await vi.advanceTimersByTimeAsync(2_000)
   })
   expect($activeTip.get()?.action?.label).toBe('Update now')
-  expect(offerLocalSetupTip).not.toHaveBeenCalled()
   expect(api.mock.calls.some(([request]) => 'method' in request && request.method === 'POST')).toBe(false)
 })
 
@@ -158,55 +161,6 @@ it('does not consume the update before the model pill is visible', async () => {
   expect($activeTip.get()?.action?.label).toBe('Update now')
 })
 
-it.each(['flag-off', 'tips-off', 'remote'])('does not read or offer when %s', async guard => {
-  if (guard === 'flag-off') {
-    $localModelsEnabled.set(false)
-  }
-
-  if (guard === 'tips-off') {
-    $tipsEnabled.set(false)
-  }
-
-  if (guard === 'remote') {
-    $connection.set({ mode: 'remote' } as never)
-  }
-
-  mount()
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(3_000)
-  })
-  expect(api).not.toHaveBeenCalled()
-  expect($activeTip.get()).toBeNull()
-})
-
-it('keeps tutorial settling and cooldown when no engine update is available', async () => {
-  api.mockImplementation(async request =>
-    request.path.endsWith('/jobs')
-      ? { jobs: [] }
-      : {
-          enabled: true,
-          runtime_installed: true,
-          update_available: false,
-          configured_tag: 'target'
-        }
-  )
-  mount()
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(4 * 60_000)
-  })
-  expect(offerLocalSetupTip).not.toHaveBeenCalled()
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(60_000)
-  })
-  expect(offerLocalSetupTip).toHaveBeenCalledTimes(1)
-  $nextTipAt.set(Date.now() + 6 * 60 * 60_000)
-  $activeTip.set(null)
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(60_000)
-  })
-  expect(offerLocalSetupTip).toHaveBeenCalledTimes(1)
-})
-
 it('stops the fast check when the host unmounts', async () => {
   api.mockImplementation(async request =>
     request.path.endsWith('/jobs')
@@ -229,4 +183,66 @@ it('stops the fast check when the host unmounts', async () => {
   })
   expect(api).toHaveBeenCalledTimes(calls)
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('does not run the 1s update timer on remote connections, sleeps across the 60s cache when up to date, and pauses on blur/hidden', async () => {
+  // Remote connection: zero update-timer wakes and zero elementFromPoint hits over 30s.
+  $connection.set({ mode: 'remote' } as never)
+  const hitTest = vi.spyOn(window.document, 'elementFromPoint')
+  const remoteView = mount()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(29_000)
+  })
+  expect(hitTest).not.toHaveBeenCalled()
+  expect(api).not.toHaveBeenCalled()
+  remoteView.unmount()
+
+  // Local connection with update_available: false -> sleeps across the 60s cache instead of hitting DOM every 1s.
+  $connection.set({ mode: 'local' } as never)
+  api.mockImplementation(async request =>
+    request.path.endsWith('/jobs')
+      ? { jobs: [] }
+      : { enabled: true, runtime_installed: true, update_available: false, configured_tag: 'target' }
+  )
+  const localView = mount()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2_000)
+  })
+  hitTest.mockClear()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(50_000)
+  })
+  // Was ~50 calls (1/s); now <= 2 (at most one re-check at expiry).
+  expect(hitTest.mock.calls.length).toBeLessThanOrEqual(2)
+
+  // Explicit blur pauses all timers cleanly.
+  act(() => {
+    window.dispatchEvent(new Event('blur'))
+  })
+  expect(vi.getTimerCount()).toBe(0)
+  localView.unmount()
+})
+
+it('does not measure the page again when the user switches chats', async () => {
+  let navigate!: NavigateFunction
+
+  function Router() {
+    navigate = useNavigate()
+
+    return <Harness />
+  }
+
+  render(
+    <MemoryRouter>
+      <Router />
+    </MemoryRouter>
+  )
+  const measured = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
+  measured.mockClear()
+
+  for (const chat of ['/chat-a', '/chat-b', '/chat-c']) {
+    await act(async () => void navigate(chat))
+  }
+
+  expect(measured).not.toHaveBeenCalled()
 })

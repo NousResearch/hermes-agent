@@ -92,9 +92,18 @@ export const ru: Translations = {
     webUi: "Web UI",
   },
 
+  // ── System page: Memory section ──
+  systemMemory: {
+    activeProvider: "Активный провайдер памяти",
+    noProvider: "нет — только встроенная",
+    builtinLayer: "Встроенный слой",
+    builtinNote: "MEMORY.md и USER.md — собственная память Hermes, независимая от внешних провайдеров. По умолчанию оба файла загружаются в сессии; переключатели конфигурации (memory.memory_enabled / memory.user_profile_enabled) отключают каждый из них. Внешний провайдер дополняет их, но никогда не заменяет.",
+  },
+
   status: {
     actionFailed: "Ошибка действия",
     actionFinished: "Завершено",
+    actionFinishedOwed: "Обновлено, но работа ещё не завершена (запустите `hermes update` снова, чтобы закончить)",
     actions: "Действия",
     agent: "Агент",
     activeSessions: "Активные сессии",
@@ -140,6 +149,7 @@ export const ru: Translations = {
     noMatch: "Нет сессий, соответствующих запросу",
     startConversation: "Начните разговор, чтобы увидеть его здесь",
     noMessages: "Нет сообщений",
+    showEarlier: "Показать предыдущие сообщения",
     untitledSession: "Сессия без названия",
     deleteSession: "Удалить сессию",
     confirmDeleteTitle: "Удалить сессию?",
@@ -208,7 +218,6 @@ export const ru: Translations = {
 
   models: {
     modelsUsed: "Использовано моделей",
-    estimatedCost: "Оценка стоимости",
     tokens: "токены",
     sessions: "сессии",
     avgPerSession: "ср./сессию",
@@ -361,6 +370,13 @@ export const ru: Translations = {
     authRequired: "Требуется аутентификация",
     authRequiredHint: "Выполните эту команду для аутентификации:",
     updateGit: "Git pull",
+    updateAll: "Обновить все",
+    updatingAll: "Обновление плагинов…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Обновлено ${updated}, требуют проверки ${needsReview}, с ошибкой ${failed}`,
+    autoUpdate: "Автообновление",
+    autoUpdateDesc: (hours: number) =>
+      `Автоматически применять обновления плагинов при проверке шлюзом (каждые ${hours} ч). Обновлённый код загружается в новых сессиях.`,
     versionBadge: "Версия",
     showInSidebar: "Показывать в боковой панели",
     hideFromSidebar: "Скрыть из боковой панели",
@@ -782,5 +798,26 @@ export const ru: Translations = {
       "путь к рабочей области (необязательно, выводится из исполнителя, если не указан)",
     logTruncated: "(показаны последние 100 KB — полный журнал в ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Прежний вход в ${name} всё ещё используется.`,
+    keep: "Оставить",
+    signOut: "Выйти",
+    signedOut: (name: string) => `Выполнен выход из ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Доступно для установки",
+    hint: "Платформы обмена сообщениями из каталога плагинов Hermes. Установка добавляет и включает плагин, затем открывает его настройку.",
+    badgeOfficial: "Официальный",
+    badgeVerified: "Проверенный",
+    disclosure: "Раскрытие:",
+    lazyInstallsOff: "Автоматическая установка плагинов отключена (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Этому плагину нужен пакет Python ${module}, но он не установлен. Обновите или переустановите плагин, затем перезапустите шлюз.`,
+    pluginNotLoaded: "Не удалось загрузить этот плагин. Причину смотрите в журнале шлюза.",
+    run: "Выполните:",
+    install: "Установить",
+    installing: "Установка…",
+    installed: (title: string) => `${title} установлен. Введите учётные данные, чтобы подключить его.`,
+    installFailed: (title: string) => `Не удалось установить ${title}`,
   },
 };

@@ -69,7 +69,7 @@ from agent.agent_runtime_helpers import sanitize_tool_call_arguments
 
 def simulate_compression(msgs):
     """Rewrite the middle of the history with fresh dict copies + a summary."""
-    head, mid, tail = msgs[:2], msgs[2:-6], msgs[-6:]
+    head, tail = msgs[:2], msgs[-6:]
     summary = {"role": "user", "content": "SUMMARY OF DROPPED CONTEXT " + UNI}
     new = [dict(m) if isinstance(m, dict) else m for m in head]
     new.append(summary)
@@ -134,7 +134,7 @@ def test_parity_token_memo():
 def test_parity_persist_bounded_scan():
     print("=== parity: _flush_messages_to_session_db bounded scan ===")
     import run_agent as ra
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     class FakeDB:
         def __init__(self):

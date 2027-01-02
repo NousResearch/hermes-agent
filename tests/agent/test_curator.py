@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 import json
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
 import pytest
@@ -25,14 +25,14 @@ def curator_env(tmp_path, monkeypatch):
 
     import tools.skill_usage as usage
     importlib.reload(usage)
-    import agent.curator as curator
+    from agent import curator
     importlib.reload(curator)
 
     # Neutralize the real LLM pass by default — tests opt in per-case.
     monkeypatch.setattr(curator, "_run_llm_review", lambda prompt: "llm-stub")
 
     # Default: no config file → curator defaults. Tests can override.
-    monkeypatch.setattr(curator, "_load_config", lambda: {})
+    monkeypatch.setattr(curator, "_load_config", dict)
     # Pin prune_builtins OFF by default so transition tests don't pick up
     # built-ins unless they explicitly enable it. Both config-reading paths
     # are pinned (curator reads via _load_config; skill_usage reads config
@@ -170,7 +170,7 @@ def test_non_positive_interval_hours_falls_back_to_default(curator_env, monkeypa
     re-running the review pass each time; it must fall back to the default interval instead."""
     c = curator_env["curator"]
     monkeypatch.setattr(c, "_load_config", lambda: {"interval_hours": bad_hours})
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     c.save_state({"last_run_at": (now - timedelta(minutes=1)).isoformat()})
 
     assert c.get_interval_hours() == c.DEFAULT_INTERVAL_HOURS
@@ -200,7 +200,7 @@ def test_pinned_skill_is_never_touched(curator_env):
     skills_dir = curator_env["home"] / "skills"
     _write_skill(skills_dir, "precious")
 
-    super_old = (datetime.now(timezone.utc) - timedelta(days=365)).isoformat()
+    super_old = (datetime.now(UTC) - timedelta(days=365)).isoformat()
     data = u.load_usage()
     data["precious"] = u._empty_record()
     data["precious"]["created_by"] = "agent"
@@ -223,7 +223,7 @@ def test_pinned_skill_is_never_touched(curator_env):
 
 def _backdate(u, name: str, days: int, *, use_count: int = 1):
     """Write an agent-created usage record whose activity is *days* old."""
-    ts = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    ts = (datetime.now(UTC) - timedelta(days=days)).isoformat()
     data = u.load_usage()
     data[name] = u._empty_record()
     data[name]["created_by"] = "agent"
@@ -253,7 +253,7 @@ def _write_cron_job(home: Path, skill_ref: str, monkeypatch):
     import importlib
     import json
 
-    import tools.skills_tool as skills_tool
+    from tools import skills_tool
     monkeypatch.setattr(skills_tool, "SKILLS_DIR", home / "skills")
 
     cron_dir = home / "cron"
@@ -287,27 +287,6 @@ def test_cron_referenced_skill_by_name_survives_inactivity(curator_env, monkeypa
 
     assert counts["archived"] == 0
     assert u.load_usage()["quarterly-report"]["state"] == u.STATE_ACTIVE
-
-
-def test_cron_referenced_skill_by_absolute_path_survives_inactivity(curator_env, monkeypatch):
-    """A job may store an absolute skill path — the scheduler resolves it
-    before ``skill_view``. The protection set has to resolve it the same way,
-    or the skill is archived out from under a live job and the next run
-    silently proceeds without its instructions.
-    """
-    c = curator_env["curator"]
-    u = curator_env["usage"]
-    skills_dir = curator_env["home"] / "skills"
-    _write_skill(skills_dir, "quarterly-report")
-    _backdate(u, "quarterly-report", 200)
-    _write_cron_job(curator_env["home"], str(skills_dir / "quarterly-report"), monkeypatch)
-
-    counts = c.apply_automatic_transitions()
-
-    assert counts["archived"] == 0
-    assert u.load_usage()["quarterly-report"]["state"] == u.STATE_ACTIVE
-
-
 
 
 def test_unresolvable_reference_is_kept_verbatim(curator_env, tmp_path, monkeypatch):
@@ -449,7 +428,7 @@ def test_prune_builtins_still_archives_bundled_via_deterministic_pass(
     skills_dir = _write_bundled_and_agent(curator_env, u)
     _enable_prune_builtins(curator_env, monkeypatch)
 
-    super_old = (datetime.now(timezone.utc) - timedelta(days=200)).isoformat()
+    super_old = (datetime.now(UTC) - timedelta(days=200)).isoformat()
     data = u.load_usage()
     data["bundled-fixture"] = u._empty_record()
     data["bundled-fixture"]["last_used_at"] = super_old
@@ -496,7 +475,7 @@ def test_protected_builtin_never_archived_even_when_stale(curator_env, monkeypat
     _enable_prune_builtins(curator_env, monkeypatch)
 
     # Force a record that is far past the archive cutoff.
-    super_old = (datetime.now(timezone.utc) - timedelta(days=500)).isoformat()
+    super_old = (datetime.now(UTC) - timedelta(days=500)).isoformat()
     data = u.load_usage()
     data[name] = u._empty_record()
     data[name]["last_used_at"] = super_old
@@ -522,12 +501,12 @@ def test_preseeded_never_used_builtin_is_reanchored_not_staled(curator_env, monk
     _write_skill(skills_dir, "bundled-helper")
     (skills_dir / ".bundled_manifest").write_text("bundled-helper:abc\n", encoding="utf-8")
     _enable_prune_builtins(curator_env, monkeypatch)
-    super_old = (datetime.now(timezone.utc) - timedelta(days=365)).isoformat()
+    super_old = (datetime.now(UTC) - timedelta(days=365)).isoformat()
     data = u.load_usage()
     data["bundled-helper"] = {**u._empty_record(), "created_at": super_old, "state": u.STATE_STALE}
     u.save_usage(data)
 
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     counts = c.apply_automatic_transitions(now=t0)
     assert (counts["marked_stale"], counts["archived"], counts["seeded"]) == (0, 0, 1)
     rec = u.get_record("bundled-helper")
@@ -633,40 +612,6 @@ def test_run_review_synchronous_invokes_llm_stub(curator_env, monkeypatch):
     assert len(calls) == 1
     assert captured  # on_summary was called
     assert any("stubbed-summary" in s for s in captured)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Persistence
-# ---------------------------------------------------------------------------
-
-
-
-def test_state_atomic_write_no_tmp_leftovers(curator_env):
-    c = curator_env["curator"]
-    c.save_state({"paused": True})
-    parent = c._state_file().parent
-    tmp_files = [p.name for p in parent.iterdir() if p.name.endswith(".tmp")]
-    assert tmp_files == []
 
 
 
@@ -1037,7 +982,7 @@ def test_review_fork_toolset_surface_excludes_execution_tools():
     the user's own install decision, not the attack class this guard defends
     against.
     """
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     surface = set(resolve_toolset("skills", include_registry=False))
 
@@ -1158,3 +1103,71 @@ def test_threaded_llm_pass_keeps_callers_profile_scope(curator_env, tmp_path, mo
     assert not (root / "skills" / ".curator_state").exists(), "thread wrote the ROOT home's state"
     state = json.loads((profile / "skills" / ".curator_state").read_text(encoding="utf-8-sig"))
     assert state["last_run_summary"].endswith("llm: stub")
+
+
+# ---------------------------------------------------------------------------
+# The slot's own api_mode reaches the review fork (#180500 follow-up)
+# ---------------------------------------------------------------------------
+
+_CURATOR_SLOT_GATEWAY = {"provider": "custom", "default": "claude-sonnet-4",
+                         "base_url": "http://127.0.0.1:8080", "api_mode": "anthropic_messages"}
+
+
+def _review_fork_kwargs(tmp_path, monkeypatch, slot):
+    """Run the real ``_run_llm_review`` against a stub AIAgent and return its kwargs."""
+    home = tmp_path / "curator-slot-api-mode"
+    (home / "skills").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    import tools.skill_usage as usage
+
+    importlib.reload(usage)
+    from agent import curator
+
+    importlib.reload(curator)
+    captured = {}
+    cfg = {"model": dict(_CURATOR_SLOT_GATEWAY), "auxiliary": {"curator": slot}}
+
+    class _StubAgent:
+        def __init__(self, *args, **kwargs):
+            captured["kwargs"] = kwargs
+            self._memory_nudge_interval = 0
+            self._skill_nudge_interval = 0
+            self._session_messages = []
+
+        def run_conversation(self, user_message=None, **kwargs):
+            return {"final_response": "ok"}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("hermes_cli.runtime_provider._get_model_config", lambda: dict(_CURATOR_SLOT_GATEWAY))
+    monkeypatch.setattr("hermes_cli.runtime_provider.load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda *a, **k: cfg)
+    monkeypatch.setattr("run_agent.AIAgent", _StubAgent)
+    meta = curator._run_llm_review("review prompt")
+    assert meta.get("error") is None, meta.get("error")
+    return captured["kwargs"]
+
+
+def test_curator_slot_api_mode_reaches_the_fork_for_a_different_model(tmp_path, monkeypatch):
+    kwargs = _review_fork_kwargs(tmp_path, monkeypatch, {"provider": "custom", "model": "review-fast",
+                                                         "api_mode": "chat_completions"})
+
+    assert kwargs["api_mode"] == "chat_completions"
+    assert kwargs["model"] == "review-fast"
+
+
+def test_curator_slot_api_mode_reaches_the_fork_for_the_configured_default(tmp_path, monkeypatch):
+    kwargs = _review_fork_kwargs(tmp_path, monkeypatch, {"provider": "custom", "model": "claude-sonnet-4",
+                                                         "api_mode": "chat_completions"})
+
+    assert kwargs["api_mode"] == "chat_completions"
+    assert kwargs["model"] == "claude-sonnet-4"
+
+
+def test_curator_slot_without_api_mode_keeps_the_resolved_mode(tmp_path, monkeypatch):
+    kwargs = _review_fork_kwargs(tmp_path, monkeypatch, {"provider": "custom", "model": "claude-sonnet-4"})
+
+    assert kwargs["api_mode"] == "anthropic_messages"

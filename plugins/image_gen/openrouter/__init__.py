@@ -66,7 +66,7 @@ _IMAGE_API_CONNECT_TIMEOUT = 20.0
 # are cached too, so the key must include the credential or one profile's 401 would pin a sibling
 # profile (same base URL, different key) to chat-completions for the whole TTL.
 _CATALOG_TTL_SECONDS = 900.0
-_CATALOG_CACHE: Dict[Tuple[str, Optional[str]], Tuple[float, frozenset]] = {}
+_CATALOG_CACHE: dict[tuple[str, Optional[str]], tuple[float, frozenset]] = {}
 
 _GEMINI_RATIOS = (
     "1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9",
@@ -74,10 +74,12 @@ _GEMINI_RATIOS = (
 _MAI_RATIOS = ("1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "auto")
 _KREA_RATIOS = ("1:1", "4:3", "3:2", "16:9", "4:5", "2:3", "9:16")
 _OPENAI_QUALITY = ("auto", "low", "medium", "high")
+# OpenRouter retired GPT Image 1 Mini. Flare retains transparent backgrounds.
+_RETIRED_IMAGE_API_MODELS = {"openai/gpt-image-1-mini": "openai/gpt-image-2.5-flare"}
 _NO_KNOBS = {"quality": (), "background": (), "output_format": (), "compression": False, "seed": False}
 
 
-def _image_api_model(display: str, strengths: str, **spec: Any) -> Dict[str, Any]:
+def _image_api_model(display: str, strengths: str, **spec: Any) -> dict[str, Any]:
     """Curated Image API model entry; unspecified knobs default to "not supported"."""
     return {"display": display, "strengths": strengths, **_NO_KNOBS, "resolutions": (), **spec}
 
@@ -85,7 +87,7 @@ def _image_api_model(display: str, strengths: str, **spec: Any) -> Dict[str, Any
 # Curated Image API models + the parameters each declares in ``GET /images/models``. An
 # id missing here still works (no per-model knob filtering; one cached catalog probe).
 # Keys mirror the payload field they gate; an empty tuple means "no such knob".
-_IMAGE_API_MODELS: Dict[str, Dict[str, Any]] = {
+_IMAGE_API_MODELS: dict[str, dict[str, Any]] = {
     "google/gemini-3.1-flash-lite-image": _image_api_model(
         "Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image)",
         "Cheap and fast; 14 exact aspect ratios; 14 reference images",
@@ -100,25 +102,25 @@ _IMAGE_API_MODELS: Dict[str, Dict[str, Any]] = {
         aspect_ratios=("1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9", "auto"),
         quality=_OPENAI_QUALITY, background=("auto", "opaque"), compression=True, max_n=10, max_refs=16,
     ),
-    "openai/gpt-image-1-mini": _image_api_model(
-        "OpenAI GPT Image 1 Mini",
-        "The only model here with background=transparent (cut-out PNG)",
-        aspect_ratios=("1:1", "3:2", "2:3", "auto"),
-        quality=_OPENAI_QUALITY, background=("auto", "transparent", "opaque"), compression=True,
-        max_n=10, max_refs=16),
+    "openai/gpt-image-2.5-flare": _image_api_model(
+        "OpenAI GPT Image 2.5 Flare",
+        "The only model here with background=transparent (cut-out PNG); fast everyday tier",
+        aspect_ratios=("1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9", "auto"),
+        quality=(*_OPENAI_QUALITY, "xhigh", "max"), background=("auto", "transparent", "opaque"),
+        compression=True, max_n=10, max_refs=16),
     "microsoft/mai-image-2.5": _image_api_model(
         "Microsoft MAI-Image-2.5", "Standard ratios; a good second opinion next to Gemini",
         aspect_ratios=_MAI_RATIOS, max_n=1, max_refs=1),
     "microsoft/mai-image-2.5-pro": _image_api_model(
         "Microsoft MAI-Image-2.5 Pro", "Reach for it when gpt-image-2 misses the brief",
         aspect_ratios=_MAI_RATIOS, max_n=1, max_refs=1),
-    "x-ai/grok-imagine-image-quality": _image_api_model(
-        "Grok Imagine (Image Quality)",
-        "Photoreal; widest exotic-ratio set (9:19.5, 20:9, 2:1 …); 1K/2K",
+    "x-ai/grok-imagine-image-2.0": _image_api_model(
+        "Grok Imagine Image 2.0",
+        "Photoreal; widest exotic-ratio set (9:19.5, 20:9, 2:1 …); 1K/2K; low/medium quality",
         aspect_ratios=(
             "1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "9:19.5", "19.5:9", "9:20", "20:9", "1:2", "2:1",
             "auto"),
-        resolutions=("1K", "2K"), max_n=1, max_refs=3),
+        resolutions=("1K", "2K"), quality=("low", "medium"), max_n=1, max_refs=3),
     "krea/krea-2-medium": _image_api_model(
         "Krea 2 Medium", "Realistic, expressive styles; deterministic via seed",
         aspect_ratios=_KREA_RATIOS, resolutions=("1K",), seed=True, max_n=1, max_refs=1),
@@ -141,7 +143,7 @@ _ENDPOINT_ASPECT_RATIOS = frozenset({
 })
 
 # Semantic ratio → exact ratios, best first (``landscape`` degrades to 3:2 where 16:9 is missing).
-_ASPECT_PREFERENCES: Dict[str, Tuple[str, ...]] = {
+_ASPECT_PREFERENCES: dict[str, tuple[str, ...]] = {
     "landscape": ("16:9", "3:2", "4:3", "5:4", "21:9", "2:1", "19.5:9", "20:9", "4:1", "8:1"),
     "portrait": ("9:16", "2:3", "3:4", "4:5", "9:21", "1:2", "9:19.5", "9:20", "1:4", "1:8"),
     "square": ("1:1",),
@@ -197,19 +199,19 @@ def _to_image_url_part(ref: str) -> Optional[str]:
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
-def _dict_at(node: Any, key: str) -> Dict[str, Any]:
+def _dict_at(node: Any, key: str) -> dict[str, Any]:
     value = node.get(key) if isinstance(node, dict) else None
     return value if isinstance(value, dict) else {}
 
 
-def _list_at(node: Any, key: str) -> List[Any]:
+def _list_at(node: Any, key: str) -> list[Any]:
     value = node.get(key) if isinstance(node, dict) else None
     return value if isinstance(value, list) else []
 
 
-def _extract_images(payload: Dict[str, Any]) -> List[str]:
+def _extract_images(payload: dict[str, Any]) -> list[str]:
     """Generated image URLs from ``choices[].message.images[].image_url.url``."""
-    out: List[str] = []
+    out: list[str] = []
     for choice in _list_at(payload, "choices"):
         for image in _list_at(_dict_at(choice, "message"), "images"):
             url = _dict_at(image, "image_url").get("url")
@@ -233,7 +235,7 @@ def _access_error_hint(display: str, model_id: str, env_var: str, status: int, e
         f"image access in your {display} account, or set {env_var}={_FALLBACK_MODEL}.")
 
 
-def _get_catalog(base_url: str, path: str, api_key: str, timeout: Any) -> List[Tuple[str, Dict[str, Any]]]:
+def _get_catalog(base_url: str, path: str, api_key: str, timeout: Any) -> list[tuple[str, dict[str, Any]]]:
     """``(model_id, entry)`` pairs from ``GET {base_url}{path}``'s ``data[]``; raises on HTTP failure."""
     import requests
 
@@ -241,7 +243,7 @@ def _get_catalog(base_url: str, path: str, api_key: str, timeout: Any) -> List[T
         f"{base_url}{path}", headers={"Authorization": f"Bearer {api_key}"} if api_key else {}, timeout=timeout,
     )
     response.raise_for_status()
-    out: List[Tuple[str, Dict[str, Any]]] = []
+    out: list[tuple[str, dict[str, Any]]] = []
     for entry in _list_at(response.json(), "data"):
         model_id = entry.get("id") if isinstance(entry, dict) else None
         if isinstance(model_id, str) and model_id.strip():
@@ -250,12 +252,12 @@ def _get_catalog(base_url: str, path: str, api_key: str, timeout: Any) -> List[T
 
 
 def _fetch_catalog(
-    base_url: str, api_key: str, *, path: str, meta: Dict[str, Dict[str, Any]], generic: str,
+    base_url: str, api_key: str, *, path: str, meta: dict[str, dict[str, Any]], generic: str,
     image_output_only: bool,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Picker rows from ``GET {base_url}{path}``; raises on failure. ``image_output_only`` keeps
     image-output models minus router pseudo-models; curated ``meta`` wins for known ids."""
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for model_id, entry in _get_catalog(base_url, path, api_key, _LIVE_TIMEOUT):
         arch = _dict_at(entry, "architecture")
         if image_output_only and (
@@ -272,6 +274,12 @@ def _fetch_catalog(
     return out
 
 
+def _image_api_picker_row(model_id: str) -> dict[str, Any]:
+    """Picker metadata from the curated Image API snapshot."""
+    meta = _IMAGE_API_MODELS[model_id]
+    return {"id": model_id, "display": meta["display"], "strengths": f"{meta['strengths']} (Image API)"}
+
+
 def _fetch_image_api_catalog(base_url: str, api_key: str) -> frozenset:
     """Model ids from ``GET {base_url}/images/models``, cached per (base URL, key). Any failure caches
     an empty set (→ chat-completions): guessing "images" would 404 a working chat setup."""
@@ -285,14 +293,14 @@ def _fetch_image_api_catalog(base_url: str, api_key: str) -> frozenset:
     try:
         catalog = _get_catalog(base_url, "/images/models", api_key, (_IMAGE_API_CONNECT_TIMEOUT, 30.0))
         ids = {model_id for model_id, _entry in catalog}
-    except Exception as exc:  # noqa: BLE001 - probe must never break generation
+    except Exception as exc:
         logger.debug("image API catalog probe failed for %s: %s", base_url, exc)
     resolved = frozenset(ids)
     _CATALOG_CACHE[cache_key] = (time.monotonic(), resolved)
     return resolved
 
 
-def _image_api_model_meta(model_id: str) -> Dict[str, Any]:
+def _image_api_model_meta(model_id: str) -> dict[str, Any]:
     """Catalog metadata for *model_id*, or permissive defaults when unknown."""
     return _IMAGE_API_MODELS.get(model_id, _UNKNOWN_IMAGE_API_MODEL)
 
@@ -337,11 +345,11 @@ def _coerce_int(value: Any) -> Optional[int]:
 
 
 def _pick_exact_aspect_ratio(
-    semantic: str, meta: Dict[str, Any], forced: Optional[str], notes: List[str]
+    semantic: str, meta: dict[str, Any], forced: Optional[str], notes: list[str]
 ) -> Optional[str]:
     """Exact ``aspect_ratio`` or ``None`` to omit. *forced* wins when supported; otherwise the
     downgrade is noted and the per-model mapping of *semantic* applies."""
-    supported: Tuple[str, ...] = tuple(meta.get("aspect_ratios") or ())
+    supported: tuple[str, ...] = tuple(meta.get("aspect_ratios") or ())
     if isinstance(forced, str) and forced.strip():
         value = forced.strip()
         if (supported and value in supported) or (not supported and value in _ENDPOINT_ASPECT_RATIOS):
@@ -362,7 +370,7 @@ def _pick_exact_aspect_ratio(
 
 
 def _image_api_enum(
-    name: str, explicit: Any, meta: Dict[str, Any], config_key: str, notes: List[str], *,
+    name: str, explicit: Any, meta: dict[str, Any], config_key: str, notes: list[str], *,
     meta_key: Optional[str] = None,
 ) -> Optional[str]:
     """Resolve an enum knob and drop it when this model doesn't accept it."""
@@ -370,7 +378,7 @@ def _image_api_enum(
     if not isinstance(value, str) or not value.strip():
         return None
     value = value.strip()
-    allowed: Tuple[str, ...] = tuple(meta.get(meta_key or name) or ())
+    allowed: tuple[str, ...] = tuple(meta.get(meta_key or name) or ())
     if not allowed:
         notes.append(f"'{name}' is not supported by this model; dropped")
         return None
@@ -381,15 +389,15 @@ def _image_api_enum(
 
 
 def _build_image_api_payload(
-    *, model_id: str, prompt: str, semantic_aspect: str, references: List[str], config_key: str,
-    kwargs: Dict[str, Any],
-) -> Tuple[Dict[str, Any], List[str]]:
+    *, model_id: str, prompt: str, semantic_aspect: str, references: list[str], config_key: str,
+    kwargs: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
     """``/images/generations`` body: ``(payload, notes)``. Every knob is filtered against what the
     model declares: the endpoint silently *ignores* unknown parameters, which would let a caller
     believe ``background=transparent`` took effect on a model without it."""
     meta = _image_api_model_meta(model_id)
-    notes: List[str] = []
-    payload: Dict[str, Any] = {"model": model_id, "prompt": prompt}
+    notes: list[str] = []
+    payload: dict[str, Any] = {"model": model_id, "prompt": prompt}
 
     forced_ratio = _image_api_setting("aspect_ratio", kwargs.get("aspect_ratio_exact"), config_key)
     ratio = _pick_exact_aspect_ratio(semantic_aspect, meta, forced_ratio, notes)
@@ -432,7 +440,7 @@ def _extract_image_api_error(response: Any, fallback: str) -> str:
         return fallback
     try:
         body = response.json()
-    except Exception:  # noqa: BLE001 - non-JSON error body
+    except Exception:
         return (getattr(response, "text", "") or "")[:300] or fallback
 
     error = body.get("error") if isinstance(body, dict) else None
@@ -444,7 +452,7 @@ def _extract_image_api_error(response: Any, fallback: str) -> str:
     if error.get("name") == "ZodError" and isinstance(message, str):
         try:
             issues = json.loads(message)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return message[:300]
         parts = [
             f"{'.'.join(str(p) for p in (issue.get('path') or [])) or 'request'}: "
@@ -468,7 +476,7 @@ def _model_slug(model_id: str) -> str:
     return "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in model_id)
 
 
-def _save_image_api_entry(entry: Dict[str, Any], prefix: str) -> Optional[str]:
+def _save_image_api_entry(entry: dict[str, Any], prefix: str) -> Optional[str]:
     """Cache one ``data[]`` entry; ``None`` without b64/URL. Raises on write failure."""
     b64 = entry.get("b64_json")
     if isinstance(b64, str) and b64.strip():
@@ -480,10 +488,10 @@ def _save_image_api_entry(entry: Dict[str, Any], prefix: str) -> Optional[str]:
 
 
 def _image_api_extra(
-    payload: Dict[str, Any], saved: List[str], usable_refs: List[str], notes: List[str], body: Any
-) -> Dict[str, Any]:
+    payload: dict[str, Any], saved: list[str], usable_refs: list[str], notes: list[str], body: Any
+) -> dict[str, Any]:
     """Success ``extra`` for an Image API result (knobs sent, extra images, usage)."""
-    extra: Dict[str, Any] = {"endpoint": "images/generations", "exact_aspect_ratio": payload.get("aspect_ratio")}
+    extra: dict[str, Any] = {"endpoint": "images/generations", "exact_aspect_ratio": payload.get("aspect_ratio")}
     extra.update({key: payload[key] for key in _IMAGE_API_EXTRA_KEYS if key in payload})
     if len(saved) > 1:
         extra["additional_images"] = saved[1:]
@@ -505,7 +513,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
 
     def __init__(
         self, *, provider_name: str, display_name: str, runtime_name: str, config_key: str,
-        model_env_var: str, setup_schema: Optional[Dict[str, Any]], supports_image_api: bool = False,
+        model_env_var: str, setup_schema: Optional[dict[str, Any]], supports_image_api: bool = False,
     ) -> None:
         self._name = provider_name
         self._display = display_name
@@ -525,7 +533,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
     def display_name(self) -> str:
         return self._display
 
-    def _credentials(self) -> Tuple[str, str]:
+    def _credentials(self) -> tuple[str, str]:
         """``(api_key, base_url)`` — either may be ``""``; raises on resolution failure."""
         from hermes_cli.runtime_provider import resolve_runtime_provider
 
@@ -537,11 +545,11 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
     def is_available(self) -> bool:
         try:
             return bool(self._credentials()[0])
-        except Exception as exc:  # noqa: BLE001 - treat resolution failure as unavailable
+        except Exception as exc:
             logger.debug("%s runtime resolution failed: %s", self._name, exc)
             return False
 
-    def capabilities(self) -> Dict[str, Any]:
+    def capabilities(self) -> dict[str, Any]:
         # Report the reference cap of the model that would service the next call.
         max_refs = _MAX_REFERENCE_IMAGES
         if self._supports_image_api:
@@ -550,45 +558,55 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
                 max_refs = int(_IMAGE_API_MODELS[resolved].get("max_refs") or max_refs)
         return {"modalities": ["text", "image"], "max_reference_images": max_refs}
 
-    def list_models(self) -> List[Dict[str, Any]]:
+    def list_models(self) -> list[dict[str, Any]]:
         """Live catalog: OpenRouter = ``GET /images/models`` ∪ chat-completions image models (new
         releases selectable); Nous Portal = chat-completions only. Offline: default chain + snapshot."""
-        merged: Dict[str, Dict[str, Any]] = {}
-        if self._supports_image_api:
-            merged = {entry["id"]: entry for entry in self._image_api_live_models()}
+        image_rows = self._image_api_live_models() if self._supports_image_api else []
+        merged = {entry["id"]: entry for entry in image_rows}
         for entry in self._live_models():
             merged.setdefault(entry["id"], entry)
-        if merged:
-            return sorted(merged.values(), key=lambda m: (_MODEL_PRIORITY.get(m["id"], 2), m["id"]))
-        models = [{"id": model_id, **meta} for model_id, meta in _KNOWN_MODEL_META.items()]
         if self._supports_image_api:
-            models.extend(
-                {"id": model_id, "display": meta["display"], "strengths": f"{meta['strengths']} (Image API)"}
-                for model_id, meta in _IMAGE_API_MODELS.items())
+            for retired in _RETIRED_IMAGE_API_MODELS:
+                merged.pop(retired, None)
+            if merged and not image_rows:
+                # A live chat catalog skips the offline snapshot. Keep saved replacements
+                # selectable when /images/models is down, without overriding live rows.
+                for successor in _RETIRED_IMAGE_API_MODELS.values():
+                    merged.setdefault(successor, _image_api_picker_row(successor))
+        if merged:
+            models = sorted(merged.values(), key=lambda m: (_MODEL_PRIORITY.get(m["id"], 2), m["id"]))
+        else:
+            models = [{"id": model_id, **meta} for model_id, meta in _KNOWN_MODEL_META.items()]
+            if self._supports_image_api:
+                models.extend(_image_api_picker_row(model_id) for model_id in _IMAGE_API_MODELS)
+        if self._supports_image_api:
+            # Keep picker metadata local to this provider; never mutate cached rows.
+            replaced = {new: old for old, new in _RETIRED_IMAGE_API_MODELS.items()}
+            return [{**row, "replaces": replaced[row["id"]]} if row["id"] in replaced else row for row in models]
         return models
 
-    def _cached_catalog(self, attr: str, label: str, **fetch: Any) -> List[Dict[str, Any]]:
+    def _cached_catalog(self, attr: str, label: str, **fetch: Any) -> list[dict[str, Any]]:
         """Cached (per TTL) live catalog rows for this backend; ``[]`` when unreachable."""
         cached = getattr(self, attr)
         if cached is not None and time.monotonic() - cached[1] < _LIVE_CACHE_TTL:
             return cached[0]
-        models: List[Dict[str, Any]] = []
+        models: list[dict[str, Any]] = []
         try:
             api_key, base_url = self._credentials()
             if base_url:
                 models = _fetch_catalog(base_url, api_key, **fetch)
-        except Exception as exc:  # noqa: BLE001 - offline/unauth → fallback path
+        except Exception as exc:
             logger.debug("%s live %s unavailable: %s", self._name, label, exc)
             models = []
         setattr(self, attr, (models, time.monotonic()))
         return models
 
-    def _image_api_live_models(self) -> List[Dict[str, Any]]:
+    def _image_api_live_models(self) -> list[dict[str, Any]]:
         return self._cached_catalog(
             "_image_api_models_cache", "Image API catalog", path="/images/models", meta=_IMAGE_API_MODELS,
             generic="Image API model (from live OpenRouter catalog)", image_output_only=False)
 
-    def _live_models(self) -> List[Dict[str, Any]]:
+    def _live_models(self) -> list[dict[str, Any]]:
         return self._cached_catalog(
             "_live_models_cache", "image model catalog", path="/models", meta=_KNOWN_MODEL_META,
             generic="Image-output model (from live OpenRouter catalog)", image_output_only=True)
@@ -597,7 +615,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
         # The catalog default, not the effective runtime model (_resolve_model_chain).
         return DEFAULT_MODEL
 
-    def get_setup_schema(self) -> Optional[Dict[str, Any]]:
+    def get_setup_schema(self) -> Optional[dict[str, Any]]:
         return dict(self._setup_schema) if self._setup_schema else None
 
     def _resolve_model(self, explicit: Optional[str] = None) -> str:
@@ -606,37 +624,43 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
     def _resolve_model_chain(self, explicit: Optional[str] = None) -> list[str]:
         """``model`` kwarg → ``*_IMAGE_MODEL`` env → ``image_gen.<provider>.model`` →
         ``image_gen.model`` → default chain. Only the bare default chain carries a fallback."""
-        for candidate in (explicit, os.environ.get(self._model_env_var)):
-            if isinstance(candidate, str) and candidate.strip():
-                return [candidate.strip()]
-        cfg = _load_image_gen_config()
-        for candidate in (_dict_at(cfg, self._config_key).get("model"), cfg.get("model")):
-            if isinstance(candidate, str) and candidate.strip():
-                return [candidate.strip()]
-        return list(_DEFAULT_MODEL_CHAIN)
+        def _pick(*candidates: Any) -> Optional[list[str]]:
+            for candidate in candidates:
+                if isinstance(candidate, str) and candidate.strip():
+                    model = candidate.strip()
+                    if self._name == "openrouter":
+                        model = _RETIRED_IMAGE_API_MODELS.get(model, model)
+                    return [model]
+            return None
+
+        picked = _pick(explicit, os.environ.get(self._model_env_var))
+        if picked is None:
+            cfg = _load_image_gen_config()
+            picked = _pick(_dict_at(cfg, self._config_key).get("model"), cfg.get("model"))
+        return picked or list(_DEFAULT_MODEL_CHAIN)
 
     def _generate_via_image_api(
-        self, *, model_id: str, prompt: str, semantic_aspect: str, references: List[str],
-        base_url: str, headers: Dict[str, str], kwargs: Dict[str, Any],
-    ) -> Dict[str, Any]:
+        self, *, model_id: str, prompt: str, semantic_aspect: str, references: list[str],
+        base_url: str, headers: dict[str, str], kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
         """One ``POST {base_url}/images/generations`` attempt; a chain-retryable failure carries a
         private ``_retryable`` flag that :meth:`generate` strips."""
         base_fail = error_factory(self._name, semantic_aspect, model=model_id, prompt=prompt)
 
-        def _fail(error: str, error_type: str, retryable: bool = False) -> Dict[str, Any]:
+        def _fail(error: str, error_type: str, retryable: bool = False) -> dict[str, Any]:
             response = base_fail(error, error_type)
             if retryable:
                 response["_retryable"] = True
             return response
 
         # Not the chat path's `content`: that is clamped to 3 refs, these models take up to 16.
-        usable_refs: List[str] = []
-        unreadable: List[str] = []
+        usable_refs: list[str] = []
+        unreadable: list[str] = []
         try:
             for ref in references:
                 part = _to_image_url_part(ref)
                 (usable_refs if part else unreadable).append(part or str(ref))
-        except Exception as exc:  # noqa: BLE001 - blocked by the file-safety guard
+        except Exception as exc:
             return _fail(f"Could not load reference image: {exc}", "io_error")
         # An edit with no readable source must not silently bill a text-to-image picture.
         if unreadable and not usable_refs:
@@ -690,7 +714,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
         prefix = f"{self._name}_{_model_slug(model_id)}"
         try:
             saved = [p for p in (_save_image_api_entry(e, prefix) for e in entries) if p]
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return _fail(f"Could not save generated image: {exc}", "io_error")
         if not saved:
             return _fail(f"{self._display} response carried neither b64_json nor url.", "empty_response")
@@ -700,13 +724,13 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
             extra=_image_api_extra(payload, saved, usable_refs, notes, body))
 
     def _generate_via_chat(
-        self, *, model_id: str, prompt: str, aspect: str, content: List[Dict[str, Any]],
-        base_url: str, headers: Dict[str, str],
-    ) -> Tuple[Dict[str, Any], Optional[str]]:
+        self, *, model_id: str, prompt: str, aspect: str, content: list[dict[str, Any]],
+        base_url: str, headers: dict[str, str],
+    ) -> tuple[dict[str, Any], Optional[str]]:
         """One ``/chat/completions`` attempt: ``(result, retry_reason)``; reason set when the
         chain may continue with the fallback model."""
         fail = error_factory(self._name, aspect, model=model_id, prompt=prompt)
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "model": model_id,
             "modalities": ["image", "text"],
             "messages": [{"role": "user", "content": content}],
@@ -742,7 +766,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
                 saved_path = save_b64_image(b64, prefix=f"{self._name}_gen")
             else:
                 saved_path = save_url_image(first, prefix=f"{self._name}_gen")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return fail(f"Could not save generated image: {exc}", "io_error"), None
         return success_response(
             image=str(saved_path), model=model_id, prompt=prompt, aspect_ratio=aspect, provider=self._name,
@@ -750,13 +774,13 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
 
     def generate(
         self, prompt: str, aspect_ratio: str = DEFAULT_ASPECT_RATIO, *,
-        image_url: Optional[str] = None, reference_image_urls: Optional[List[str]] = None,
+        image_url: Optional[str] = None, reference_image_urls: Optional[list[str]] = None,
         **kwargs: Any,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         fail = error_factory(self._name, aspect_ratio)
         try:
             api_key, base_url = self._credentials()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return fail(f"Could not resolve {self._display} credentials: {exc}", "missing_api_key")
         if not api_key or not base_url:
             return fail(
@@ -771,14 +795,14 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
         if image_url:
             references.append(str(image_url))
         references.extend(str(ref) for ref in reference_image_urls or [])
-        content: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+        content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
         for ref in references[:_MAX_REFERENCE_IMAGES]:
             part = _to_image_url_part(ref)
             if part:
                 content.append({"type": "image_url", "image_url": {"url": part}})
         headers = {"Authorization": f"Bearer {api_key}", **_ATTRIBUTION_HEADERS}
 
-        last_error: Optional[Dict[str, Any]] = None
+        last_error: Optional[dict[str, Any]] = None
         for i, model_id in enumerate(model_chain):
             # Image API and chat models are not interchangeable: this is routing, not preference.
             surface = "chat"
@@ -806,7 +830,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
             model=model_chain[-1] if model_chain else "", prompt=prompt, aspect_ratio=aspect)
 
 
-def _build_providers() -> List[OpenRouterCompatImageProvider]:
+def _build_providers() -> list[OpenRouterCompatImageProvider]:
     return [
         OpenRouterCompatImageProvider(
             provider_name="openrouter", display_name="OpenRouter", runtime_name="openrouter",

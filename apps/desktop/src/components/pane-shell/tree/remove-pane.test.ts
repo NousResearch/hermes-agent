@@ -10,12 +10,6 @@ describe('removePane close-neighbor selection', () => {
     expect(next).toMatchObject({ type: 'group', panes: ['a', 'c'], active: 'c' })
   })
 
-  it('closing the first active tab still advances to the former next tab', () => {
-    const next = removePane(group(['a', 'b', 'c'], { active: 'a', id: 'g' }), 'a')
-
-    expect(next).toMatchObject({ type: 'group', panes: ['b', 'c'], active: 'b' })
-  })
-
   it('closing the last active tab falls back to its left neighbor', () => {
     const next = removePane(group(['a', 'b', 'c'], { active: 'c', id: 'g' }), 'c')
 

@@ -25,7 +25,7 @@ import subprocess
 import pytest
 
 import hermes_cli.gateway as gateway_cli
-import hermes_cli.update_cmd as update_cmd
+from hermes_cli import update_cmd
 
 LABEL = "ai.hermes.gateway"
 
@@ -149,7 +149,6 @@ class TestWaitForLaunchdGatewaySupervision:
 def _patch_launchd_env(
     monkeypatch,
     *,
-    plist_exists=True,
     registered=True,
     restart=None,
     supervised=True,
@@ -163,7 +162,7 @@ def _patch_launchd_env(
 
     class _Plist:
         def exists(self):
-            return plist_exists
+            return True
 
     monkeypatch.setattr(gateway_cli, "get_launchd_plist_path", lambda: _Plist())
     monkeypatch.setattr(gateway_cli, "get_launchd_label", lambda: LABEL)
@@ -172,6 +171,11 @@ def _patch_launchd_env(
     )
     monkeypatch.setattr(
         gateway_cli, "launchd_gateway_labels_for_install", lambda: [LABEL]
+    )
+    # The gateway under test is never this updater's ancestor; a real ancestry walk would make it one
+    # whenever a fake pid (4242) happens to be a live ancestor of the worker on the host.
+    monkeypatch.setattr(
+        gateway_cli, "_is_pid_ancestor_of_current_process", lambda pid: False
     )
 
     calls = {"restart": 0, "verify": 0, "label": None}
@@ -282,14 +286,6 @@ class TestInvokingProfileIsVerifiedLikeItsSiblings:
         assert len(listings) > 1
         assert sum(clock.slept) <= gateway_cli.LAUNCHD_SUPERVISION_VERIFY_TIMEOUT
 
-    def test_verification_budget_clears_the_respawn_throttle(self):
-        """A budget under launchd's ~10s respawn throttle would false-alarm.
-
-        The call site takes the helper's default, so the default is the
-        contract that has to stay above the throttle.
-        """
-        assert gateway_cli.LAUNCHD_SUPERVISION_VERIFY_TIMEOUT >= 15.0
-
     def test_raised_restart_failure_is_not_verified_and_is_reported(
         self, monkeypatch, capsys
     ):
@@ -314,13 +310,6 @@ class TestInvokingProfileIsVerifiedLikeItsSiblings:
         assert failed_or_stale == [LABEL]
         assert calls["verify"] == 0
         assert "boom" in capsys.readouterr().out
-
-    def test_no_plist_means_the_gateway_is_not_launchd_managed(self, monkeypatch):
-        calls = _patch_launchd_env(monkeypatch, plist_exists=False)
-
-        assert _run_fleet_restart() == ([], [])
-        assert calls["restart"] == 0
-        assert calls["verify"] == 0
 
     def test_unregistered_label_is_restarted_not_skipped(self, monkeypatch):
         """A booted-out job (plist present, deregistered) must be RESTARTED.

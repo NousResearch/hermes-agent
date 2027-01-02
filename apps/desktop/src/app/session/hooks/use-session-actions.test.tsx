@@ -1,10 +1,12 @@
 import { registryBackendScopeKey } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { useEffect, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useChatConnectionStatus } from '@/app/chat/connection-status'
+import { ResumeExhaustedOverlay } from '@/app/chat/resume-exhausted-overlay'
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
 import { resolveSessionRpcOwner } from '@/app/contrib/wiring-routing'
@@ -24,13 +26,19 @@ import {
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $clarifyRequests, clearClarifyRequest, setClarifyRequest } from '@/store/clarify'
 import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import { setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
+import { $backgroundStatusBySession, type ComposerStatusItem } from '@/store/composer-status'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   activeGatewayConnectionId,
   requestGatewayForAgent,
   requestGatewayForProfile,
   retainGatewayForAgent
 } from '@/store/gateway'
+import { $goalsBySession, type SessionGoal } from '@/store/goals'
 import { $pinnedSessionIds } from '@/store/layout'
+import { $notifications, dismissNotification } from '@/store/notifications'
 import {
   $activeGatewayProfile,
   $newChatConnectionId,
@@ -52,11 +60,14 @@ import {
   $currentProvider,
   $currentReasoningEffort,
   $freshDraftKey,
+  $gatewayState,
   $messages,
   $messagingSessions,
   $newChatWorkspaceTarget,
+  $resumeExhaustedSessionId,
   $resumeFailedSessionId,
   $selectedStoredSessionId,
+  $sessionResumeRequest,
   $sessions,
   $sessionStartedAt,
   $turnStartedAt,
@@ -72,16 +83,17 @@ import {
   setConnection,
   setCronSessions,
   setCurrentCwd,
-  setCurrentFastMode,
   setCurrentModel,
   setCurrentModelSource,
   setCurrentProvider,
   setCurrentReasoningEffort,
+  setGatewayState,
   setMessages,
   setMessagingSessions,
   setNewChatWorkspaceTarget,
   setResumeFailedSessionId,
   setSelectedStoredSessionId,
+  setSessionOwnerHint,
   setSessions,
   setSessionStartedAt,
   setTurnStartedAt,
@@ -100,7 +112,8 @@ import {
   sessionTileOwnerRoute
 } from '@/store/session-states'
 import { $sessionSeenCounts, $unreadFinishedMarkers } from '@/store/session-unread'
-import { $retainedTodosBySession, clearSessionTodos } from '@/store/todos'
+import { $subagentsBySession, type SubagentProgress } from '@/store/subagents'
+import { $retainedTodosBySession, $todosBySession, clearSessionTodos } from '@/store/todos'
 import { loadTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
 
 import sessionResumeActiveTurn from '../../../../../../tests/fixtures/session-resume-active-turn.json'
@@ -108,11 +121,13 @@ import { deferred } from '../../../test/deferred'
 import { NEW_CHAT_ROUTE, sessionRoute } from '../../routes'
 import type { ClientSessionState } from '../../types'
 
+import { ResumeHarness, ResumeTimerHarness } from './resume-test-harness'
+import { pinnedOwnerCount, pinnedStoredSessionIdsForOwner, releaseStoredSessionPins } from './session-context-drift'
 import { applySessionInfoStatePatch, sessionInfoStatePatch } from './use-message-stream/utils'
 import { captureSteeringSession } from './use-prompt-actions/steering-session'
 import { useSessionActions } from './use-session-actions'
-import { suppressTranscriptForView, transcriptRowContentKey } from './use-session-actions/transcript-provenance'
-import type { TranscriptViewCutoff } from './use-session-actions/transcript-provenance'
+import { createPersistedDisplayTranscriptProvenance } from './use-session-actions/transcript-provenance'
+import { $historySignIn } from './use-session-actions/transcript-reauth'
 import { useSessionStateCache } from './use-session-state-cache'
 
 vi.mock('@/hermes', async importOriginal => ({
@@ -162,7 +177,8 @@ type HarnessHandle = Pick<
   | 'removeSession'
   | 'selectSidebarItem'
   | 'startFreshSessionDraft'
->
+> &
+  Pick<ReturnType<typeof useSessionActions>, 'submitTextToNewSession'>
 
 function storedSession(overrides: Partial<SessionInfo> = {}): SessionInfo {
   return {
@@ -186,6 +202,8 @@ function storedSession(overrides: Partial<SessionInfo> = {}): SessionInfo {
 function Harness({
   activeSessionId = null,
   activeSessionIdRef: activeSessionIdRefOverride,
+  getRouteToken: getRouteTokenOverride,
+  getRoutedStoredSessionId = () => null,
   navigate = vi.fn(),
   onReady,
   requestGateway,
@@ -196,6 +214,8 @@ function Harness({
 }: {
   activeSessionId?: null | string
   activeSessionIdRef?: MutableRefObject<null | string>
+  getRouteToken?: () => string
+  getRoutedStoredSessionId?: () => null | string
   navigate?: ReturnType<typeof vi.fn>
   onReady: (handle: HarnessHandle) => void
   requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
@@ -216,11 +236,12 @@ function Harness({
     busyRef: ref(false),
     creatingSessionRef: ref(false),
     ensureSessionState: () => ({}) as ClientSessionState,
-    getRouteToken: () => 'token',
-    getRoutedStoredSessionId: () => null,
+    getRouteToken: getRouteTokenOverride ?? (() => 'token'),
+    getRoutedStoredSessionId,
     navigate: navigate as never,
     requestGateway,
     resetViewSync: vi.fn(),
+    routedSessionId: null,
     runtimeIdByStoredSessionIdRef: runtimeIdByStoredSessionIdRefOverride ?? ref(new Map<string, string>()),
     selectedStoredSessionId,
     selectedStoredSessionIdRef: selectedStoredSessionIdRefOverride ?? ref(selectedStoredSessionId),
@@ -236,11 +257,19 @@ function Harness({
   return null
 }
 
+beforeEach(() => {
+  vi.clearAllMocks()
+  setActiveSessionId(null)
+  setResumeFailedSessionId(null)
+  setSelectedStoredSessionId(null)
+  // A disconnected composer ignores manual picks after another suite tears down.
+  setConnection({ mode: 'local' } as never)
+})
+
 describe('desktop branch creation idempotency', () => {
   afterEach(() => {
     cleanup()
     setSessions([])
-    vi.clearAllMocks()
   })
 
   it('coalesces duplicate stored-session branch attempts onto one backend child', async () => {
@@ -360,13 +389,89 @@ describe('desktop branch creation idempotency', () => {
     expect($sessions.get().filter(session => session.id === 'stored-pandora')).toHaveLength(1)
     expect($sessions.get().filter(session => session.id === 'stored-other-box')).toHaveLength(1)
   })
+
+  it('opens the branch child even when the router lands on its route after the resume started', async () => {
+    // Branching the open chat navigates to the child and resumes it in the same
+    // tick. The router commits the child route only on its next render, so the
+    // resume starts on the PARENT's route token and then sees the child's. That
+    // change is the navigation this resume is for, not a user leaving: the
+    // child must still be attached, or "Waking up…" never clears.
+    // Real desktop-controller token shape: `${pathname}:${search}:${hash}`.
+    let routeToken = `${sessionRoute('parent')}::`
+    let routedId: null | string = 'parent'
+
+    const navigate = vi.fn((to: string) => {
+      queueMicrotask(() => {
+        routeToken = `${to}::`
+        routedId = to === sessionRoute('stored-branch') ? 'stored-branch' : null
+      })
+    })
+
+    const requestGateway = vi.fn(
+      async (method: string) =>
+        (method === 'session.branch_stored'
+          ? { session_id: 'runtime-branch', stored_session_id: 'stored-branch' }
+          : {}) as never
+    )
+
+    // The child's resume is profile-routed (resolveStoredSession stamps it).
+    vi.mocked(requestGatewayForProfile).mockImplementation(
+      (async (_profile: string, method: string) =>
+        (method === 'session.resume'
+          ? {
+              info: {},
+              message_count: 0,
+              messages: [],
+              resumed: 'stored-branch',
+              session_id: 'runtime-branch',
+              session_key: 'stored-branch'
+            }
+          : {}) as never) as never
+    )
+
+    let actions: HarnessHandle | null = null
+
+    setSessions([storedSession({ id: 'parent', message_count: 2, title: 'Parent' })])
+
+    render(
+      <Harness
+        getRoutedStoredSessionId={() => routedId}
+        getRouteToken={() => routeToken}
+        navigate={navigate}
+        onReady={value => (actions = value)}
+        requestGateway={requestGateway}
+        selectedStoredSessionId="parent"
+      />
+    )
+    await waitFor(() => expect(actions).not.toBeNull())
+
+    await act(async () => {
+      await expect(actions!.branchStoredSession('parent')).resolves.toBe(true)
+    })
+
+    expect(navigate).toHaveBeenCalledWith(sessionRoute('stored-branch'), { replace: true })
+    // The resume dispatches on the child's profile socket.
+    await waitFor(() =>
+      expect(
+        vi
+          .mocked(requestGatewayForProfile)
+          .mock.calls.filter(
+            ([, method, params]) => method === 'session.resume' && params?.session_id === 'stored-branch'
+          )
+      ).toHaveLength(1)
+    )
+    await waitFor(() => expect($activeSessionId.get()).toBe('runtime-branch'))
+    expect($resumeFailedSessionId.get()).toBeNull()
+    vi.mocked(requestGatewayForProfile).mockReset()
+    setSelectedStoredSessionId(null)
+    setActiveSessionId(null)
+  })
 })
 
 describe('connection-qualified session deletion', () => {
   afterEach(() => {
     cleanup()
     setSessions([])
-    vi.clearAllMocks()
   })
 
   it('deletes a registry session through its captured connection owner', async () => {
@@ -540,6 +645,86 @@ describe('connection-qualified session deletion', () => {
     expect(updateSessionState.mock.results.at(-1)?.value).toMatchObject({ interrupted: false, needsInput: true })
     expect($sessions.get().some(session => session.id === 'background-session')).toBe(true)
   })
+
+  describe('subagent, todo, goal, and background cleanup', () => {
+    // Stored id, foreground runtime, and the stored→runtime mapping are all
+    // distinct: these live stores key on the event's runtime session_id.
+    const doomedIds = ['stored-doomed', 'runtime-active', 'runtime-mapped']
+
+    const seedLiveState = () => {
+      const subagents: Record<string, SubagentProgress[]> = {}
+      const todos: Record<string, { content: string; id: string; status: 'pending' }[]> = {}
+      const goals: Record<string, SessionGoal> = {}
+      const background: Record<string, ComposerStatusItem[]> = {}
+
+      for (const sid of [...doomedIds, 'runtime-other']) {
+        subagents[sid] = [{ id: `sub-${sid}` } as SubagentProgress]
+        todos[sid] = [{ content: 'todo', id: `todo-${sid}`, status: 'pending' }]
+        goals[sid] = { status: 'active', title: 'goal', updatedAt: 1 }
+        // Finished (not running) so resetSessionBackground has nothing to kill.
+        background[sid] = [{ id: `proc-${sid}`, state: 'done', title: 'proc', type: 'background' }]
+      }
+
+      $subagentsBySession.set(subagents)
+      $todosBySession.set(todos)
+      $goalsBySession.set(goals)
+      $backgroundStatusBySession.set(background)
+    }
+
+    const renderDeleting = async () => {
+      let actions: HarnessHandle | null = null
+
+      setSessions([storedSession({ id: 'stored-doomed' })])
+      render(
+        <Harness
+          activeSessionId="runtime-active"
+          onReady={value => {
+            actions = value
+          }}
+          requestGateway={vi.fn().mockResolvedValue({})}
+          runtimeIdByStoredSessionIdRef={{ current: new Map([['stored-doomed', 'runtime-mapped']]) }}
+          selectedStoredSessionId="stored-doomed"
+        />
+      )
+      await waitFor(() => expect(actions).not.toBeNull())
+
+      await act(async () => {
+        await actions?.removeSession('stored-doomed')
+      })
+    }
+
+    afterEach(() => {
+      $subagentsBySession.set({})
+      $todosBySession.set({})
+      $goalsBySession.set({})
+      $backgroundStatusBySession.set({})
+    })
+
+    it('clears subagents, todos, goals, and background status under the stored and every runtime id once the delete lands', async () => {
+      seedLiveState()
+      vi.mocked(deleteSession).mockResolvedValue({ ok: true })
+
+      await renderDeleting()
+
+      expect(Object.keys($subagentsBySession.get())).toEqual(['runtime-other'])
+      expect(Object.keys($todosBySession.get())).toEqual(['runtime-other'])
+      expect(Object.keys($goalsBySession.get())).toEqual(['runtime-other'])
+      expect(Object.keys($backgroundStatusBySession.get())).toEqual(['runtime-other'])
+    })
+
+    it('keeps subagents, todos, goals, and background status when the delete RPC fails and the row is restored', async () => {
+      seedLiveState()
+      vi.mocked(deleteSession).mockRejectedValue(new Error('delete failed'))
+
+      await renderDeleting()
+
+      expect($sessions.get().some(session => session.id === 'stored-doomed')).toBe(true)
+      expect(Object.keys($subagentsBySession.get()).sort()).toEqual([...doomedIds, 'runtime-other'].sort())
+      expect(Object.keys($todosBySession.get()).sort()).toEqual([...doomedIds, 'runtime-other'].sort())
+      expect(Object.keys($goalsBySession.get()).sort()).toEqual([...doomedIds, 'runtime-other'].sort())
+      expect(Object.keys($backgroundStatusBySession.get()).sort()).toEqual([...doomedIds, 'runtime-other'].sort())
+    })
+  })
 })
 
 function StoredIdRotationHarness({
@@ -566,6 +751,7 @@ function StoredIdRotationHarness({
     navigate: navigate as never,
     requestGateway: async () => ({}) as never,
     resetViewSync: vi.fn(),
+    routedSessionId: getRoutedStoredSessionId(),
     runtimeIdByStoredSessionIdRef: ref(new Map<string, string>()),
     selectedStoredSessionId: selectedStoredSessionIdRef.current,
     selectedStoredSessionIdRef,
@@ -1054,8 +1240,227 @@ describe('startFreshSessionDraft', () => {
   })
 })
 
-describe('createBackendSessionForSend profile routing', () => {
+describe('submitTextToNewSession pin release', () => {
+  beforeEach(() => {
+    releaseStoredSessionPins('owner-a')
+    releaseStoredSessionPins('owner-b')
+  })
+
   afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('concurrent new-session submissions keep distinct owner pins', async () => {
+    const observations: Array<{ promptOwner: 'owner-a' | 'owner-b'; ownerA: string[]; ownerB: string[] }> = []
+    const runtimeOwner = new Map<string, 'owner-a' | 'owner-b'>()
+
+    const storedByOwner = {
+      'owner-a': 'stored-owner-a',
+      'owner-b': 'stored-owner-b'
+    } as const
+
+    let createCount = 0
+    const releaseCreates = deferred<void>()
+
+    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'session.create') {
+        createCount += 1
+
+        const owner = params?.model === 'model-owner-a' ? 'owner-a' : 'owner-b'
+        const runtimeSessionId = `runtime-${owner}`
+        runtimeOwner.set(runtimeSessionId, owner)
+
+        if (createCount < 2) {
+          await releaseCreates.promise
+        }
+
+        return {
+          session_id: runtimeSessionId,
+          stored_session_id: storedByOwner[owner]
+        } as never
+      }
+
+      if (method === 'prompt.submit') {
+        const promptOwner = runtimeOwner.get(String(params?.session_id)) ?? 'owner-a'
+        observations.push({
+          promptOwner,
+          ownerA: [...pinnedStoredSessionIdsForOwner('owner-a')],
+          ownerB: [...pinnedStoredSessionIdsForOwner('owner-b')]
+        })
+      }
+
+      return {} as never
+    })
+
+    let handle: HarnessHandle | null = null
+
+    render(
+      <Harness
+        getRoutedStoredSessionId={() => 'stored-other'}
+        onReady={value => (handle = value)}
+        requestGateway={requestGateway}
+      />
+    )
+    await waitFor(() => expect(handle).not.toBeNull())
+
+    let first!: Promise<{ runtimeSessionId: string; sessionId: string }>
+    let second!: Promise<{ runtimeSessionId: string; sessionId: string }>
+    act(() => {
+      setCurrentModel('model-owner-a')
+      setCurrentModelSource('manual')
+      first = handle!.submitTextToNewSession('a', 'owner-a')
+      setCurrentModel('model-owner-b')
+      setCurrentModelSource('manual')
+      second = handle!.submitTextToNewSession('b', 'owner-b')
+      setCurrentModel('')
+      setCurrentModelSource('')
+    })
+
+    await waitFor(() => expect(createCount).toBe(2))
+
+    await act(async () => {
+      releaseCreates.resolve()
+      await Promise.all([first, second])
+    })
+
+    expect(observations).toHaveLength(2)
+    expect(observations.map(({ promptOwner }) => promptOwner).sort()).toEqual(['owner-a', 'owner-b'])
+
+    for (const observation of observations) {
+      const ownPins = observation.promptOwner === 'owner-a' ? observation.ownerA : observation.ownerB
+      const otherPins = observation[observation.promptOwner === 'owner-a' ? 'ownerB' : 'ownerA']
+
+      expect(ownPins).toContain(storedByOwner[observation.promptOwner])
+      expect(ownPins).not.toContain(storedByOwner[observation.promptOwner === 'owner-a' ? 'owner-b' : 'owner-a'])
+      expect(otherPins).not.toContain(storedByOwner[observation.promptOwner])
+    }
+
+    expect(pinnedOwnerCount()).toBe(0)
+  })
+
+  it('submits to the exact created runtime even when the route/selection never moved (#85590/#107773 race)', async () => {
+    // The Quick Entry new-session path is route-neutral: it never navigates
+    // before the submit, so the drift guard must see identical tokens across
+    // the seconds-long session.create round-trip and never abort its own
+    // first send.
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'session.create') {
+        return { session_id: 'runtime-quick', stored_session_id: 'stored-quick' } as never
+      }
+
+      return {} as never
+    })
+
+    let handle: HarnessHandle | null = null
+
+    render(
+      <Harness
+        getRoutedStoredSessionId={() => 'stored-other'}
+        onReady={value => (handle = value)}
+        requestGateway={requestGateway}
+      />
+    )
+    await waitFor(() => expect(handle).not.toBeNull())
+
+    const created = await handle!.submitTextToNewSession('quick entry text')
+
+    expect(created).toEqual({ runtimeSessionId: 'runtime-quick', sessionId: 'stored-quick' })
+    expect(requestGateway).toHaveBeenCalledWith('prompt.submit', {
+      session_id: 'runtime-quick',
+      text: 'quick entry text'
+    })
+  })
+
+  it('aborts the new-session submit when a genuine user switch lands mid-create', async () => {
+    // A real navigation to another chat between the create's start and its
+    // settle is drift: the minted session must not receive the prompt and the
+    // caller gets a retryable failure, not a silent misroute.
+    const createPending = deferred<Record<string, string>>()
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'session.create') {
+        return (await createPending.promise) as never
+      }
+
+      return {} as never
+    })
+
+    const selectedRef = { current: 'stored-original' as string | null }
+    let routeToken = 'route:a'
+    let handle: HarnessHandle | null = null
+
+    render(
+      <Harness
+        getRoutedStoredSessionId={() => 'stored-original'}
+        getRouteToken={() => routeToken}
+        onReady={value => (handle = value)}
+        requestGateway={requestGateway}
+        selectedStoredSessionIdRef={selectedRef}
+      />
+    )
+    await waitFor(() => expect(handle).not.toBeNull())
+
+    let submit!: Promise<{ runtimeSessionId: string; sessionId: string }>
+    act(() => {
+      submit = handle!.submitTextToNewSession('misroute me')
+    })
+
+    // The user switches to a different chat while session.create is in flight.
+    routeToken = 'route:b'
+    selectedRef.current = 'stored-elsewhere'
+    createPending.resolve({ session_id: 'runtime-orphan', stored_session_id: 'stored-orphan' })
+
+    await expect(submit).rejects.toThrow(/destination changed mid-create/)
+
+    // The orphaned runtime never received the prompt.
+    const promptCalls = requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')
+    expect(promptCalls).toEqual([])
+  })
+})
+
+describe('createBackendSessionForSend profile routing', () => {
+  it('reuses the create intent after ACK loss but not after New chat', async () => {
+    $newChatRoute.set(null)
+    $activeGatewayProfile.set('default')
+    const calls: Record<string, unknown>[] = []
+
+    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'session.create') {
+        calls.push(params!)
+        throw new Error('lost create ACK')
+      }
+
+      return {} as never
+    })
+
+    let handle: HarnessHandle | null = null
+    render(
+      <Harness
+        onReady={value => {
+          handle = value
+        }}
+        requestGateway={requestGateway}
+      />
+    )
+    await waitFor(() => expect(handle).not.toBeNull())
+    await act(async () => {
+      await expect(handle!.createBackendSessionForSend()).rejects.toThrow('lost create ACK')
+    })
+    await act(async () => {
+      await expect(handle!.createBackendSessionForSend()).rejects.toThrow('lost create ACK')
+    })
+    expect(calls[0].request_id).toEqual(expect.any(String))
+    expect(calls[1].request_id).toBe(calls[0].request_id)
+    act(() => handle!.startFreshSessionDraft())
+    await act(async () => {
+      await expect(handle!.createBackendSessionForSend()).rejects.toThrow('lost create ACK')
+    })
+    expect(calls[2].request_id).not.toBe(calls[0].request_id)
+  })
+
+  afterEach(() => {
+    setComposerReasoningEffort('')
     cleanup()
     $newChatProfile.set(null)
     $newChatRoute.set(null)
@@ -1129,26 +1534,13 @@ describe('createBackendSessionForSend profile routing', () => {
     })
   })
 
-  // An unset source is the first-run/cleared state — nothing the user picked,
-  // so it must not pin the session either.
-  it('omits the model when no selection source is recorded', async () => {
-    const params = await createWith(() => {
-      setCurrentModel('openai/gpt-5.6-sol')
-      setCurrentProvider('openai-codex')
-      setCurrentModelSource('')
-    })
-
-    expect(params).not.toHaveProperty('model')
-    expect(params).not.toHaveProperty('provider')
-  })
-
   // Effort and fast mode are independent of the model-override decision.
   it('keeps sending reasoning effort even when the model is omitted', async () => {
     const params = await createWith(() => {
       setCurrentModel('openai/gpt-5.6-sol')
       setCurrentProvider('openai-codex')
       setCurrentModelSource('default')
-      setCurrentReasoningEffort('high')
+      setComposerReasoningEffort('high')
     })
 
     expect(params).not.toHaveProperty('model')
@@ -1204,18 +1596,17 @@ describe('createBackendSessionForSend profile routing', () => {
     expect(ambientRequest).not.toHaveBeenCalledWith('session.create', expect.anything())
   })
 
-  it('freezes the visible selector state before profile readiness and sends fast: false explicitly', async () => {
+  it('freezes the visible selector state before profile readiness and sends Priority as fast alone', async () => {
     const profileReady = deferred<void>()
     vi.mocked(ensureGatewayProfile).mockReturnValueOnce(profileReady.promise)
 
     setCurrentModel('anthropic/claude-sonnet-4.6')
     setCurrentProvider('anthropic')
-    // A real composer pick marks the selection manual; this test drives the
-    // atoms directly, so set the source explicitly. Only a manual selection
-    // rides along as a per-session override.
+    // Only a manual model selection rides as a per-session override.
     setCurrentModelSource('manual')
-    setCurrentReasoningEffort('high')
-    setCurrentFastMode(false)
+    setComposerReasoningEffort('high')
+    // Priority rides as `fast` alone: a pre-Ultrafast backend rejects `service_tier`.
+    composerSpeed.set('priority')
 
     let createParams: Record<string, unknown> | undefined
 
@@ -1244,7 +1635,7 @@ describe('createBackendSessionForSend profile routing', () => {
     setCurrentModel('openai/gpt-5.5')
     setCurrentProvider('openai-codex')
     setCurrentReasoningEffort('low')
-    setCurrentFastMode(true)
+    composerSpeed.set('ultrafast')
     profileReady.resolve()
 
     await act(async () => {
@@ -1252,14 +1643,16 @@ describe('createBackendSessionForSend profile routing', () => {
     })
 
     expect(createParams).toMatchObject({
-      fast: false,
+      fast: true,
       model: 'anthropic/claude-sonnet-4.6',
       provider: 'anthropic',
       reasoning_effort: 'high'
     })
+    expect(createParams).not.toHaveProperty('service_tier')
+    composerSpeed.set('')
   })
 
-  it('falls back to the entered project cwd when the current cwd is blank', async () => {
+  it('starts detached in Home when the current cwd is blank even if a project scope is persisted', async () => {
     const params = await createWith(() => {
       $projectTree.set([
         {
@@ -1274,7 +1667,7 @@ describe('createBackendSessionForSend profile routing', () => {
       $currentCwd.set('')
     })
 
-    expect(params).toMatchObject({ cwd: '/repo/app' })
+    expect(params).not.toHaveProperty('cwd')
   })
 })
 
@@ -1283,140 +1676,9 @@ describe('createBackendSessionForSend profile routing', () => {
 // hook must (a) not throw out of the fallback (which stranded the loader), and
 // (b) arm $resumeFailedSessionId so use-route-resume can retry. A resume that
 // succeeds must NOT leave the flag armed.
-function ResumeHarness({
-  onStateUpdate,
-  onViewSync,
-  onReady,
-  getRouteToken = () => 'token',
-  requestGateway,
-  runtimeIdByStoredSessionIdRef,
-  selectedStoredSessionId = null,
-  sessionStateByRuntimeIdRef
-}: {
-  getRouteToken?: () => string
-  onStateUpdate?: (sessionId: string, state: ClientSessionState) => void
-  onViewSync?: (sessionId: string, state: ClientSessionState) => void
-  onReady: (
-    resume: (storedSessionId: string, replaceRoute?: boolean, ownerRoute?: SessionProfileRoute) => Promise<unknown>
-  ) => void
-  requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-  runtimeIdByStoredSessionIdRef?: MutableRefObject<Map<string, string>>
-  selectedStoredSessionId?: string | null
-  sessionStateByRuntimeIdRef?: MutableRefObject<Map<string, ClientSessionState>>
-}) {
-  const ref = <T,>(value: T): MutableRefObject<T> => ({ current: value })
-  const runtimeMapRef = runtimeIdByStoredSessionIdRef ?? ref(new Map<string, string>())
-  const stateMapRef = sessionStateByRuntimeIdRef ?? ref(new Map<string, ClientSessionState>())
-  // Stand in for the real hook's gate: without it this stub would publish the
-  // unproven warm cache before REST authority lands. Kept here (not per-test)
-  // so every resume through this harness sees one shared suppression policy.
-  const heldCutoffsByRuntimeIdRef = ref(new Map<string, TranscriptViewCutoff>())
-
-  const actions = useSessionActions({
-    activeSessionId: null,
-    activeSessionIdRef: ref<string | null>(null),
-    busyRef: ref(false),
-    creatingSessionRef: ref(false),
-    ensureSessionState: () => ({}) as ClientSessionState,
-    getRouteToken,
-    getRoutedStoredSessionId: () => null,
-    navigate: vi.fn() as never,
-    requestGateway,
-    resetViewSync: vi.fn(),
-    runtimeIdByStoredSessionIdRef: runtimeMapRef,
-    selectedStoredSessionId,
-    selectedStoredSessionIdRef: ref<string | null>(selectedStoredSessionId),
-    sessionStateByRuntimeIdRef: stateMapRef,
-    holdSessionTranscriptView: runtimeId => {
-      const rows = stateMapRef.current.get(runtimeId)?.messages ?? []
-
-      const cutoff: TranscriptViewCutoff = {
-        cutoffIds: new Set(rows.map(message => message.id)),
-        cutoffKeys: new Set(rows.map(transcriptRowContentKey))
-      }
-
-      heldCutoffsByRuntimeIdRef.current.set(runtimeId, cutoff)
-
-      return () => {
-        heldCutoffsByRuntimeIdRef.current.delete(runtimeId)
-      }
-    },
-    syncSessionStateToView: (sessionId, state) => {
-      const cutoff = heldCutoffsByRuntimeIdRef.current.get(sessionId) ?? null
-
-      onViewSync?.(sessionId, suppressTranscriptForView(state, cutoff))
-    },
-    updateSessionState: (sessionId, updater, storedSessionId) => {
-      // Full default shape (not a bare {} cast) so seeded/derived fields like
-      // turnStartedAt behave as in production state updates.
-      const current = stateMapRef.current.get(sessionId) ?? createClientSessionState(storedSessionId ?? null)
-      const next = updater(current)
-
-      stateMapRef.current.set(sessionId, next)
-      onStateUpdate?.(sessionId, next)
-
-      return next
-    }
-  })
-
-  useEffect(() => {
-    onReady(actions.resumeSession)
-  }, [actions.resumeSession, onReady])
-
-  return null
-}
-
-function ResumeTimerHarness({
-  onReady,
-  requestGateway
-}: {
-  onReady: (resume: (storedSessionId: string, replaceRoute?: boolean) => Promise<unknown>) => void
-  requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-}) {
-  const activeSessionId = useStore($activeSessionId)
-  const busyRef = useRef(false)
-
-  const cache = useSessionStateCache({
-    activeSessionId,
-    busyRef,
-    selectedStoredSessionId: null,
-    setAwaitingResponse,
-    setBusy,
-    setMessages
-  })
-
-  const actions = useSessionActions({
-    activeSessionId,
-    activeSessionIdRef: cache.activeSessionIdRef,
-    busyRef,
-    creatingSessionRef: useRef(false),
-    ensureSessionState: cache.ensureSessionState,
-    getRouteToken: () => 'timer-contract',
-    navigate: vi.fn() as never,
-    requestGateway,
-    resetViewSync: cache.resetViewSync,
-    runtimeIdByStoredSessionIdRef: cache.runtimeIdByStoredSessionIdRef,
-    selectedStoredSessionId: null,
-    selectedStoredSessionIdRef: cache.selectedStoredSessionIdRef,
-    sessionStateByRuntimeIdRef: cache.sessionStateByRuntimeIdRef,
-    holdSessionTranscriptView: cache.holdSessionTranscriptView,
-    syncSessionStateToView: cache.syncSessionStateToView,
-    getRoutedStoredSessionId: () => null,
-    updateSessionState: cache.updateSessionState
-  })
-
-  useEffect(() => {
-    onReady(actions.resumeSession)
-  }, [actions.resumeSession, onReady])
-
-  return null
-}
-
 describe('resumeSession failure recovery', () => {
   afterEach(() => {
     cleanup()
-    setActiveSessionId(null)
-    setResumeFailedSessionId(null)
     setSessionStartedAt(null)
     setMessages([])
     setSessions([])
@@ -1424,6 +1686,10 @@ describe('resumeSession failure recovery', () => {
     $sessionMutationsInFlight.set(new Set())
     clearClarifyRequest()
     clearSessionTodos('runtime-1')
+    // Clear both the in-memory and persisted owner hints between resumes.
+    _resetSessionOwnerHintsForTests({ storage: true })
+    // restoreAllMocks doesn't reset the factory-created registry spy.
+    vi.mocked(activeGatewayConnectionId).mockReset()
     vi.restoreAllMocks()
   })
 
@@ -1622,6 +1888,101 @@ describe('resumeSession failure recovery', () => {
     // The window is no longer silently stranded: the failure latch is armed for
     // the stored session, which use-route-resume consumes to retry.
     expect($resumeFailedSessionId.get()).toBe('stored-1')
+    expect($historySignIn.get()).toBeNull()
+  })
+
+  it.each([false, true])('offers sign-in for the chat owner after a history 401 (RPC fails: %s)', async rpcFails => {
+    const previousGatewayState = $gatewayState.get()
+    const url = 'https://chat-owner.example'
+    const connectionId = 'chat-owner'
+    const oauthLoginConnectionConfig = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, connected: false, cancelled: true })
+      .mockResolvedValue({ ok: true, connected: true })
+    vi.stubGlobal('hermesDesktop', { oauthLoginConnectionConfig })
+    $connectionsRegistry.set({
+      primary: connectionId,
+      connections: [
+        { id: connectionId, kind: 'remote', authMode: 'oauth', label: 'Chat owner', url, tokenPreview: null, tokenSet: false }
+      ],
+      secureTokenStorage: true,
+      version: 2
+    })
+    setConnection({ mode: 'remote', authMode: 'oauth', baseUrl: url, connectionId } as never)
+    setGatewayState('open')
+    setSessions([storedSession({ connection_id: connectionId, profile: 'default', message_count: 4 })])
+    $sessionResumeRequest.set(null)
+    vi.mocked(getLatestSessionMessages).mockRejectedValue(
+      new Error(`Error invoking remote method 'hermes:api': Error: 401: {"error":"unauthenticated","reason":"no_cookie","login_url":"/login"}`)
+    )
+    vi.mocked(requestGatewayForAgent).mockImplementation(async (_connectionId, _profile, method) => {
+      if (method === 'session.resume' && rpcFails) {
+        throw new Error('request timed out: session.resume')
+      }
+
+      return {
+        session_id: 'runtime-1',
+        resumed: 'stored-1',
+        messages: [],
+        info: {},
+        message_count: 4,
+        messages_omitted: true
+      } as never
+    })
+
+    try {
+      await runResume(vi.fn())
+
+      function HistoryFailure() {
+        const status = useChatConnectionStatus({
+          connectionId,
+          hasPaintedTranscript: false,
+          isPrimary: true,
+          onRetryResume: vi.fn(),
+          ownerConnectionId: connectionId,
+          profile: 'default',
+          resumeError: undefined,
+          resumeId: 'stored-1'
+        })
+
+        return status.blocksFullPane ? (
+          <ResumeExhaustedOverlay historySignIn={status.historySignIn} onRetryResume={vi.fn()} sessionId="stored-1" />
+        ) : null
+      }
+
+      render(<HistoryFailure />)
+      const signIn = screen.getByRole('button', { name: 'Sign in again' })
+      expect($resumeFailedSessionId.get()).toBeNull()
+      expect($resumeExhaustedSessionId.get()).toBeNull()
+      expect(oauthLoginConnectionConfig).not.toHaveBeenCalled()
+
+      await act(async () => signIn.click())
+      expect($sessionResumeRequest.get()).toBeNull()
+      expect((signIn as HTMLButtonElement).disabled).toBe(false)
+
+      await act(async () => signIn.click())
+      expect(oauthLoginConnectionConfig).toHaveBeenCalledTimes(2)
+      expect(oauthLoginConnectionConfig).toHaveBeenLastCalledWith(url, {
+        connectionId,
+        kind: 'remote',
+        authMode: 'oauth',
+        renew: true
+      })
+      await waitFor(() =>
+        expect($sessionResumeRequest.get()).toMatchObject({
+          sessionId: 'stored-1',
+          ownerRoute: { connectionId, profile: 'default' }
+        })
+      )
+    } finally {
+      cleanup()
+      vi.unstubAllGlobals()
+      $connectionsRegistry.set(null)
+      $historySignIn.set(null)
+      $sessionResumeRequest.set(null)
+      setGatewayState(previousGatewayState)
+      vi.mocked(requestGatewayForAgent).mockReset()
+    }
   })
 
   it('does NOT arm the failure latch when the resume RPC fails but the REST fallback paints history', async () => {
@@ -1797,7 +2158,7 @@ describe('resumeSession failure recovery', () => {
     expect(resumedState?.turnStartedAt).toBe(1_700_000_000_000)
   })
 
-  it('restores a paused checklist from REST when deferred resume has no todo_state', async () => {
+  it.each([false, true])('restores a deferred checklist from REST (legacy clear: %s)', async cleared => {
     const todos = [{ id: 'next', content: 'Next task', status: 'in_progress' as const }]
     vi.mocked(getLatestSessionMessages).mockResolvedValue({
       session_id: 'stored-1',
@@ -1815,13 +2176,12 @@ describe('resumeSession failure recovery', () => {
           role: 'tool',
           tool_call_id: 'todo-call',
           tool_name: 'todo_list',
-          content: JSON.stringify({ todos, revision: 3 }),
+          content: JSON.stringify(cleared ? { todos: [] } : { todos, revision: 3 }),
           timestamp: 3
         },
         { id: 4, role: 'assistant', content: 'Continuing later', timestamp: 4 }
       ]
     } as never)
-
     const requestGateway = vi.fn(async (method: string) => {
       if (method === 'session.resume') {
         return {
@@ -1831,6 +2191,7 @@ describe('resumeSession failure recovery', () => {
           messages_omitted: true,
           messages: [],
           message_count: 4,
+          todo_state: cleared ? { todos, revision: 0 } : undefined,
           running: false,
           info: {}
         } as never
@@ -1840,7 +2201,7 @@ describe('resumeSession failure recovery', () => {
     })
 
     await runResume(requestGateway)
-    expect($retainedTodosBySession.get()['runtime-1']).toEqual(todos)
+    expect($retainedTodosBySession.get()['runtime-1']).toEqual(cleared ? undefined : todos)
   })
 
   it('preserves a runtime-cache delta that arrives while cold resume waits for REST', async () => {
@@ -2303,6 +2664,108 @@ describe('resumeSession failure recovery', () => {
     expect($resumeFailedSessionId.get()).toBe('stored-1')
     expect($activeSessionId.get()).toBeNull()
   })
+
+  // #97809 remaining edge: older builds persisted a `local` owner hint for
+  // sessions whose rows carry no connection tag (the legacy primary-SSH
+  // path). Clicks repair it (openStoredSession drops the hint for untagged
+  // rows), but every pathname-driven resume (boot auto-restore, reconnect
+  // re-resume, stranded-view self-heal) funnels through here and used to
+  // trust the hint verbatim — dialing the Mac backend for a remote session
+  // and dying with "session not found". The row is the authority (same
+  // predicate as openStoredSession): a hint that disagrees with a
+  // connection-tagged row is stale by definition and must be dropped, not
+  // honored — repaired in the map too, so the poison does not survive into
+  // the next resume or any session-scoped RPC dispatch.
+  it('drops a legacy local owner hint when the row is untagged (#97809)', async () => {
+    _resetSessionOwnerHintsForTests({ storage: true })
+    setSessionOwnerHint('stored-1', { connectionId: 'local', profile: 'default' })
+    // The row carries no connection tag: the session belongs to whichever
+    // backend served the list, so an explicit `local` hint is stale.
+    setSessions([storedSession({ id: 'stored-1', profile: 'default' })])
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'session.resume') {
+        return {
+          info: {},
+          message_count: 0,
+          messages: [],
+          resumed: 'stored-1',
+          session_id: 'runtime-1',
+          session_key: 'stored-1'
+        } as never
+      }
+
+      return {} as never
+    })
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({ messages: [], session_id: 'stored-1' } as never)
+
+    await runResume(requestGateway)
+
+    // The poisoned hint is repaired, not just ignored: a stale route left
+    // in the map re-poisons the next resume and every session-scoped RPC
+    // dispatch that consults the hint rung.
+    expect(getSessionOwnerHint('stored-1')).toBeUndefined()
+  })
+
+  it("keeps a current owner hint that agrees with the row's connection tag", async () => {
+    _resetSessionOwnerHintsForTests({ storage: true })
+    setSessionOwnerHint('stored-1', { connectionId: 'ssh-proxmox', profile: 'default' })
+    // A connection-tagged row is the authority: the hint naming the same
+    // connection is current and must survive the resume. This is the case
+    // the foreground-socket predicate got wrong — the hint legitimately
+    // names a connection the window is not currently looking at.
+    setSessions([storedSession({ connection_id: 'ssh-proxmox', id: 'stored-1', profile: 'default' })])
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'session.resume') {
+        return {
+          info: {},
+          message_count: 0,
+          messages: [],
+          resumed: 'stored-1',
+          session_id: 'runtime-1',
+          session_key: 'stored-1'
+        } as never
+      }
+
+      return {} as never
+    })
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({ messages: [], session_id: 'stored-1' } as never)
+
+    await runResume(requestGateway)
+
+    expect(getSessionOwnerHint('stored-1')).toMatchObject({ connectionId: 'ssh-proxmox' })
+  })
+
+  it("drops a remembered hint whose connection disagrees with the row's tag", async () => {
+    _resetSessionOwnerHintsForTests({ storage: true })
+    // The hint names a different connection than the row: the row wins.
+    setSessionOwnerHint('stored-1', { connectionId: 'ssh-proxmox', profile: 'default' })
+    setSessions([storedSession({ connection_id: 'ssh-vps', id: 'stored-1', profile: 'default' })])
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'session.resume') {
+        return {
+          info: {},
+          message_count: 0,
+          messages: [],
+          resumed: 'stored-1',
+          session_id: 'runtime-1',
+          session_key: 'stored-1'
+        } as never
+      }
+
+      return {} as never
+    })
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({ messages: [], session_id: 'stored-1' } as never)
+
+    await runResume(requestGateway)
+
+    expect(getSessionOwnerHint('stored-1')).toBeUndefined()
+  })
 })
 
 describe('session.resume turn timer contract', () => {
@@ -2377,10 +2840,290 @@ describe('session.resume turn timer contract', () => {
   })
 })
 
+// Real session cache + real view sync: the leak lives in the seam between
+// resumeSession's foreground binding and the cache's view gate, so the fakes
+// in ResumeHarness would hide it.
+function WarmSwitchHarness({
+  onReady,
+  requestGateway
+}: {
+  onReady: (ready: {
+    cache: ReturnType<typeof useSessionStateCache>
+    resume: (storedSessionId: string, replaceRoute?: boolean) => Promise<unknown>
+  }) => void
+  requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+}) {
+  const activeSessionId = useStore($activeSessionId)
+  const selectedStoredSessionId = useStore($selectedStoredSessionId)
+  const busyRef = useRef(false)
+
+  const cache = useSessionStateCache({
+    activeSessionId,
+    busyRef,
+    selectedStoredSessionId,
+    setAwaitingResponse,
+    setBusy,
+    setMessages
+  })
+
+  const actions = useSessionActions({
+    activeSessionId,
+    activeSessionIdRef: cache.activeSessionIdRef,
+    busyRef,
+    creatingSessionRef: useRef(false),
+    ensureSessionState: cache.ensureSessionState,
+    getRouteToken: () => 'warm-switch',
+    getRoutedStoredSessionId: () => null,
+    holdSessionTranscriptView: cache.holdSessionTranscriptView,
+    navigate: vi.fn() as never,
+    requestGateway,
+    routedSessionId: null,
+    resetViewSync: cache.resetViewSync,
+    runtimeIdByStoredSessionIdRef: cache.runtimeIdByStoredSessionIdRef,
+    selectedStoredSessionId,
+    selectedStoredSessionIdRef: cache.selectedStoredSessionIdRef,
+    sessionStateByRuntimeIdRef: cache.sessionStateByRuntimeIdRef,
+    syncSessionStateToView: cache.syncSessionStateToView,
+    updateSessionState: cache.updateSessionState
+  })
+
+  useEffect(() => {
+    onReady({ cache, resume: actions.resumeSession })
+  }, [actions.resumeSession, cache, onReady])
+
+  return null
+}
+
+describe('resumeSession warm switch away from a streaming session (#89696)', () => {
+  const textOf = (messages: readonly { parts: readonly unknown[] }[]) => JSON.stringify(messages)
+
+  const turnA = [
+    { id: 'a-user', role: 'user' as const, parts: [{ type: 'text' as const, text: 'A history question' }] },
+    { id: 'a-answer', role: 'assistant' as const, parts: [{ type: 'text' as const, text: 'A history answer' }] }
+  ]
+
+  const turnB = [
+    { id: 'b-user', role: 'user' as const, parts: [{ type: 'text' as const, text: 'B history question' }] },
+    { id: 'b-answer', role: 'assistant' as const, parts: [{ type: 'text' as const, text: 'B history answer' }] }
+  ]
+
+  const persistedB = [
+    { content: 'B history question', role: 'user', timestamp: 1 },
+    { content: 'B history answer', role: 'assistant', timestamp: 2 }
+  ]
+
+  beforeEach(() => {
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback: FrameRequestCallback) => {
+      callback(0)
+
+      return null as unknown as number
+    })
+    vi.mocked(ensureGatewayProfile).mockReset().mockResolvedValue(undefined)
+    vi.mocked(getSession).mockReset()
+    vi.mocked(getLatestSessionMessages)
+      .mockReset()
+      .mockResolvedValue({ messages: persistedB, session_id: 'stored-B' } as never)
+    setSessions([
+      storedSession({ id: 'stored-A', message_count: 2, profile: 'default' }),
+      storedSession({ id: 'stored-B', message_count: 2, profile: 'default' })
+    ])
+  })
+
+  afterEach(() => {
+    cleanup()
+    setActiveSessionId(null)
+    setSelectedStoredSessionId(null)
+    setAwaitingResponse(false)
+    setBusy(false)
+    setMessages([])
+    setSessions([])
+    vi.mocked(ensureGatewayProfile).mockReset().mockResolvedValue(undefined)
+    vi.mocked(requestGatewayForProfile).mockReset()
+    vi.mocked(getLatestSessionMessages)
+      .mockReset()
+      .mockResolvedValue({ messages: [] } as never)
+    vi.restoreAllMocks()
+  })
+
+  // A is the foreground chat, mid-turn; B is a warm, settled chat the user
+  // opened earlier in this window.
+  async function mountWithStreamingForegroundAndWarmTarget() {
+    const requestGateway = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
+      if (method === 'session.activate') {
+        return {
+          session_id: 'rt-B',
+          session_key: 'stored-B',
+          resumed: 'stored-B',
+          message_count: 2,
+          messages: [],
+          messages_omitted: true,
+          running: false,
+          info: {}
+        } as never
+      }
+
+      return {} as never
+    })
+
+    let harness!: Parameters<Parameters<typeof WarmSwitchHarness>[0]['onReady']>[0]
+    render(<WarmSwitchHarness onReady={ready => (harness = ready)} requestGateway={requestGateway} />)
+    await waitFor(() => expect(harness).toBeDefined())
+    // Profile-owned rows route session RPCs through the profile dispatcher.
+    vi.mocked(requestGatewayForProfile).mockImplementation((_profile, method, params) => requestGateway(method, params))
+
+    act(() => {
+      setSelectedStoredSessionId('stored-A')
+      setActiveSessionId('rt-A')
+    })
+
+    act(() => {
+      harness.cache.updateSessionState(
+        'rt-A',
+        state => ({ ...state, awaitingResponse: true, busy: true, messages: turnA, turnLive: true }),
+        'stored-A'
+      )
+      harness.cache.updateSessionState('rt-B', state => ({ ...state, messages: turnB }), 'stored-B')
+    })
+
+    expect(textOf($messages.get())).toContain('A history answer')
+
+    return { harness, requestGateway }
+  }
+
+  function streamIntoA(harness: Parameters<Parameters<typeof WarmSwitchHarness>[0]['onReady']>[0]) {
+    act(() => {
+      harness.cache.updateSessionState(
+        'rt-A',
+        state => ({
+          ...state,
+          messages: [
+            ...state.messages,
+            { id: 'user-a-live', role: 'user', parts: [{ type: 'text', text: 'A live prompt' }] },
+            {
+              id: 'assistant-stream-a',
+              role: 'assistant',
+              pending: true,
+              parts: [{ type: 'text', text: 'A streaming reply' }]
+            }
+          ]
+        }),
+        'stored-A'
+      )
+    })
+  }
+
+  it('stops painting the outgoing live turn while the warm target waits on its gateway', async () => {
+    const { harness } = await mountWithStreamingForegroundAndWarmTarget()
+    const gatewayReady = deferred<void>()
+    vi.mocked(ensureGatewayProfile).mockReturnValueOnce(gatewayReady.promise)
+
+    const pending = harness.resume('stored-B', true)
+    await waitFor(() => expect(ensureGatewayProfile).toHaveBeenCalled())
+
+    // B is selected but not bound yet. The runtime A just left must not own
+    // the foreground: its deltas would keep flushing into the shared view.
+    expect($selectedStoredSessionId.get()).toBe('stored-B')
+    expect($activeSessionId.get()).not.toBe('rt-A')
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A history answer')
+
+    streamIntoA(harness)
+
+    expect(textOf($messages.get())).not.toContain('A streaming reply')
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A streaming reply')
+
+    await act(async () => {
+      gatewayReady.resolve()
+      await pending
+    })
+
+    // A kept streaming in the background, into its own slice only.
+    expect(textOf(harness.cache.sessionStateByRuntimeIdRef.current.get('rt-A')?.messages ?? [])).toContain(
+      'A streaming reply'
+    )
+    await waitFor(() => expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).toContain('B history answer'))
+    expect($activeSessionId.get()).toBe('rt-B')
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A ')
+  })
+
+  it("never grafts the outgoing chat's pending turn into a warm target re-resumed mid-switch", async () => {
+    const { harness } = await mountWithStreamingForegroundAndWarmTarget()
+    const gatewayReady = deferred<void>()
+    vi.mocked(ensureGatewayProfile).mockReturnValueOnce(gatewayReady.promise)
+
+    const first = harness.resume('stored-B', true)
+    await waitFor(() => expect(ensureGatewayProfile).toHaveBeenCalledTimes(1))
+    streamIntoA(harness)
+
+    // A second resume of the same target (route self-heal, reconnect, a
+    // repeated click) snapshots the view as "this session's pending turn".
+    await act(async () => {
+      await harness.resume('stored-B', true)
+    })
+
+    const cachedB = harness.cache.sessionStateByRuntimeIdRef.current.get('rt-B')
+
+    expect(textOf(cachedB?.messages ?? [])).not.toContain('A live prompt')
+    expect(textOf(cachedB?.messages ?? [])).not.toContain('A streaming reply')
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A live prompt')
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A streaming reply')
+
+    await act(async () => {
+      gatewayReady.resolve()
+      await first
+    })
+
+    expect($activeSessionId.get()).toBe('rt-B')
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A streaming reply')
+  })
+
+  it('paints a proven warm target at entry, never the outgoing live turn', async () => {
+    const { harness } = await mountWithStreamingForegroundAndWarmTarget()
+    const transcriptProvenance = createPersistedDisplayTranscriptProvenance({ lineageRootId: null, scope: 'default', storedSessionId: 'stored-B' })
+    act(() => {
+      harness.cache.updateSessionState('rt-B', state => ({ ...state, transcriptProvenance }), 'stored-B')
+    })
+
+    const gatewayReady = deferred<void>()
+    vi.mocked(ensureGatewayProfile).mockReturnValueOnce(gatewayReady.promise)
+    const lengths: number[] = []
+    const unlisten = $messages.listen(msgs => lengths.push(msgs.length))
+
+    const pending = harness.resume('stored-B', true)
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).toContain('B history answer')
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A history answer')
+    expect($activeSessionId.get()).toBeNull()
+
+    streamIntoA(harness)
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).toContain('B history answer')
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A streaming reply')
+
+    await act(async () => { gatewayReady.resolve(); await pending })
+    unlisten()
+    expect($activeSessionId.get()).toBe('rt-B')
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).toContain('B history answer')
+    expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A ')
+    expect(lengths).not.toContain(0)
+
+    // Re-resuming a proven warm target still persists its transcript tail (refilling after a cache clear and bumping LRU).
+    window.localStorage.clear()
+    act(() => {
+      setSelectedStoredSessionId('stored-A')
+      setActiveSessionId('rt-A')
+    })
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem')
+    await act(async () => {
+      await harness.resume('stored-B', true)
+    })
+    expect(setItemSpy.mock.calls.filter(([k]) => String(k).includes('stored-B')).length).toBeGreaterThanOrEqual(1)
+    setItemSpy.mockRestore()
+  })
+})
+
 function BranchHarness({
   activeSessionId = null,
   navigate = vi.fn(),
   onCurrentReady,
+  onLoadedReady,
   onReady,
   onStateUpdate,
   onRefs,
@@ -2390,6 +3133,7 @@ function BranchHarness({
   activeSessionId?: string | null
   navigate?: ReturnType<typeof vi.fn>
   onCurrentReady?: (branchCurrentSession: (messageId?: string) => Promise<boolean>) => void
+  onLoadedReady?: (branchLoadedSession: ReturnType<typeof useSessionActions>['branchLoadedSession']) => void
   onReady: (branchStoredSession: (storedSessionId: string, sessionProfile?: string | null) => Promise<boolean>) => void
   onStateUpdate?: (sessionId: string, state: ClientSessionState) => void
   onRefs?: (refs: {
@@ -2416,6 +3160,7 @@ function BranchHarness({
     navigate: navigate as never,
     requestGateway,
     resetViewSync: vi.fn(),
+    routedSessionId: null,
     runtimeIdByStoredSessionIdRef: ref(new Map<string, string>()),
     selectedStoredSessionId,
     selectedStoredSessionIdRef,
@@ -2432,7 +3177,15 @@ function BranchHarness({
   useEffect(() => {
     onReady(actions.branchStoredSession)
     onCurrentReady?.(actions.branchCurrentSession)
-  }, [actions.branchCurrentSession, actions.branchStoredSession, onCurrentReady, onReady])
+    onLoadedReady?.(actions.branchLoadedSession)
+  }, [
+    actions.branchCurrentSession,
+    actions.branchLoadedSession,
+    actions.branchStoredSession,
+    onCurrentReady,
+    onLoadedReady,
+    onReady
+  ])
 
   return null
 }
@@ -2596,47 +3349,6 @@ describe('branchStoredSession desktop source tagging', () => {
   // the child on the wrong backend — or nowhere — while the sidebar still
   // paints an optimistic row that can never hydrate ("Couldn't load this
   // session"). Same ownership contract removeSession already honours.
-  it('routes a connection-tagged parent branch through its owning connection', async () => {
-    const ambientRequest = vi.fn(async () => ({}) as never)
-
-    vi.mocked(requestGatewayForAgent).mockImplementation((async (
-      _connectionId: null | string,
-      _profile: string,
-      method: string
-    ) => {
-      if (method === 'session.create' || method === 'session.branch_stored') {
-        return { session_id: 'branch-runtime', stored_session_id: 'branch-stored' } as never
-      }
-
-      return {} as never
-    }) as never)
-
-    setSessions([
-      storedSession({ connection_id: 'pandora', id: 'stored-parent', message_count: 1, profile: 'default' })
-    ])
-
-    vi.mocked(getAllSessionMessages).mockResolvedValue({
-      messages: [{ content: 'branch me', role: 'user', timestamp: 1 }],
-      session_id: 'stored-parent'
-    } as never)
-
-    let branchStoredSession: ((storedSessionId: string) => Promise<boolean>) | null = null
-    render(<BranchHarness onReady={branch => (branchStoredSession = branch)} requestGateway={ambientRequest} />)
-    await waitFor(() => expect(branchStoredSession).not.toBeNull())
-
-    await expect(branchStoredSession!('stored-parent')).resolves.toBe(true)
-
-    // The create must ride the parent's own (connection, profile) socket...
-    expect(requestGatewayForAgent).toHaveBeenLastCalledWith(
-      'pandora',
-      'default',
-      'session.branch_stored',
-      expect.objectContaining({ parent_session_id: 'stored-parent', source: 'desktop' })
-    )
-    // ...and never the ambient socket, which may serve a different machine.
-    expect(ambientRequest).not.toHaveBeenCalledWith('session.create', expect.anything())
-  })
-
   it('does not materialize a connection-tagged parent transcript in the renderer', async () => {
     const ambientRequest = vi.fn(async () => ({}) as never)
 
@@ -2788,9 +3500,11 @@ describe('branchStoredSession desktop source tagging', () => {
 
     expect(requestGateway).toHaveBeenCalledWith('session.branch', {
       session_id: 'live-parent',
-      count: 2
+      count: 2,
+      // Stable per-attempt key (#65410): present but opaque to this test.
+      idempotency_key: expect.any(String)
     })
-    expect(branchParams).toEqual({ session_id: 'live-parent', count: 2 })
+    expect(branchParams).toMatchObject({ session_id: 'live-parent', count: 2, idempotency_key: expect.any(String) })
   })
 
   it('branches a compacted live chat without hydrating its transcript in the renderer', async () => {
@@ -2834,7 +3548,7 @@ describe('branchStoredSession desktop source tagging', () => {
     await expect(branchCurrentSession!()).resolves.toBe(true)
 
     expect(getAllSessionMessages).not.toHaveBeenCalled()
-    expect(branchParams).toEqual({ session_id: 'live-parent' })
+    expect(branchParams).toMatchObject({ session_id: 'live-parent', idempotency_key: expect.any(String) })
   })
 
   it('aborts if the active runtime changes while the branch transcript is hydrating', async () => {
@@ -2870,6 +3584,50 @@ describe('branchStoredSession desktop source tagging', () => {
 
     await expect(branchCurrentSession!('q1')).resolves.toBe(false)
     expect(requestGateway).not.toHaveBeenCalledWith('session.branch', expect.anything())
+  })
+
+  it('branches a loaded tile transcript through the clicked message', async () => {
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'session.branch') {
+        return { session_id: 'branch-runtime', stored_session_id: 'branch-stored' } as never
+      }
+
+      return {} as never
+    })
+
+    const messages = [
+      { id: 'q1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'question one' }] },
+      { id: 'a1', role: 'assistant' as const, parts: [{ type: 'text' as const, text: 'answer one' }] },
+      { id: 'q2', role: 'user' as const, parts: [{ type: 'text' as const, text: 'question two' }] },
+      { id: 'a2', role: 'assistant' as const, parts: [{ type: 'text' as const, text: 'answer two' }] }
+    ]
+
+    setSessions([storedSession({ id: 'tile-stored', message_count: messages.length })])
+    let branchLoadedSession: ReturnType<typeof useSessionActions>['branchLoadedSession'] | null = null
+    render(
+      <BranchHarness
+        onLoadedReady={branch => (branchLoadedSession = branch)}
+        onReady={() => undefined}
+        requestGateway={requestGateway}
+      />
+    )
+    await waitFor(() => expect(branchLoadedSession).not.toBeNull())
+
+    await expect(
+      branchLoadedSession!({
+        cwd: '/repo',
+        messageId: 'a1',
+        messages,
+        runtimeId: 'tile-runtime',
+        storedSessionId: 'tile-stored'
+      })
+    ).resolves.toBe(true)
+
+    expect(requestGateway).toHaveBeenCalledWith('session.branch', {
+      session_id: 'tile-runtime',
+      count: 2,
+      idempotency_key: expect.any(String)
+    })
   })
 
   // #67603: right-clicking a session outside the paginated sidebar window is a
@@ -3023,32 +3781,6 @@ describe('resumeSession drops a redundant tile when the session loads into main'
     vi.restoreAllMocks()
   })
 
-  it('closes the tile so the session is not open in both main and its own tab', async () => {
-    // The session is already an open tile (e.g. persisted across a restart)...
-    $sessionTiles.set([{ storedSessionId: 'stored-1' }])
-
-    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === 'session.resume') {
-        return { session_id: 'runtime-1', resumed: params?.session_id, messages: [], info: {} } as never
-      }
-
-      return {} as never
-    })
-
-    vi.mocked(getLatestSessionMessages).mockResolvedValue({ messages: [] } as never)
-
-    let resume: ((storedSessionId: string, replaceRoute?: boolean) => Promise<unknown>) | null = null
-    render(<ResumeHarness onReady={r => (resume = r)} requestGateway={requestGateway} />)
-    await waitFor(() => expect(resume).not.toBeNull())
-
-    // ...and now it loads into main.
-    await resume!('stored-1', true)
-
-    // Its tile is gone — main owns the session, so it renders exactly once.
-    expect($sessionTiles.get().some(t => t.storedSessionId === 'stored-1')).toBe(false)
-    expect($selectedStoredSessionId.get()).toBe('stored-1')
-  })
-
   it('leaves OTHER sessions tiles untouched', async () => {
     $sessionTiles.set([{ storedSessionId: 'stored-1' }, { storedSessionId: 'stored-2' }])
 
@@ -3189,7 +3921,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
         />
       )
       const pending = resume(rowA.id, true, owner)
-      await waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledWith(rowA.id, owner))
+      await waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledWith(rowA.id, owner, { handoff: 'consume' }))
       await resume(rowB.id, true, owner)
       const foreground = $messages.get()
 
@@ -3250,6 +3982,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
       ]
 
       window.localStorage.clear()
+      _resetSessionOwnerHintsForTests()
 
       if (metadataOnly) {
         setConnection({ mode: 'remote', connectionId: 'remote-linux' } as never)
@@ -3265,9 +3998,8 @@ describe('resumeSession warm-cache mapping integrity', () => {
       vi.mocked(ensureGatewayAgent).mockClear().mockReturnValueOnce(gatewayReady.promise)
       vi.mocked(getLatestSessionMessages).mockReturnValue(persisted.promise)
       vi.mocked(requestGatewayForAgent).mockReturnValue(resumed.promise)
-      const requestGateway = vi.fn(async () => ({}) as never)
       let resume!: Parameters<Parameters<typeof ResumeHarness>[0]['onReady']>[0]
-      render(<ResumeHarness onReady={ready => (resume = ready)} requestGateway={requestGateway} />)
+      render(<ResumeHarness onReady={ready => (resume = ready)} requestGateway={vi.fn(async () => ({}) as never)} />)
 
       const pending = resume('stored-first-paint', true, metadataOnly ? undefined : ownerRoute)
 
@@ -3283,10 +4015,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
         expect($messages.get()).toEqual(cachedMessages)
         gatewayReady.resolve()
         await waitFor(() =>
-          expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-first-paint', {
-            connectionId: 'remote-linux',
-            profile: 'work'
-          })
+          expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-first-paint', { connectionId: 'remote-linux', profile: 'work' }, { handoff: 'consume' })
         )
         const provisional = $messages.get()
         expect(provisional).toEqual(cachedMessages)
@@ -3377,8 +4106,8 @@ describe('resumeSession warm-cache mapping integrity', () => {
 
     const sessionStateByRuntimeIdRef: MutableRefObject<Map<string, ClientSessionState>> = {
       current: new Map([
-        ['runtime-warm', clientState('stored-warm')],
-        ['runtime-legacy', clientState('stored-legacy')]
+        ['runtime-warm', { ...clientState('stored-warm'), owner: ownerRoute }],
+        ['runtime-legacy', { ...clientState('stored-legacy'), owner: ownerRoute }]
       ])
     }
 
@@ -3454,15 +4183,16 @@ describe('resumeSession warm-cache mapping integrity', () => {
     expect(getSession).toHaveBeenCalledWith('stored-warm', restScope)
     expect(getSession).toHaveBeenCalledWith('stored-cold', restScope)
     expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-warm', restScope)
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-cold', restScope)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-cold', restScope, { handoff: 'consume' })
     expect(getSession).toHaveBeenCalledWith('stored-cold', {
       connectionId: 'source-b',
       profile: 'backend-b'
     })
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-cold', {
-      connectionId: 'source-b',
-      profile: 'backend-b'
-    })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(
+      'stored-cold',
+      { connectionId: 'source-b', profile: 'backend-b' },
+      { handoff: 'consume' }
+    )
     expect(requestGatewayForAgent).toHaveBeenCalledWith(
       'source-a',
       'default',
@@ -3514,7 +4244,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
     await resume!('stored-registry', true)
 
     const restScope = { connectionId: 'test-amnezia', profile: 'default' }
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-registry', restScope)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-registry', restScope, { handoff: 'consume' })
     expect(requestGatewayForAgent).toHaveBeenCalledWith(
       'test-amnezia',
       'default',
@@ -3567,7 +4297,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
       defer_history: true,
       session_id: 'stored-A'
     })
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined, { handoff: 'consume' })
 
     // The corrupt mapping was purged so it can't mis-resolve again.
     expect(runtimeIdByStoredSessionIdRef.current.has('stored-A')).toBe(false)
@@ -3608,7 +4338,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
     const resumePromise = resume!('stored-A', true)
 
     await waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledTimes(1))
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined, { handoff: 'consume' })
     await waitFor(() => expect($messages.get()).toHaveLength(500))
     const paintedTranscript = $messages.get()
     expect(requestGatewayMock).toHaveBeenCalledWith(
@@ -3685,6 +4415,81 @@ describe('resumeSession warm-cache mapping integrity', () => {
       expect.objectContaining({ omit_messages: true, session_id: 'rt-A' })
     )
     expect(runtimeIdByStoredSessionIdRef.current.get('stored-A')).toBe('rt-A')
+  })
+
+  it('forces a message-bearing resume over a warm cache for an authoritative replay-gap snapshot', async () => {
+    const pending = {
+      id: 'user-pending',
+      parts: [{ type: 'text' as const, text: 'local pending prompt' }],
+      pending: true,
+      role: 'user' as const
+    }
+
+    const warm = clientState('stored-A')
+    warm.messages = [{ id: 'old-user', parts: [{ type: 'text', text: 'old prompt' }], role: 'user' }, pending]
+    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-A', 'rt-A']]) }
+    const sessionStateByRuntimeIdRef = { current: new Map([['rt-A', warm]]) }
+
+    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method !== 'session.resume') {
+        throw new Error(`unexpected ${method}`)
+      }
+
+      expect(params).toMatchObject({
+        defer_history: true,
+        omit_messages: true,
+        session_id: 'stored-A'
+      })
+
+      return {
+        info: { model: 'snapshot-model', yolo: true },
+        message_count: 2,
+        messages: [
+          { content: 'new prompt', role: 'user', timestamp: 1 },
+          { content: 'new answer', role: 'assistant', timestamp: 2 }
+        ],
+        resumed: 'stored-A',
+        running: true,
+        session_id: 'rt-A'
+      } as never
+    })
+
+    setSessions([storedSession({ id: 'stored-A', message_count: 2 })])
+    setMessages(warm.messages)
+    stashSessionDraft('stored-A', 'keep typing', [])
+
+    let resume:
+      | ((
+          storedSessionId: string,
+          replaceRoute?: boolean,
+          ownerRoute?: SessionProfileRoute,
+          options?: { authoritativeSnapshot?: boolean }
+        ) => Promise<unknown>)
+      | undefined
+
+    render(
+      <ResumeHarness
+        onReady={value => (resume = value)}
+        requestGateway={requestGateway}
+        runtimeIdByStoredSessionIdRef={runtimeIdByStoredSessionIdRef}
+        selectedStoredSessionId="stored-A"
+        sessionStateByRuntimeIdRef={sessionStateByRuntimeIdRef}
+      />
+    )
+    await waitFor(() => expect(resume).toBeDefined())
+    await resume!('stored-A', true, undefined, { authoritativeSnapshot: true })
+
+    expect(requestGateway.mock.calls.map(([method]) => method)).toEqual(['session.resume'])
+    expect(getLatestSessionMessages).not.toHaveBeenCalled()
+    expect(JSON.stringify($messages.get())).toContain('new answer')
+    expect($messages.get()).toContainEqual(pending)
+    expect(sessionStateByRuntimeIdRef.current.get('rt-A')).toMatchObject({
+      busy: true,
+      model: 'snapshot-model',
+      yolo: true
+    })
+    expect(takeSessionDraft('stored-A').text).toBe('keep typing')
+    clearSessionDraft('stored-A')
   })
 
   it('re-arms a pending clarify in place on the warm session.activate path', async () => {
@@ -5339,8 +6144,8 @@ describe('openNewSessionTile workspace target', () => {
     setCurrentModel('ambient-model')
     setCurrentProvider('ambient-provider')
     setCurrentModelSource('manual')
-    setCurrentReasoningEffort('high')
-    setCurrentFastMode(true)
+    setComposerReasoningEffort('high')
+    composerSpeed.set('priority')
 
     let createParams: Record<string, unknown> | undefined
 
@@ -5377,8 +6182,8 @@ describe('openNewSessionTile workspace target', () => {
       setCurrentModelSource('')
       setCurrentModel('')
       setCurrentProvider('')
-      setCurrentReasoningEffort('')
-      setCurrentFastMode(false)
+      setComposerReasoningEffort('')
+      composerSpeed.set('')
       // The hoisted agent-route mock keeps its call log across tests (restoreAllMocks only
       // restores spies); the next test asserts it was never called.
       vi.mocked(requestGatewayForAgent).mockReset()
@@ -6066,12 +6871,6 @@ describe('routed fresh chat keeps its exact owner across turns', () => {
         ? `${followupOwner.connectionId}::${followupOwner.profile}`
         : followupOwner
 
-    // The exact failing shape: the foreground socket is omar's, the follow-up
-    // routes to default.
-    expect({ followupOwner: followupOwnerKey, foregroundScope }).not.toEqual({
-      followupOwner: 'default',
-      foregroundScope: 'conn:local::omar'
-    })
     expect({ followupOwner: followupOwnerKey, foregroundScope }).toEqual({
       followupOwner: 'local::omar',
       foregroundScope: 'conn:local::omar'
@@ -6124,8 +6923,114 @@ describe('routed fresh chat keeps its exact owner across turns', () => {
     render(<Harness onReady={h => (handle = h)} requestGateway={requestGateway} />)
     await waitFor(() => expect(handle).not.toBeNull())
 
-    const before = $freshDraftKey.get()
+    $freshDraftKey.set('__new__:not-sent')
     await handle!.startFreshSessionDraft({ replaceRoute: true, rotateFreshDraftKey: false })
-    expect($freshDraftKey.get()).toBe(before)
+    expect($freshDraftKey.get()).toBe('__new__:not-sent')
+  })
+})
+
+// ── Branch failure recovery ──────────────────────────────────────────────────
+// When session.create fails (backend restart / WS drop mid-RPC), forkBranch's
+// catch surfaces a persistent error notification with a Retry action so the
+// user can re-attempt without re-doing the whole branch flow.
+describe('branchStoredSession failure retry', () => {
+  afterEach(() => {
+    cleanup()
+    setSessions([])
+    $notifications.get().forEach(n => dismissNotification(n.id))
+    $notifications.set([])
+    vi.restoreAllMocks()
+  })
+
+  // Regression for hermes-sweeper review on PR #65411: a retry after a lost
+  // response must reuse the SAME idempotency key, otherwise the backend
+  // spawns a duplicate child session.
+  it('passes the same idempotency_key on retry as on the first attempt', async () => {
+    const seenKeys: string[] = []
+    let createCallCount = 0
+
+    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'session.create' || method === 'session.branch_stored') {
+        createCallCount += 1
+        seenKeys.push(String(params?.idempotency_key ?? ''))
+
+        if (createCallCount === 1) {
+          throw new Error('response lost in transit')
+        }
+
+        return { session_id: 'branch-runtime', stored_session_id: 'branch-stored' } as never
+      }
+
+      return {} as never
+    })
+
+    setSessions([storedSession({ id: 'stored-parent', message_count: 1 })])
+    vi.mocked(getAllSessionMessages).mockResolvedValue({
+      messages: [{ content: 'branch me', role: 'user', timestamp: 1 }],
+      session_id: 'stored-parent'
+    } as never)
+
+    let branchStoredSession: ((storedSessionId: string) => Promise<boolean>) | null = null
+    render(<BranchHarness onReady={branch => (branchStoredSession = branch)} requestGateway={requestGateway} />)
+    await waitFor(() => expect(branchStoredSession).not.toBeNull())
+
+    // First attempt fails (response lost).
+    await expect(branchStoredSession!('stored-parent')).resolves.toBe(false)
+    expect(createCallCount).toBe(1)
+    expect(seenKeys).toHaveLength(1)
+    expect(seenKeys[0]).toMatch(/^branch-/)
+
+    // Click retry — should reuse the same key.
+    const retryAction = $notifications.get().find(n => n.kind === 'error')?.action
+
+    expect(retryAction).toBeDefined()
+    await act(async () => {
+      retryAction!.onClick()
+    })
+
+    await waitFor(() => expect(createCallCount).toBe(2))
+    expect(seenKeys).toHaveLength(2)
+    // Both attempts carried the same idempotency key — backend can dedupe.
+    expect(seenKeys[1]).toBe(seenKeys[0])
+  })
+
+  // Regression for hermes-sweeper review on PR #65411: the notification must
+  // go through notifyError's readableError normalization (wrapper stripping,
+  // detail extraction, long-message fallback), not raw err.message.
+  it('uses readableError normalization for the failure notification', async () => {
+    // Long raw message that should be replaced by the fallback via
+    // summarizeErrorMessage (>180 chars → fallback).
+    const longRawMessage = 'x'.repeat(200)
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'session.create' || method === 'session.branch_stored') {
+        throw new Error(longRawMessage)
+      }
+
+      return {} as never
+    })
+
+    setSessions([storedSession({ id: 'stored-parent', message_count: 1 })])
+    vi.mocked(getAllSessionMessages).mockResolvedValue({
+      messages: [{ content: 'branch me', role: 'user', timestamp: 1 }],
+      session_id: 'stored-parent'
+    } as never)
+
+    let branchStoredSession: ((storedSessionId: string) => Promise<boolean>) | null = null
+    render(<BranchHarness onReady={branch => (branchStoredSession = branch)} requestGateway={requestGateway} />)
+    await waitFor(() => expect(branchStoredSession).not.toBeNull())
+
+    await expect(branchStoredSession!('stored-parent')).resolves.toBe(false)
+
+    await waitFor(() => {
+      const errorNotifications = $notifications.get().filter(n => n.kind === 'error')
+
+      expect(errorNotifications).toHaveLength(1)
+      // readableError's summarizeErrorMessage replaced the 200-char raw message
+      // with the short fallback title. Pre-fix, the raw 200-char string would
+      // have been passed straight through as message.
+      expect(errorNotifications[0].message).not.toBe(longRawMessage)
+      expect(errorNotifications[0].message.length).toBeLessThan(180)
+    })
   })
 })

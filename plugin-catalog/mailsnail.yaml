@@ -1,0 +1,19 @@
+name: mailsnail
+title: MailSnail
+repo: https://github.com/iancollins27/mailsnail
+sha: f9fb095317a51b4710fad0590e717baf3a7530a2
+subdir: plugins/hermes-mailsnail
+version: "1.0.0"
+description: "Send real USPS letters and certified mail through MailSnail's hosted MCP server (Streamable HTTP at https://api.mailsnail.dev/guest/mcp, no account, no sign-in, no keys in config): check a US address against USPS records, preview a PDF proof with the exact price, hand the user the page where they pay for that one letter by card, and read the letter's status and USPS tracking. The proof shows the exact price before anything is paid; US addresses only. Bundles three workflow skills: send-letter, certified-mail and track-mail. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to api.mailsnail.dev, which MailSnail runs, and carries the names, addresses and letter text the user gives. No tool charges money: send_letter returns a Stripe-hosted payment page the user opens, and the letter is mailed when that payment completes. The package marks the server untrusted, so Hermes asks before every MailSnail tool call, verify_address and get_letter included, until the user approves that tool for the session or permanently, and refuses the calls in unattended runs unless the tool is on the allowlist; YOLO and approvals.mode: off skip the prompts. The server keeps no account, list of letters or card for callers; proofs are rate-limited per caller. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: MailSnail
+tier: community
+category: tools
+docs_url: https://mailsnail.dev/setup?utm_source=hermes
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

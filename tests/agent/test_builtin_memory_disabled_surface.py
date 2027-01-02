@@ -17,14 +17,14 @@ import json
 import pytest
 import hermes_yaml as yaml
 
-from model_tools import get_tool_definitions
+from tools.schemas import get_tool_definitions
 
 
 @pytest.fixture(autouse=True)
 def _clear_caches():
     """check_fn results and tool definitions are both cached; config written by
     a test only takes effect once those are dropped."""
-    from model_tools import _clear_tool_defs_cache
+    from tools.schemas import _clear_tool_defs_cache
     from tools.registry import invalidate_check_fn_cache
 
     invalidate_check_fn_cache()
@@ -245,20 +245,20 @@ class TestExternalProviderSurvivesBuiltinDisable:
     """
 
     def test_provider_tools_enabled_when_memory_toolset_requested(self):
-        from agent.memory_manager import memory_provider_tools_enabled
+        from agent.memory_manager_tools import memory_provider_tools_enabled
 
         assert memory_provider_tools_enabled(
             ["memory", "file"], None, memory_tool_present=False
         )
 
     def test_provider_tools_enabled_for_unrestricted_toolsets(self):
-        from agent.memory_manager import memory_provider_tools_enabled
+        from agent.memory_manager_tools import memory_provider_tools_enabled
 
         assert memory_provider_tools_enabled(None, None, memory_tool_present=False)
 
     def test_disabled_toolsets_still_takes_everything_down(self):
         """The heavy switch keeps its documented meaning."""
-        from agent.memory_manager import memory_provider_tools_enabled
+        from agent.memory_manager_tools import memory_provider_tools_enabled
 
         assert not memory_provider_tools_enabled(
             None, ["memory"], memory_tool_present=False
@@ -271,7 +271,8 @@ class TestInjectionEndToEnd:
     def test_provider_tools_injected_without_builtin_memory_tool(self):
         from types import SimpleNamespace
 
-        from agent.memory_manager import MemoryManager, inject_memory_provider_tools
+        from agent.memory_manager import MemoryManager
+        from agent.memory_manager_tools import inject_memory_provider_tools
         from agent.memory_provider import MemoryProvider
 
         class _Provider(MemoryProvider):

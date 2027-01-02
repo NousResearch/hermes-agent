@@ -1,8 +1,9 @@
 """Per-agent iteration budget — thread-safe consume/refund counter.
 
 Each ``AIAgent`` (parent or subagent) holds its own :class:`IterationBudget`: the parent's
-cap is ``max_iterations`` (default 500), each subagent's ``delegation.max_iterations``
-(default 50), so total iterations across parent + subagents can exceed the parent's cap.
+cap is ``agent.max_turns``, each subagent's ``delegation.max_iterations`` (both unlimited by default,
+parsed by ``hermes_cli.config.resolve_turn_limit``), so total iterations across parent + subagents can
+exceed the parent's cap.
 """
 
 from __future__ import annotations
@@ -56,4 +57,24 @@ class IterationBudget:
             return max(0, self.max_total - self._used)
 
 
-__all__ = ["IterationBudget"]
+def take_back_iteration(agent, iteration_start: tuple[int, bool], budget_charged: bool) -> int:
+    """Undo what ``begin_iteration`` took for an iteration whose call is made again: set back and return the call count
+    from before it (*iteration_start*), and give back its budget charge, or the grace call it spent. A budget refund
+    for a grace call gives nothing back, so a re-made last allowed call ends in the iteration-limit wrap-up."""
+    calls, was_grace = iteration_start
+    agent._api_call_count = calls
+    if budget_charged:
+        agent.iteration_budget.refund()
+    elif was_grace:
+        agent._budget_grace_call = True
+    return calls
+
+
+def allows_another_model_call(agent, api_call_count: int) -> bool:
+    """The agent loop's test for making one more model call: under ``max_iterations`` with
+    iteration budget left, or the one grace call after the budget ran out."""
+    return (api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0) or bool(
+        agent._budget_grace_call)
+
+
+__all__ = ["IterationBudget", "allows_another_model_call", "take_back_iteration"]

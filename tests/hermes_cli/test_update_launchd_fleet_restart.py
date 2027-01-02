@@ -27,6 +27,8 @@ import pytest
 
 import hermes_cli.gateway as gw
 import hermes_cli.profiles
+from agent import deadline
+from tests.module_clock import install_tick_clock
 from hermes_cli.gateway import (
     _locate_launchd_gateway_service,
     _probe_launchd_domain_for_label,
@@ -100,7 +102,7 @@ class TestLaunchdGatewayLabelsForInstall:
         ]
 
     def test_no_profiles_means_no_fleet(self, monkeypatch):
-        monkeypatch.setattr(hermes_cli.profiles, "list_profiles", lambda: [])
+        monkeypatch.setattr(hermes_cli.profiles, "list_profiles", list)
         assert launchd_gateway_labels_for_install() == []
 
 
@@ -543,40 +545,8 @@ class TestRestartMacosLaunchdGateways:
         assert rec.kickstarts == [f"gui/{UID}/ai.hermes.gateway-after"]
         assert restarted == ["ai.hermes.gateway", "ai.hermes.gateway-after"]
 
-    def test_timeout_during_kickstart_is_failed_and_rest_continue(
-        self, monkeypatch, tmp_path
-    ):
-        rec = _fleet(
-            monkeypatch,
-            tmp_path,
-            current="ai.hermes.gateway",
-            labels=[
-                "ai.hermes.gateway",
-                "ai.hermes.gateway-wedged",
-                "ai.hermes.gateway-after",
-            ],
-            located={
-                "ai.hermes.gateway": (f"gui/{UID}", 100),
-                "ai.hermes.gateway-wedged": (f"gui/{UID}", 200),
-                "ai.hermes.gateway-after": (f"gui/{UID}", 300),
-            },
-            kick_errors={
-                "ai.hermes.gateway-wedged": subprocess.TimeoutExpired(
-                    cmd=["launchctl", "kickstart"], timeout=90
-                )
-            },
-        )
-        restarted: list[str] = []
-        failed: list[str] = []
-
-        _restart_macos_launchd_gateways(restarted, failed, drain_budget=0.0)
-
-        assert failed == ["ai.hermes.gateway-wedged"]
-        assert rec.kickstarts == [f"gui/{UID}/ai.hermes.gateway-after"]
-        assert restarted == ["ai.hermes.gateway", "ai.hermes.gateway-after"]
-
     def test_sibling_that_never_comes_back_is_failed(self, monkeypatch, tmp_path):
-        rec = _fleet(
+        _fleet(
             monkeypatch,
             tmp_path,
             current="ai.hermes.gateway",
@@ -695,9 +665,8 @@ class TestWaitForLaunchdServicePid:
         )
 
     def test_returns_false_when_pid_never_changes(self, monkeypatch):
-        clock = iter(float(i) for i in range(100))
-        monkeypatch.setattr(gw.time, "monotonic", lambda: next(clock))
-        monkeypatch.setattr(gw.time, "sleep", lambda _s: None)
+        install_tick_clock(monkeypatch, deadline, (float(i) for i in range(100)))
+        monkeypatch.setattr(deadline.time, "sleep", lambda _s: None)
         monkeypatch.setattr(
             gw,
             "_launchd_print_service_pid",

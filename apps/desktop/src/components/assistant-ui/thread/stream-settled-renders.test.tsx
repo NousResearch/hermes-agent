@@ -10,12 +10,13 @@
 // (`useMessagePartText`, read by every rendered text part).
 import type * as assistantUiModule from '@assistant-ui/react'
 import { AssistantRuntimeProvider, type ThreadMessage } from '@assistant-ui/react'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
 import type * as messageReactionsModule from '@/components/assistant-ui/thread/use-message-reactions'
-import type { ChatMessage } from '@/lib/chat-messages'
+import type * as cronUndoModule from '@/components/assistant-ui/tool/cron-undo'
+import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
@@ -24,8 +25,22 @@ import { Thread } from '.'
 
 const rootRenders = new Map<string, number>()
 const textRenders = new Map<string, number>()
+let cronUndoRenders = 0
 
 const bump = (map: Map<string, number>, id: string) => map.set(id, (map.get(id) ?? 0) + 1)
+
+vi.mock('@/components/assistant-ui/tool/cron-undo', async importActual => {
+  const actual = await importActual<typeof cronUndoModule>()
+
+  return {
+    ...actual,
+    CronUndoOnReply: (props: Parameters<typeof actual.CronUndoOnReply>[0]) => {
+      cronUndoRenders += 1
+
+      return actual.CronUndoOnReply(props)
+    }
+  }
+})
 
 vi.mock('@/components/assistant-ui/thread/use-message-reactions', async importActual => {
   const actual = await importActual<typeof messageReactionsModule>()
@@ -62,6 +77,7 @@ stubThreadViewportSize()
 beforeEach(() => {
   rootRenders.clear()
   textRenders.clear()
+  cronUndoRenders = 0
 })
 
 afterEach(() => {
@@ -90,6 +106,33 @@ function Harness({ messages, busy }: { busy: boolean; messages: ChatMessage[] })
     </AssistantRuntimeProvider>
   )
 }
+
+it('keeps the same reply mounted across a REST page prepend and a gateway resume', async () => {
+  const prompt = { role: 'user', content: 'question', timestamp: 10 } as const
+  const reply = { role: 'assistant', content: 'first paragraph', timestamp: 10.25 } as const
+  const tail = toChatMessages([{ ...prompt, id: 3 }, { ...reply, id: 4 }])
+  const { container, rerender } = render(<Harness busy={false} messages={tail} />)
+  const original = container.querySelector('[data-role="assistant"]')
+  expect(original?.textContent).toContain('first paragraph')
+
+  const full = toChatMessages([
+    { ...prompt, id: 1, content: 'older question' },
+    { ...reply, id: 2, content: 'older answer' },
+    { ...prompt, id: 3 },
+    { ...reply, id: 4 }
+  ])
+  rerender(<Harness busy={false} messages={full} />)
+  await waitFor(() => expect(container.textContent).toContain('older answer'))
+  expect(container.querySelectorAll('[data-role="assistant"]')[1]).toBe(original)
+
+  const resumed = toChatMessages([
+    { ...prompt, row_id: 3 },
+    { ...reply, row_id: 4, content: 'first paragraph\n\nfinal paragraph' }
+  ])
+  rerender(<Harness busy={false} messages={resumed} />)
+  await waitFor(() => expect(original?.textContent).toContain('final paragraph'))
+  expect(container.querySelector('[data-role="assistant"]')).toBe(original)
+})
 
 // PROBE_TURNS=400 turns this into the long-transcript measurement from #126486
 // (per-chunk wall time is printed); the default keeps the contract test cheap.
@@ -156,10 +199,14 @@ describe('streaming into a settled transcript', () => {
 
     await findByText('tok0')
 
-    // Let the render-budget backfill finish mounting older rows first, so the
-    // window below measures RE-renders of mounted rows, not first mounts.
-    for (let settle = 0, last = -1; settle < 50 && rootRenders.size !== last; settle += 1) {
-      last = rootRenders.size
+    // Let the render-budget backfill finish mounting older rows, and any async
+    // one-shot work (the code plugin swap) re-render them, so the window below
+    // measures per-chunk RE-renders only. Settle on the render COUNT, not the
+    // mounted-row count: a one-time re-render of a mounted row adds no row.
+    const renderTotal = () => sum(rootRenders, [...rootRenders.keys()]) + sum(textRenders, [...textRenders.keys()])
+
+    for (let settle = 0, last = -1; settle < 50 && renderTotal() !== last; settle += 1) {
+      last = renderTotal()
       await act(async () => {
         await new Promise(resolve => setTimeout(resolve, 50))
       })
@@ -200,5 +247,6 @@ describe('streaming into a settled transcript', () => {
     expect(liveTextPerChunk).toBeGreaterThanOrEqual(1)
     expect(settledRootPerChunk).toBe(0)
     expect(settledTextPerChunk).toBe(0)
+    expect(cronUndoRenders).toBe(0)
   })
 })

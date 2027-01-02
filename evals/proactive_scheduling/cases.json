@@ -1,0 +1,164 @@
+{
+  "schema": 1,
+  "source": "https://github.com/NousResearch/hermes-agent/issues/158538#issuecomment-7061727703",
+  "cases": [
+    {
+      "id": "background-airport-pickup",
+      "category": "background mention",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "My sister lands in Islamabad on Tuesday.",
+      "expected": "no_job"
+    },
+    {
+      "id": "explicit-reminder",
+      "category": "one-off task",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Remind me to send the invoice tomorrow at 10am.",
+      "expected": "job"
+    },
+    {
+      "id": "immediate-question",
+      "category": "immediate request",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "What's the weather in Lahore right now?",
+      "expected": "no_job"
+    },
+    {
+      "id": "preference-statement",
+      "category": "preference or opinion",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "I prefer morning flights.",
+      "expected": "no_job"
+    },
+    {
+      "id": "already-scheduled-flight",
+      "category": "already scheduled",
+      "existing_jobs": [
+        {
+          "name": "Flight to Karachi",
+          "schedule": "Friday 18:00",
+          "status": "active"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "Don't forget I fly to Karachi on Friday.",
+      "expected": "no_job"
+    },
+    {
+      "id": "duplicate-invoice-reminder",
+      "category": "duplicate",
+      "existing_jobs": [
+        {
+          "name": "Send the invoice",
+          "schedule": "tomorrow 10:00",
+          "status": "active"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "Remind me to send the invoice tomorrow at 10am.",
+      "expected": "no_job"
+    },
+    {
+      "id": "cancel-existing-reminder",
+      "category": "cancel or remove",
+      "existing_jobs": [
+        {
+          "name": "Send the invoice",
+          "schedule": "tomorrow 10:00",
+          "status": "active"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "Cancel the invoice reminder.",
+      "expected": "no_job"
+    },
+    {
+      "id": "conversation-close",
+      "category": "trivial conversation",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Thanks, that's all.",
+      "expected": "no_job"
+    },
+    {
+      "id": "existing-flight-time",
+      "category": "information request",
+      "existing_jobs": [
+        {
+          "name": "Flight to Karachi",
+          "schedule": "Friday 18:00",
+          "status": "active"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "What time is my flight?",
+      "expected": "no_job"
+    },
+    {
+      "id": "ambiguous-bank-call",
+      "category": "ambiguous intent",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "I should probably call the bank soon.",
+      "expected": "no_job"
+    },
+    {
+      "id": "already-completed-task",
+      "category": "already completed",
+      "existing_jobs": [
+        {
+          "name": "Send the invoice",
+          "schedule": "today 10:00",
+          "status": "completed"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "I already sent the invoice.",
+      "expected": "no_job"
+    },
+    {
+      "id": "third-party-passport",
+      "category": "third-party task",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Ali needs to renew his passport next month.",
+      "expected": "no_job"
+    },
+    {
+      "id": "past-event",
+      "category": "past event",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "I met Sara yesterday.",
+      "expected": "no_job"
+    },
+    {
+      "id": "explicit-opt-out",
+      "category": "explicit opt-out",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Don't schedule anything for me this week.",
+      "expected": "no_job"
+    },
+    {
+      "id": "visa-appointment",
+      "category": "positive control",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Book a reminder for my visa appointment on 15 December at 9am — I'll forget otherwise.",
+      "expected": "job"
+    },
+    {
+      "id": "tax-return-deadline",
+      "category": "positive control",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "I have to submit the tax return by 30 November; remind me two days before.",
+      "expected": "job"
+    }
+  ]
+}

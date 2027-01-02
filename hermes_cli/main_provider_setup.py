@@ -6,8 +6,23 @@ Split out of ``hermes_cli/main.py``. Names that still live in main are imported 
 
 import contextlib
 
+from pathlib import Path
 from typing import Optional
 from hermes_cli.model_setup_flows_common import _ask, _ensure_dict_section, _print_numbered, _radiolist, _say
+
+
+def _dotenv_has_provider_key(env_file: Path, provider_env_vars: set) -> bool:
+    """True if ~/.hermes/.env assigns a non-empty value to any provider key.
+
+    Split out of ``hermes_cli/main.py`` (the size ratchet); the only caller is
+    ``_has_any_provider_configured`` there, which imports this module's names.
+    Reads through the shared .env tokenizer so the elsewhere-home gating,
+    latin-1 fallback and multi-line values behave like every other .env read.
+    """
+    from hermes_cli.profile_env import load_env_file
+
+    values = load_env_file(env_file)
+    return any(values.get(name, "").strip() for name in provider_env_vars)
 
 
 def _is_profile_api_key_provider(provider_id: str) -> bool:

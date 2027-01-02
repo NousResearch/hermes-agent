@@ -424,7 +424,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         _print_json(_task_to_dict(task))
     else:
-        open_to = "" if task.assignee else ", ".join(sorted(kbsc.read_pool()))
+        open_to = ", ".join(sorted(kbsc.read_pool())) if task is not None and not task.assignee else ""
         print(f"Created {task_id}  ({task.status}, assignee={task.assignee or '-'})"
               + (f"\nOpen to the first free agent of this board's pool: {open_to}" if open_to else ""))
         # Warn only for ready+assigned tasks that would sit without a dispatcher (triage/todo idle

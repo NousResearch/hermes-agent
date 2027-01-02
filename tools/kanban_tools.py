@@ -1150,7 +1150,7 @@ def _persisted_session_id(session_id: Optional[str]) -> Optional[str]:
 
 def _board_has_pool(board: Optional[str]) -> bool:
     """Whether a card nobody is named on still runs: the board's pool takes it."""
-    from hermes_cli.kanban_db_self_claim import read_pool
+    from hermes_cli.kanban_db_self_claim import read_pool  # health: allow PLC0415 -- the board DB loads only when a kanban tool runs
     return bool(read_pool(board))
 
 

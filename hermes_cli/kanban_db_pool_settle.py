@@ -17,7 +17,9 @@ from typing import Any, Optional
 UNCHANGED_RUN_LIMIT = 3
 
 # Endings in which the worker never reported a result itself.
-_NO_RESULT = frozenset({"crashed", "stale", "timed_out", "reclaimed", "gave_up"})
+_NO_RESULT = frozenset({"crashed", "stale", "timed_out", "reclaimed"})
+# Endings that say nothing about the card: the provider refused the run, or it never started.
+_NEUTRAL = frozenset({"rate_limited", "spawn_failed", "gave_up"})
 # The newest of these says who the card belongs to now.
 _OWNER_KINDS = ("self_claimed", "pool_returned", "assigned", "changes_requested")
 _LIST_MAX = 10
@@ -96,7 +98,7 @@ def _what_it_left(conn: sqlite3.Connection, row: sqlite3.Row, run: sqlite3.Row) 
     task_id, started = row["id"], _kb._to_epoch(run["started_at"]) or 0
     left: dict[str, Any] = {"run_id": run["id"], "worker": run["profile"], "outcome": run["outcome"]}
     if run["outcome"] not in _NO_RESULT:
-        left["changed"] = None if run["outcome"] in ("rate_limited", "spawn_failed") else True
+        left["changed"] = None if run["outcome"] in _NEUTRAL else True
         return left
     note = conn.execute(
         "SELECT payload FROM task_events WHERE task_id = ? AND run_id = ? AND kind = 'heartbeat' "
@@ -142,7 +144,8 @@ def _workspace_state(row: sqlite3.Row, since: int) -> dict[str, Any]:
         return {"files": names[:_LIST_MAX]} if names else {}
 
     def lines(*args: str) -> list[str]:
-        return (_kb._git_out(path, *args, timeout=_GIT_TIMEOUT) or "").splitlines()[:_LIST_MAX]
+        out: str = _kb._git_out(path, *args, timeout=_GIT_TIMEOUT) or ""
+        return out.splitlines()[:_LIST_MAX]
 
     branch = lines("rev-parse", "--abbrev-ref", "HEAD")
     if not branch:

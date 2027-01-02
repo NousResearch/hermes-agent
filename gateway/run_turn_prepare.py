@@ -33,6 +33,7 @@ from gateway.turn_context import TurnContext
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from hermes_constants import get_hermes_home_override
 from pathlib import Path
+from terminal_backends import conversation_credentials
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from utils import base_url_hostname
 
@@ -965,7 +966,10 @@ class GatewayTurnPrepareMixin:
         # Auto-load bound skill(s) only on NEW sessions; ongoing ones carry the content in history.
         _auto = getattr(event, "auto_skill", None)
         if _is_new_session and _auto:
-            self._hmwa_auto_load_skills(event, _auto, _quick_key, session_key)
+            with conversation_credentials.loading_for(session_entry.session_id):
+                self._hmwa_auto_load_skills(event, _auto, _quick_key, session_key)
+        # A slash skill that came without an admission; an admitted one got its files there.
+        conversation_credentials.assign(session_entry.session_id, getattr(event, "_skill_files", None))
 
         await self._hmwa_acquire_turn_lease(_quick_key, run_generation, session_entry, _session_env_tokens)
 

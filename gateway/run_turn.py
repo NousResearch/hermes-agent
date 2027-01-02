@@ -121,6 +121,7 @@ from gateway.run_turn_prepare import GatewayTurnPrepareMixin
 from gateway.run_background import GatewayBackgroundMixin
 from gateway.run_turn_hygiene import GatewayTurnHygieneMixin
 from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
+from terminal_backends import conversation_credentials
 
 
 class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayTurnHygieneMixin, GatewayTurnPersistenceMixin):
@@ -1611,8 +1612,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _private = self._reply_is_private(_turn_event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if not await self._rotate_durable_active_turn(session_key, _private, source, _turn_event, pending):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return result
-        # Acknowledge the follow-up like an idle-session message (base.py's hook site never sees an in-band
-        # drain), via the adapter of its OWN source: only that profile's instance holds its reaction state.
+        # Acknowledge it like an idle-session message, via the adapter of its OWN source: it holds the reaction state.
         owner, followup_context = asyncio.current_task(), copy_context()
         try:
             await _run_followup_processing_hook(_hook_adapter, _turn_event, "on_processing_start")
@@ -1622,10 +1622,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 return await _close_superseded_followup(_hook_adapter, _turn_event, result)
             # The follow-up is its own sender's turn: approvals it raises name that sender, not the opener.
             with self._follow_up_turn_scope(session_key, source, _turn_event, pending, private=_private):
-                # A late /steer shares the admission. The first reply can keep streaming after
-                # the steer is accepted, so close it only when the next turn actually starts.
+                # A late /steer shares the admission: close the first reply's stream only when the next turn starts.
                 if seal := getattr(turn_ctx, "seal_streamed_reply", None):
                     seal()
+                conversation_credentials.assign(session_id, getattr(pending_event, "_skill_files", None))
                 followup_result = await self._run_agent(
                     message=next_message, context_prompt=turn_ctx.context_prompt, history=updated_history,
                     source=next_source, session_id=session_id, session_key=next_session_key,

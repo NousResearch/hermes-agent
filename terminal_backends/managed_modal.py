@@ -15,6 +15,7 @@ import time
 import uuid
 from typing import Any, Dict, Optional
 
+from terminal_backends import conversation_credentials
 from terminal_backends.environment import BaseEnvironment, touch_activity_if_due
 from tools.context import is_interrupted
 from tools.managed_tool_gateway import resolve_managed_tool_gateway
@@ -58,12 +59,18 @@ class ManagedModalEnvironment(BaseEnvironment):
                  modal_sandbox_kwargs: Optional[dict[str, Any]] = None,
                  persistent_filesystem: bool = True, task_id: str = "default"):
         super().__init__(cwd=cwd, timeout=timeout)
-        # Managed Modal does not sync or mount host credential files.
+        # Managed Modal does not sync or mount host credential files. The user's own list refuses the start; a skill
+        # that declares one must not cost the chat its terminal.
         try:
             from terminal_backends.credential_files import get_credential_file_mounts
         except Exception:
             get_credential_file_mounts = None
-        if get_credential_file_mounts is not None and get_credential_file_mounts():
+        skipped = conversation_credentials.kept()
+        if skipped:
+            logger.warning("Managed Modal: files declared by a skill are not available in this sandbox: %s. "
+                           "TERMINAL_MODAL_MODE=direct supports them.", ", ".join(sorted(skipped)))
+        if get_credential_file_mounts is not None and any(
+                mount["container_path"] not in skipped for mount in get_credential_file_mounts()):
             raise ValueError(
                 "Managed Modal does not support host credential-file passthrough. "
                 "Use TERMINAL_MODAL_MODE=direct when skills or config require "

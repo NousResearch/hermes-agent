@@ -250,6 +250,8 @@ class MessageEvent:
     # ``(chat id, request id)`` an earlier build keyed this webhook delivery's receipt by (its unsigned
     # id header), set by the webhook adapter; only a lookup key (``webhook_ingress._pre_upgrade_retry``).
     _webhook_pre_upgrade_key: Optional[tuple[str, str]] = field(default=None, init=False, repr=False, compare=False)
+    # Credential files of the skill this event's text carries, until it is admitted; a plugin's rewrite keeps them.
+    _skill_files: Optional[dict[tuple[str, str], str]] = field(default=None, repr=False, compare=False)
     # When this process received the event (``timestamp`` may be the platform's clock). ``/mute``
     # judges a message by when it arrived, not when a text batch flushed it (``gateway.chat_mute``).
     # Init fields (keyword-only) so a ``dataclasses.replace`` copy (plugin rewrite, envelope) keeps it.
@@ -421,6 +423,7 @@ class MessageEvent:
             self.user_id = self.user_name = ""
         self._absorb_voice_consult(other)
         self._absorb_attachment_note(other)
+        self._skill_files = {**(self._skill_files or {}), **(other._skill_files or {})} or None
 
     def _absorb_attachment_note(self, other: "MessageEvent") -> None:
         self.attachment_note = "\n\n".join(filter(None, (self.attachment_note, other.attachment_note))) or None

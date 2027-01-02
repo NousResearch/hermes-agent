@@ -55,6 +55,7 @@ from agent.memory_provider import ctx_bound
 from agent.session_activity import AwakeIdleMeter
 from agent.turn_failure_copy import is_max_iteration_handoff
 from hermes_cli._startup_fast import project_root_str
+from terminal_backends.conversation_credentials import loading_for
 
 logger = logging.getLogger(__name__)
 
@@ -2426,8 +2427,9 @@ def run_job(
     result, _worker_state = {}, {}  # result outlives the try: a turn failed after it returned keeps its usage
     scope = None
     try:
-        early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event,
-                                            owner_prepared(owner_execution, job, extra_prompt))
+        with loading_for(_cron_session_id):
+            early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event,
+                                                owner_prepared(owner_execution, job, extra_prompt))
         if early is not None:
             return early
         prompt_text = prompt or ""
@@ -2444,7 +2446,8 @@ def run_job(
         jc = _load_cron_job_config(job, job_id, job_name)
         _cfg = jc.cfg
         model = jc.model
-        setup = _resolve_cron_agent_setup(job, job_id, job_name, jc)
+        with loading_for(_cron_session_id):  # its preflight reads the skills too
+            setup = _resolve_cron_agent_setup(job, job_id, job_name, jc)
         if setup.blocked is not None:
             return setup.blocked
         model = setup.model

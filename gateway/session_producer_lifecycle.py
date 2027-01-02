@@ -22,6 +22,7 @@ from contextlib import asynccontextmanager
 
 from gateway.platforms.event import ProcessingOutcome
 from gateway.session_results import settled_outcome
+from terminal_backends import conversation_credentials
 
 _HOOK_OUTCOMES = {
     'interrupted': ProcessingOutcome.CANCELLED,
@@ -40,7 +41,9 @@ def _turns(authority):
 
 def mark_producer_admission(authority, event, row):
     """``SessionAuthority._admitted``, in the commit's own tracked task: a producer's freshly queued
-    row is the executor's to bracket. A re-send of a row already running or settled is not marked."""
+    row is the executor's to bracket. A re-send of a row already running or settled is not marked. A slash skill's
+    or webhook route's credential files are the session's from here on: a refused event never gets here."""
+    conversation_credentials.assign(row['target_session_id'], getattr(event, '_skill_files', None))
     if getattr(event, '_producer_delivery', False) and row['status'] == 'queued':
         _turns(authority).setdefault(row['admission_id'], None)
         if getattr(event, '_busy_observed', False):

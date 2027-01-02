@@ -138,6 +138,7 @@ from agent.codex_responses_adapter import (
 from agent.tool_guardrails import (
     ToolGuardrailDecision, append_tool_result_note, append_toolguard_guidance, toolguard_synthetic_result)
 from hermes_cli.observability.shared_metrics_harness import record_guardrail_decision, record_guardrail_warnings
+from terminal_backends import conversation_credentials
 from utils import base_url_host_matches, base_url_hostname, env_float
 
 
@@ -429,6 +430,9 @@ class AIAgent(
         from agent.prompt_cache_lifecycle import reset_prompt_cache_session, session_totals_lock
         from agent.turn_usage import flush_pending_moa_usage
 
+        auto_loaded = vars(self).get("_auto_load_skills_result")
+        if auto_loaded and auto_loaded[1]:  # this agent goes on with them in the session it now has
+            conversation_credentials.assign_auto_loaded(vars(self).get("session_id"))
         flush_pending_moa_usage(self, session_id=old_session_id)
         with session_totals_lock(self):  # a keep-alive or late MoA callback adds under the same lock
             reset_prompt_cache_session(self)  # a fresh session: an old keep-alive miss no longer stops warming

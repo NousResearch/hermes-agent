@@ -1021,7 +1021,8 @@ required_credential_files:
 When loaded, Hermes checks if these files exist in the active agent's `HERMES_HOME` and registers them for mounting:
 
 - **Docker**: Read-only bind mounts (`-v host:container:ro`)
-- **Modal**: Mounted at sandbox creation + synced before each command (handles mid-session OAuth setup)
+- **SSH, Modal (direct), Daytona, Vercel Sandbox**: Copied before each command while the conversation that loaded the skill lasts, its subagents included. `/new`, `/reset` and `/branch` start with an empty list, and after a restart the skill has to be loaded again. A copy can stay on the remote machine after the conversation: chats that log in to the same SSH account can read it there
+- **Modal (managed)**: Not available. A file a skill declares is left out with a warning in the log; one listed in `terminal.credential_files` refuses the start
 - **Local**: No action needed (files already accessible)
 
 A skill's declaration is checked against a deny-list: Hermes refuses its own state (`config.yaml`, `state.db` and its sidecars, `SOUL.md`, `sessions/`, `memories/`, `logs/`, `skills/`, `cron/`, also under `profiles/<name>/`) and the master credential stores, by the declared name and by the file it resolves to, and reports a refused entry as a missing credential file. Other files under `HERMES_HOME` are not refused, so install only skills you trust. The `terminal.credential_files` list below is operator config and is not limited this way.

@@ -1,0 +1,18 @@
+name: browserpair
+title: BrowserPair
+repo: https://github.com/BrowserPair/browserpair-integrations
+sha: df51f1121254b4c00823fd528cd4a5c74695e050
+subdir: hermes
+description: "Connect Hermes to a chosen, paired Chrome profile using BrowserPair's hosted MCP. Declarative Agent Plugins v1 package with browser-task skill; no local executable code or dependencies. Disclosure — remote endpoint https://mcp.browserpair.com/mcp, whose tool inventory is not covered by the source pin; needs a BrowserPair account, paired Chrome and native Hermes MCP OAuth (mcp_servers.browserpair auth: oauth, then hermes mcp login browserpair; documented per-server DCR fallback for CIMD rejection). Hermes owns token storage and refresh. Authorized page observations, screenshots, task results and requested file data may reach Hermes and its model provider. Tools can interact with signed-in websites, modify forms and potentially send communications or affect accounts/purchases, subject to explicit user intent, Hermes untrusted approval and BrowserPair permissions. Activate the skill only after the user explicitly selects BrowserPair for the current task; optional scrubbed failure reports require explicit approval before sending. Accepted tasks normally consume one included task credit; no automatic purchase or subscription. No custom telemetry, shell commands, background process, updater or direct credential-store access."
+maintainer: browserpair-dev
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/BrowserPair/browserpair-integrations/blob/df51f1121254b4c00823fd528cd4a5c74695e050/hermes/README.md
+version: "1.0.1"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import re
+from pathlib import Path
+from typing import cast
 
 
 logger = logging.getLogger(__name__)
@@ -155,6 +157,34 @@ def _authorize_relay_target(platform_name: str, chat_id, thread_id=None, *,
         )
 
 
+def _reconcile_media_receipt(result, total, dropped, preserve_result=False):
+    """Keep native receipt counts honest after generic path filtering, without touching handlers."""
+    if preserve_result or not total or not isinstance(result, dict):
+        return result
+    ids = result.get("message_ids") or result.get("delivered_message_ids") or (
+        [result["message_id"]] if result.get("message_id") else [])
+    delivered = result.get("delivered_media", total - len(dropped) if result.get("media_delivered") else 0)
+    error = result.get("error")
+    if dropped:
+        error = error or "Not all requested media were accepted for delivery"
+    return {**result, "success": not bool(error), "message_id": ids[-1] if ids else None,
+            "message_ids": list(ids), "total_media": total, "delivered_media": delivered,
+            "failed_media": total - delivered, "media_delivered": bool(delivered),
+            "partial_failure": bool(error and ids), **({"error": error} if error else {})}
+
+
+def _native_media_receipts(entry):
+    policy = getattr(entry, "standalone_send", None)
+    return bool(policy and policy.media_via_adapter and entry.send_message_handler is None)
+
+
+def _dropped_only_receipt(media, text, dropped, native_receipts):
+    if native_receipts and dropped and not media and not text:
+        result = _reconcile_media_receipt({"error": _NO_DELIVERABLE}, len(dropped), dropped)
+        return {**result, "media_dropped": dropped}
+    return None
+
+
 def _handle_send(args):
     target, message = args.get("target", ""), args.get("message", "")
     if not target or not message:
@@ -186,6 +216,8 @@ def _handle_send(args):
     # Capture [[as_document]] before extract_media strips it (images keep original bytes via send_document).
     force_document_attachments = "[[as_document]]" in message
     media_files, cleaned_message = BasePlatformAdapter.extract_media(message)
+    requested_media_count = len(media_files)
+    native_receipts = _native_media_receipts(entry)
     media_dropped: list = []
     media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=media_dropped)
     unpinned: set[str] = set()
@@ -195,8 +227,9 @@ def _handle_send(args):
         if err:
             return tool_error(err)
         thread_id = thread_id if thread_id is not None else home_thread_id
-    if duplicate_skip := _maybe_skip_cron_duplicate_send(platform_name, chat_id, thread_id):
-        return json.dumps(duplicate_skip)
+    early_result = _dropped_only_receipt(media_files, cleaned_message, media_dropped, native_receipts)
+    if early_result or (early_result := _maybe_skip_cron_duplicate_send(platform_name, chat_id, thread_id)):
+        return json.dumps(early_result)
     # Slack: resolve user targets to DM channel IDs before sending. _parse_target_ref emits internal
     # ``user:U...`` / ``user_name:@handle`` targets; a bare U... id can also arrive from session metadata or
     # the home-channel config. All are opened via conversations.open (fixes #19236).
@@ -231,12 +264,12 @@ def _handle_send(args):
                                                     media_files=media_files, force_document=force_document_attachments,
                                                     dropped_paths=unpinned, **handler_args))
         media_files = _record_staging_losses(media_files, unpinned, media_dropped)
+        # Mirror what the sender confirmed before counting attachments dropped before dispatch.
         mirror_text = cleaned_message.strip() or _describe_media_for_mirror(media_files)
         if isinstance(result, dict) and result.get("success"):
             if used_home_channel:
                 result["note"] = f"Sent to {platform_name} home channel (chat_id: {chat_id})"
-            if mirror_text and _mirror_sent_message(platform_name, chat_id, mirror_text, thread_id):
-                result["mirrored"] = True
+            _mirror_delivery(result, platform_name, chat_id, mirror_text, thread_id)
             if media_dropped:
                 # The text went out but an attachment the caller asked for did not: a script reading
                 # ``success`` / exit 0 must not book a delivery that never happened (#115908).
@@ -244,6 +277,7 @@ def _handle_send(args):
                 result["partial_success"] = True
                 result["error"] = (f"Delivery incomplete: {len(media_dropped)} requested MEDIA attachment(s) "
                                    "dropped before delivery (see media_dropped)")
+        result = _reconcile_media_receipt(result, requested_media_count, media_dropped, preserve_result=not native_receipts)
         if isinstance(result, dict) and media_dropped:
             result["media_dropped"] = media_dropped
         if isinstance(result, dict) and "error" in result:
@@ -395,6 +429,14 @@ def _slack_dm_chat_id(pconfig, chat_id):
     return run_async(_resolve_slack_user_target(pconfig.token, dm_target))
 
 
+def _mirror_delivery(result, platform_name, chat_id, mirror_text, thread_id):
+    """Use the thread root confirmed by Mattermost instead of a targeted reply ID."""
+    if platform_name == "mattermost":
+        thread_id = result.pop("_mattermost_root", thread_id)
+    if mirror_text and _mirror_sent_message(platform_name, chat_id, mirror_text, thread_id):
+        result["mirrored"] = True
+
+
 def _mirror_sent_message(platform_name, chat_id, mirror_text, thread_id):
     """Best-effort mirror of the sent message into the target's gateway session."""
     try:
@@ -444,32 +486,74 @@ def _bounded_send_error(detail, max_chars=900):
     return text if len(text) <= max_chars else f"{text[: max_chars - 3]}..."
 
 
+def _adapter_message_ids(result):
+    """All acknowledged posts of one adapter send, oldest first (message_id is the last)."""
+    return [str(i) for i in (*(getattr(result, "continuation_message_ids", None) or ()),
+                             getattr(result, "message_id", None)) if i and isinstance(i, (str, int))]
+
+
 async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, thread_id=None, metadata=None,
-                                   force_document=False):
+                                   force_document=False, group_images=False):
     """Deliver text and every media descriptor through adapter media APIs; adapters that only
     inherit the BasePlatformAdapter stub for a kind are unsupported, not no-op'd."""
+    from gateway.platforms.base import BasePlatformAdapter  # health: allow PLC0415 -- outbound import must stay adapter-free
+    paths = [item.get("path") if isinstance(item, dict) else (item[0] if item else None) if isinstance(item, (list, tuple)) else item
+             for item in media_files]
+    batch_sender = getattr(type(adapter), "send_multiple_images", None)
+    if (group_images and not force_document and batch_sender is not None
+            and batch_sender is not BasePlatformAdapter.send_multiple_images
+            and all(isinstance(path, str) and os.path.splitext(path)[1].lower() in _IMAGE_EXTS for path in paths)):
+        images = await asyncio.to_thread(lambda: [
+            (Path(cast(str, path)).absolute().as_uri(), message if index == 0 else "")
+            for index, path in enumerate(paths)])
+        batch = await adapter.send_multiple_images(chat_id, images, metadata=metadata)
+        raw = batch.raw_response
+        if isinstance(raw, dict) and "delivered_media" in raw:
+            return dict(raw)
+        ids = [*batch.continuation_message_ids, *([batch.message_id] if batch.message_id else [])]
+        return {"success": batch.success, "message_id": batch.message_id, "message_ids": ids,
+                "media_delivered": batch.success and not batch.link_fallback,
+                **({"error": _bounded_send_error(batch.error)} if not batch.success else {})}
     caption, separate_text = _media_caption_split(message, media_files, max_caption_len=_DEFAULT_CAPTION_LIMIT)
     last_result = None
+    message_ids = []
+    delivered = 0
+
+    def record(sent):
+        if group_images:
+            message_ids.extend([*sent.continuation_message_ids, *([sent.message_id] if sent.message_id else [])])
+
+    def receipt(result):
+        if not group_images:
+            return result
+        result = {**result, "message_ids": list(message_ids), "delivered_media": delivered}
+        if delivered != len(media_files):
+            result.setdefault("error", "Not all requested media were delivered")
+        result = _reconcile_media_receipt(result, len(media_files), [])
+        if result.get("error"):
+            result["delivery"] = "partial" if message_ids else "uncertain"
+        return result
+
     if separate_text and separate_text.strip():
         last_result = await adapter.send(chat_id=chat_id, content=separate_text, metadata=metadata)
+        record(last_result)
         if not last_result.success:
-            return {"error": f"Adapter send failed: {_bounded_send_error(last_result.error)}"}
-    from gateway.platforms.base import BasePlatformAdapter
+            return receipt({"error": f"Adapter send failed: {_bounded_send_error(last_result.error)}"})
     total = len(media_files)
     unconfirmed = []
     for index, descriptor in enumerate(media_files):
         media_path = descriptor[0] if isinstance(descriptor, (list, tuple)) and descriptor else None
         if not isinstance(media_path, str) or not media_path:
-            return {"error": f"Adapter media send failed: invalid media descriptor {index + 1}/{total}"}
+            return receipt({"error": f"Adapter media send failed: invalid media descriptor {index + 1}/{total}"})
         is_voice = len(descriptor) > 1 and bool(descriptor[1])
         if not os.path.exists(media_path):
-            return {"error": f"Adapter media send failed: media file {index + 1}/{total} was not found"}
+            return receipt({"error": f"Adapter media send failed: media file {index + 1}/{total} was not found"})
         ext = os.path.splitext(media_path)[1].lower()
         method_name, media_kind = _adapter_media_method(ext, is_voice or ext in _AUDIO_EXTS, force_document)
         adapter_method = getattr(type(adapter), method_name, None)
         if adapter_method is None or adapter_method is getattr(BasePlatformAdapter, method_name):
-            return {"error": (f"Live adapter does not implement native {media_kind} delivery; "
-                              f"media file {index + 1}/{total} was not sent")}
+            return receipt({"error": (f"Live adapter does not implement native {media_kind} delivery; "
+                                      f"media file {index + 1}/{total} was not sent")})
         send_file = getattr(adapter, method_name)
         # Only an explicit request: without the flag each adapter keeps its own default for plain audio.
         voice = _optional_sender_kwargs(send_file, is_voice=True) if is_voice and method_name == "send_voice" else {}
@@ -481,24 +565,33 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
         except Exception as exc:
             detail = _bounded_send_error(exc)
         else:
+            record(last_result)
             if last_result.success:
+                delivered += int(group_images and not last_result.link_fallback)
                 raw = last_result.raw_response
                 if isinstance(raw, dict) and raw.get("ambiguous"):
                     unconfirmed.append(index + 1)
                 continue
             detail = _bounded_send_error(last_result.error or "media send failed")
+            # A caption is one logical send, but its earlier posts can already be visible.
+            raw = getattr(last_result, "raw_response", None)
+            if caption and isinstance(raw, dict) and raw.get("delivery") == PARTIAL:
+                return receipt({"error": f"Adapter media send failed after {index}/{total} files: {detail}",
+                                "delivery": PARTIAL, "delivered_message_ids": _adapter_message_ids(last_result)})
         landed = is_peer_wait(detail) and (index or (separate_text and separate_text.strip()))
-        return {"error": f"Adapter media send failed after {index}/{total} files: {detail}",
-                **({"delivery": PARTIAL} if landed else {})}
+        return receipt({"error": f"Adapter media send failed after {index}/{total} files: {detail}",
+                    **({"delivery": PARTIAL} if landed else {})})
     if last_result is None:
-        return {"error": _NO_DELIVERABLE}
+        return receipt({"error": _NO_DELIVERABLE})
     result = {"success": True, "message_id": last_result.message_id, "media_delivered": True}
+    if caption and len(ids := _adapter_message_ids(last_result)) > 1:
+        result["delivered_message_ids"] = ids
     if unconfirmed:
         # Frame sent, ack lost: possibly delivered. A failure here would invite a duplicate re-send.
         result["delivery_unconfirmed"] = (
             f"media file(s) {unconfirmed} of {total} were sent but the platform never confirmed "
             "receipt; they may already be in the chat, so do not resend them")
-    return result
+    return receipt(result)
 
 
 async def _dispatch_on_gateway_loop(runner, make_coro, log_message):
@@ -538,10 +631,13 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
                 if value is not None}
             metadata = {**facts, **({"thread_id": thread_id} if thread_id else {}),
                         **({"publish_topic": chat_id} if platform_name == "ntfy" and chat_id else {})} or None
+            native_media = _native_media_receipts(_registry.platform_registry.get(platform_name))
+            if native_media and thread_id:
+                metadata = {**(metadata or {}), "explicit_thread": True}
             if media_files:  # always a dict result, returned as-is below
                 make_coro = lambda: _send_live_adapter_media(
                     adapter, chat_id, chunk, media_files, thread_id=thread_id, metadata=metadata,
-                    force_document=force_document)
+                    force_document=force_document, group_images=native_media)
             else:
                 make_coro = lambda: adapter.send(chat_id=chat_id, content=chunk, metadata=metadata)
             result = await _dispatch_on_gateway_loop(
@@ -550,11 +646,29 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
             raise
         except Exception as e:
             return {"error": f"Plugin platform send failed: {_bounded_send_error(e)}"}
+        root = (metadata or {}).get("_mattermost_root") if platform_name == "mattermost" else None
+        mirror = {"_mattermost_root": root} if root else {}
         if isinstance(result, dict):
-            return result
+            return {**result, **mirror} if mirror else result
+        # An adapter that split the text acknowledges several messages (``message_id`` is the last):
+        # keep every one, also on a failure after some landed (``gateway.platforms._shared`` contract).
+        ids = _adapter_message_ids(result)
         if result.success:
-            return {"success": True, "message_id": result.message_id}
-        return {"error": f"Adapter send failed: {_bounded_send_error(result.error)}"}
+            return {"success": True, "message_id": result.message_id, **mirror,
+                    **({"delivered_message_ids": ids} if len(ids) > 1 else {})}
+        from gateway.platforms._shared import NONE, PARTIAL, UNCERTAIN, DeliveryOutcome  # health: allow PLC0415 -- lazy like _send_chunks: importing send_message must not load gateway.platforms
+        # An adapter that classified its own acknowledgement (``raw_response["delivery"]``) is projected
+        # like a standalone sender's result, so a known-not-sent send stays replayable and an uncertain one never.
+        raw = getattr(result, "raw_response", None)
+        known = raw.get("delivery") if isinstance(raw, dict) else None
+        error = {"error": f"Adapter send failed: {_bounded_send_error(result.error)}",
+                 **({"delivery": known} if known in (NONE, PARTIAL, UNCERTAIN) else {})}
+        if not ids and "delivery" not in error:
+            return error
+        outcome = DeliveryOutcome()
+        for message_id in ids:
+            outcome.landed(message_id)
+        return outcome.failure(error)
     try:
         # Discover first: a fresh process (cron/CLI) has not registered plugin platforms yet.
         sender, _ = _plugin_standalone_sender(platform_name)
@@ -770,7 +884,7 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
                                              thread_id=thread_id, max_len=max_len, force_document=force_document,
                                              mentions=mentions, **facts)
     route = _CHUNKED_ROUTES.get(platform_name) or (
-        _MEDIA_VIA_ADAPTER_ROUTE if policy is not None and policy.media_via_adapter else None)
+        _MEDIA_VIA_ADAPTER_ROUTE if _native_media_receipts(_registry.platform_registry.get(platform_name)) else None)
     if route is not None and (media_files or not route[0]):
         _, empty_media, sender = route
         return await _send_chunks(split(_platform_max_length(platform)), lambda chunk, is_last: sender(

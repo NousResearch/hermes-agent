@@ -1165,6 +1165,8 @@ class _TargetDelivery:
     inchannel_continuable: bool
     opened_thread_id: Optional[str]
     live_adapter_ready: bool = False
+    live_text_incomplete: bool = False  # no full-text replay or conversation seed; independent files still go
+    retry_text_only: bool = False  # independent attachments stay on the live route
     force_document: bool = False  # [[as_document]]: images go unrecompressed
     live_error: Optional[str] = None  # the live lane's own rejection string, e.g. "send_path_degraded"
     # The adapter's SendResult.retryable verdict for live_error (carried by DeliverySendError on the
@@ -1319,6 +1321,8 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         media_metadata = {"notify": t.notify_delivery}
         if thread_id:
             media_metadata["thread_id"] = thread_id
+    if t.platform == Platform.MATTERMOST and route_thread_id:
+        route_metadata["explicit_thread"] = media_metadata["explicit_thread"] = True
 
     _origin.stamp_origin_discriminators(t, route_metadata, media_metadata)
     if t.is_relay and t.shared_routes:
@@ -1382,24 +1386,26 @@ def _live_send_text(
             logger.warning("Job '%s': %s, falling back to standalone", job["id"], msg)
             target_errors.append(msg)
             return False, False, None
-        logger.warning(
-            "Job '%s': live adapter send to %s:%s timed out "
-            "after 60s; already dispatched (in flight), "
-            "assuming delivered (skipping standalone fallback "
-            "to avoid duplicate)",
-            job["id"], t.platform_name, t.chat_id)
+        logger.warning("Job '%s': live adapter send to %s:%s timed out after 60s; already dispatched (in "
+                       "flight), assuming delivered (skipping standalone fallback to avoid duplicate)",
+                       job["id"], t.platform_name, t.chat_id)
         return True, True, None
-    except PartialDeliveryError as ex:
-        # The head of a split send is already on screen: a standalone resend would duplicate it.
-        raw = getattr(ex.result, "raw_response", None) or {}
-        _note_target_error(
-            job, f"live adapter send to {t.where} delivered {raw.get('delivered_chunks', '?')} of "
-            f"{raw.get('total_chunks', '?')} chunks, then failed: {ex}", delivery_errors)
-        return True, False, None
     except Exception as ex:
-        # Real send error (not a slow confirmation): fall through to standalone. The router raises
-        # a failed SendResult's error string, so this is where send_path_degraded arrives. The
-        # adapter's retryable verdict rides DeliverySendError.send_retryable (None if it didn't).
+        raw = _result_field(getattr(ex, "result", None), "raw_response")
+        raw = raw if isinstance(raw, dict) else {}  # other adapters may attach opaque responses
+        if _adopt_mattermost_root(t, raw) and raw.get("warning_only") is True and not raw.get("delivery_uncertain"):
+            t.retry_text_only = True  # Finish independent media here; only the warning landed.
+            target_errors.append(f"live adapter send failed: {ex}")
+            return True, False, None
+        if raw.get("delivery_uncertain") or (isinstance(ex, PartialDeliveryError) and raw.get("warning_only") is not True):
+            # A replay could duplicate a visible head. Independent attachments can still go.
+            t.live_text_incomplete = True
+            unverified_targets.extend([t.where] if raw.get("delivery_uncertain") else [])
+            _note_target_error(
+                job, f"live adapter send to {t.where} delivered {raw.get('delivered_chunks', '?')} of "
+                f"{raw.get('total_chunks', '?')} chunks, then failed: {ex}", delivery_errors)
+            return True, False, None
+        # Nothing landed: fall through to standalone with the adapter's own retry verdict.
         t.live_error = str(ex)
         t.live_retryable = getattr(ex, "send_retryable", None)
         target_errors.append(f"live adapter send failed: {ex}")
@@ -1408,6 +1414,7 @@ def _live_send_text(
     # _deliver_to_platform returns a SendResult, or a plain dict {"success": True, "delivered":
     # False, ...} when the silence-narration filter drops the message.
     send_raw_response = _result_field(send_result, "raw_response")
+    _adopt_mattermost_root(t, send_raw_response)
     delivered_message_id = _result_field(send_result, "message_id")
     _evidence_gap: list = []
     send_success = _confirm_adapter_delivery(send_result, job["id"], _evidence_gap)
@@ -1469,15 +1476,7 @@ def _live_send_media(
     t: _TargetDelivery, media_metadata: dict, media_files: list, delivery_errors: list,
     unverified_targets: list, topic_name: Optional[str] = None) -> None:
     """Send extracted media as native attachments with the same routing as the text send."""
-    routed_media_metadata = dict(media_metadata or {})
-    if t.is_relay:
-        routed_media_metadata["_relay_logical_platform"] = t.platform.value
-        logical_home = t.config.get_home_channel(t.platform)
-        if logical_home is not None and logical_home.chat_id == t.chat_id:
-            if logical_home.user_id:
-                routed_media_metadata["user_id"] = logical_home.user_id
-            if logical_home.scope_id:
-                routed_media_metadata["scope_id"] = logical_home.scope_id
+    routed_media_metadata = _routed_media_metadata(t, media_metadata)
     _media_errors = _send_media_via_adapter(
         t.runtime_adapter, t.chat_id, media_files, routed_media_metadata or None, t.loop, t.job,
         platform=t.platform, force_document=t.force_document,
@@ -1552,7 +1551,7 @@ def _deliver_via_live_adapter(
     t: _TargetDelivery, cleaned_text: str, media_files: list, *, target_errors: list,
     delivery_errors: list, unverified_targets: list,
 ) -> bool:
-    """Deliver one target via the live gateway adapter; True once delivered. ``target_errors`` =
+    """Deliver one target via the live gateway adapter; True rules out standalone replay. ``target_errors`` =
     this lane's soft failures (surfaced only if standalone also fails); ``delivery_errors`` =
     partial failures (media, thread fallback) that surface even on success."""
     job = t.job
@@ -1584,6 +1583,8 @@ def _deliver_via_live_adapter(
             _note_target_error(job, f"{len(media_files)} media attachment(s) not delivered to {t.where} "
                                "(live adapter confirmation timed out)", delivery_errors)
 
+        if t.retry_text_only or t.live_text_incomplete:
+            return not t.retry_text_only  # Never mirror a partial report or replay a visible prefix.
         if adapter_ok:
             logger.info(
                 # Log WHERE it went: a wrong-lane ghost delivery looks like a real one without it (#77763).
@@ -1612,6 +1613,8 @@ def _deliver_standalone(
             target_errors.append(f"relay delivery to {t.where} failed")
         delivery_errors.extend(target_errors)
         return
+    if t.retry_text_only:
+        media_files = []
     if _hold_for_peer(t, content, media_files, target_errors, delivery_errors):
         return True
     result, err = _standalone_send(t, content, media_files)
@@ -1655,7 +1658,7 @@ def _deliver_standalone(
         delivery_errors.append(msg)
     logger.info("Job '%s': delivered to %s:%s", job["id"], t.platform_name, t.chat_id)
     record_cron_delivery(t.platform_name, t.chat_id, content.strip(), result)  # replies to ANY chunk framed
-    # Thread seeding only happens on the live lane, so no thread_seeded gate applies here.
+    _adopt_mattermost_root(t, result)
     _maybe_mirror_cron_delivery(
         job, t.platform_name, t.chat_id, t.mirror_text, thread_id=t.thread_id,
         user_id=t.origin_user_id, enabled=t.mirror_this_target)
@@ -1990,7 +1993,7 @@ from cron import scheduler as _sched
 from cron.scheduler_delivery_room import (
     ROOM_PLATFORM, deliver_to_room, parse_room_deliver_token, resolve_room_target)
 from cron import scheduler_delivery_origin as _origin
-from cron.scheduler_delivery_media import _send_media_via_adapter
+from cron.scheduler_delivery_media import _adopt_mattermost_root, _routed_media_metadata, _send_media_via_adapter
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (

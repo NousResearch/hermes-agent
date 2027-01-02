@@ -18,12 +18,14 @@ import secrets
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import Any, Callable, Optional
 
 from agent.redact_phone_policy import redact_for_chat_egress as _redact_for_egress
 from gateway.platforms.base import BasePlatformAdapter as _BasePlatformAdapter
 from gateway.platforms.base import _custom_unit_to_cp
+from gateway.platforms.event import TextReply
 from gateway.config import (
     DEFAULT_STREAMING_EDIT_INTERVAL as _DEFAULT_STREAMING_EDIT_INTERVAL,
     DEFAULT_STREAMING_BUFFER_THRESHOLD as _DEFAULT_STREAMING_BUFFER_THRESHOLD,
@@ -40,7 +42,7 @@ from gateway.stream_consumer_transport import StreamTransportMixin
 from gateway.stream_consumer_fallback import StreamFallbackMixin
 from gateway.stream_consumer_think import StreamThinkFilterMixin
 from gateway.stream_consumer_ceiling import StreamCeilingMixin
-from gateway.platforms.helpers import reply_file_off
+from gateway.platforms.helpers import fence_opener_after, reply_file_off
 
 logger = logging.getLogger("gateway.stream_consumer")
 
@@ -229,6 +231,11 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # ``_stream_ledger`` mirrors ``_accumulated`` but is NOT truncated when
         # overflow splits seal head chunks (reconcilable turn-final payload).
         self._accumulated = self._stream_ledger = ""
+        # Raw source covered by the latest visible frame/head; split fence decorations are not source.
+        self._attempted_ledger: Optional[str] = None
+        self._uncertain_parts: list[str] = []
+        self._uncertain_gaps: set[int] = set()
+        self._rejected_final_tail: Optional[str] = None
         self._redacted_prefix = ""   # settled, redacted head of _accumulated (see redact_settled)
         self._settled_for = ""       # the _accumulated _redacted_prefix was computed for
         self._last_sent_text = ""    # skip redundant edits
@@ -326,6 +333,37 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     message_id = property(lambda self: self._message_id)
     final_content_delivered = property(lambda self: self._final_content_delivered)
     delivery_uncertain = property(lambda self: self._delivery_uncertain and not self._delivery_refused)
+
+    @property
+    def uncertain_delivery_text(self) -> str:
+        """Only the posts whose acknowledgements were lost, without position counters."""
+        if not self.delivery_uncertain:
+            return ""
+        parts = self._uncertain_parts
+        if not parts:
+            return ""
+        # Consecutive plain slices may split a URL. Never splice across a confirmed post.
+        text = [parts[0]]
+        for index, (left, right) in enumerate(pairwise(parts), 1):
+            separate = index in self._uncertain_gaps or left.endswith("```") or right.startswith("```")
+            if separate and not (left.endswith("\n") or right.startswith("\n")):
+                text.append("\n")
+            text.append(right)
+        payload = "".join(text)
+        return TextReply(payload) if any(isinstance(part, TextReply) for part in parts) else payload
+
+    def _remember_split_post(self, source: str, post: str, index: int, total: int) -> None:
+        # Only the prepared post has both fences. A raw slice can turn code into a silence
+        # marker or an attachment. Plain source retains the splitter's consumed whitespace.
+        if "```" in post:
+            if post != source:
+                post = post.removesuffix(f" ({index + 1}/{total})")
+                # A closed block may be followed by prose. Restore its exact split separator.
+                if not post.endswith("```"):
+                    post = post.rstrip() + source[len(source.rstrip()):]
+            self._uncertain_parts.append(TextReply(post))
+        else:
+            self._uncertain_parts.append(source)
 
     async def _notify_before_finalize(self) -> None:
         """Run the pre-finalize hook exactly once, swallowing hook errors."""
@@ -541,7 +579,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # not get the clean final redelivered as "may be a duplicate". Cleared even when the
         # no-edit sentinel keeps the rest of the segment state.
         self._delivery_uncertain = self._delivery_refused = False
-        if preserve_no_edit and self._message_id == "__no_edit__":
+        # A lost preview on an editable adapter belongs to the old segment, not the next answer.
+        if preserve_no_edit and self._message_id == "__no_edit__" and not self._uncertain_prefix_owned():
             return
         # Retain the segment's visible text so has_delivered_text still matches.
         finalized = self._clean_for_display(self._last_sent_text).strip()
@@ -768,7 +807,17 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # runs can pair new consumer code with an old in-memory adapter lacking
         # message_len_fn_for_chat (#72628), which then falls back to message_len_fn.
         len_fn, _ = self._fallback_len_budget()
-        return len_fn, max(500, self._raw_message_limit() - len_fn(self.cfg.cursor) - 100)
+        raw_limit, cursor = self._raw_message_limit(), len_fn(self.cfg.cursor)
+        floor = 500  # keeps tiny limits usable
+        if raw_limit >= 500 and getattr(type(self.adapter), "STREAM_FRAME_FITS_SMALL_LIMIT", False) is True:
+            # Opt-in (Mattermost accepts 500): a frame plus its cursor and display-closing fence
+            # and inline backtick (5 total) must still fit one message near the floor.
+            if raw_limit - cursor < 100:
+                # Drop an oversized decoration locally rather than starving the Markdown splitter.
+                self.cfg = replace(self.cfg, cursor="")
+                cursor = 0
+            floor = min(500, raw_limit - cursor - 5)
+        return len_fn, max(floor, raw_limit - cursor - 100)
 
     async def _start_transports(self) -> None:
         """Resolve native/draft transport; native wins (adapters declaring it can't edit).
@@ -879,9 +928,37 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 self._native_final = final_raw
             return
         ledger = self._stream_ledger
+        owned = self._uncertain_prefix_owned()
+        attempted = self._attempted_source(ledger) if owned else ledger
+        shown = self._clean_for_display(attempted) if owned else ""
+        if shown.strip() and not self._clean_for_display(final_raw).strip().startswith(shown.strip()):
+            # An unacknowledged sealed head may show text this final rewrote: edits end, and the
+            # fallback final makes the one labelled correction (see _continuation_text).
+            self._accumulated = self._stream_ledger = final_raw
+            self._message_id = self._message_id or "__no_edit__"
+            self._enter_fallback_mode(shown)
+            return
+        if attempted != ledger and final_raw.startswith(attempted):
+            # Only text never sent differs: the active tail takes the final's version of it.
+            unseen = len(ledger) - len(attempted)
+            self._accumulated = self._accumulated[:-unseen] + final_raw[len(attempted):]
+            self._stream_ledger = final_raw
+            return
         if ledger and final_raw.startswith(ledger) and len(final_raw) > len(ledger):
             self._accumulated += final_raw[len(ledger):]
             self._stream_ledger = final_raw
+
+    def _attempted_source(self, ledger: str) -> str:
+        """The ledger prefix whose sends were attempted: sealed heads plus the active message's shown
+        text. Deltas after the last frame never left; when that cannot be mapped, the whole ledger."""
+        if (self._attempted_ledger is not None and ledger.startswith(self._attempted_ledger)
+                and not self._fallback_preserve_partial_messages):
+            # A newer partial-delivery receipt owns its own prefix instead of this earlier frame.
+            return self._attempted_ledger
+        shown = self._fallback_prefix or self._visible_prefix()
+        if not ledger.endswith(self._accumulated) or not self._accumulated.startswith(shown):
+            return ledger
+        return ledger[:len(ledger) - len(self._accumulated) + len(shown)]
 
     async def _eager_reopen_seed(self) -> None:
         """Eager re-seed after a clarify answer (gate re-checked: state may have advanced).
@@ -936,6 +1013,22 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 and not _ends_with_partial_silence_marker(self._accumulated)
                 and not has_pending_media_directive(cleaned) and not has_pending_media_directive(frame))
 
+    def _first_send_chunks(self, head: str) -> tuple[list[str], list[int]]:
+        """Rendered chunks and, for suffix-only recovery, the source end of each sealed head."""
+        mapped = self._suffix_only_recovery()
+        if self._len_fn(head) <= self._safe_limit:
+            # Only the held tail overflows; seal the settled text whole.
+            return [head, ""], [len(head)] if mapped else []
+        if mapped:
+            ends: list[int] = []
+            chunks = self.adapter.truncate_message(head, self._safe_limit, len_fn=self._len_fn, source_ends=ends)
+            # The splitter can consume a trailing whitespace-only remainder with the head.
+            return (chunks, ends[:-1]) if len(chunks) > 1 else ([*chunks, ""], ends)
+        chunks = self._truncate_for_stream(head, self._safe_limit, self._len_fn)
+        if len(chunks) <= 1:
+            chunks = self._split_text_chunks(head, self._safe_limit, self._len_fn)
+        return chunks, []
+
     async def _split_first_send(self, tick: _Tick) -> bool:
         """No message to edit yet and the buffer overflows: seal only the head chunks; the
         tail stays in _accumulated as the active preview later deltas edit in place.
@@ -948,15 +1041,10 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         head, held = self._accumulated[:settled], self._accumulated[settled:]
         if not head.strip():
             return False  # nothing settled yet: wait for the held text to complete
-        if self._len_fn(head) > self._safe_limit:
-            chunks = self._truncate_for_stream(head, self._safe_limit, self._len_fn)
-            if len(chunks) <= 1:
-                # Malformed/legacy adapter result must still be splittable.
-                chunks = self._split_text_chunks(head, self._safe_limit, self._len_fn)
-        else:
-            chunks = [head, ""]  # the held tail is what overflows: seal the settled text whole
+        chunks, sealed_ends = self._first_send_chunks(head)
         reply_to = self._initial_reply_to_id
         heads_delivered = len(chunks) > 1
+        suffix_only = self._suffix_only_recovery()
         for index, chunk in enumerate(chunks[:-1]):
             if index and self._turn_reset():
                 return False  # /stop or /new landed during the previous head's send: run() exits
@@ -967,17 +1055,32 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     await self._send_fallback_final(self._accumulated)
                 return tick.got_done
             if new_id is None or new_id == reply_to:
+                if suffix_only and not index and tick.got_done and not self._uncertain_prefix_owned():
+                    # Nothing landed. Leave the whole send to the gateway, not both owners.
+                    return True
+                if index and suffix_only:
+                    # Confirmed heads need the same protection from replay as unacknowledged heads.
+                    # Keep their source prefix and send only the missing continuation.
+                    self._message_id = self._message_id or "__no_edit__"
+                    self._fallback_preserve_partial_messages = True
+                    self._enter_fallback_mode(self._clean_for_display(head[:sealed_ends[index - 1]]))
+                    if tick.got_done:
+                        await self._send_fallback_final(self._accumulated)
+                    return tick.got_done
                 heads_delivered = False  # keep the full text intact for the gateway fallback
                 break
-            # An ack-lost head has no id to thread against; it is still shown.
+            if new_id == "__no_edit__" and sealed_ends:
+                start = sealed_ends[index - 1] if index else 0
+                source = head[start:sealed_ends[index]]
+                # Use the same attachment cleanup as the post, retaining the splitter's exact separator.
+                cleaned = self._clean_for_display(source).rstrip() + source[len(source.rstrip()):]
+                self._remember_split_post(cleaned, self._last_sent_text, index, len(chunks))
+            elif sealed_ends:
+                self._uncertain_gaps.add(len(self._uncertain_parts))
             reply_to = None if new_id == "__no_edit__" else new_id
 
         if heads_delivered:
-            # truncate_message suffixes multi-chunk output with " (n/n)"; the tail is the LIVE
-            # preview later deltas extend, so a kept indicator ends up embedded mid-reply.
-            tail = chunks[-1]
-            indicator = f" ({len(chunks)}/{len(chunks)})"
-            self._accumulated = tail.removesuffix(indicator) + held
+            self._keep_split_tail(head, held, chunks, sealed_ends)
             # Flag BEFORE the tail send: fresh-final replaces every tracked preview
             # with one message, which is only valid while the active message holds
             # the whole answer — deleting sealed heads drops delivered text.
@@ -991,21 +1094,42 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if len(chunks) > 1 and self._turn_reset():
             return False  # a head was sent: run() abandons the dead turn instead of the tail
         if tick.got_done:
-            tail_delivered = (not self._accumulated
-                              or await self._send_or_edit(self._accumulated, finalize=True))
-            if not tail_delivered and self._fallback_final_send:
-                await self._send_fallback_final(self._accumulated)  # only the tail's start landed
-                return True
-            # ``_already_sent`` may be True from prior state — only heads + tail count.
-            self._final_response_sent = heads_delivered and tail_delivered
-            if self._final_response_sent:
-                self._turn_split_delivery = True
-                self._mark_final_delivered(record=self._accumulated)
+            await self._finish_first_split(heads_delivered, suffix_only)
             return True
         if tick.got_segment_break:
             self._fallback_final_send = False
             self._fallback_prefix = ""
         return False
+
+    async def _finish_first_split(self, heads_delivered: bool, suffix_only: bool) -> None:
+        """Settle a done-tick tail without handing a sealed head back to the gateway."""
+        tail_delivered = (not self._accumulated
+                          or await self._send_or_edit(self._accumulated, finalize=True))
+        if not tail_delivered and self._fallback_final_send:
+            await self._send_fallback_final(self._accumulated)  # only the tail's start landed
+            return
+        if heads_delivered and not tail_delivered and suffix_only and not self._uncertain_prefix_owned():
+            # A definite rejection belongs to the ordinary final lane. Don't also send it here.
+            if not getattr(self, "_rejected_final_tail", None):
+                await self._send_fallback_final(self._accumulated)
+            return
+        if heads_delivered and not tail_delivered and self._uncertain_prefix_owned():
+            # A gateway full send would replay the unconfirmed head: the turn stays settled,
+            # uncertain (the delivery ledger owns any marked redelivery), as in _send_fallback_final.
+            self._delivery_uncertain = tail_delivered = True
+        # ``_already_sent`` may be True from prior state — only heads + tail count.
+        self._final_response_sent = heads_delivered and tail_delivered
+        if self._final_response_sent:
+            self._turn_split_delivery = True
+            self._mark_final_delivered(record=self._accumulated)
+
+    def _keep_split_tail(self, head: str, held: str, chunks: list[str], sealed_ends: list[int]) -> None:
+        # Only the last chunk remains editable. Strip its generated position marker.
+        self._accumulated = chunks[-1].removesuffix(f" ({len(chunks)}/{len(chunks)})") + held
+        if sealed_ends:
+            # Include every attempted head, even if a later tail is rejected.
+            offset = len(self._stream_ledger) - len(held) - len(head)
+            self._attempted_ledger = self._stream_ledger[:offset + sealed_ends[-1]]
 
     def _tick_ends_text(self, tick: _Tick) -> bool:
         """No more text joins this message: the turn or segment ends, or commentary resets it."""
@@ -1058,7 +1182,12 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             sent = True
             if self._fallback_final_send or not ok:
                 break  # keep the full text intact for the fallback final send
-            self._accumulated = self._accumulated[split_at:].lstrip("\n")
+            self._attempted_ledger = self._stream_ledger[:len(self._stream_ledger) - len(self._accumulated[split_at:])]
+            self._uncertain_gaps.add(len(self._uncertain_parts))
+            tail = self._accumulated[split_at:]
+            # The edit closed a display-only fence. Carry its exact opener to the next post.
+            opener = fence_opener_after(chunk) if self._suffix_only_recovery() else None
+            self._accumulated = (f"{opener}\n" + tail.removeprefix("\n") if opener else tail.lstrip("\n"))
             self._message_id = None
             self._last_sent_text = ""
             self._turn_split_delivery = True
@@ -1084,9 +1213,14 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # Segment break finalizes so platforms needing explicit closure (e.g. AI
         # Cards) don't leave the segment stuck loading; it closes a preamble, not the
         # answer.
+        previous_text = self._last_sent_text
         tick.update_visible = await self._send_or_edit(
             display_text, finalize=tick.got_done or tick.got_segment_break,
             is_turn_final=tick.got_done, redacted=True)
+        if tick.update_visible and self._last_sent_text != previous_text:
+            # Only the held suffix is unsent. Counting backwards from the raw ledger keeps the
+            # boundary exact even when splitting has added fence openers/closers to the live tail.
+            self._attempted_ledger = self._stream_ledger[:len(self._stream_ledger) - len(self._accumulated[settled:])]
         self._last_edit_time = time.monotonic()
         # Lines stay in _tool_progress_lines for the next compose.
         self._tool_progress_active = False
@@ -1121,6 +1255,10 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 self._mark_final_delivered()
         elif self._accumulated:
             await self._finalize_edit_path(tick)
+            if self._turn_split_delivery and self._uncertain_prefix_owned() and not self._final_content_delivered:
+                # A tail rejected again at finish must not trigger replay of a lost-ack interim head.
+                self._delivery_uncertain = True
+                self._mark_final_delivered(record=self._accumulated)
         if self._final_content_delivered and self._superseded_reply_ids:
             await self._delete_previews(self._superseded_reply_ids, skip=self._message_id,
                                         label="Recovered reply")

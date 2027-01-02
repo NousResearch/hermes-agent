@@ -838,6 +838,8 @@ class GatewayBusySessionMixin:
         from gateway.session import label_shared_sender
 
         source = event.source
+        # Before the sender label renders it.
+        self._resolve_owner_status(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         text = label_shared_sender(
             source, text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
             thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))

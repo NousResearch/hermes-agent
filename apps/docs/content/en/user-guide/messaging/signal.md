@@ -158,6 +158,23 @@ signal:
 
 In an allowed group the bot answers every message by default. Set `SIGNAL_REQUIRE_MENTION=true` (or `require_mention: true` under `platforms.signal.extra` in `config.yaml`) to answer only messages that @mention it, reply to one of its messages, or start with a `/command`.
 
+### Owner Detection
+
+The owner is whoever is on the chat's [admin list](./index.md#admins-vs-regular-users): `allow_admin_from` in a
+DM, `group_allow_admin_from` in a group. List both your number and your UUID: Signal shows a sender who hides
+their number only by UUID, and `/whoami` prints the ID it sees. The bot is told whether the sender is the owner: a session's
+context carries an `**Owner:** yes` or `**Owner:** no` line, and when group members share one session
+(`group_sessions_per_user: false`) the owner's messages carry a `[SYSTEM: sender NAME is the owner]` marker
+instead. Your persona (for example `SOUL.md`) can key owner-only behavior off either. Without an admin list
+the bot is told nothing. Being on `SIGNAL_ALLOWED_USERS` lets someone talk to the bot; it does not make them the owner.
+
+```yaml
+# ~/.hermes/config.yaml
+signal:
+  allow_admin_from: ["+15551234567", "0b8e2c1a-1111-4222-8333-444455556666"]
+  group_allow_admin_from: ["+15551234567", "0b8e2c1a-1111-4222-8333-444455556666"]
+```
+
 ---
 
 ## Features

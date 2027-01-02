@@ -315,3 +315,29 @@ class TestAdvertisedContextWindowFallback:
             lambda *args, **kwargs: {self.MODEL: {"context_length": 262_144}},
         )
         assert get_custom_provider_context_length("halogen-qwen3.8", self.BASE, self._entries()) == 262_144
+
+    def test_key_cmd_is_never_executed_for_the_probe(self, monkeypatch):
+        """A context-length probe must never run a user's ``key_cmd`` as a side effect:
+        an entry carrying only ``key_cmd`` probes with an empty credential and spawns
+        nothing (``_probe_api_key_for_route`` reads literal ``api_key``/``key_env`` only)."""
+        import subprocess
+
+        spawns = []
+
+        def no_spawn(*args, **kwargs):
+            spawns.append(args)
+            raise AssertionError("probe must not spawn a process for key_cmd")
+
+        monkeypatch.setattr(subprocess, "run", no_spawn)
+        monkeypatch.setattr(subprocess, "Popen", no_spawn)
+        seen = {}
+
+        def fake_fetch(base_url, api_key="", force_refresh=False):
+            seen["api_key"] = api_key
+            return {self.MODEL: {"context_length": 262_144}}
+
+        monkeypatch.setattr("agent.model_metadata.fetch_endpoint_model_metadata", fake_fetch)
+        entries = [{"base_url": self.BASE, "key_cmd": "echo should-not-run"}]
+        assert get_custom_provider_context_length(self.MODEL, self.BASE, entries) == 262_144
+        assert seen == {"api_key": ""}
+        assert spawns == []

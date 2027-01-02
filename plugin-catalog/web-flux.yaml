@@ -8,6 +8,7 @@ tier: community
 category: web
 version: "0.2.0"
 docs_url: https://fluxsearch.io/integrations/hermes
+image: https://raw.githubusercontent.com/Flux-Search/hermes-flux/1ba05d9540ea5ebb035616d6916d96b1b99ca4ce/docs/banner.png
 readme: true
 platforms: []
 capabilities:

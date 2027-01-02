@@ -112,3 +112,39 @@ def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Opt
         )
     who = " your previous message" if own_message else ""
     return f'[Replying to{who}: "{quote}"]'
+
+
+def _extract_entry_text(content: Any) -> Optional[str]:
+    if not isinstance(content, (str, list)):
+        return None
+    from session_rules.turns import flatten_message_text
+
+    return flatten_message_text(content).strip() or None
+
+
+def recover_reply_text_from_history(
+    event: Any, history: Optional[list[dict[str, Any]]],
+) -> Optional[str]:
+    """Recover stored text for an explicit ID-only reply (e.g. inbound voice/media).
+
+    Skips routing anchors (``reply_to_context_explicit=False``) and intentionally empty
+    selections (``reply_to_quote_suppressed=True``). Matches both SQLite replay
+    (``message_id``) and live in-memory user rows (``platform_message_id``).
+    """
+    target_id = getattr(event, "reply_to_message_id", None)
+    if not target_id or not history:
+        return None
+    if not getattr(event, "reply_to_context_explicit", True):
+        return None
+    if getattr(event, "reply_to_quote_suppressed", False):
+        return None
+    target = str(target_id)
+    for entry in reversed(history):
+        if not isinstance(entry, dict):
+            continue
+        if any(
+            (val := entry.get(key)) is not None and str(val) == target
+            for key in ("message_id", "platform_message_id")
+        ):
+            return _extract_entry_text(entry.get("content"))
+    return None

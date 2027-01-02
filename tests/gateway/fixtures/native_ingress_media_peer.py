@@ -202,6 +202,28 @@ async def probe(mode, peer):
     assert retried.admission_id == old_row['admission_id'] and retried.status == 'terminal'
     assert rows(ref.session_id)[0]['payload'] == legacy
 
+    # Pre-upgrade ID-only anchor rows omitted the explicit/suppressed flags; retries must keep
+    # their committed identity and legacy restores must stay non-explicit.
+    anchor_event = MessageEvent(text='legacy topic reply', source=source, message_id='legacy-anchor',
+                                reply_to_message_id='topic-7', reply_to_context_explicit=False)
+    anchor_legacy = snapshot_native(runner, replace(anchor_event, reply_to_context_explicit=True))
+    anchor_legacy['native_text_v1'].pop('provenance', None)
+    anchor_legacy['native_text_v1']['event'].pop('reply_to_context_explicit', None)
+    assert restore_native(anchor_legacy).reply_to_context_explicit is False
+    anchor_ref = authority.register(source)
+    anchor_row = admission_row(authority.persistence.admissions.admit(
+        epoch=authority.epoch, principal_id=principal, session_id=anchor_ref.session_id,
+        request_id=anchor_event.message_id, payload=anchor_legacy)[0])
+    authority.persistence.admissions.cancel(epoch=authority.epoch, admission_id=anchor_row['admission_id'])
+    anchor_retry = await authority.admit_native(anchor_event)
+    assert anchor_retry.admission_id == anchor_row['admission_id'] and anchor_retry.status == 'terminal'
+
+    suppressed_event = MessageEvent(text='empty rich quote', source=source, message_id='rich-quote-1',
+                                    reply_to_message_id='42', reply_to_quote_suppressed=True)
+    restored_suppressed = restore_native(snapshot_native(runner, suppressed_event))
+    assert restored_suppressed.reply_to_context_explicit is True
+    assert restored_suppressed.reply_to_quote_suppressed is True
+
     # Closed owner context: lists are copied, public source codec never carries trust.
     event = MessageEvent(text='context', source=source, auto_skill=['first', 'second'],
                          channel_prompt='channel policy', channel_context='backfilled history')
@@ -238,7 +260,9 @@ async def probe(mode, peer):
     cases += [replace(event, source=replace(source, role_authorized=True)),
               replace(event, source=replace(source, delivered_via_upstream_relay=True)),
               replace(event, internal=True), replace(event, prompt_response={'prompt_id': 'forged'}),
-              replace(event, channel_prompt={'untyped': True})]
+              replace(event, channel_prompt={'untyped': True}),
+              replace(event, reply_to_context_explicit='false'),
+              replace(event, reply_to_quote_suppressed='false')]
     foreign_home = replace(source)
     foreign_home._authorization_profile_home = state / 'foreign-home'
     cases.append(replace(event, source=foreign_home))

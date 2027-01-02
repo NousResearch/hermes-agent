@@ -284,16 +284,26 @@ def _event_from_wire(raw: dict[str, Any]) -> MessageEvent:
         text, msg_type = _normalize_slack_parent_command(text, msg_type)
 
     reply_to = raw.get("reply_to") or {}
+    reply_to_id = raw.get("reply_to_message_id")
+    reply_to_text = reply_to.get("text")
+    reply_to_context_explicit = not (
+        reply_to_id
+        and not reply_to_text
+        and platform_enum in (Platform.SLACK, Platform.TELEGRAM)
+        and source.thread_id
+        and str(reply_to_id) == str(source.thread_id)
+    )
     prompt_response = raw.get("prompt_response")
     return MessageEvent(
         text=text,
         message_type=msg_type,
         source=source,
         message_id=raw.get("message_id"),
-        reply_to_message_id=raw.get("reply_to_message_id"),
-        reply_to_text=reply_to.get("text"),
+        reply_to_message_id=reply_to_id,
+        reply_to_text=reply_to_text,
         reply_to_author_name=reply_to.get("author"),
         reply_to_is_own_message=bool(reply_to.get("is_own", False)),
+        reply_to_context_explicit=reply_to_context_explicit,
         media_urls=raw.get("media_urls") or [],
         # Parallel to media_urls; run.py's per-attachment classifiers consult
         # media_types[i] FIRST (routes a relayed image/document/voice like native).

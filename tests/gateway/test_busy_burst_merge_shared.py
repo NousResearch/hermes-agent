@@ -27,6 +27,11 @@ CASES = [
     # Z lands while Y waits for X's commit: Y keeps its place in front of Z.
     ('three-replies', [('42', 'about x', False, 'x'), ('42', 'about y', False, 'y'), ('42', 'about z', False, 'z')],
      [('about x', 0, 'x'), ('about y', 0, 'y'), ('about z', 0, 'z')]),
+    # ID-only replies (e.g. captionless voice/media) carry explicit reply context too.
+    ('plain-then-id-only-reply', [('42', 'one', False), ('42', 'two', False, '42', False)],
+     [('one\ntwo', 0, '42')]),
+    ('conflicting-id-only-replies', [('42', 'first', False, '42', False), ('42', 'second', False, '43', False)],
+     [('first', 0, '42'), ('second', 0, '43')]),
 ]
 
 
@@ -68,11 +73,11 @@ async def test_busy_burst_is_admitted_once(monkeypatch, tmp_path, case, follow_u
         return 'ok'
     monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
 
-    def event(sender, text, photo, n, reply=None):
+    def event(sender, text, photo, n, reply=None, with_quote=True):
         source = adapter.build_source(chat_id='room', chat_type='group', user_id=sender)
         if not photo:
             return MessageEvent(text=text, source=source, message_id=f'm{n}', reply_to_message_id=reply,
-                                reply_to_text=reply and f'quoted {reply}')
+                                reply_to_text=(reply and f'quoted {reply}') if with_quote else None)
         path = tmp_path / f'p{n}.png'
         path.write_bytes(PNG + bytes([n]))
         return MessageEvent(text=text, source=source, message_id=f'm{n}', message_type=MessageType.PHOTO,

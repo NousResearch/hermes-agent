@@ -4,13 +4,16 @@ Violations fail with HTTP 400 "tools.function.parameters is not a valid moonshot
 flavored json schema". Rules: (1) every property schema carries a ``type``;
 (2) with ``anyOf``, ``type`` belongs on the children, never the parent; (3) enum
 arrays under scalar types may not contain null / empty string; (4) every object
-schema carries a ``required`` array, even an empty one. The ``#/definitions/`` →
+schema carries a ``required`` array, even an empty one. Accepted but misread: (5) the
+constrained decoder treats a nested object with no declared keys as closed and can only
+emit ``{}``, so a free-form one says ``additionalProperties: true``. The ``#/definitions/`` →
 ``#/$defs/`` rewrite lives in ``tools/mcp/client`` so it applies to all providers.
 """
 
 from __future__ import annotations
 
 import copy
+from collections.abc import Iterator
 from typing import Any, Dict, List
 
 # Values are maps of name → schema: recurse into the values, but the map itself
@@ -22,6 +25,9 @@ _SCHEMA_LIST_KEYS = frozenset({"anyOf", "oneOf", "allOf", "prefixItems"})
 _SCHEMA_NODE_KEYS = frozenset(
     {"items", "contains", "not", "additionalProperties", "propertyNames", "if", "then", "else"}
 )
+
+# Keywords that decide an object's keys without listing them in ``properties``.
+_KEY_LIMIT_KEYS = frozenset({"patternProperties", "unevaluatedProperties", "$ref", "allOf"})
 
 _SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
 # bool before int: bool is an int subclass.
@@ -43,6 +49,10 @@ def _repair_schema(node: Any) -> Any:
     for key, value in node.items():
         if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
             repaired[key] = {sub_key: _repair_schema(sub_val) for sub_key, sub_val in value.items()}
+        elif key == "additionalProperties" and value == {}:
+            # ``{}`` allows any value; rule 1 would narrow it to strings, which the
+            # constrained decoder then enforces. Moonshot accepts the equivalent ``true``.
+            repaired[key] = True
         elif (key in _SCHEMA_LIST_KEYS and isinstance(value, list)) or (
             key in _SCHEMA_NODE_KEYS and isinstance(value, dict)
         ):
@@ -61,7 +71,10 @@ def _repair_schema(node: Any) -> Any:
         if len(non_null) > 1:
             repaired["anyOf"] = non_null
             return repaired
+        parent_closed = repaired.get("additionalProperties") is False
         repaired = {**{k: v for k, v in repaired.items() if k != "anyOf"}, **non_null[0]}
+        if parent_closed:  # the branch wins the merge, but cannot reopen a closed parent
+            repaired["additionalProperties"] = False
 
     # Moonshot also rejects the non-standard ``nullable`` keyword.
     repaired.pop("nullable", None)
@@ -84,6 +97,41 @@ def _repair_schema(node: Any) -> Any:
         repaired = _ensure_required_array(repaired)
 
     return repaired
+
+
+def _subschemas(node: dict[str, Any], *keys: str) -> Iterator[dict[str, Any]]:
+    """The schemas held directly, in a list, or in a name → schema map under ``keys``."""
+    for key in keys:
+        value = node.get(key)
+        if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
+            value = list(value.values())
+        for schema in value if isinstance(value, list) else [value]:
+            if isinstance(schema, dict):
+                yield schema
+
+
+def _open_free_form_objects(node: dict[str, Any], *, keys_decided: bool = False) -> None:
+    """Rule 5, in place. Runs on the repaired tree: opening a branch before the ``anyOf``
+    collapse would let its ``true`` overwrite what the parent says.
+
+    ``keys_decided`` means the keys of this instance are settled elsewhere. A combinator
+    branch describes the same instance as its parent, so ``{"required": ["a"]}`` beside
+    declared ``properties`` is an assertion, not a free-form value. ``not``, ``contains``
+    and ``if``/``then``/``else`` only ever assert, so they are not visited.
+    """
+    keys_decided = bool(
+        keys_decided
+        or node.get("properties")
+        or node.get("additionalProperties", True) is not True
+        or node.get("maxProperties") == 0
+        or not _KEY_LIMIT_KEYS.isdisjoint(node)
+    )
+    if node.get("type") == "object" and not keys_decided and "oneOf" not in node:
+        node["additionalProperties"] = True
+    for schema in _subschemas(node, *_SCHEMA_MAP_KEYS, "items", "prefixItems", "additionalProperties"):
+        _open_free_form_objects(schema)
+    for branch in _subschemas(node, "anyOf", "oneOf", "allOf"):
+        _open_free_form_objects(branch, keys_decided=keys_decided)
 
 
 def _ensure_required_array(node: dict[str, Any]) -> dict[str, Any]:
@@ -137,6 +185,8 @@ def sanitize_moonshot_tool_parameters(parameters: Any) -> dict[str, Any]:
     repaired = _repair_schema(copy.deepcopy(parameters))
     if not isinstance(repaired, dict):
         return _empty_object_schema()
+    # The top level is exempt: no keys there means a tool that takes no arguments.
+    _open_free_form_objects(repaired, keys_decided=True)
     # Top-level must be an object schema.
     repaired["type"] = "object"
     repaired.setdefault("properties", {})

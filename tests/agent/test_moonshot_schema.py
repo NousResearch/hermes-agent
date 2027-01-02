@@ -19,6 +19,8 @@ from agent.moonshot_schema import (
     sanitize_moonshot_tool_parameters,
     sanitize_moonshot_tools,
 )
+from agent.transports.chat_completions import ChatCompletionsTransport
+from tools.deferral import bridge_tool_schemas
 
 
 class TestMoonshotModelDetection:
@@ -232,6 +234,137 @@ class TestRequiredArray:
         out = sanitize_moonshot_tool_parameters({"type": "string"})
         assert out["type"] == "object"
         assert out["required"] == []
+
+
+class TestAdditionalProperties:
+    """A schema that allows any extra value must still allow any extra value."""
+
+    @pytest.mark.parametrize(
+        "node",
+        [
+            {"type": "object", "properties": {}, "additionalProperties": {}},
+            {"additionalProperties": {}},
+        ],
+    )
+    def test_empty_schema_stays_unrestricted(self, node):
+        free_form = {"type": "object", "additionalProperties": True, "required": []}
+        params = {
+            "type": "object",
+            "properties": {
+                "plain": node,
+                "union": {"anyOf": [node, {"type": "string"}]},
+            },
+            "additionalProperties": {},
+        }
+        out = sanitize_moonshot_tool_parameters(params)
+        assert out["additionalProperties"] is True
+        expected = {**node, **free_form}
+        assert out["properties"]["plain"] == expected
+        assert out["properties"]["union"]["anyOf"] == [expected, {"type": "string"}]
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ({"description": "foo"}, {"description": "foo", "type": "string"}),
+            ({"type": "integer"}, {"type": "integer"}),
+            (
+                {"properties": {"n": {"type": "integer"}}},
+                {"type": "object", "properties": {"n": {"type": "integer"}}, "required": []},
+            ),
+            (True, True),
+            (False, False),
+        ],
+    )
+    def test_other_values_keep_their_constraint(self, value, expected):
+        params = {"type": "object", "properties": {}, "additionalProperties": value}
+        assert sanitize_moonshot_tool_parameters(params)["additionalProperties"] == expected
+
+    @pytest.mark.parametrize(
+        ("node", "expected"),
+        [
+            # Any keys allowed: must say so.
+            ({"type": "object"}, True),
+            ({"type": "object", "properties": {}}, True),
+            ({"type": ["object", "null"]}, True),
+            ({"anyOf": [{"type": "object"}, {"type": "null"}]}, True),
+            # Keys declared, closed, or decided elsewhere: must not be opened.
+            ({"type": "object", "properties": {"a": {"type": "string"}}}, None),
+            ({"type": "object", "additionalProperties": False}, False),
+            ({"type": "object", "patternProperties": {"^x": {"type": "string"}}}, None),
+            ({"type": "object", "unevaluatedProperties": False}, None),
+            ({"type": "object", "maxProperties": 0}, None),
+            ({"type": "object", "$ref": "#/$defs/Closed"}, None),
+            ({"type": "object", "allOf": [{"properties": {"a": {"type": "string"}}}]}, None),
+            ({"type": "object", "oneOf": [{"properties": {"a": {"type": "string"}}}]}, None),
+        ],
+    )
+    def test_nested_object_is_opened_only_when_free_form(self, node, expected):
+        params = {
+            "type": "object",
+            "properties": {"direct": node, "listed": {"type": "array", "items": node}},
+            "$defs": {"Defined": node, "Closed": {"type": "object", "additionalProperties": False}},
+        }
+        out = sanitize_moonshot_tool_parameters(params)
+        assert "additionalProperties" not in out
+        props = out["properties"]
+        for repaired in (props["direct"], props["listed"]["items"], out["$defs"]["Defined"]):
+            assert repaired.get("additionalProperties") is expected
+
+    @pytest.mark.parametrize(
+        ("parent", "branch", "expected"),
+        [
+            ({"additionalProperties": False}, {}, {"additionalProperties": False}),
+            ({"additionalProperties": False}, {"additionalProperties": {}}, {"additionalProperties": False}),
+            ({"additionalProperties": True}, {}, {"additionalProperties": True}),
+            ({"additionalProperties": True}, {"additionalProperties": False}, {"additionalProperties": False}),
+            (
+                {"additionalProperties": {"type": "integer"}},
+                {"additionalProperties": False},
+                {"additionalProperties": False},
+            ),
+            ({"properties": {"a": {"type": "string"}}}, {}, {"properties": {"a": {"type": "string"}}}),
+            (
+                {"properties": {"a": {"type": "string"}}},
+                {"properties": {}, "additionalProperties": False},
+                {"properties": {}, "additionalProperties": False},
+            ),
+        ],
+    )
+    def test_null_branch_collapse_neither_widens_nor_closes(self, parent, branch, expected):
+        node = {**parent, "anyOf": [{"type": "object", **branch}, {"type": "null"}]}
+        out = sanitize_moonshot_tool_parameters({"type": "object", "properties": {"payload": node}})
+        assert out["properties"]["payload"] == {"type": "object", "required": [], **expected}
+
+    @pytest.mark.parametrize(
+        ("combinator", "parent", "expected"),
+        [
+            # Assertions about an object whose keys the parent declares.
+            ("anyOf", {"properties": {"a": {"type": "string"}}}, None),
+            ("oneOf", {"properties": {"a": {"type": "string"}}}, None),
+            ("allOf", {"properties": {"a": {"type": "string"}}}, None),
+            # Alternatives that are free-form values themselves.
+            ("anyOf", {}, True),
+            ("oneOf", {}, True),
+            ("anyOf", {"additionalProperties": True}, True),
+        ],
+    )
+    def test_branch_is_opened_only_when_parent_leaves_keys_undecided(self, combinator, parent, expected):
+        node = {**parent, combinator: [{"required": ["a"]}, {"type": "string"}]}
+        out = sanitize_moonshot_tool_parameters({"type": "object", "properties": {"filter": node}})
+        assert out["properties"]["filter"][combinator][0].get("additionalProperties") is expected
+
+    def test_bridge_tool_arguments_are_open_on_the_wire(self):
+        """A closed ``arguments`` object makes every deferred tool call arrive empty."""
+        tools = bridge_tool_schemas(3)
+
+        def wire_tools(model):
+            messages = [{"role": "user", "content": "hi"}]
+            return ChatCompletionsTransport().build_kwargs(model=model, messages=messages, tools=tools)["tools"]
+
+        call = next(t for t in wire_tools("kimi-k2.6") if t["function"]["name"] == "tool_call")
+        arguments = call["function"]["parameters"]["properties"]["calls"]["items"]["properties"]["arguments"]
+        assert arguments["additionalProperties"] is True
+        assert wire_tools("deepseek-chat") == bridge_tool_schemas(3)
 
 
 class TestToolListSanitizer:

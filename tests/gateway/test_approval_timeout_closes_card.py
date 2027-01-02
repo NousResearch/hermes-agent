@@ -34,8 +34,18 @@ async def test_a_timed_out_card_closes_before_the_next_request_opens(owner, monk
     monkeypatch.setattr(approval_context, "_get_approval_timeout", lambda: window["seconds"])
     _runner, authority, ref = await owner()
     generation, live = await restart._running_turn(authority, ref), authority.sessions[ref.session_id]
-    gate.register_gateway_notify(live.route, lambda data: authority.register_approval(
-        ref.session_id, generation, live.route, data, timeout_s=window["seconds"]))
+    frames: list = []
+
+    def viewer(frame):
+        frames.append(frame["params"])
+
+    def notify(data):
+        authority.register_approval(ref.session_id, generation, live.route, data, timeout_s=window["seconds"])
+        # Attached after the first card and before its wait starts, so a busy loop cannot miss how it ends.
+        with live.event_stream.lock:
+            live.event_stream.observers.add(viewer)
+
+    gate.register_gateway_notify(live.route, notify)
     gate.approve_session(live.route, "cua:click:background")
     results: list = []
 
@@ -49,9 +59,6 @@ async def test_a_timed_out_card_closes_before_the_next_request_opens(owner, monk
     try:
         with caplog.at_level(logging.INFO, logger="gateway.session_pending_controls"):
             worker.start()
-            await async_wait_until(lambda: len(live.controls.pending) == 1, what="the first card")
-            frames: list = []
-            live.event_stream.observers.add(lambda frame: frames.append(frame["params"]))
             opened = await async_wait_until(
                 lambda: next((f for f in frames if f["type"] == "approval.request"), None), what="the second card")
         first = next(f for f in frames if f["type"].startswith("approval."))
@@ -69,7 +76,8 @@ async def test_a_timed_out_card_closes_before_the_next_request_opens(owner, monk
     assert "timed out" in json.loads(refused)["error"] and "did not run" in json.loads(refused)["user_summary"]
     assert allowed is None and not gate.is_approved(live.route, "cua:click:foreground"), "Allow once stays once"
     # Nobody was attached for the first card: the log says so instead of calling it sent.
-    levels = [r.levelno for r in caplog.records if r.message.startswith("Approval prompt ")]
+    # By logger: the wait logs each prompt too, and is heard once an earlier file left the root logger at INFO.
+    levels = [r.levelno for r in caplog.records if r.name == "gateway.session_pending_controls"]
     assert levels == [logging.WARNING, logging.INFO]
 
 

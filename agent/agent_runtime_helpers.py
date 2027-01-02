@@ -2525,7 +2525,7 @@ def looks_like_codex_intermediate_ack(
     # answer), so this path also requires an explicit transition cue such as "now", "on <ACP agent> via acpx",
     # "actual log", or "then launching". Completed reports and questions stay final.
     action_clause_pattern = re.compile(
-        r"(?:^|[.!…—–]\s+|\n+\s*|,\s+then\s+)"
+        r"(?:^|[.!…—–]\s+|\n\s*|,\s+then\s+)"  # not \n+\s*: cubic on blank lines
         r"(?:(?P<transition>then)\s+)?"
         r"(?P<action>(?:re)?launching|(?:re)?starting|creating|"
         r"checking|running|writing|opening|reading|inspecting|reviewing|"

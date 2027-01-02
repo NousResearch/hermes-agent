@@ -11,6 +11,7 @@ These are invariant assertions about how the mode string and the detector
 gates relate, not snapshots of the marker lists.
 """
 
+import time
 from types import SimpleNamespace
 from typing import Union
 from unittest.mock import patch
@@ -399,3 +400,10 @@ def test_markers_match_words_not_fragments():
     assert not _reprompted("Options: bread maker, kettle. I'll provide a comparison table.", require_workspace=False)
     for text in ("I'll check the repos.", "I'll be reading repo_root.", "Let me re-read the monorepo path."):
         assert _reprompted(text), text
+
+
+def test_a_reply_padded_with_blank_lines_is_judged_quickly():
+    """A model stuck emitting newlines froze the turn for ~23 s inside the action-clause regex."""
+    started = time.monotonic()
+    assert not looks_like_codex_intermediate_ack(_agent(), CODE_USER, "ok" + "\n" * 1190 + "done", [])
+    assert time.monotonic() - started < 5

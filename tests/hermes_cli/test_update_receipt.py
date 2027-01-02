@@ -12,6 +12,8 @@ Covers:
 import json
 import os
 import sys
+import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -556,3 +558,50 @@ class TestPreUpdateBackupStep:
         empty = self._record(monkeypatch, args=args, snapshot_id=None, updates_cfg=updates_cfg)
         assert empty["skips"] == []
         assert [step["ok"] for step in empty["steps"]] == [False]
+
+    @pytest.mark.parametrize("result", ["complete", "incomplete", "failed", "quick"])
+    def test_full_archive_has_its_own_result_after_a_quick_snapshot(
+        self, receipt_home, monkeypatch, capsys, result
+    ):
+        monkeypatch.setattr(Path, "home", lambda: receipt_home.parent)
+        (receipt_home / "config.yaml").write_text("updates: {}\n", encoding="utf-8")
+        (receipt_home / "notes.txt").write_text("sample", encoding="utf-8")
+        if result == "failed":
+            (receipt_home / "backups").write_text("not a directory", encoding="utf-8")
+        if result == "incomplete":
+            # Fail one ordinary ZIP member without relying on OS-specific permissions.
+            write = zipfile.ZipFile.write
+
+            def deny_notes(archive, filename, *args, **kwargs):
+                if Path(filename).name == "notes.txt":
+                    raise PermissionError("unreadable member")
+                return write(archive, filename, *args, **kwargs)
+
+            monkeypatch.setattr(zipfile.ZipFile, "write", deny_notes)
+
+        args = SimpleNamespace(backup=result != "quick")
+        ur.begin_update_receipt()
+        snapshot = update_cmd._run_pre_update_backup(args)
+        update_cmd._record_pre_update_backup_outcome(args, snapshot)
+        payload = json.loads(_finalize().read_text(encoding="utf-8"))
+        steps = {step["name"]: step for step in payload["steps"]}
+        assert snapshot and steps["pre_update_backup"]["detail"] == f"snapshot={snapshot}"
+        if result == "quick":
+            assert "pre_update_full_backup" not in steps
+            return
+        full = steps["pre_update_full_backup"]
+        assert full["ok"] is (result == "complete")
+        assert full["detail"].split()[0] == result
+        if result == "failed":
+            assert "archive=" not in full["detail"]
+            return
+        (archive,) = (receipt_home / "backups").glob("pre-update-*.zip")
+        assert archive.name in full["detail"]
+        assert str(receipt_home) not in full["detail"]
+        with zipfile.ZipFile(archive) as zf:
+            assert "config.yaml" in zf.namelist()
+            assert ("notes.txt" in zf.namelist()) == (result == "complete")
+        if result == "incomplete":
+            assert archive.name.endswith(".incomplete.zip")
+            assert "errors=1" in full["detail"]
+            assert archive.name in capsys.readouterr().out

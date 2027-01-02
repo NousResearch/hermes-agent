@@ -1,8 +1,10 @@
 """Telegram inbound album and photo-burst event merging."""
 
+import asyncio
+import copy
 from typing import Any, Optional
 
-from gateway.platforms.event import MessageEvent
+from gateway.platforms.event import MessageEvent, text_batch_slot
 from gateway.platforms.helpers import caption_is_command
 from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, caption_text, item_notes
 from plugins.platforms.telegram.telegram_media_fetch import sender_text
@@ -16,6 +18,21 @@ def pad_inline_flags(event: MessageEvent) -> list[Optional[bool]]:
     """
     flags = list(getattr(event, "media_text_inlined", []) or [])
     return flags + [None] * (len(event.media_urls) - len(flags))
+
+
+async def dispatch_text_before_command(adapter: Any, event: MessageEvent, *, any_text: bool = False) -> None:
+    """``event`` is a new slash command: a command its sender has waiting for a second piece is complete, so
+    it goes out now, ahead of this one, and the two never join. ``any_text`` sends waiting plain text too:
+    a command about to wait in the batch itself would lose its leading slash behind it."""
+    pending, tasks = adapter._pending_text_batches, adapter._pending_text_batch_tasks
+    key = text_batch_slot(pending, adapter._text_batch_key(copy.copy(event)), event)  # topic recovery rewrites in place
+    held = pending.get(key)
+    if held is None or not (any_text or held.get_command()):
+        return
+    if (timer := tasks.get(key)) is not None:
+        timer.cancel()
+    tasks[key] = flush = asyncio.create_task(adapter._flush_buffered(pending, tasks, key, 0, "text"))
+    await asyncio.wait({flush})
 
 
 def adopt_routing(event: MessageEvent, routed: MessageEvent) -> None:

@@ -212,6 +212,10 @@ class ToolGuardrailDecision:
     def should_halt(self) -> bool:
         return self.action in {"block", "halt"}
 
+    def takes_precedence_over(self, current: ToolGuardrailDecision | None) -> bool:
+        """Keep the first stop, except that a terminal sibling always outranks a block."""
+        return self.should_halt and (current is None or (current.action == "block" and self.action == "halt"))
+
     def to_metadata(self) -> dict[str, Any]:
         data = asdict(self)
         if data["signature"] is None:
@@ -360,6 +364,7 @@ class ToolCallGuardrailController:
         self._successful_streak_result = ""
         self._successful_streak_count = 0
         self._halt_decision: ToolGuardrailDecision | None = None
+        self._cap_recovery_used = False
         # Identical-call streak: CONSECUTIVE identical (tool, args, result) calls; any different call or
         # result resets it, so re-reads after edits and varied polling are never flagged.
         # Identical-call loop-breaker state (agent.stall_guards): tracks the CONSECUTIVE streak of identical
@@ -384,6 +389,16 @@ class ToolCallGuardrailController:
     def halt_decision(self) -> ToolGuardrailDecision | None:
         return self._halt_decision
 
+    def recover_capped_batch(self) -> bool:
+        """Release only the first completed batch's cap stop, never the caps themselves."""
+        stop = self._halt_decision
+        if (self._cap_recovery_used or stop is None or stop.action != "block"
+                or stop.code not in {"loop_web_search_cap", "loop_subagent_cap"}):
+            return False
+        self._cap_recovery_used = True
+        self._halt_decision = None
+        return True
+
     def _decide(
         self, action: str, code: str, tool_name: str, count: int, signature: ToolCallSignature,
         *, message: str | None = None, **fmt: Any,
@@ -392,7 +407,7 @@ class ToolCallGuardrailController:
         if message is None:
             message = _DECISION_MESSAGES[code].format(tool_name=tool_name, count=count, **fmt)
         decision = ToolGuardrailDecision(action, code, message, tool_name, count, signature)
-        if decision.should_halt:
+        if decision.takes_precedence_over(self._halt_decision):
             self._halt_decision = decision
         return decision
 

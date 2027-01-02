@@ -13,6 +13,7 @@ import logging
 from typing import Any, Dict, Optional, Tuple
 
 from agent import turn_tool_tally
+from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message
 from session_rules.turns import coalesce_tool_call_id
 from agent.compaction.turn.preflight_flow import compress_after_tool_results
@@ -214,7 +215,7 @@ def run_tool_round(
         failed = True
         return _verdict("break")
 
-    if agent._tool_guardrail_halt_decision is not None:
+    if _guardrail_stops_turn(agent, api_call_count):
         decision = agent._tool_guardrail_halt_decision
         _turn_exit_reason = "guardrail_halt"
         final_response = agent._toolguard_controlled_halt_response(decision)
@@ -270,6 +271,19 @@ def run_tool_round(
     # the gateway kills the session before the next activity touch fires (#69559, #69131).
     agent._touch_activity(f"tool results posted, continuing iteration #{api_call_count}")
     return _verdict("continue")
+
+
+def _guardrail_stops_turn(agent: Any, api_call_count: int) -> bool:
+    """Decide once after all siblings land, not once per refused call."""
+    decision = agent._tool_guardrail_halt_decision
+    if decision is None:
+        return False
+    if (decision.action == "block" and not agent._interrupt_requested
+            and allows_another_model_call(agent, api_call_count)
+            and agent._tool_guardrails.recover_capped_batch()):
+        agent._tool_guardrail_halt_decision = None
+        return False
+    return True
 
 
 def stage_tool_call_message(

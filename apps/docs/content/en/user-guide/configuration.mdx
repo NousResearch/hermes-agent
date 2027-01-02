@@ -2544,11 +2544,13 @@ Steers and hard stops are designed to catch **replays** — the same call, uncha
 - **Deferred-tool lookups count as read-only.** `tool_search` and `tool_describe` are covered by `idempotent_no_progress`, so a bridge query re-issued with an unchanged answer is warned from its 2nd repeat and steered (not run again) past the threshold, even when other searches run between the repeats.
 - **A steer keeps the turn going.** Each further identical attempt is refused again with a rising count, so the model sees how often it has ignored the steer.
 - **Identical failures never feed the halt.** `same_tool_failure` counts *distinct* argument sets that failed on one tool, so repeats of one failing call (rate-limited retries included: a `429`/throttled result skips the warning but is steered past `hard_stop_after.exact_failure` like any identical failure) and a model following the steer with new arguments never end the turn.
-- **A halt ends the turn, not the session.** The `same_tool_failure` halt (and a per-turn loop cap below) replies with which guardrail fired and why; replying "continue" resumes with fresh per-turn counters.
+- **A halt ends the turn, not the session.** A `same_tool_failure` halt ends the turn immediately, even if another call in the same batch hit a loop cap; replying "continue" resumes with fresh per-turn counters.
 
 ### Per-turn runaway-loop caps
 
-Separate from the failure-based thresholds above, `loop_caps` sets hard ceilings on how many `web_search` calls and subagent spawns a single agent loop (turn) may make. The counters reset at the start of every turn, so a legitimate multi-turn session is never starved — but a single turn that spirals into an unbounded search or delegation loop is stopped. These are always on and fire regardless of `hard_stop_enabled`. A single turn issuing dozens of web searches or spawning dozens of subagents is already pathological, so the defaults are low. When a cap is reached, the offending tool call is blocked with an explanatory message and the turn stops cleanly instead of burning the rest of the budget. Set either value to `0` to disable that cap entirely.
+`loop_caps` limits `web_search` calls and subagent spawns per turn, regardless of `hard_stop_enabled`. A call refused at either cap does not run. Set a cap to `0` to disable it.
+
+If the turn still has budget, the model gets one chance to use the results it has or change strategy. It sees all the refusals from that batch together. Both caps share this one chance: a later batch that hits either cap ends the turn, even after other tools succeed. Neither cap is raised or reset until the next turn.
 
 A single `delegate_task` batch counts each task toward `max_subagents` (a batch of 3 spends 3), so the cap tracks real subagents spawned rather than `delegate_task` invocations.
 

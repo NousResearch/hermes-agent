@@ -570,11 +570,9 @@ def test_guardrail_halt_emits_final_response_through_stream_delta_callback():
     )
 
 
-def _run_scripted_calls(agent: AIAgent, tool: str, calls: list[dict], result: str):
+def _run_scripted_batches(agent, batches, result: str):
     agent.client.chat.completions.create.side_effect = [
-        _mock_response(content="", finish_reason="tool_calls",
-                       tool_calls=[_mock_tool_call(tool, json.dumps(a), f"c{i}")])
-        for i, a in enumerate(calls)
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=batch) for batch in batches
     ] + [_mock_response(content="MODEL-ANSWERED", finish_reason="stop")]
     with (
         patch("tools.calls.handle_function_call", return_value=result) as dispatch,
@@ -583,6 +581,12 @@ def _run_scripted_calls(agent: AIAgent, tool: str, calls: list[dict], result: st
         patch.object(agent, "_cleanup_task_resources"),
     ):
         out = agent.run_conversation("go")
+    return out, dispatch, agent._tool_guardrails.halt_decision
+
+
+def _run_scripted_calls(agent: AIAgent, tool: str, calls: list[dict], result: str):
+    batches = [[_mock_tool_call(tool, json.dumps(a), f"c{i}")] for i, a in enumerate(calls)]
+    out, dispatch, _ = _run_scripted_batches(agent, batches, result)
     tool_contents = [json.dumps(m["content"]) for m in out["messages"] if m.get("role") == "tool"]
     return out, dispatch.call_count, tool_contents
 
@@ -616,3 +620,89 @@ def test_identical_failures_never_count_toward_the_same_tool_failure_halt(exact_
 
     assert out["final_response"] == "MODEL-ANSWERED", out.get("guardrail")
     assert dispatched == len(calls) - (1 if exact_failure == 5 else 2)
+
+
+@pytest.mark.parametrize("tool, field, code", [
+    ("web_search", "query", "loop_web_search_cap"),
+    ("delegate_task", "goal", "loop_subagent_cap"),
+])
+def test_one_loop_cap_recovery_per_turn(tool, field, code):
+    agent = _make_agent("web_search", "delegate_task", config={
+        "tool_loop_guardrails": {"loop_caps": {"max_web_searches": 1, "max_subagents": 2}},
+    })
+    assert agent.client is not None
+    create = agent.client.chat.completions.create
+    spawn = {"tasks": [{"goal": "one"}, {"goal": "two"}]}
+    # Reuse the agent: only the next turn gets another recovery.
+    for retry in (True, False):
+        create.reset_mock()
+        refused = [_mock_tool_call(tool, json.dumps({field: key})) for key in ("a", "b")]
+        batches = [
+            [_mock_tool_call("web_search", '{"query":"first"}')],
+            [_mock_tool_call("delegate_task", json.dumps(spawn))],
+            refused,
+            [_mock_tool_call("delegate_task", '{"action":"list"}')],
+        ]
+        if retry:
+            # The successful control action does not refill either cap or buy another recovery.
+            batches.append([
+                _mock_tool_call("web_search", '{"query":"retry"}'),
+                _mock_tool_call("delegate_task", '{"goal":"retry"}'),
+            ])
+        with patch.object(agent, "_dispatch_delegate_task", return_value='{"success":true}') as delegate:
+            out, dispatch, stop = _run_scripted_batches(agent, batches, '{"success":true}')
+
+        assert create.call_count == 5
+        assert [c.args[1] for c in dispatch.call_args_list] == [{"query": "first"}]
+        assert [c.args[0] for c in delegate.call_args_list] == [spawn, {"action": "list"}]
+        recovery = create.call_args_list[3].kwargs["messages"]
+        blocks = [m for m in recovery if m["role"] == "tool" and code in m["content"]]
+        assert [m["tool_call_id"] for m in blocks] == [call.id for call in refused]
+        # Search results retain the untrusted-content envelope on the wire.
+        assert all('"executed": false' in m["content"] for m in blocks)
+        if retry:
+            assert out["turn_exit_reason"] == "guardrail_halt"
+            assert out["guardrail"]["code"] == "loop_web_search_cap"
+        else:
+            assert out["final_response"] == "MODEL-ANSWERED"
+            assert "guardrail" not in out
+            assert stop is None
+
+
+@pytest.mark.parametrize("cap_first", [True, False])
+@pytest.mark.parametrize("tool, field", [("web_search", "query"), ("delegate_task", "goal")])
+def test_terminal_failure_outranks_a_sibling_cap(tool, field, cap_first):
+    # Searches run in parallel with skill reads; delegation is a sequential barrier.
+    agent = _make_agent(tool, "skill_view", config=_hard_stop_config(
+        hard_stop_after={"same_tool_failure": 2}, loop_caps={"max_web_searches": 1, "max_subagents": 1},
+    ))
+    allowed = _mock_tool_call(tool, json.dumps({field: "first"}))
+    refused = _mock_tool_call(tool, json.dumps({field: "refused"}))
+    reads = [_mock_tool_call("skill_view", json.dumps({"name": name})) for name in ("a", "b", "c")]
+    mixed = [refused, *reads[1:]] if cap_first else [*reads[1:], refused]
+    with patch.object(agent, "_dispatch_delegate_task", return_value='{"success":true}') as delegate:
+        out, dispatch, stop = _run_scripted_batches(agent, [[allowed], [reads[0]], mixed], '{"error":"not found"}')
+
+    assert out["turn_exit_reason"] == "guardrail_halt"
+    assert out["guardrail"]["code"] == "same_tool_failure_halt"
+    assert out["guardrail"]["count"] == 2  # Keep the first terminal, not the third failure or the block.
+    assert stop.to_metadata() == out["guardrail"]
+    assert agent.client is not None
+    assert agent.client.chat.completions.create.call_count == 3
+    assert dispatch.call_count + delegate.call_count == 4
+    assert all(c.args[1] != {field: "refused"} for c in dispatch.call_args_list)
+    assert all(c.args[0] != {field: "refused"} for c in delegate.call_args_list)
+
+
+def test_loop_cap_recovery_does_not_grant_an_extra_iteration():
+    agent = _make_agent("web_search", max_iterations=2, config={
+        "tool_loop_guardrails": {"loop_caps": {"max_web_searches": 1}},
+    })
+    batches = [[_mock_tool_call("web_search", json.dumps({"query": q}))] for q in ("first", "refused")]
+    out, dispatch, stop = _run_scripted_batches(agent, batches, '{"success":true}')
+
+    assert out["turn_exit_reason"] == "guardrail_halt"
+    assert stop.code == "loop_web_search_cap"
+    assert agent.client is not None
+    assert agent.client.chat.completions.create.call_count == 2
+    assert dispatch.call_count == 1

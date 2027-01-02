@@ -1349,9 +1349,8 @@ class AIAgent(
     _build_api_kwargs = _forward("agent.chat_completion_helpers", "build_api_kwargs")
 
     def _set_tool_guardrail_halt(self, decision: ToolGuardrailDecision) -> None:
-        """Record the first guardrail decision that should stop this turn; a steer is metered
-        but never stops it."""
-        if decision.should_halt and self._tool_guardrail_halt_decision is None:
+        """A terminal halt outranks a cap block; a steer is metered but never stops the turn."""
+        if decision.takes_precedence_over(self._tool_guardrail_halt_decision):
             self._tool_guardrail_halt_decision = decision
         if decision.should_halt or decision.action == "steer":
             record_guardrail_decision(self, decision.action, decision.code)

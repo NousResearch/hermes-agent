@@ -17,6 +17,29 @@ and mentions its absolute path in the response. The gateway picks the path
 out of the text, removes it from the visible message, and uploads the
 file natively.
 
+A bare path to a file inside the Hermes home is attached only from the home's
+output folders:
+
+- subfolders of `cache/`, such as `cache/scratch/` and folders that skills create
+  there. Files directly in `cache/` and the folders with saved tool output, downloaded
+  packages and models, or Hermes' own state (`cache/web/`, `cache/exec/`,
+  `cache/citations/`, `cache/uv/` and similar) are not included.
+- `image_cache/`, `audio_cache/`, `video_cache/`, `document_cache/`,
+  `browser_screenshots/`, `workspace/`, `home/`, `sandboxes/` (in a sandbox's own
+  `.hermes/`, only its output folders), `downloads/`, `wikis/` (except dot files),
+  `profile-exports/`
+  and `session-exports/`
+- kanban workspaces and attachments. When a kanban task finishes, files in that task's
+  own workspace are attached too, if the workspace is a folder elsewhere in the home.
+- any folder listed in `gateway.media_delivery_allow_dirs`
+
+Any other file there (skills, memories, logs, plans, a file saved directly in the
+home) is Hermes' own, also when it is linked into the home from somewhere else:
+naming it leaves the path in the message and sends nothing. To send one, write
+`MEDIA:<path>` (configuration and credential files stay refused either way), or add
+its folder to `gateway.media_delivery_allow_dirs`. Files outside the Hermes home are
+attached as before.
+
 ## How it works
 
 Three pieces fit together:

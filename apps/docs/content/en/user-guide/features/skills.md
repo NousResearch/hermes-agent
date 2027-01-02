@@ -253,7 +253,7 @@ When set, the skill is automatically hidden from the system prompt, `skills_list
 
 ## Skill output and media delivery
 
-When a skill response (or any agent response) includes a bare absolute path to a media file — for example `/home/user/screenshots/diagram.png` — the gateway auto-detects it, strips it from the visible text, and delivers the file natively to the user's chat (Telegram photo, Discord attachment, etc.) instead of leaving the raw path in the message.
+When a skill response (or any agent response) includes a bare absolute path to a media file — for example `/home/user/screenshots/diagram.png` — the gateway auto-detects it, strips it from the visible text, and delivers the file natively to the user's chat (Telegram photo, Discord attachment, etc.) instead of leaving the raw path in the message. Inside the Hermes home this applies only to its output folders, such as `cache/scratch/` (see [Deliverable mode](./deliverable-mode.md)).
 
 For audio specifically, the `[[audio_as_voice]]` directive promotes audio files to native voice-message bubbles on platforms that support them (Telegram, WhatsApp).
 
@@ -266,7 +266,7 @@ If a response (or any text inside it — typically the last line) contains the l
 ```
 Here is your rendered chart:
 
-/home/user/.hermes/cache/chart-q4-2025.png
+/home/user/.hermes/cache/scratch/chart-q4-2025.png
 
 [[as_document]]
 ```

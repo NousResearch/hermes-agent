@@ -147,25 +147,28 @@ class GatewayKanbanWatchersMixin:
         """Undo a claimed notification cursor after send failure."""
         self._kanban_sub_op(board, "rewind_notify_cursor", sub, claimed_cursor=claimed_cursor, old_cursor=old_cursor)
 
-    async def _deliver_kanban_artifacts(self, *, adapter, chat_id: str, metadata: dict, event_payload: Optional[dict], task) -> None:
+    async def _deliver_kanban_artifacts(self, *, adapter, chat_id: str, metadata: dict, event_payload: Optional[dict], task,
+                                        workspace: Optional[str] = None) -> None:
         """Upload artifact files referenced by a completed kanban task.
 
         Sources, in priority order: ``event_payload['artifacts']``,
         ``event_payload['summary']``, then ``task.result`` (legacy). Paths are
         deduplicated, missing files are skipped (may be mentioned for
-        reference only), and upload errors are logged, never raised.
+        reference only), and upload errors are logged, never raised. A file in the
+        card's *workspace* is its output even where that folder lies in a Hermes home.
         """
         raw_paths: list[str] = []
         prose_paths: list[str] = []
+        output_dirs = (workspace,) if workspace else ()
         if isinstance(event_payload, dict):
             raw = event_payload.get("artifacts")
             if isinstance(raw, (list, tuple)):
                 raw_paths += [item for item in raw if isinstance(item, str)]
             summary = event_payload.get("summary")
             if isinstance(summary, str) and summary:
-                prose_paths += adapter.extract_local_files(summary)[0]
+                prose_paths += adapter.extract_local_files(summary, output_dirs)[0]
         if task is not None and getattr(task, "result", None):
-            prose_paths += adapter.extract_local_files(str(task.result))[0]
+            prose_paths += adapter.extract_local_files(str(task.result), output_dirs)[0]
         # A staged copy and the scratch original it was copied from are the
         # same deliverable; on a review handoff the original still exists, so
         # prose mentions of it must not upload the file a second time.

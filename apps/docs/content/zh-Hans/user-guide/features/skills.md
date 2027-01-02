@@ -125,7 +125,7 @@ platforms: [macos, linux]     # macOS and Linux
 ```
 Here is your rendered chart:
 
-/home/user/.hermes/cache/chart-q4-2025.png
+/home/user/.hermes/cache/scratch/chart-q4-2025.png
 
 [[as_document]]
 ```

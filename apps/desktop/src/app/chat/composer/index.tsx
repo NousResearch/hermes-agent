@@ -1659,10 +1659,10 @@ export const ChatBar = memo(function ChatBar({
         suppressContentEditableWarning
       />
       <HistoryGhost
-        candidates={historySuggest.candidates}
         disabled={historyGhostDisabled(inputDisabled, composerAutopredict)}
         editorRef={editorRef}
         onBeforeAccept={recordUndoPoint}
+        suggest={historySuggest.suggest}
         trigger={trigger}
       />
       <PromptSuggestionHint editorRef={editorRef} suggestion={promptSuggestion} />

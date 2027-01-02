@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
@@ -67,13 +67,12 @@ function caretAtEnd(editor: HTMLElement): boolean {
 
 /** The suggestion for the editor as it is right now, or null. Plain-text drafts only: a chip's
  *  rendered width differs from its text, so the ghost could not line up behind it. */
-function ghostFor(editor: HTMLElement, entries: readonly string[]): Ghost | null {
-  if (document.activeElement !== editor || editor.querySelector('[data-ref-text]') || !caretAtEnd(editor)) {
-    return null
-  }
+function ghostFor(editor: HTMLElement, suggest: (draft: string) => null | string): Ghost | null {
+  const canPaint =
+    document.activeElement === editor && !editor.querySelector('[data-ref-text]') && caretAtEnd(editor)
 
-  const text = composerPlainText(editor)
-  const suffix = suggestFromHistory(text, entries)
+  const text = canPaint ? composerPlainText(editor) : ''
+  const suffix = suggest(text)
 
   return suffix ? { suffix, text } : null
 }
@@ -109,18 +108,34 @@ export function useHistorySuggestion({
 
   // Read per call: the session's owner can resolve after mount, and this chat's
   // newest prompts lead (they may not have reached the shared file yet).
-  const candidates = useCallback((): readonly string[] => {
-    const owner = completionOwner(sessionId)
-
-    if (gateway) {
-      loadPromptHistory(gateway, owner, profile)
-    }
+  const suggest = useMemo(() => {
+    const safe = new Map<string, boolean>()
 
     // The owner keeps a credential shape out of the shared history; this chat's own copy follows the same rule.
-    return [
-      ...deriveUserHistory(scope.$messages.get(), chatMessageText).filter(text => !hasCredentialShape(text)),
-      ...promptHistoryEntries(owner, profile, gateway)
-    ]
+    const isSafe = (text: string) => {
+      const verdict = safe.get(text) ?? !hasCredentialShape(text)
+      safe.set(text, verdict)
+
+      return verdict
+    }
+
+    return (draft: string): null | string => {
+      const owner = completionOwner(sessionId)
+
+      // Also for an empty draft, so the history is there for its first letter.
+      if (gateway) {
+        loadPromptHistory(gateway, owner, profile)
+      }
+
+      if (!draft.trim()) {
+        return null
+      }
+
+      return (
+        suggestFromHistory(draft, deriveUserHistory(scope.$messages.get(), chatMessageText), isSafe) ??
+        suggestFromHistory(draft, promptHistoryEntries(owner, profile, gateway))
+      )
+    }
   }, [gateway, profile, scope, sessionId])
 
   const remember = useCallback((text: string) => {
@@ -129,7 +144,7 @@ export function useHistorySuggestion({
     rememberPrompt(gw ?? null, completionOwner(sid), p, text)
   }, [])
 
-  return { candidates, remember }
+  return { remember, suggest }
 }
 
 /** Plain Tab, Right arrow or End, unmodified, outside an IME gesture: the keys that complete a
@@ -146,17 +161,17 @@ function isAcceptKey(event: KeyboardEvent): boolean {
 }
 
 export function HistoryGhost({
-  candidates,
   disabled,
   editorRef,
   onBeforeAccept,
+  suggest,
   trigger
 }: {
-  candidates: () => readonly string[]
   disabled: boolean
   editorRef: RefObject<HTMLDivElement | null>
   /** Banks the pre-accept draft so Undo takes the accepted text back out. */
   onBeforeAccept: () => void
+  suggest: (draft: string) => null | string
   /** An open `/` or `@` completion list owns the keys and the draft's tail. */
   trigger: unknown
 }) {
@@ -187,7 +202,7 @@ export function HistoryGhost({
 
     const compute = () => {
       frame = undefined
-      const next = ghostFor(editor, candidates())
+      const next = ghostFor(editor, suggest)
 
       setGhost(prev => (prev?.text === next?.text && prev?.suffix === next?.suffix ? prev : next))
     }
@@ -211,7 +226,7 @@ export function HistoryGhost({
     // key handling, which then never sees an accepted key. The suggestion is
     // re-derived from the live editor, and taken only while that is what shows.
     const accept = (event: KeyboardEvent) => {
-      const current = isAcceptKey(event) ? ghostFor(editor, candidates()) : null
+      const current = isAcceptKey(event) ? ghostFor(editor, suggest) : null
 
       if (!current || current.suffix !== paintedRef.current) {
         return
@@ -246,7 +261,7 @@ export function HistoryGhost({
         window.cancelAnimationFrame(frame)
       }
     }
-  }, [candidates, clearPainted, editorRef, suppressed])
+  }, [clearPainted, editorRef, suggest, suppressed])
 
   // Lay the overlay exactly over the editor's text box, scrolled with it.
   const place = useCallback(() => {

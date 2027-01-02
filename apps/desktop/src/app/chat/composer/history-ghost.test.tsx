@@ -23,16 +23,16 @@ function Composer({
   trigger?: unknown
 }) {
   const editorRef = useRef<HTMLDivElement>(null)
-  const { candidates } = useHistorySuggestion({ gateway, profile: 'default', sessionId: null })
+  const { suggest } = useHistorySuggestion({ gateway, profile: 'default', sessionId: null })
 
   return (
     <>
       <div contentEditable data-slot={RICH_INPUT_SLOT} ref={editorRef} role="textbox" tabIndex={0} />
       <HistoryGhost
-        candidates={candidates}
         disabled={false}
         editorRef={editorRef}
         onBeforeAccept={onBeforeAccept}
+        suggest={suggest}
         trigger={trigger}
       />
     </>
@@ -42,16 +42,16 @@ function Composer({
 function GatedComposer({ gateway }: { gateway: HermesGateway }) {
   const editorRef = useRef<HTMLDivElement>(null)
   const enabled = useStore($composerAutopredict)
-  const { candidates } = useHistorySuggestion({ enabled, gateway, profile: 'default', sessionId: null })
+  const { suggest } = useHistorySuggestion({ enabled, gateway, profile: 'default', sessionId: null })
 
   return (
     <>
       <div contentEditable data-slot={RICH_INPUT_SLOT} ref={editorRef} role="textbox" tabIndex={0} />
       <HistoryGhost
-        candidates={candidates}
         disabled={!enabled}
         editorRef={editorRef}
         onBeforeAccept={vi.fn()}
+        suggest={suggest}
         trigger={null}
       />
     </>
@@ -358,4 +358,41 @@ it('skips the history fetch while off and paints again once switched back on', a
   await typeDraft('priv')
 
   expect(screen.queryByText('ate suffix')).not.toBeNull()
+})
+
+function historyUser(id: string, text: string) {
+  return { id, role: 'user', parts: [{ type: 'text', text }] } satisfies ChatMessage
+}
+
+async function moveCaret(editor: HTMLElement) {
+  editor.ownerDocument.dispatchEvent(new Event('selectionchange'))
+  await nextFrame()
+}
+
+it('checks a possible match once and never screens unrelated pastes', async () => {
+  const checks = vi.spyOn(await import('@/lib/browser-client-log-redaction'), 'hasCredentialShape')
+  const text = 'first\nriver crossing\nriver bank'
+  const paste = 'different request '.repeat(50000)
+  $messages.set([historyUser('a', text), historyUser('b', paste)])
+  render(<Composer gateway={autopredictGateway([])} />)
+  const editor = await typeDraft('rive')
+  await moveCaret(editor)
+  expect(screen.queryByText('r bank')).not.toBeNull()
+  expect(checks).not.toHaveBeenCalledWith(paste.trim())
+  expect(checks.mock.calls.filter(([input]) => input === text)).toHaveLength(1)
+})
+
+it('skips exact lines and stops at the newest safe completion', async () => {
+  const checks = vi.spyOn(await import('@/lib/browser-client-log-redaction'), 'hasCredentialShape')
+  const equal = 'earlier\nriver\nother'
+  const winner = 'river near\nriver delta'
+  const blocked = 'river denied\nprivate part'
+  checks.mockImplementation(text => text === blocked)
+  $messages.set(['river old', winner, blocked, equal].map((text, i) => historyUser(String(i), text)))
+  render(<Composer gateway={autopredictGateway(['river shared'])} />)
+  await typeDraft('river')
+  expect(screen.queryByText('delta')).not.toBeNull()
+  await moveCaret(screen.getByRole('textbox'))
+  // Each once: a refused prompt is remembered too.
+  expect(checks.mock.calls.map(([text]) => text)).toEqual([blocked, winner])
 })

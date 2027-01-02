@@ -347,16 +347,16 @@ it.each(['pooled', 'pooledError', 'pooledPick', 'early', 'late'])('handles unres
     const { HistoryGhost } = await import('@/app/chat/composer/history-ghost')
     const editor = render(<div role="textbox" tabIndex={0} />).getByRole('textbox') as HTMLDivElement
     editor.focus()
-    const candidates = () => {
+    const suggest = (draft: string) => {
       load()
-      return entries()
+      return suggestFromHistory(draft, entries())
     }
     const ghost = render(
       <HistoryGhost
-        candidates={candidates}
         disabled={false}
         editorRef={{ current: editor }}
         onBeforeAccept={() => {}}
+        suggest={suggest}
         trigger={null}
       />
     )

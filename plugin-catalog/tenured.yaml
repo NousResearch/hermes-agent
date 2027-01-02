@@ -1,0 +1,19 @@
+name: tenured
+title: Tenured
+repo: https://github.com/adamsebti/tenured-plugin
+sha: b8760e83e9a1b6f8236b54705f894ba993dbe704
+subdir: agent-plugin
+version: "1.0.0"
+description: "Lets your agent look up what specialists recommend now, before it starts a job. Covers marketing, SEO, design, product, sales, video and engineering. Every lesson has a date and links to its sources. Hosted MCP server (Streamable HTTP at https://asktenured.com/mcp, OAuth sign-in on first use) with one skill. Agent Plugins v1 package, configuration only. Disclosure: search text and the names of lessons your agent opens go to asktenured.com, and request_subject sends a topic suggestion. Needs a free Tenured account. The paid plan adds more lessons. The hosted tool list can change independently of this pin."
+maintainer: Tenured
+tier: community
+category: tools
+docs_url: https://asktenured.com/docs
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

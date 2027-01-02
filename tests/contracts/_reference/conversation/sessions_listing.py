@@ -53,6 +53,7 @@ from persistence.conversation.sessions import (
 )
 from session_rules.legacy_local import same_owner
 from session_rules.typed_ask import JOB_PROMPT
+from session_rules.user_provenance import row_provenance_tag
 
 from .._authority import authority_state
 from .sessions_titles_config import ascii_lower
@@ -244,10 +245,30 @@ class SessionListingMixin:
             if (not isinstance(receipt.get("session_id"), str) or not isinstance(lineage, list) or len(lineage) < 2
                     or not all(isinstance(sid, str) for sid in lineage)):
                 continue
-            starts = [sid for i, sid in enumerate(lineage) if i == 0 or (table.get(lineage[i - 1]) or {}).get("end_reason") == "session_reset"]
-            superseded.update(starts[:-1])
-            heads[starts[-1]] = lineage
+            segments: list[list[str]] = []
+            for i, sid in enumerate(lineage):
+                if i == 0 or (table.get(lineage[i - 1]) or {}).get("end_reason") == "session_reset":
+                    segments.append([])
+                segments[-1].append(sid)
+            # A continuation the receipt was never told about still belongs to the last segment.
+            segments[-1] += self._forward_chain(scope, table, lineage[-1])[1:]
+            head = self._lineage_head(scope, segments)
+            superseded.update(segment[0] for segment in segments if segment[0] != head)
+            heads[head] = lineage
         return superseded, heads
+
+    def _lineage_head(self, scope: ProfileScope, segments: list[list[str]]) -> str:
+        """Start of the latest reset segment (compression continuations included) a person wrote in, else of the latest with any shown row, else of the latest."""
+        transcripts = self._transcripts(scope)
+        shown = [[row.message for sid in segment if (transcript := transcripts.get(sid)) is not None for row in transcript.rows
+                  if row.visibility in (RowVisibility.ACTIVE, RowVisibility.COMPACTION_ARCHIVED)] for segment in segments]
+        written = [any(m.role == "user" and row_provenance_tag(
+            {"display_kind": m.display_kind, "display_metadata": m.display_metadata}) != "notice" for m in rows) for rows in shown]
+        for hits in (written, shown):
+            for segment, hit in zip(reversed(segments), reversed(hits)):
+                if hit:
+                    return segment[0]
+        return segments[-1][0]
 
     def _forward_chain(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], session_id: str) -> list[str]:
         """The compression chain from ``session_id`` forward to its live tip."""

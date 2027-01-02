@@ -1312,7 +1312,7 @@ class SessionRepository(Protocol):
         compact_rows: bool = False,
         include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
-        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out. Setting ``include_preview=False`` skips per-row message preview subqueries for bulk membership scans."""
+        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out; the latest one a person wrote in (its compression continuations included) represents the conversation, else the latest with any message, else the latest. Setting ``include_preview=False`` skips per-row message preview subqueries for bulk membership scans."""
         ...
 
     def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:

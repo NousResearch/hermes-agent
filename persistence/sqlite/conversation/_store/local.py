@@ -6,9 +6,12 @@ import threading
 from collections import OrderedDict
 
 from persistence.sqlite._schema_ddl import (
-    LOCAL_LINEAGE_LEN_EXPR, LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr,
+    LOCAL_LINEAGE_LEN_EXPR, LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, _sql_json_extract, local_policy_target_expr,
 )
 from persistence.sqlite._state.packed_rows import fetch_rows
+from session_rules.display_kinds import (
+    MACHINERY_DISPLAY_KINDS, NOTICE_PRESENTATION, PRESENTATION_KEY, USER_PRESENTATION,
+)
 
 
 API_BINDING_PREFIX = 'gateway.api.binding.v1.'
@@ -169,13 +172,35 @@ def local_conversation_ids(conn, session_id):
     return list(dict.fromkeys([owner, *(sid for sid in lineage if isinstance(sid, str))]))
 
 
+# ``spoken``: 2 when a person wrote in the session, 1 when it only has other shown messages, 0 when it has none.
+# Message rows count, not ``sessions.message_count``, which drifts; undone rows do not. Each probe stops at its first match.
+_SHOWN = 'SELECT 1 FROM messages m WHERE m.session_id = sessions.id AND (m.active = 1 OR m.compacted = 1)'
+_MACHINERY = ','.join(f"'{kind}'" for kind in sorted(MACHINERY_DISPLAY_KINDS))
+# As ``session_rules.user_provenance.row_provenance_tag``: a declared presentation decides, else the kind.
+_WRITTEN = (f"CASE {_sql_json_extract('m.display_metadata', '$.' + PRESENTATION_KEY)} WHEN '{USER_PRESENTATION}' THEN 1 "
+            f"WHEN '{NOTICE_PRESENTATION}' THEN 0 ELSE COALESCE(m.display_kind, '') NOT IN ({_MACHINERY}) END")
+_SEGMENTS_SQL = (
+    f"SELECT id,end_reason,CASE WHEN EXISTS ({_SHOWN} AND m.role = 'user' AND {_WRITTEN}) THEN 2 ELSE EXISTS ({_SHOWN}) END "
+    'FROM sessions WHERE id IN (SELECT value FROM json_each(?))')
+
+
+def _segment_rows(conn, session_ids):
+    """``{id: (end_reason, spoken)}`` of the stored rows among *session_ids*."""
+    return {sid: (end_reason, spoken) for sid, end_reason, spoken in fetch_rows(
+        conn, _SEGMENTS_SQL, (json.dumps(session_ids),))} if session_ids else {}
+
+
 def local_lineage_index(conn):
     """``(superseded, heads)`` for listing a local conversation as one row, as
     ``acp_adapter.catalog`` does: a canonical reset keeps the creation id as the owner and moves the
     transcript to a child, so every segment is one conversation. ``superseded`` holds the listable
-    roots of earlier reset segments (filtered in SQL, before paging); ``heads`` maps the latest
-    reset segment to ``(owner, lineage)`` for the row that represents the conversation. A delete
-    of that row removes the whole lineage (``hermes_state_mutation_guards.delete_targets``)."""
+    roots of earlier reset segments (filtered in SQL, before paging); ``heads`` maps the reset
+    segment that represents the conversation to ``(owner, lineage)``. A delete of that row removes
+    the whole lineage (``hermes_state_mutation_guards.delete_targets``).
+
+    That is the latest segment (its compression continuations included) a person wrote in, else the
+    latest with any shown message, else the latest: an automatic reset can leave a successor nobody
+    ever wrote to, and listing that one hides the conversation."""
     superseded, heads = set(), {}
     # Same rows as ``key GLOB POLICY_PREFIX* AND json_valid AND json_array_length(lineage) > 1``,
     # phrased as the indexed expression (idx_state_meta_local_lineage) so it is an index seek.
@@ -187,13 +212,25 @@ def local_lineage_index(conn):
             receipts.append((owner, lineage))
     if not receipts:
         return superseded, heads
-    segments = json.dumps([sid for _owner, lineage in receipts for sid in lineage])
-    ended = dict(map(tuple, fetch_rows(
-        conn, 'SELECT id,end_reason FROM sessions WHERE id IN (SELECT value FROM json_each(?))', (segments,))))
+    stored = _segment_rows(conn, [sid for _owner, lineage in receipts for sid in lineage])
+    from persistence.sqlite.conversation._store.compression import compression_chains_on
+    # A receipt can end at a compressed row whose continuation it was never told about; that is still the last segment.
+    beyond = {tail: chain[1:] for tail, chain in compression_chains_on(
+        conn, [lineage[-1] for _owner, lineage in receipts if stored.get(lineage[-1], (None,))[0] == 'compression']).items()}
+    stored.update(_segment_rows(conn, [sid for chain in beyond.values() for sid in chain]))
     for owner, lineage in receipts:
-        starts = [sid for i, sid in enumerate(lineage) if i == 0 or ended.get(lineage[i - 1]) == 'session_reset']
-        superseded.update(starts[:-1])
-        heads[starts[-1]] = (owner, lineage)
+        segments: list[tuple[str, int]] = []  # each reset segment: its start, and the most any of its rows holds
+        after_reset = True
+        for sid in [*lineage, *beyond.get(lineage[-1], ())]:
+            end_reason, spoken = stored.get(sid, (None, 0))
+            if after_reset:
+                segments.append((sid, spoken))
+            else:
+                segments[-1] = (segments[-1][0], max(segments[-1][1], spoken))
+            after_reset = end_reason == 'session_reset'
+        head = max(reversed(segments), key=lambda segment: segment[1])[0]  # the latest of equals
+        superseded.update(start for start, _spoken in segments if start != head)
+        heads[head] = (owner, lineage)
     return superseded, heads
 
 

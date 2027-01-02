@@ -74,8 +74,13 @@ _GEMINI_RATIOS = (
 _MAI_RATIOS = ("1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "auto")
 _KREA_RATIOS = ("1:1", "4:3", "3:2", "16:9", "4:5", "2:3", "9:16")
 _OPENAI_QUALITY = ("auto", "low", "medium", "high")
-# OpenRouter retired GPT Image 1 Mini. Flare retains transparent backgrounds.
-_RETIRED_IMAGE_API_MODELS = {"openai/gpt-image-1-mini": "openai/gpt-image-2.5-flare"}
+# Ids OpenRouter dropped -> successor. Flare retains GPT Image 1 Mini's transparent backgrounds; Microsoft retired
+# MAI-Image-2.5 on Nov 24, 2026.
+_RETIRED_IMAGE_API_MODELS = {
+    "openai/gpt-image-1-mini": "openai/gpt-image-2.5-flare",
+    "microsoft/mai-image-2.5": "microsoft/mai-image-2.7-flash",
+    "microsoft/mai-image-2.5-pro": "microsoft/mai-image-2.7",
+}
 _NO_KNOBS = {"quality": (), "background": (), "output_format": (), "compression": False, "seed": False}
 
 
@@ -108,12 +113,12 @@ _IMAGE_API_MODELS: dict[str, dict[str, Any]] = {
         aspect_ratios=("1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9", "auto"),
         quality=(*_OPENAI_QUALITY, "xhigh", "max"), background=("auto", "transparent", "opaque"),
         compression=True, max_n=10, max_refs=16),
-    "microsoft/mai-image-2.5": _image_api_model(
-        "Microsoft MAI-Image-2.5", "Standard ratios; a good second opinion next to Gemini",
-        aspect_ratios=_MAI_RATIOS, max_n=1, max_refs=1),
-    "microsoft/mai-image-2.5-pro": _image_api_model(
-        "Microsoft MAI-Image-2.5 Pro", "Reach for it when gpt-image-2 misses the brief",
-        aspect_ratios=_MAI_RATIOS, max_n=1, max_refs=1),
+    "microsoft/mai-image-2.7": _image_api_model(
+        "Microsoft MAI-Image-2.7", "Reach for it when gpt-image-2 misses the brief; transparent background; 5 references",
+        aspect_ratios=_MAI_RATIOS, background=("opaque", "transparent"), max_n=1, max_refs=5),
+    "microsoft/mai-image-2.7-flash": _image_api_model(
+        "Microsoft MAI-Image-2.7 Flash", "Cheaper, faster MAI tier; a good second opinion next to Gemini",
+        aspect_ratios=_MAI_RATIOS, background=("opaque", "transparent"), max_n=1, max_refs=5),
     "x-ai/grok-imagine-image-2.0": _image_api_model(
         "Grok Imagine Image 2.0",
         "Photoreal; widest exotic-ratio set (9:19.5, 20:9, 2:1 …); 1K/2K; low/medium quality",

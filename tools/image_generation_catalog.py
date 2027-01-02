@@ -191,6 +191,23 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
             ("sunburst", "Slower", "Latest OpenAI image model, precision editing and consistency"),
         )
     },
+    # MAI Image 2.7 (Microsoft AI, Nov 14): token-billed (precision $34 / Flash $10 per 1M output
+    # image tokens, ~1,024 tokens per 1K image). 1K is the vendor default and cheapest tier. Edits
+    # take up to 5 references and omit image_size so the output follows the source.
+    **{
+        f"microsoft/mai-image-2.7{path}/text-to-image": _model(
+            f"MAI Image 2.7{label}", speed, strengths, price,
+            defaults={"resolution": "1K", "output_format": "png"},
+            supports={"prompt", "image_size", "resolution", "output_format", "background", "sync_mode"},
+            edit_endpoint=f"microsoft/mai-image-2.7{path}/edit",
+            edit_supports={"prompt", "image_urls", "resolution", "output_format", "background", "sync_mode"},
+            max_reference_images=5,
+        )
+        for path, label, speed, strengths, price in (
+            ("", "", "~20s", "Microsoft AI. Photoreal, precise instruction edits, transparent PNG", "~$0.035/image (1K)"),
+            ("/flash", " Flash", "~15s", "Microsoft AI. Cheaper, faster MAI tier, transparent PNG", "~$0.01/image (1K)"),
+        )
+    },
     "fal-ai/ideogram/v3": _model(
         "Ideogram V3", "~5s", "Best typography", "$0.03-0.09/image",
         defaults={"rendering_speed": "BALANCED", "expand_prompt": True, "style": "AUTO"},
@@ -314,12 +331,6 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
         },
         max_reference_images=3,
     ),
-    "microsoft/mai-image-2.5-pro": _model(
-        "MAI Image 2.5 Pro", "~10s", "Microsoft flagship, hero imagery, precise typography", "~$0.17/image",
-        style="aspect_ratio",
-        defaults={"num_images": 1, "output_format": "png"},
-        supports={"prompt", "aspect_ratio", "num_images", "output_format", "sync_mode"},
-    ),
     "google/nano-banana-2-lite": _model(
         "Nano Banana 2 Lite", "<2s", "Gemini image family, sub-2s, 14 aspect ratios incl. extreme", "~$0.04/image (1K fixed)",
         style="aspect_ratio",
@@ -414,6 +425,7 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
 RETIRED_FAL_MODELS = {
     "fal-ai/gpt-image-1.5": "openai/gpt-image-2",
     "fal-ai/gpt-image-2": "openai/gpt-image-2",
+    "microsoft/mai-image-2.5-pro": "microsoft/mai-image-2.7/text-to-image",  # Microsoft retired 2.5 on Nov 24, 2026; FAL answers 404
 }
 
 

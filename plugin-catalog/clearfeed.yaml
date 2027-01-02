@@ -1,0 +1,16 @@
+name: clearfeed
+title: ClearFeed
+repo: https://github.com/clearfeed/hermes-plugin
+sha: "c241c975e88976482885f9c4279841039f5ee094"
+version: "1.0.0"
+description: "Search support requests, read customer conversations and query support metrics in ClearFeed. Sign in with hermes mcp login clearfeed. Calls go to mcp.clearfeed.app under your account. Tools can change records, delete channels or fields, edit AI agents, reply to customers and broadcast announcements. The plugin marks the server untrusted so Hermes asks before calls unless approvals are bypassed or remembered. The README includes a read-only filter. Hosted tools can change independently of the pin."
+maintainer: ClearFeed
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://docs.clearfeed.ai/clearfeed-help-center/managing-requests/api-and-mcp
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

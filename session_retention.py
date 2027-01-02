@@ -220,6 +220,9 @@ def run_auto_prune_and_vacuum(
     if isinstance(admin, AdminUnsupported):
         admin = None
     maintenance_lock = None
+    # An admin written before the lock carried its own release takes the lock back itself. Looked up before the lock is
+    # held, so nothing can fail between the two.
+    release_through_admin = getattr(admin, "release_auto_maintenance_lock", None)
     if admin is not None:
         maintenance_lock = admin.try_acquire_auto_maintenance_lock()
         if maintenance_lock is None:
@@ -310,5 +313,11 @@ def run_auto_prune_and_vacuum(
         result["error"] = str(exc)
     finally:
         if maintenance_lock is not None:
-            admin.release_auto_maintenance_lock(maintenance_lock)
+            try:
+                if release_through_admin is not None:
+                    release_through_admin(maintenance_lock)
+                else:
+                    maintenance_lock.release()
+            except Exception as exc:  # health: allow BLE001 -- a failed release never replaces the pass's own result
+                logger.warning("state.db auto-maintenance lock release failed: %s", exc)
     return result

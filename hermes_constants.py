@@ -14,7 +14,7 @@ import stat
 import sys
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 _profile_fallback_warned: bool = False
 
@@ -308,8 +308,14 @@ def get_process_hermes_home() -> Path:
     return _expand_hermes_home(val) if val else _get_platform_default_hermes_home()
 
 
-# Host-pinned identity of the profile this process serves as its own (None: follow HERMES_HOME).
-_PINNED_PROCESS_HERMES_HOME: str | None = None
+class ProcessHomePin(NamedTuple):
+    """One launch home. ``by_host`` marks a literal host choice, not a routing default or expanded path."""
+    path: str
+    by_host: bool
+
+
+# Pinned identity of the profile this process serves as its own (None: follow HERMES_HOME).
+_PINNED_PROCESS_HERMES_HOME: ProcessHomePin | None = None
 
 
 def pin_process_hermes_home(path: str | Path | None) -> None:
@@ -320,7 +326,7 @@ def pin_process_hermes_home(path: str | Path | None) -> None:
     profile look like the launch profile: ``agent.secret_scope.serves_routed_profile()`` turns
     False and that turn's MCP connections fall back to bare, cross-profile names; the sibling
     launch-home checks (``profile_env.is_process_home``, ``terminal_backends.local._is_routed_home``,
-    ``hermes_cli.env_loader._process_hermes_home``) misjudge the same way. ``None`` clears the pin.
+    ``hermes_cli.env_loader._process_hermes_home``) misjudge the same way. ``None`` or a blank path clears the pin.
 
     Process-global on purpose: it names the process's own identity, not a per-task value. It is NOT
     folded into :func:`get_process_hermes_home`: :func:`get_hermes_home` falls back to that for
@@ -328,17 +334,55 @@ def pin_process_hermes_home(path: str | Path | None) -> None:
     served profile. Hosts that never mutate ``HERMES_HOME`` need not call this (no-op).
     """
     global _PINNED_PROCESS_HERMES_HOME
-    _PINNED_PROCESS_HERMES_HOME = None if path is None else str(path)
+    raw = str(path) if path is not None else ""
+    if not raw.strip():
+        _PINNED_PROCESS_HERMES_HOME = None
+        return
+    # Routing accepts shell-style paths, but expand once, before a host can mirror a served profile.
+    # Only an explicit, literal path is also a host choice for provider configuration.
+    expanded = os.path.expanduser(os.path.expandvars(raw))
+    _PINNED_PROCESS_HERMES_HOME = ProcessHomePin(expanded, by_host=expanded == raw) if expanded.strip() else None
+
+
+def freeze_routing_home() -> ProcessHomePin | None:
+    """Keep the current launch home for routed-profile decisions while ``HERMES_HOME`` may move. Returns the pin to
+    hand to :func:`release_routing_home`, or None when a home is already pinned. It is Hermes's own default, not a
+    choice of the host's, so :func:`pinned_process_hermes_home` does not report it."""
+    global _PINNED_PROCESS_HERMES_HOME
+    if process_hermes_home_is_pinned():
+        return None
+    _PINNED_PROCESS_HERMES_HOME = ProcessHomePin(str(get_process_hermes_home()), by_host=False)
+    return _PINNED_PROCESS_HERMES_HOME
+
+
+def release_routing_home(frozen: ProcessHomePin | None) -> None:
+    """Undo the :func:`freeze_routing_home` that returned *frozen*. A pin set since then stays, even one of the same
+    path: this compares the pin itself, never its value."""
+    global _PINNED_PROCESS_HERMES_HOME
+    if frozen is not None and _PINNED_PROCESS_HERMES_HOME is frozen:
+        _PINNED_PROCESS_HERMES_HOME = None
+
+
+def _pinned_home(pin: ProcessHomePin | None) -> Path | None:
+    return Path(pin.path) if pin is not None else None
+
+
+def pinned_process_hermes_home() -> Path | None:
+    """The home the host pinned, or None when it pinned none or a blank one. It never answers with
+    ``HERMES_HOME`` or with the home :func:`freeze_routing_home` kept, so a decision that only the
+    host may make reads it from here."""
+    pin = _PINNED_PROCESS_HERMES_HOME
+    return _pinned_home(pin) if pin is not None and pin.by_host else None
 
 
 def process_hermes_home_is_pinned() -> bool:
-    return _PINNED_PROCESS_HERMES_HOME is not None
+    """True while routing has a fixed launch home, whether the host pinned it or Hermes froze it."""
+    return _pinned_home(_PINNED_PROCESS_HERMES_HOME) is not None
 
 
 def get_routing_process_hermes_home() -> Path:
-    """Launch home for routed-profile decisions: the pinned home, else :func:`get_process_hermes_home`."""
-    pinned = _PINNED_PROCESS_HERMES_HOME
-    return _expand_hermes_home(pinned) if pinned else get_process_hermes_home()
+    """Launch home for routed-profile decisions: the pinned or frozen home, else :func:`get_process_hermes_home`."""
+    return _pinned_home(_PINNED_PROCESS_HERMES_HOME) or get_process_hermes_home()
 
 
 # The emergency disk reserve at the Hermes root (``storage_space``): random bytes, not profile data.

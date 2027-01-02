@@ -527,7 +527,7 @@ class SessionPortability:
         if errors:
             return ImportResult(ok=False, imported=0, skipped=0, detached=0, errors=tuple(errors))
         holder = self._store.holder()
-        memberships = _import_memberships([item["session"] for item in normalized], self._store.scope.profile_dir)
+        memberships = _import_memberships([item["session"] for item in normalized], self._store.scope.home)
 
         def _do(conn):
             # A user-deleted id stays fenced for good: its row restored beside the fence would list

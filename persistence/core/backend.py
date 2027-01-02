@@ -70,6 +70,10 @@ class PersistenceStore(Protocol):
     state_meta: StateMetaRepository
     profile_identity: ProfileIdentityRepository
 
+    def ready(self) -> None:
+        """Open the store now, as the handle's first verb otherwise would, so a store that cannot be opened raises its typed error (``core/errors.py``) here. It changes nothing stored, may be called again at any time, and refuses once the backend closed. A writable handle may create a store that does not exist yet; a read-only one never does and raises."""
+        ...
+
     def serves_same_store(self, other: PersistenceStore) -> bool:
         """Whether ``other`` serves the same store as this handle, the same generation of it included: a write through
         either is read through the other. False for another profile's store, and once the store was replaced under

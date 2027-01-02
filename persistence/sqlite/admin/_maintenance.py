@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional
 from persistence import StoreContention, StoreReplaced
 from persistence.sqlite._state.common import fts_rebuild_admission, stat_db_file_identity
 from persistence.sqlite._state.holders import foreign_state_db_holders, in_process_state_db_holders, read_only_db_uri
-from persistence.sqlite._state.repair import _release_auto_maintenance_lock, _try_acquire_auto_maintenance_lock
+from persistence.sqlite._state.repair import AutoMaintenanceLock, try_acquire_auto_maintenance_lock
 
 from .._backend import translated
 from .._holder import StoreHolder
@@ -755,12 +755,14 @@ class MaintenanceAdmin(AdminFile):
             in_process = in_process_state_db_holders(self.db_path, exclude=writer)
         return tuple(foreign_state_db_holders(self.db_path) + in_process)
 
-    def try_acquire_auto_maintenance_lock(self) -> Optional[Any]:
+    def try_acquire_auto_maintenance_lock(self) -> Optional[AutoMaintenanceLock]:
         """Non-blocking cross-process lock for one auto-maintenance pass; None means skip the pass."""
-        return _try_acquire_auto_maintenance_lock(self.db_path)
+        return try_acquire_auto_maintenance_lock(self.db_path)
 
-    def release_auto_maintenance_lock(self, handle: Any) -> None:
-        _release_auto_maintenance_lock(handle)
+    def release_auto_maintenance_lock(self, handle: AutoMaintenanceLock) -> None:
+        """``handle.release()``, for callers written before the lock carried its own release. Not on ``StoreAdmin``: an
+        admin handle under a scope resolver does not have it."""
+        handle.release()
 
     def fts_optimize_available(self) -> bool:
         with self._reader() as holder:

@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from persistence.sqlite._state import darwinfds
 from persistence.sqlite._state.holders import canonical_sqlite_path, read_only_db_uri
 from persistence.sqlite._state.common import (
-    FTS_REBUILD_DEFERRAL_KEY, path_is_under, stat_db_file_identity as _stat_db_file_identity
+    FTS_REBUILD_DEFERRAL_KEY, stat_db_file_identity as _stat_db_file_identity
 )
 from persistence.sqlite._state.lockguard import own_descriptors
 from sqlite_support import is_zeroed_sqlite_file
@@ -182,11 +182,11 @@ def _pread_db_range(db_path: Path, offset: int, length: int) -> Optional[bytes]:
     return None
 
 
-def header_probes_under(root: Path) -> dict[str, tuple[int, int, int]]:
-    """Snapshot of the cached probes at or under *root*: key -> (fd, dev, ino)."""
+def header_probes(selected: Callable[[Path], bool]) -> dict[str, tuple[int, int, int]]:
+    """Snapshot of the cached probes of the *selected* paths: key -> (fd, dev, ino)."""
     with _HEADER_PROBE_LOCK:
         entries = dict(_HEADER_PROBE_FDS)
-    return {key: entry for key, entry in entries.items() if path_is_under(Path(key), root)}
+    return {key: entry for key, entry in entries.items() if selected(Path(key))}
 
 
 def inodes_with_other_descriptors(identities: set[tuple[int, int]]) -> Optional[set[tuple[int, int]]]:

@@ -35,7 +35,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Generator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, Generator, List, Optional, Tuple
 
 from persistence.core.errors import StoreReplaced
 from persistence.sqlite._state.common import path_is_under as _path_is_under
@@ -384,18 +384,38 @@ def close_all_under(directory: str | Path) -> int:
         root = Path(directory).expanduser().resolve()
     except OSError:
         root = Path(directory).expanduser()
+    closed = _close_matching(lambda path: _path_is_under(path, root))
+    _release_header_probes(lambda path: _path_is_under(path, root))
+    return closed
+
+
+def close_path(path: Path) -> int:
+    """:func:`close_all_under` for the one store registered as *path*, an already resolved path. No link is followed, so
+    a link now at *path* cannot lead the close to the store it points at."""
+    key = os.path.normcase(str(path))
+
+    def registered(candidate: Path) -> bool:
+        return os.path.normcase(str(candidate)) == key
+
+    closed = _close_matching(registered)
+    _release_header_probes(registered, resolve=False)
+    return closed
+
+
+def _close_matching(selected: Callable[[Path], bool]) -> int:
+    """Force-close every generation whose registry path is *selected* and wait for the closes already admitted there."""
     teardown_barriers: dict[Path, _TeardownBarrier] = {}
     with _lock:
         generations = [
             generation
             for generation in list(_generations.values()) + list(_retired.values())
-            if _path_is_under(generation.path, root)
+            if selected(generation.path)
         ]
         # Collect by directory, not by remaining generations: a last release already
         # popped the generation and left only ``_tearing_down``.
         active_teardowns = [
             barrier for path, barrier in _tearing_down.items()
-            if _path_is_under(path, root)
+            if selected(path)
         ]
         selected_paths = {generation.path for generation in generations}
         for path in selected_paths:
@@ -405,13 +425,13 @@ def close_all_under(directory: str | Path) -> int:
             if _generations.get(generation.path) is generation:
                 _generations.pop(generation.path, None)
             _retired.pop(id(generation.db), None)
-    closed = _teardown_swept_generations(generations, teardown_barriers, active_teardowns)
-    _release_header_probes_under(root)
-    return closed
+    return _teardown_swept_generations(generations, teardown_barriers, active_teardowns)
 
 
-def _release_header_probes_under(root: Path) -> None:
-    """Without this, a probe fd stays open until exit: one per profile a multiplexed gateway ever
+def _release_header_probes(selected: Callable[[Path], bool], *, resolve: bool = True) -> None:
+    """Close the cached header probe of every *selected* path; ``resolve=False`` when those are registry paths already.
+
+    Without this, a probe fd stays open until exit: one per profile a multiplexed gateway ever
     served. Invariant: a probe is never closed while another descriptor in this process holds its
     inode, because closing any descriptor cancels every POSIX lock the process holds on the file.
     The paths' lifecycle locks, held from the scan to the close, make a registry open in flight
@@ -421,13 +441,13 @@ def _release_header_probes_under(root: Path) -> None:
     the scan and the close is not covered."""
     from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
     from persistence.sqlite._state.dbfile import (
-        close_header_probe_if_unchanged, header_probes_under, inodes_with_other_descriptors,
+        close_header_probe_if_unchanged, header_probes, inodes_with_other_descriptors,
     )
 
     candidates: dict[str, tuple[Path, tuple[int, int, int]]] = {}
-    for key, entry in header_probes_under(root).items():
+    for key, entry in header_probes(selected).items():
         try:
-            candidates[key] = (Path(key).resolve(), entry)
+            candidates[key] = (Path(key).resolve() if resolve else Path(key), entry)
         except OSError:
             candidates[key] = (Path(key), entry)
     if not candidates:

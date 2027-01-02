@@ -1,14 +1,20 @@
 """Profile scope for the persistence boundary.
 
-``ProfileScope`` names the one profile a store handle is bound to: ``PersistenceBackend.open(scope)`` returns that profile's store handle, and no repository verb takes a scope. ``profile_dir`` is the profile's home folder resolved once, when the scope is built, by the ``hermes_constants.hermes_home_key`` rule (``expanduser``, strict ``resolve`` with a lenient fallback for a folder not on disk yet); every path a backend derives for the profile starts from it, so repointing a symlink on the given path later moves no scope already built. ``hermes_home_key`` is that folder's ``normcase``, and equality and hashing use that key only. ``name`` is a label: it never selects storage and is not part of equality, so two scopes on one folder with different labels are the same scope. A caller working on several profiles opens one handle per profile.
+A scope either has a home folder (``local``) or is named by an opaque ``store_key`` alone, and ``profile_dir`` is then ``None``: a host whose agents have no folder answers such scopes from its resolver (``persistence_assembly.set_scope_resolver``). Equality and hashing use ``store_key`` and ``local`` together, so a key that spells a folder never names that folder's store. The key is not a credential and carries no meaning here: nothing parses it.
+
+``ProfileScope`` names the one profile a store handle is bound to: ``PersistenceBackend.open(scope)`` returns that profile's store handle, and no repository verb takes a scope. ``profile_dir`` is the profile's home folder resolved once, when the scope is built, by the ``hermes_constants.hermes_home_key`` rule (``expanduser``, strict ``resolve`` with a lenient fallback for a folder not on disk yet); every path a backend derives for the profile starts from it, so repointing a symlink on the given path later moves no scope already built. ``hermes_home_key`` is that folder's ``normcase`` and a local scope's ``store_key``. ``name`` is a label: it never selects storage and is not part of equality, so two scopes on one folder with different labels are the same scope. A caller working on several profiles opens one handle per profile.
 """
 
 from __future__ import annotations
 
 import os
 import stat
-from dataclasses import InitVar, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import EllipsisType
+from typing import Optional
+
+from .errors import StoreScopeRefused
 
 __all__ = ["ProfileScope", "canonical_home_key"]
 
@@ -80,27 +86,65 @@ def canonical_home_key(path: Path) -> str:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ProfileScope:
-    """The profile a store handle is bound to: its resolved home folder and a label. ``canonical`` says
-    ``profile_dir`` is a ``_canonical_dir`` answer the caller just got, so it is not resolved a second time."""
+    """The profile a store handle is bound to: its resolved home folder, or ``None`` and the ``store_key`` that names its
+    store instead, and a label. ``canonical`` says ``profile_dir`` is a ``_canonical_dir`` answer the caller just got, so
+    it is not resolved a second time."""
 
-    profile_dir: Path
-    name: str = field(compare=False)
-    hermes_home_key: str = field(init=False, repr=False, compare=False)
-    canonical: InitVar[bool] = False
+    profile_dir: Optional[Path]
+    name: str
+    # dataclasses.replace passes constructor fields back in. Only an opaque key is an input;
+    # a local key must be derived again if the caller replaces the folder.
+    _folderless_key: str = field(default="", repr=False, kw_only=True)
+    _local_key: str = field(init=False, repr=False)
 
-    def __post_init__(self, canonical: bool) -> None:
-        if not str(self.profile_dir):
-            raise ValueError("ProfileScope.profile_dir must be non-empty")
-        if not self.name:
+    def __init__(self, profile_dir: Optional[Path], name: str, canonical: bool = False, *,
+                 store_key: str | EllipsisType = ..., _folderless_key: str = "") -> None:
+        if not name:
             raise ValueError("ProfileScope.name must be non-empty")
-        if not canonical:
-            object.__setattr__(self, "profile_dir", _canonical_dir(self.profile_dir))
-        object.__setattr__(self, "hermes_home_key", os.path.normcase(str(self.profile_dir)))
+        key = _folderless_key if store_key is ... else store_key
+        if profile_dir is None:
+            if not isinstance(key, str) or not key:
+                raise ValueError("a ProfileScope without a profile_dir needs a non-empty string store_key")
+        else:
+            if not str(profile_dir):
+                raise ValueError("ProfileScope.profile_dir must be non-empty")
+            if key:
+                raise ValueError("a ProfileScope with a profile_dir takes its store_key from that folder")
+            if not canonical:
+                profile_dir = _canonical_dir(profile_dir)
+        object.__setattr__(self, "profile_dir", profile_dir)
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "_folderless_key", key)
+        object.__setattr__(self, "_local_key", os.path.normcase(str(profile_dir)) if profile_dir is not None else "")
+
+    @property
+    def store_key(self) -> str:
+        return self._folderless_key or self._local_key
+
+    @property
+    def local(self) -> bool:
+        """Whether the profile has a home folder on this machine."""
+        return self.profile_dir is not None
+
+    @property
+    def home(self) -> Path:
+        """``profile_dir`` for code that needs a folder; ``StoreScopeRefused`` for a scope without one."""
+        if self.profile_dir is None:
+            raise StoreScopeRefused("this profile has no home folder")
+        return self.profile_dir
+
+    @property
+    def hermes_home_key(self) -> str:
+        """The key of the profile's home folder; ``StoreScopeRefused`` for a scope without one, so code that keys by home
+        never files two folderless stores under one entry or derives a path."""
+        if self.local:
+            return self.store_key
+        raise StoreScopeRefused("this profile has no home folder")
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ProfileScope):
             return NotImplemented
-        return self.hermes_home_key == other.hermes_home_key
+        return (self.local, self.store_key) == (other.local, other.store_key)
 
     def __hash__(self) -> int:
-        return hash(self.hermes_home_key)
+        return hash((self.local, self.store_key))

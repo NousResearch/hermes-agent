@@ -1,4 +1,7 @@
-"""Store health: the corruption latch and the readiness probe, answered without opening, creating, migrating or repairing a store."""
+"""Store health: the corruption latch and the readiness probe, answered without opening, creating, migrating or repairing a store.
+
+Each backend answers for the stores it serves, those without a home folder included. A question it cannot answer is never answered as a store that is missing or healthy, because callers skip a missing store's data: ``initialized`` raises the typed error (``StoreUnavailable`` for a database out of reach) and ``probe`` reports ``degraded``. A backend without health checks raises ``CapabilityUnsupported``.
+"""
 
 from __future__ import annotations
 

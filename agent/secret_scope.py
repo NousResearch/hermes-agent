@@ -15,7 +15,7 @@ import os
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from pathlib import Path
-from typing import Callable, Dict, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, Mapping, Optional, Tuple
 
 from hermes_cli import profile_env
 # Kept importable from here: old updaters load load_env_file and _is_global_env after the checkout swap
@@ -24,12 +24,15 @@ from hermes_cli import profile_env
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 from hermes_cli.profile_env import is_global_env as _is_global_env
 
+if TYPE_CHECKING:
+    from hermes_constants import ProcessHomePin
+
 
 # Process-global (describes the deployment mode, not a per-task value): set once
 # at gateway startup when gateway.multiplex_profiles is true.
 _MULTIPLEX_ACTIVE: bool = False
-# Launch home pinned by set_multiplex_active(True) itself (None: no auto-pin outstanding).
-_AUTO_PINNED_HOME = None
+# The pin set_multiplex_active(True) itself made (None: no auto-pin outstanding).
+_AUTO_PINNED_HOME: ProcessHomePin | None = None
 
 # Context-local counterpart: a task serving a profile OTHER than the process's own, inside a
 # process that is not a multiplexer as a whole — the desktop backend's cron ticker firing a
@@ -43,27 +46,20 @@ _MULTIPLEX_CONTEXT: ContextVar[bool] = ContextVar("_MULTIPLEX_CONTEXT", default=
 def set_multiplex_active(active: bool) -> None:
     """Mark whether the process is a profile multiplexer (get_secret fails closed).
 
-    Activation also pins the launch home for routed-profile decisions
-    (``hermes_constants.pin_process_hermes_home``) unless an embedding host already pinned one:
+    Activation also keeps the launch home for routed-profile decisions
+    (``hermes_constants.freeze_routing_home``) unless an embedding host already pinned one:
     from here on "is this task routed" compares the override against the home the process was
     launched with, not against whatever a host later mirrors into ``os.environ["HERMES_HOME"]``.
     Deactivation releases only the pin activation itself created — a transient toggle
     (``gateway_migrate._multiplex_read_mode``, a cron worker restoring the caller's mode) must not
     drop the host's explicit pin (#119242)."""
     global _MULTIPLEX_ACTIVE, _AUTO_PINNED_HOME
-    from hermes_constants import (
-        get_routing_process_hermes_home,
-        pin_process_hermes_home,
-        process_hermes_home_is_pinned,
-    )
+    from hermes_constants import freeze_routing_home, release_routing_home
     _MULTIPLEX_ACTIVE = bool(active)
     if _MULTIPLEX_ACTIVE:
-        if not process_hermes_home_is_pinned():
-            _AUTO_PINNED_HOME = get_routing_process_hermes_home()
-            pin_process_hermes_home(_AUTO_PINNED_HOME)
-    elif _AUTO_PINNED_HOME is not None:
-        if get_routing_process_hermes_home() == _AUTO_PINNED_HOME:
-            pin_process_hermes_home(None)
+        _AUTO_PINNED_HOME = freeze_routing_home() or _AUTO_PINNED_HOME
+    else:
+        release_routing_home(_AUTO_PINNED_HOME)
         _AUTO_PINNED_HOME = None
 
 

@@ -215,20 +215,32 @@ def _cross_process_repair_lock(db_path: Path):
             handle.close()
 
 
-def _try_acquire_auto_maintenance_lock(db_path: Path) -> Optional[Any]:
+class AutoMaintenanceLock:
+    """One held auto-maintenance lock; ``release`` frees it once."""
+
+    __slots__ = ("__handle",)
+
+    def __init__(self, handle: Any) -> None:
+        self.__handle = handle
+
+    def release(self) -> None:
+        handle, self.__handle = self.__handle, None
+        if handle is not None:
+            _release_lock_handle(handle)
+
+
+def try_acquire_auto_maintenance_lock(db_path: Path) -> Optional[AutoMaintenanceLock]:
     """Non-blocking cross-process lock for one auto-maintenance pass (None = skip the pass: otherwise two startups
     both pass the interval check and the second prunes a row the first has only just closed recoverably)."""
     _lock_path, handle = _open_lock_file(db_path, ".auto-maintenance.lock", "auto-maintenance", "skipping automatic maintenance.")
     try:
-        if handle is not None:
-            _try_lock_nonblocking(handle)
-        return handle
+        if handle is None:
+            return None
+        _try_lock_nonblocking(handle)
+        return AutoMaintenanceLock(handle)
     except (BlockingIOError, OSError):
         handle.close()
         return None
-
-
-_release_auto_maintenance_lock = _release_lock_handle  # release a _try_acquire_auto_maintenance_lock handle
 
 
 def _bump_schema_cookie(conn: sqlite3.Connection) -> None:

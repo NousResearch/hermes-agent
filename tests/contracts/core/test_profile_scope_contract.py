@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from persistence import ProfileScope
+from persistence import ProfileScope, StoreScopeRefused
 from persistence.authority.runtime import SessionRuntimeRepository
 from persistence.conversation.messages import MessageRepository
 from persistence.conversation.sessions import SessionRepository
@@ -126,3 +126,57 @@ def test_no_repository_verb_takes_a_scope():
         )
     ]
     assert offenders == []
+
+
+def test_replacing_a_scope_recomputes_local_identity_and_preserves_opaque_keys(tmp_path):
+    from dataclasses import replace
+
+    local = ProfileScope(tmp_path, "first")
+    renamed = replace(local, name="second")
+    assert renamed.name == "second" and renamed == local
+    moved = replace(local, profile_dir=tmp_path / "other")
+    assert moved != local and moved == ProfileScope(tmp_path / "other", "first")
+    remote = ProfileScope(None, "first", store_key="opaque")
+    assert replace(remote, name="second") == remote
+    assert replace(remote, store_key="different") != remote
+    with pytest.raises(ValueError):
+        replace(remote, store_key="")
+    with pytest.raises(ValueError):
+        replace(remote, store_key=None)
+    with pytest.raises(ValueError):
+        replace(local, store_key="chosen-by-hand")
+
+
+def test_a_scope_without_a_folder_is_identified_by_its_store_key_alone(tmp_path):
+    first = ProfileScope(profile_dir=None, name="default", store_key="agent-1")
+    # CONTRACT: the key is the whole identity of a folderless scope; its label is not part of it.
+    assert first == ProfileScope(profile_dir=None, name="other", store_key="agent-1")
+    assert hash(first) == hash(ProfileScope(profile_dir=None, name="other", store_key="agent-1"))
+    assert first != ProfileScope(profile_dir=None, name="default", store_key="agent-2")
+    assert (first.local, first.profile_dir) == (False, None)
+
+
+def test_a_folderless_key_spelling_a_folder_is_not_that_folders_scope(tmp_path):
+    local = ProfileScope(profile_dir=tmp_path, name="default")
+    folderless = ProfileScope(profile_dir=None, name="default", store_key=local.hermes_home_key)
+    # CONTRACT: a local scope's store key is its home key, and an equal key without a folder is still another store.
+    assert local.local and local.store_key == local.hermes_home_key == folderless.store_key
+    assert local != folderless and len({local, folderless}) == 2
+
+
+def test_a_folderless_scope_answers_no_home_key():
+    scope = ProfileScope(profile_dir=None, name="default", store_key="agent-1")
+    # CONTRACT: no folder is ever made up for it; a caller that keys by home refuses rather than sharing one entry.
+    with pytest.raises(StoreScopeRefused):
+        _ = scope.hermes_home_key
+    with pytest.raises(StoreScopeRefused):
+        _ = scope.home
+
+
+@pytest.mark.parametrize("fields", [
+    {"profile_dir": None}, {"profile_dir": None, "store_key": ""}, {"profile_dir": None, "store_key": 7},
+    {"profile_dir": Path("/somewhere"), "store_key": "chosen-by-hand"},
+])
+def test_a_scope_has_a_folder_or_a_key_never_both_or_neither(fields):
+    with pytest.raises(ValueError):
+        ProfileScope(name="default", **fields)

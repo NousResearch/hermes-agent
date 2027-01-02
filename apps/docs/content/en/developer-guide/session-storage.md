@@ -479,6 +479,73 @@ with open_persistence_reader("coder") as reader:
 
 Handles on one agent share one backend per process. Opening a handle touches no file: the store opens on the handle's first use, or at once with `open_persistence(scope, eager=True)`, so an unopenable store raises its typed error there.
 
+### Let a host choose each activity's store
+
+A program that embeds Hermes and decides which store each activity uses installs a resolver once, before anything names or opens a store:
+
+```python
+from persistence import ProfileScope
+from persistence_assembly import set_scope_resolver
+
+def resolve(profile=None, *, home=None) -> ProfileScope:
+    ...  # raise to refuse: nothing is bound, or this activity may not name a profile or home
+
+set_scope_resolver(resolve)
+```
+
+`profile_scope()` then returns the resolver's answer. With no argument, that answer is the one store the current activity may use. Every open, first use and later use of a handle asks again, and so does every use of a repository, awaitable view or admin handle kept from it, and of what a snapshot or repair block yields. If the answer is a different store, the call raises `StoreScopeRefused`. Closing a handle, leaving a block, and `close_all_stores()` never ask. The resolver runs on whichever thread uses the store, so a thread without the activity's context is refused: start it with `hermes_scope.carry`.
+
+An agent without a home folder has the scope `ProfileScope(profile_dir=None, name="default", store_key=key)`. The key is an opaque string that only the host and its storage backend interpret. Such a store has no file: `store_location()` returns `None` and the admin functions return `AdminUnsupported`. Code that needs a folder uses `scope.home`, which raises `StoreScopeRefused` when there is none, and no local file is read instead.
+
+An activity with a home folder uses only its own `state.db`. `open_persistence_reader` and `open_store_admin` accept a file path only when it leads to that store, and then open the store rather than the path. If the store file is or becomes a link to another file, every use raises `StoreScopeRefused`, so a host that moves store files elsewhere must move the home folder, not link `state.db`. `close_stores_under` follows the same rule: it refuses a linked store and closes nothing. Admin verbs that take a file path, such as `backup_to`, `restore_from` and `recover_transcripts`, are refused.
+
+Under a resolver, `open_store_admin(path, provider=...)` ignores `provider`. The path stands for the activity's own store, so the provider in that profile's configuration serves it. Without a resolver, `provider` still wins over the configured one.
+
+`try_acquire_auto_maintenance_lock()` returns a lock that you free with `lock.release()`. The older `admin.release_auto_maintenance_lock(lock)` still works without a resolver, and the automatic prune still uses it on a custom admin that has it. An admin handle opened under a resolver does not have this verb, because a release that depends on the current activity could leave the lock held. Code that runs under a resolver must call `lock.release()`.
+
+Without a resolver, every profile keeps its own `state.db`, as before.
+
+### Serve agents without a home folder from an installed provider
+
+The built-in SQLite backend keeps one file per home folder, so an agent without one needs a storage provider that comes in an installed Python package. The package declares it as an entry point:
+
+```toml
+[project.entry-points."hermes_agent.persistence"]
+acme-store = "acme_store:open_backend"
+```
+
+The host names it in the `config.yaml` of its launch home:
+
+```yaml
+persistence:
+  provider: acme-store
+```
+
+At startup, the host pins that home and then installs its resolver:
+
+```python
+from hermes_constants import pin_process_hermes_home
+from persistence_assembly import set_scope_resolver
+
+pin_process_hermes_home(launch_home)  # the folder the host was started for, not one an activity supplies
+set_scope_resolver(resolve)           # reads persistence.provider from the pinned home, once
+```
+
+`set_scope_resolver` is the only moment the name is read. A later change to `HERMES_HOME`, to the pin or to the file has no effect until the host restarts, and neither does a `config.yaml` in a folder that an activity binds. The package itself is imported at the first use of a store.
+
+There is no default, and the launch home that multiplexing keeps for routing does not count as a pin. The host must supply a literal absolute path, without relying on shell expansion. If the host pinned no home, a blank one or a relative path, the file names no provider, or the provider is missing, provided by two packages or fails to load, every use of such a store raises `ValueError` with the reason. A host whose agents all have home folders needs neither the pin nor a provider.
+
+`open_backend(stores, *, read_only, read_patience_s)` returns a `PersistenceBackend`, whose `open(scope)` returns a `PersistenceStore` (both in `persistence/core/backend.py`). `stores` is empty for these agents, and the backend tells them apart by `scope.store_key`. One writable backend serves all of them until `close_all_stores()`. Each `open_persistence_reader` gets a read-only backend of its own, so a package with a connection pool shares it between its backends. The checks described above run before a call reaches the backend, so a backend must verify the caller again inside each transaction.
+
+Two parts of the store interface need care in a remote backend:
+
+- **`ready()`** opens the store at once, and `open_persistence(scope, eager=True)` calls it. It raises a typed error such as `StoreUnavailable` when the store cannot be opened, changes nothing stored and can be called again. A store without it is refused at its first use.
+- **`health`** answers `storage_health()` and `store_exists()`. Callers take "no store yet" to mean there is nothing to read, so `initialized()` raises `StoreUnavailable` when the database is out of reach instead of returning `False`. A backend without health checks raises `CapabilityUnsupported`.
+
+Two functions describe `state.db` only. For an agent without a home folder, `store_schema_version()` returns `None` and `transcript_write_patience_s()` raises `CapabilityUnsupported`.
+
+Profiles with a home folder keep using the built-in backend. Naming an installed provider in such a profile raises `ValueError`.
+
 ### Create and Manage Sessions
 
 ```python

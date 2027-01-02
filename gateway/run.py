@@ -3167,7 +3167,7 @@ class GatewayRunner(
             self._session_db_init_error = None
             logger.info("SQLite session store recovered")
 
-        return cache.get(scope.profile_dir, _open, raise_on_error=raise_on_error, on_recovered=_recovered)
+        return cache.get(scope.home, _open, raise_on_error=raise_on_error, on_recovered=_recovered)
 
     @property
     def _session_db(self) -> Any:

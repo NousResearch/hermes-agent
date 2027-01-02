@@ -387,7 +387,7 @@ class HostSessions:
         if scope is None:
             return []
         target = SessionId(session_id)
-        with _plugin_home_scope(scope.profile_dir), self._store_errors():
+        with _plugin_home_scope(scope.home), self._store_errors():
             store = open_persistence(scope)
             try:
                 if not store.sessions.owns_session(target):
@@ -406,7 +406,7 @@ class HostSessions:
                     removed,
                     reason="delete",
                     primary=session_id,
-                    sessions_dir=scope.profile_dir / "sessions",
+                    sessions_dir=scope.home / "sessions",
                 )
             finally:
                 store.close()

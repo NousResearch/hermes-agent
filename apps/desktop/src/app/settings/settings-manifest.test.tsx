@@ -218,7 +218,7 @@ describe('classic compatibility and live shell switching', () => {
     const classicIds = settingSearchTargets(TEST_CATALOGS.en, false, 'en').map(target => target.id)
 
     expect(portalIds).not.toContain(SETTING_IDS.appearance.appActions)
-    expect(portalIds).not.toContain(SETTING_IDS.appearance.tabStrip)
+    expect(portalIds).toContain(SETTING_IDS.appearance.tabStrip)
     expect(portalIds).not.toContain(SETTING_IDS.appearance.vibeHearts)
 
     // Classic still renders those rows, so they stay searchable there.

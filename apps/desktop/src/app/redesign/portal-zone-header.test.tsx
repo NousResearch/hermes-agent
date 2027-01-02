@@ -1,9 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { useLayoutEffect } from 'react'
+import { Link, MemoryRouter, Route, useLocation } from 'react-router'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
+import { KeptChatRoutes } from '@/app/contrib/route-cover'
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
-import { $workspaceIsPage } from '@/app/routes'
+import { $workspaceIsPage, syncWorkspaceRoute } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
@@ -36,7 +38,7 @@ import {
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $previewTabs, closeRightRail, newBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
-import { $connection } from '@/store/session'
+import { $connection, $selectedStoredSessionId } from '@/store/session'
 import { $sessionTiles, discardSessionTile } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
@@ -536,6 +538,111 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
   } finally {
     window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, onReveal)
     dispose()
+  }
+})
+
+function PageVisit() {
+  const { pathname } = useLocation()
+
+  useLayoutEffect(() => syncWorkspaceRoute(pathname), [pathname])
+
+  return <output data-testid="address">{pathname}</output>
+}
+
+it.each(['workspace', 'session-tile:second'])('Always: a page leaves the strip available to return to %s', async target => {
+  const previous = $tabStripDefault.get()
+  const tree = $layoutTree.get()
+  const selected = $selectedStoredSessionId.get()
+  const tiles = $sessionTiles.get()
+  const ids = ['workspace', 'session-tile:second']
+  const node = group(ids, { id: 'main' })
+  const dispose = registry.registerMany([
+    {
+      area: 'panes',
+      data: {
+        get headerContent() {
+          return $workspaceIsPage.get() ? () => <button>Board</button> : undefined
+        },
+        get headerVeto() {
+          return $workspaceIsPage.get()
+        },
+        placement: 'main'
+      },
+      id: 'workspace',
+      title: 'First',
+      render: () => (
+        <KeptChatRoutes
+          chat={<Route element={<textarea aria-label="Draft" />} path="/:sessionId" />}
+          pages={<Route element={<p>Library</p>} path="/artifacts" />}
+        />
+      )
+    },
+    { area: 'panes', id: ids[1], title: 'Second', data: { placement: 'main' }, render: () => null }
+  ])
+
+  try {
+    stubMenuDomApis()
+    stubResizeObserver()
+    $shellChoice.set(true)
+    setTabStripDefault('always')
+    $selectedStoredSessionId.set('first')
+    $sessionTiles.set([{ storedSessionId: 'second', runtimeId: 'runtime' }])
+    $layoutTree.set(node)
+    render(
+      <MemoryRouter initialEntries={['/first']}>
+        <PageVisit />
+        <Link to="/artifacts">Open page</Link>
+        <LayoutTreeRoot titlebar />
+      </MemoryRouter>
+    )
+    const order = () => screen.getAllByRole('tab').map(tab => tab.dataset.treeTab)
+
+    expect(order()).toEqual(ids)
+    fireEvent.change(screen.getByLabelText('Draft'), { target: { value: 'Unsent' } })
+    fireEvent.click(screen.getByText('Open page'))
+    expect(await screen.findByText('Library')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Board' })).toBeTruthy()
+    const tabs = screen.getAllByRole('tab')
+
+    expect(tabs.map(tab => tab.dataset.treeTab)).toEqual(ids)
+    expect(tabs.every(tab => tab.getAttribute('aria-selected') === 'false' && tab.dataset.active !== 'true')).toBe(true)
+    const tab = tabs[ids.indexOf(target)]
+
+    fireEvent.pointerDown(tab, { button: 0, pointerId: 1 })
+    fireEvent.pointerUp(tab, { button: 0, pointerId: 1 })
+    expect(screen.getByTestId('address').textContent).toBe('/first')
+    expect(findGroupOfPane($layoutTree.get()!, 'workspace')).toMatchObject({ active: target, panes: ids })
+    expect(order()).toEqual(ids)
+    expect(screen.queryByRole('button', { name: 'Board' })).toBeNull()
+    expect(screen.getByDisplayValue('Unsent')).toBeTruthy()
+  } finally {
+    cleanup()
+    dispose()
+    $sessionTiles.set(tiles)
+    $selectedStoredSessionId.set(selected)
+    $layoutTree.set(tree)
+    setTabStripDefault(previous)
+  }
+})
+
+it.each([true, false])('Always on a single workspace page respects the shell (Portal: %s)', portal => {
+  const previous = $tabStripDefault.get()
+  const dispose = registry.register({
+    area: 'panes', id: 'workspace', title: 'First', data: { headerVeto: true, placement: 'main' }, render: () => null
+  })
+
+  try {
+    $shellChoice.set(portal)
+    $workspaceIsPage.set(true)
+    setTabStripDefault('auto')
+    renderZone()
+    expect(screen.queryByRole('tab')).toBeNull()
+    act(() => setTabStripDefault('always'))
+    expect(Boolean(screen.queryByRole('tab'))).toBe(portal)
+  } finally {
+    cleanup()
+    dispose()
+    setTabStripDefault(previous)
   }
 })
 

@@ -849,6 +849,45 @@ interface TreeGroupProps {
   rightEdge?: boolean
 }
 
+/** The right-clicked chip, falling back to the active pane. The main workspace and hide-only panes are exempt. */
+function closablePane(paneId: string, paneFor: TrackContext['paneFor']) {
+  const chrome = paneChrome(paneFor(paneId))
+
+  return chrome.uncloseable || chrome.hideOnly ? undefined : paneId
+}
+
+function tabPresentation(activeId: string, pageTabs: boolean, pageHeader: (() => ReactNode) | undefined, compact: boolean) {
+  // The compact picker represents a selected tab. A covering page has none.
+  return {
+    selectedTab: pageTabs ? null : activeId,
+    inlinePage: pageTabs ? undefined : pageHeader,
+    picker: compact && !pageTabs
+  }
+}
+
+function enterTab(node: GroupNode, paneId: string, onPageTabEnter?: (id: string) => void) {
+  clearTabSelection()
+
+  if (node.minimized) {
+    restoreTreePane(paneId)
+  }
+
+  activateTreePane(node.id, paneId)
+  enterPane(node.id, paneId)
+  onPageTabEnter?.(paneId)
+}
+
+/** Page controls keep the full width of their own row when a strip sits above them. */
+function pageControls(menu: Omit<ZoneMenuProps, 'children'>, render: (() => ReactNode) | undefined, separate: boolean) {
+  return separate && render ? (
+    <PageHeaderMenu menu={menu}>
+      <div className="relative flex shrink-0" data-panel-header="">
+        <ZonePageHeader belowControls={false} render={render} />
+      </div>
+    </PageHeaderMenu>
+  ) : null
+}
+
 export function TreeGroup({
   node,
   parentAxis,
@@ -981,6 +1020,8 @@ export function TreeGroup({
   const zoneHeader = useZoneHeader(node, { active: activeId, isCollapsePane, paneFor, shown })
   const { conversationBar, conversationHeader, headerLeading, hideNewTab, pinFirstPaneId, stripTrailing, stripVisible } =
     zoneHeader
+  const { onPageTabEnter } = zoneHeader
+  const { selectedTab, inlinePage, picker } = tabPresentation(activeId, Boolean(onPageTabEnter), pageHeader, compactTabs)
   const orderedShown = orderPinnedFirst(shown, pinFirstPaneId)
   // empty column, so the minimized form is a narrow vertical rail instead
   // (tabs reading top-to-bottom). In a column (stacked zones) the horizontal
@@ -1013,30 +1054,9 @@ export function TreeGroup({
   // when it OPENS, so they read the tree with `.get()` at that moment instead.
   const targetPane = () => menuHitRef.current.chip ?? activeId
 
-  // Close targets the right-clicked chip (falling back to the active pane);
-  // panes that declare `uncloseable` (the main workspace) or `hideOnly`
-  // (sessions / Bots — show/hide replaces Close) are exempt.
-  const closable = () => {
-    const paneId = targetPane()
-    const chrome = paneChrome(paneFor(paneId))
-
-    return chrome.uncloseable || chrome.hideOnly ? undefined : paneId
-  }
-
   // The zone hosting the uncloseable workspace never minimizes — collapsing
   // MAIN strands the whole app behind a strip.
   const minimizable = !shown.some(id => paneChrome(paneFor(id)).uncloseable)
-
-  const activateTab = (paneId: string) => {
-    clearTabSelection()
-
-    if (node.minimized) {
-      restoreTreePane(paneId)
-    }
-
-    activateTreePane(node.id, paneId)
-    enterPane(node.id, paneId)
-  }
 
   // A pane whose store owns Close keeps the gesture even when the pane itself
   // is uncloseable — the workspace tab empties to a fresh draft rather than
@@ -1053,7 +1073,7 @@ export function TreeGroup({
   const tabText = (paneId: string) => paneChrome(paneFor(paneId)).tabTitleText?.() ?? paneFor(paneId)?.title ?? paneId
 
   const tabHandlers = useStripTabHandlers({
-    activateTab,
+    activateTab: paneId => enterTab(node, paneId, onPageTabEnter),
     activeId,
     // One routing for every tab kind, the same one the zone menu's Close and ⌘W use.
     closeTab: closeTabPane,
@@ -1067,7 +1087,7 @@ export function TreeGroup({
   })
 
   const tabState = (paneId: string) => ({
-    chosen: paneId === activeId,
+    chosen: paneId === selectedTab,
     closeable: paneId !== pinFirstPaneId && closeableTab(paneId),
     groupId: node.id,
     handlers: tabHandlers,
@@ -1087,7 +1107,7 @@ export function TreeGroup({
   const minimizeLabel = paneChrome(active).lifecycleKeepAlive ? t.preview.hide : t.zones.minimize
 
   const zoneMenu = {
-    closable,
+    closable: () => closablePane(targetPane(), paneFor),
     gapMenu: zoneHeader.gapMenu,
     minimizable,
     minimizeLabel,
@@ -1136,10 +1156,10 @@ export function TreeGroup({
                 aria-selected={paneId === activeId}
                 data-tree-tab={paneId}
                 key={paneId}
-                onActivate={() => activateTab(paneId)}
+                onActivate={() => tabHandlers.onActivate(paneId)}
                 onClick={event => {
                   event.stopPropagation()
-                  activateTab(paneId)
+                  tabHandlers.onActivate(paneId)
                 }}
                 onClose={closeable ? () => closeTabPane(paneId) : undefined}
                 role="tab"
@@ -1171,11 +1191,11 @@ export function TreeGroup({
               <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-left, 100%)' }} />
             )}
             {headerLeading}
-            {pageHeader && headerVisible ? (
+            {inlinePage && headerVisible ? (
               <PageHeaderMenu menu={zoneMenu}>
-                <ZonePageHeader belowControls={tabsBelowControls} render={pageHeader} />
+                <ZonePageHeader belowControls={tabsBelowControls} render={inlinePage} />
               </PageHeaderMenu>
-            ) : headerVisible && stripShown && compactTabs ? (
+            ) : headerVisible && stripShown && picker ? (
               <CompactZoneTabs
                 activeId={activeId}
                 belowControls={tabsBelowControls}
@@ -1220,7 +1240,7 @@ export function TreeGroup({
                   {orderedShown.map((paneId, index) => (
                     <StripTab
                       {...tabState(paneId)}
-                      active={paneId === activeId && !node.minimized}
+                      active={paneId === selectedTab && !node.minimized}
                       key={paneId}
                       selected={tabSelection?.groupId === node.id && tabSelection.ids.has(paneId)}
                       slot={index + 1}
@@ -1264,6 +1284,8 @@ export function TreeGroup({
           </div>
         </HeaderContextMenu>
       )}
+
+      {pageControls(zoneMenu, pageHeader, Boolean(onPageTabEnter))}
 
       {/* Default mode: one floating control over the stage's top-end corner, no bar. */}
       {!conversationBar && conversationHeader}

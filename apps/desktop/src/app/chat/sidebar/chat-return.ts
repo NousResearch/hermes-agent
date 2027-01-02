@@ -9,7 +9,7 @@ import { isSessionRemovalPending } from '@/store/session-removal'
 import { $sessionTiles, focusOpenSession, type SessionTile, type SessionTileWorkspaceScope } from '@/store/session-states'
 import { sameSessionOwner, tileWorkspaceMode } from '@/store/session-tile-identity'
 
-import { type ParsedSessionRouteOwner, routeSessionId, sessionRoute } from '../../routes'
+import { NEW_CHAT_ROUTE, type ParsedSessionRouteOwner, routeSessionId, sessionRoute } from '../../routes'
 
 /** The identity of a session tab, without the live tile object: a page visit can outlive a
  *  reconnect (runtime rebind) or a compression (stored-id rotation), so the remembered copy must be
@@ -126,6 +126,14 @@ export function shareChatReturn(tracker: { current: ChatReturn | null }): () => 
       shared = null
     }
   }
+}
+
+/** A direct tab pick uses the rail's validated main address, never its remembered tile. */
+export function mainChatReturnRoute(): string {
+  const route = shared?.current && restoreMainRoute(shared.current)
+  const selected = $selectedStoredSessionId.get()
+
+  return route ?? (selected ? sessionRoute(selected) : NEW_CHAT_ROUTE)
 }
 
 /** The tab Chats would front now, or null when it would show the main chat. Changes no focus. */

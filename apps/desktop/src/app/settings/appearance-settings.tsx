@@ -866,12 +866,12 @@ function AppActionsRow() {
 
 /** Window-level rows that only mean something on this computer (note 832:2953). */
 function WindowDeviceRows() {
-  // Portal fixes its built-in zone strips and owns its band tools; classic is the only shell with these controls.
+  // Portal owns its band tools; only Classic lets the user move them.
   const portal = usePortalShell()
 
   return (
     <>
-      {!portal && <TabStripRow />}
+      <TabStripRow />
       {!portal && <AppActionsRow />}
       {Boolean(window.hermesDesktop?.minimizeToTray) && (
         <div id={settingElementId(ids.minimizeToTray)}>

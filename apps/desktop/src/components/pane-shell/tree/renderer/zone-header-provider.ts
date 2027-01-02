@@ -34,6 +34,8 @@ export interface ZoneHeaderChrome {
    *  the strip toggle (it would be a no-op) and the dead tab rows. */
   stripless?: boolean
   stripVisible: boolean
+  /** A page covers the selected pane. Its strip has no selection until a tab is entered. */
+  onPageTabEnter?: (paneId: string) => void
 }
 
 export type ZoneHeaderHook = (node: GroupNode, zone: ZoneStripInput) => ZoneHeaderChrome

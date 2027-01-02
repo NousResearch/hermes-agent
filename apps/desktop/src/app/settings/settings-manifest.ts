@@ -225,11 +225,7 @@ export const SETTINGS_MANIFEST = {
         return { label, description }
       }
     },
-    tabStrip: {
-      ...appearanceSetting('window-layout', ['tabs', 'tab bar', 'strip'], 'tabStrip'),
-      // Portal decides its built-in zone strips itself; only classic exposes this global default.
-      available: portal => !portal
-    },
+    tabStrip: appearanceSetting('window-layout', ['tabs', 'tab bar', 'strip'], 'tabStrip'),
     appActions: {
       ...appearanceSetting(
         'window-layout',

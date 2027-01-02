@@ -1,0 +1,18 @@
+name: float-ref
+repo: https://github.com/olric3015/hermes-plugins
+sha: 333ea215586c2815c788d4b22e01f91b28ab2bdd
+subdir: float-ref
+description: "@float: context references that show the model what a floating-point number really stores: @float:0.1 attaches the exact value behind it, the rounding error, how Python and JavaScript print it, its bits, the numbers next to it and what float32, float16 and bfloat16 make of it; @float:9007199254740993 shows that a large ID changes in JavaScript and in JSON readers that use doubles; @float:0.1+0.2==0.3 works a small calculation or comparison out both with rounding and exactly and says how far apart they are; bit patterns such as 0x3FB999999999999A, hex floats, inf and nan are read too, and the TUI and Desktop composer preview the result as you type it. Disclosure — reads only the text of the reference itself, with its own small parser (nothing you write is run as code) and exact arithmetic from Python's standard library; no network, no files read or written, no subprocess, no credentials read; the plugin keeps no copy of what you write, but the @float: reference and the explanation become part of the message sent to your model provider and saved in the session history; register() only adds the @float: reference provider."
+maintainer: olric3015
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/olric3015/hermes-plugins/tree/main/float-ref
+version: "1.0.0"
+image: https://raw.githubusercontent.com/olric3015/hermes-plugins/333ea215586c2815c788d4b22e01f91b28ab2bdd/docs/float-ref-card.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

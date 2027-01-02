@@ -39,6 +39,7 @@ import path from 'node:path'
 import { platformDefaultHermesHome } from './data-paths'
 import { type ControlMasterHolders, sharedControlMasterHolders } from './ssh-control-master-holders'
 import { createChildLineStream, type RemoteLineStream } from './ssh-line-channel'
+import { forgetMaster, rememberMaster, stopMaster } from './ssh-master-processes'
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_EXEC_TIMEOUT_MS = 20_000
@@ -680,10 +681,16 @@ function runSsh(args, { timeoutMs, spawnFn = spawn, command = 'ssh', stdin = 'ig
     }
 
     const useStdinPipe = stdinData != null || stdin !== 'ignore'
+    // Each real POSIX SSH invocation owns a fresh process group. A cancelled
+    // handshake can leave a ProxyCommand running if only ssh itself is killed.
+    const ownsGroup = process.platform !== 'win32' && spawnFn === spawn
     let child
 
     try {
-      child = spawnFn(command, args, { stdio: [useStdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
+      child = spawnFn(command, args, {
+        stdio: [useStdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        ...(ownsGroup ? { detached: true } : {})
+      })
     } catch (error) {
       reject(error)
 
@@ -698,6 +705,22 @@ function runSsh(args, { timeoutMs, spawnFn = spawn, command = 'ssh', stdin = 'ig
     let stderr = ''
     let settled = false
 
+    const stop = () => {
+      try {
+        if (ownsGroup) {
+          // Never signal a group after its leader has exited: a successful
+          // ControlPersist master is intentional, and the PID can be reused.
+          if (child.pid && child.exitCode === null && child.signalCode === null) {
+            process.kill(-child.pid, 'SIGKILL')
+          }
+        } else {
+          child.kill('SIGKILL')
+        }
+      } catch {
+        // already gone
+      }
+    }
+
     const timer: any = setTimeout(() => {
       if (settled) {
         return
@@ -705,11 +728,7 @@ function runSsh(args, { timeoutMs, spawnFn = spawn, command = 'ssh', stdin = 'ig
 
       settled = true
 
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // already gone
-      }
+      stop()
 
       const err: any = new Error(`ssh timed out after ${timeoutMs}ms`)
       err.kind = SSH_ERROR.TIMEOUT
@@ -729,11 +748,7 @@ function runSsh(args, { timeoutMs, spawnFn = spawn, command = 'ssh', stdin = 'ig
       settled = true
       clearTimeout(timer)
 
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // already gone
-      }
+      stop()
 
       const error: any = new Error('SSH operation was cancelled.')
       error.kind = 'superseded'
@@ -770,7 +785,7 @@ function runSsh(args, { timeoutMs, spawnFn = spawn, command = 'ssh', stdin = 'ig
       settled = true
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
-      resolve({ code, signal: closeSignal || null, stdout, stderr })
+      resolve({ code, signal: closeSignal || null, stdout, stderr, group: ownsGroup ? child.pid : undefined })
     })
   })
 }
@@ -1014,6 +1029,12 @@ class SshConnection {
     try {
       await serializeOpenPerControlPath(this.controlPath, { signal }, () => this._open({ signal }))
     } catch (error) {
+      // Cancelled right after the dial succeeded: the caller gives up on this connection, so its master
+      // is stopped here or never.
+      if (signal?.aborted && this._opened) {
+        await this.close()
+      }
+
       this._controlMasters.release(this.controlPath, this)
       throw error
     }
@@ -1048,6 +1069,8 @@ class SshConnection {
       // can survive a failed teardown with wedged channels (observed on macOS
       // after a mode switch — check succeeds, every exec times out). Verify with
       // a real exec before trusting it; on failure, evict and dial fresh.
+      await this._noteMaster()
+
       if (await this._verifyMuxChannel({ signal })) {
         this._opened = true
 
@@ -1102,7 +1125,9 @@ class SshConnection {
       throw this._connectFailed(result)
     }
 
+    // Before the next wait: a close() that comes meanwhile has a running master to stop.
     this._opened = true
+    await this._noteMaster(result.group)
     this._logLine('control master established')
   }
 
@@ -1189,19 +1214,63 @@ class SshConnection {
     }
   }
 
-  // -O exit (best-effort) then drop the socket so ControlMaster=auto cannot
-  // re-attach to the corpse. (The orphaned master process is left to
-  // ControlPersist; a wedged channel can pin it, but without its socket it is
-  // inert.)
-  async _evictStaleMaster() {
+  // Record which processes answer on this socket while the master still says so itself (`-O check` names its pid).
+  async _noteMaster(dialGroup?: number) {
+    if (process.platform === 'win32' || this._spawnFn !== spawn) {
+      return
+    }
+
     try {
-      await runSsh(buildControlArgs(this, 'exit', [], this._connectTimeoutMs), {
+      const check: any = await runSsh(buildControlArgs(this, 'check', [], this._connectTimeoutMs), {
+        timeoutMs: this._controlSocketTimeoutMs,
+        command: this.sshBinary
+      })
+
+      const pid = Number(/\(pid=(\d+)\)/.exec(check.stderr)?.[1])
+
+      if (pid > 0) {
+        await rememberMaster(this.controlPath, pid, dialGroup)
+      }
+    } catch (error: any) {
+      this._logLine(`could not record the control master process: ${error.message}`)
+    }
+  }
+
+  async _stopStuckMaster() {
+    try {
+      const stopped = await stopMaster(this.controlPath)
+
+      if (stopped > 0) {
+        this._logLine(`stopped a control master that did not answer (${stopped} process(es))`)
+      }
+    } catch (error: any) {
+      this._logLine(`could not look for a stuck control master: ${error.message}`)
+    }
+  }
+
+  // -O exit (best-effort) then drop the socket so ControlMaster=auto cannot
+  // re-attach to the corpse. A master that does not take the exit is stopped by
+  // process: without its socket nothing could ever reach it again (#181631).
+  async _evictStaleMaster() {
+    const stop = async () => {
+      // Another connection may still be running a command through this master.
+      if (this._controlMasters.count(this.controlPath) <= 1) {
+        await this._stopStuckMaster()
+      }
+    }
+
+    try {
+      const result = await runSsh(buildControlArgs(this, 'exit', [], this._connectTimeoutMs), {
         timeoutMs: this._controlSocketTimeoutMs,
         spawnFn: this._spawnFn,
         command: this.sshBinary
       })
+
+      if (!sshCloseOk(result)) {
+        await stop()
+      }
     } catch {
-      void 0
+      await stop()
     }
 
     try {
@@ -1573,6 +1642,16 @@ class SshConnection {
       return
     }
 
+    // In this socket's queue: a connection that opens now dials after the old master is gone, not into its teardown.
+    await serializeOpenPerControlPath(this.controlPath, {}, () => this._exitMaster())
+    this._opened = false
+  }
+
+  async _exitMaster() {
+    if (this._controlMasters.count(this.controlPath) > 0) {
+      return
+    }
+
     const args = buildControlArgs(this, 'exit', [], this._connectTimeoutMs)
 
     try {
@@ -1586,12 +1665,13 @@ class SshConnection {
         throw this._fail(result)
       }
 
+      forgetMaster(this.controlPath)
       this._logLine('control master closed')
     } catch (error: any) {
-      // A master that refuses -O exit is the wedge that poisons re-attach;
-      // disown it. (Without its socket the orphan is inert; ControlPersist may
-      // not reap it if a wedged channel never idles.)
+      // A master that refuses -O exit is the wedge that poisons re-attach, and a
+      // wedged channel keeps ControlPersist from ever reaping it: stop it (#181631).
       this._logLine(`close failed; removing control socket: ${error.message}`)
+      await this._stopStuckMaster()
 
       try {
         fs.unlinkSync(this.controlPath)
@@ -1599,8 +1679,6 @@ class SshConnection {
         void 0
       }
     }
-
-    this._opened = false
   }
 }
 

@@ -18,6 +18,7 @@ import {
 } from './local-gateway'
 import {
   allowSshGatewayStart,
+  assertSshGatewayRetryDue,
   ATTACH_FOLLOW_UP_RESERVE_MS,
   ATTACH_TIMEOUT_MS,
   attachCommand,
@@ -393,6 +394,8 @@ describe('connectSshGateway', () => {
       })
       time = 3_999
       await expect(connectSshGateway(deps({ ...ssh }, { now }).deps)).rejects.toThrow(/^Retry paused for 1 s\./)
+      // Main asks this before it dials, so a paused retry opens no SSH connection (#181631).
+      await expect(assertSshGatewayRetryDue({ ...ssh }, '', now)).rejects.toThrow(/^Retry paused for 1 s\./)
       time = 0
       expect(ssh.execs).toHaveLength(4)
       // Concurrent failures count once. Each window expires by its cap, not before 80% of it.

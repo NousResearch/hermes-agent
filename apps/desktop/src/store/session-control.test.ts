@@ -12,7 +12,7 @@ vi.mock('./goals', async importOriginal => ({
 import { goalDisplayState } from '@/app/chat/composer/status-stack/goal-display-state'
 
 import { $gateway } from './gateway'
-import { markSessionGone, resetBackgroundPollingGuard } from './runtime-gone'
+import { isSessionGone, markSessionGone, resetBackgroundPollingGuard } from './runtime-gone'
 import {
   $sessionControlBySession,
   applySessionControlSnapshot,
@@ -26,6 +26,7 @@ import {
   type SessionControlSnapshot,
   visibleControlError
 } from './session-control'
+import { resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
 
 const FULL_SNAPSHOT: SessionControlSnapshot = {
   goal: {
@@ -216,6 +217,39 @@ describe('session-control store', () => {
     markSessionGone('s1')
     first.reject(new Error(requestTimedOutText(30, 'session.control.read')))
     await read
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['gone verdict', new JsonRpcGatewayError('session not found', { code: 4001 })],
+    ['disconnect', new Error('gateway disconnected')]
+  ])('reads again when a %s answers a read sent before the session was rebound', async (_label, failure) => {
+    const early = deferred<unknown>()
+    const request = vi.fn().mockReturnValueOnce(early.promise).mockResolvedValue({ control: FULL_SNAPSHOT })
+    useGateway(request)
+
+    const reading = refreshSessionControl('s1')
+    resetBackgroundPollingGuardAfterRebind('session.resume', { session_id: 's1' }, { session_id: 's1' })
+    early.reject(failure)
+    await reading
+
+    expect(isSessionGone('s1')).toBe(false)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect($sessionControlBySession.get().s1).toMatchObject({
+      capability: 'supported',
+      error: null,
+      loading: false,
+      snapshot: { revision: 'revision-1' }
+    })
+  })
+
+  it('still believes a gone verdict for the current binding', async () => {
+    const request = vi.fn().mockRejectedValue(new JsonRpcGatewayError('session not found', { code: 4001 }))
+    useGateway(request)
+
+    await refreshSessionControl('s1')
+
+    expect(isSessionGone('s1')).toBe(true)
     expect(request).toHaveBeenCalledTimes(1)
   })
 

@@ -29,6 +29,7 @@ import { $freeTierRoute, $freeTierStatus, freeTierStripPending } from '@/store/f
 import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
 import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview-status'
 import { $sessionControlBySession, refreshSessionControl, visibleControlError } from '@/store/session-control'
+import { onSessionRebound } from '@/store/session-gone-latch'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { usePortalShell } from '@/store/shell-variant'
 import { $retainedTodosBySession } from '@/store/todos'
@@ -193,6 +194,19 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       void refreshSessionControl(actionSessionId)
     }
   }, [actionSessionId])
+
+  // A failed read leaves "Chat controls unavailable" up: the post-turn refresh covers supported sessions
+  // and `no_reply` failures, not a refusal or a disconnect. Retry once the owning gateway has rebound this
+  // session. An open socket is not enough: a read before the rebind can be told the session is gone.
+  useEffect(
+    () =>
+      onSessionRebound(ids => {
+        if (actionSessionId && ids.includes(actionSessionId) && $sessionControlBySession.get()[actionSessionId]?.error) {
+          void refreshSessionControl(actionSessionId, { background: true })
+        }
+      }),
+    [actionSessionId]
+  )
 
   // Drop localhost previews once no dev server is left running — that's what made
   // dead `localhost:5174` chips stick around. On-disk file previews are kept.

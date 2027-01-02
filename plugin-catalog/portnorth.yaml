@@ -1,0 +1,19 @@
+name: portnorth
+title: PortNorth
+repo: https://github.com/k00ki/portnorth
+sha: a9bfc1efe23534ac83139b25d6c5a0d899795a61
+subdir: plugins/portnorth
+version: "0.1.1"
+description: "Search listed public MCP servers by the problem to solve, through PortNorth's hosted server (Streamable HTTP at https://portnorth.ai/api/v1/mcp, free, no sign-in, no keys in config). Three read-only tools: search_capabilities finds candidates, get_capability shows one record with its source and the setup for a program, what_changed tells which servers in use were withdrawn, moved or need a new key. Bundles the find-existing-tools skill, which tells the agent when a search is worth it and to ask the user first. Nearly all listed servers are untested by PortNorth, and similar entries appear even when none fits. It never installs, connects or runs what it finds. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — every tool call goes to portnorth.ai (operated by the plugin's author): the search phrase the agent writes, the id of the entry it opens with the name of the program to set up, or, for what_changed, the ids of servers in use and a date. The phrase, the IP address and what is sent to what_changed are not stored. During an observation period of 30 days of running time it records time, tool, success, duration, number of results, client name and version, the ref tag in the address, and a keyed code made from the IP address and program name, deleted within 7 days after the period ends. The tools are served by the remote server at runtime and are not covered by the pinned sha."
+maintainer: k00ki
+tier: community
+category: tools
+docs_url: https://github.com/k00ki/portnorth/tree/main/plugins/portnorth
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

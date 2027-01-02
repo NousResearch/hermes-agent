@@ -276,7 +276,10 @@ registry.register(
         goal=args.get("goal"), context=args.get("context"), tasks=_strip_model_hidden_task_fields(args.get("tasks")),
         max_iterations=args.get("max_iterations"), role=args.get("role"),
         background=_model_background_value(args, kw.get("parent_agent")), output_schema=args.get("output_schema"),
-        images=args.get("images"), action=args.get("action"), subagent_id=args.get("subagent_id"), message=args.get("message"),
+        images=args.get("images"), action=args.get("action"),
+        # models occasionally rename the target id; accept the common aliases instead of failing the steer
+        subagent_id=(args.get("subagent_id") or args.get("agent_id") or args.get("subagent")
+                     or args.get("target_id") or args.get("id")), message=args.get("message"),
         parent_agent=kw.get("parent_agent"), model=args.get("model"), provider=args.get("provider"),
     ),
     check_fn=check_delegate_requirements,

@@ -167,8 +167,8 @@ export function isVoiceTaskCancel(transcript: string): boolean {
 }
 
 // Said while a task runs, these ask how it is going: the voice answers them from the task's state,
-// they never become work. Whole utterance only (after normalize: "how's" is "how s"), English only,
-// like the cancel phrases.
+// they never become work. Whole utterance only (after normalize: "how's" is "how s"). English is
+// spelled as patterns because it inflects little; other languages are whole sentences below.
 const STATUS_QUESTIONS: readonly string[] = [
   'how far(?: along| on| in)? (?:are you|are we|is it|have you got)(?: with (?:it|that|this))?',
   'how (?:s|is) (?:it|that|this) (?:going|coming|coming along)',
@@ -182,6 +182,55 @@ const STATUS_QUESTIONS: readonly string[] = [
   'where are you (?:at|with (?:it|that))'
 ]
 
+// A question the task answers itself, in languages whose phrasing the English patterns above do not
+// cover. Written as `normalize` leaves a sentence (no capitals, no punctuation) and compared whole,
+// like voice-fixed-phrases.ts: a missed one costs nothing, while a pattern loose enough to also match
+// a real request ("how far is it to the trailhead") would answer that request from the task's state
+// instead of running it.
+const STATUS_QUESTIONS_ELSEWHERE: readonly string[] = [
+  // German
+  'wie weit bist du',
+  'wie weit sind sie',
+  'bist du fertig',
+  'bist du schon fertig',
+  'wie lange dauert das noch',
+  'wie lange dauert es noch',
+  'läuft das noch',
+  // French
+  'où en es tu',
+  'où en êtes vous',
+  'tu as fini',
+  'c est bientôt fini',
+  'ça avance',
+  'combien de temps encore',
+  // Spanish
+  'cómo vas',
+  'cómo va',
+  'cuánto falta',
+  'cuánto falta todavía',
+  'ya terminaste',
+  // Japanese
+  'あとどのくらい',
+  'どのくらいかかる',
+  'まだかかる',
+  'まだやってる',
+  // Chinese
+  '还要多久',
+  '還要多久',
+  '还有多久',
+  '還有多久',
+  '进度怎么样',
+  '進度怎麼樣',
+  '进度如何',
+  '進度如何',
+  '完成了吗',
+  '完成了嗎',
+  '做好了吗',
+  '做好了嗎',
+  '还在做吗',
+  '還在做嗎'
+]
+
 const STATUS_QUESTION = new RegExp(
   // A leading reaction ("Okay.", "Thanks.") does not make a status question a request.
   `^(?:(?:so|and|um|uh|okay|ok|hey|hermes|thanks|thank you|great|cool|nice|alright|all right|got it|perfect) )*(?:${STATUS_QUESTIONS.join('|')})(?: (?:yet|now|so far|there))?$`
@@ -189,28 +238,106 @@ const STATUS_QUESTION = new RegExp(
 
 /** True when the whole utterance asks how the running task is going ("how far along are you?"). */
 export function isVoiceStatusQuestion(transcript: string): boolean {
-  return STATUS_QUESTION.test(normalize(transcript))
+  const normalized = normalize(transcript)
+
+  return STATUS_QUESTION.test(normalized) || STATUS_QUESTIONS_ELSEWHERE.includes(normalized)
 }
 
 /** "Okay." / "Thanks!" is a reaction: fewer words than this never make a request. */
 const REQUEST_MIN_WORDS = 3
 
+// One character of a script that writes no space between words is one word of speech: "不是明天，
+// 是後天" is seven units where its whitespace-delimited word count is two. ー only occurs inside a
+// kana word, so it is one of its characters.
+const WIDE_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30fc]/gu
+
+// A reaction to the answer before ("okay", "明白了") is never a request, however few words it takes
+// to say: in a script that writes no spaces, three characters are as short as "okay". Whole
+// utterances only, written as `normalize` leaves them.
+const REACTIONS_ELSEWHERE: readonly string[] = [
+  // Chinese
+  '好的',
+  '好',
+  '嗯',
+  '嗯嗯',
+  '哦',
+  '喔',
+  '了解',
+  '了解了',
+  '知道了',
+  '明白',
+  '明白了',
+  '我明白了',
+  '懂了',
+  '收到',
+  '谢谢',
+  '謝謝',
+  '谢谢你',
+  '謝謝你',
+  '谢谢您',
+  '謝謝您',
+  '多谢',
+  '多謝',
+  // Japanese
+  'はい',
+  'うん',
+  'ええ',
+  'わかりました',
+  '分かりました',
+  '了解です',
+  '了解しました',
+  '承知しました',
+  'ありがとう',
+  'ありがとうございます',
+  'どうも',
+  'なるほど',
+  'そうですね',
+  'いいです',
+  '大丈夫です',
+  // Korean
+  '네',
+  '알겠습니다',
+  '알겠어요',
+  '감사합니다',
+  '고마워요'
+]
+
+/** The utterance's length in words: whitespace-delimited ones as English counts them, plus one unit
+ *  per character of a script that writes no spaces, punctuation left out of both. */
+function spokenUnits(transcript: string): number {
+  let units = 0
+
+  for (const word of transcript.split(/\s+/).filter(Boolean)) {
+    const wide = word.match(WIDE_CHAR)?.length ?? 0
+
+    units += wide + (word.replace(WIDE_CHAR, '').replace(/\p{P}+/gu, '').length > 0 ? 1 : 0)
+  }
+
+  return units
+}
+
 /** The user said something that can be a request of its own: not a reaction, a stop phrase or a
  *  status question. */
 export function isVoiceRequestWords(transcript: string): boolean {
-  const words = transcript.split(/\s+/).filter(Boolean).length
-
-  return words >= REQUEST_MIN_WORDS && !isVoiceStopCommand(transcript) && !isVoiceStatusQuestion(transcript)
+  return (
+    spokenUnits(transcript) >= REQUEST_MIN_WORDS &&
+    !REACTIONS_ELSEWHERE.includes(normalize(transcript)) &&
+    !isVoiceStopCommand(transcript) &&
+    !isVoiceStatusQuestion(transcript)
+  )
 }
+
+// A sentence, with the terminator that ends it and the space said after it: Latin [.?!], and the
+// full-width 。！？ a script that writes no spaces ends its sentences with, without a space there.
+const SENTENCE = /[^.!?。！？]+[.!?。！？]*\s*/g
 
 /** `transcript` without its sentences that only ask how the task is going: "Actually swap Paris for
  *  Rome. How's it going?" said in one breath is a change for Hermes and a status question for the
- *  voice. */
+ *  voice. What stays keeps the separators it was said with, so a mixed utterance reads as it did. */
 export function withoutStatusQuestions(transcript: string): string {
-  return transcript
-    .split(/(?<=[.?!])\s+/)
+  return (transcript.match(SENTENCE) ?? [])
     .filter(sentence => !isVoiceStatusQuestion(sentence))
-    .join(' ')
+    .join('')
     .trim()
 }
 

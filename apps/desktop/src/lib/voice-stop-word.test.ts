@@ -4,7 +4,13 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { isSttSilenceHallucination } from './voice-client-direct'
-import { interceptsTypedVoiceStop, isVoiceStatusQuestion, isVoiceStopCommand } from './voice-stop-word'
+import {
+  interceptsTypedVoiceStop,
+  isVoiceRequestWords,
+  isVoiceStatusQuestion,
+  isVoiceStopCommand,
+  withoutStatusQuestions
+} from './voice-stop-word'
 
 // The CLI, TUI and gateway run the same table (tests/speech/test_voice_stop_phrase.py).
 const sharedCases = JSON.parse(
@@ -153,5 +159,126 @@ describe('isVoiceStatusQuestion', () => {
     ]) {
       expect(isVoiceStatusQuestion(phrase)).toBe(false)
     }
+  })
+
+  it('matches the same question in other languages, said whole (HADESK-1410)', () => {
+    for (const phrase of [
+      'Wie weit bist du?',
+      'Bist du fertig?',
+      'Wie lange dauert das noch?',
+      'Où en es-tu ?',
+      'Ça avance ?',
+      '¿Cuánto falta?',
+      '还要多久？',
+      '還要多久?',
+      '进度怎么样？',
+      '進度如何？'
+    ]) {
+      expect(isVoiceStatusQuestion(phrase)).toBe(true)
+    }
+  })
+
+  it('does not match a real request that shares the words (HADESK-1410)', () => {
+    for (const phrase of [
+      'Wie weit ist es bis Muir Woods?',
+      'Wie lange dauert der Flug nach Berlin?',
+      '¿Cuánto falta para la cena?',
+      '还要多久才能到机场？',
+      'Où en es-tu dans le livre?'
+    ]) {
+      expect(isVoiceStatusQuestion(phrase)).toBe(false)
+    }
+  })
+})
+
+describe('isVoiceRequestWords', () => {
+  it('counts the words of a script that writes no spaces (HADESK-1410)', () => {
+    for (const said of [
+      '改成星期三',
+      '不是明天，是後天',
+      '改成星期三。',
+      '水曜日に変更して',
+      'お昼ご飯はいらない',
+      '내일로 바꿔줘'
+    ]) {
+      expect(isVoiceRequestWords(said)).toBe(true)
+    }
+  })
+
+  it('keeps English word counting as it was', () => {
+    for (const said of ['stop the docker container', 'change it to Wednesday', 'send that to Sam']) {
+      expect(isVoiceRequestWords(said)).toBe(true)
+    }
+
+    for (const said of ['okay', 'thanks', 'got it', 'do it', 'Okay.', 'Thanks!', 'nice one']) {
+      expect(isVoiceRequestWords(said)).toBe(false)
+    }
+  })
+
+  it('does not take a short reaction in another language for a request (HADESK-1410)', () => {
+    for (const said of [
+      '好的',
+      '好的。',
+      '嗯',
+      '嗯嗯',
+      '了解',
+      '了解了',
+      '知道了',
+      '明白',
+      '明白了',
+      '我明白了',
+      '了解しました',
+      '謝謝',
+      '谢谢',
+      '谢谢您',
+      'はい',
+      'うん',
+      'わかりました',
+      '了解です',
+      'ありがとう',
+      'ありがとうございます',
+      '알겠습니다',
+      '감사합니다'
+    ]) {
+      expect(isVoiceRequestWords(said)).toBe(false)
+    }
+  })
+
+  it('is not a request when it is a stop phrase or a status question (HADESK-1410)', () => {
+    for (const said of ['還要多久？', 'Wie weit bist du?', '¿Cuánto falta?', 'stop']) {
+      expect(isVoiceRequestWords(said)).toBe(false)
+    }
+  })
+})
+
+describe('withoutStatusQuestions', () => {
+  it('splits sentences at full-width terminators, spaced or not (HADESK-1410)', () => {
+    expect(withoutStatusQuestions('换成星期三。还要多久？')).toBe('换成星期三。')
+    expect(withoutStatusQuestions('还要多久？换成星期三。')).toBe('换成星期三。')
+    expect(withoutStatusQuestions('水曜日に変更して。あとどのくらい？')).toBe('水曜日に変更して。')
+    expect(withoutStatusQuestions('进度怎么样？换成星期四。')).toBe('换成星期四。')
+  })
+
+  it('keeps the separators of what it keeps', () => {
+    expect(withoutStatusQuestions('换成星期三。还要多久？换成星期四。')).toBe('换成星期三。换成星期四。')
+    expect(withoutStatusQuestions('改成星期三。')).toBe('改成星期三。')
+    // Spaced or not: no separator is invented or lost between the sentences that stay.
+    expect(withoutStatusQuestions('改成星期三。谢谢！')).toBe('改成星期三。谢谢！')
+    expect(withoutStatusQuestions("Rome. How's it going? Then email it.")).toBe('Rome. Then email it.')
+  })
+
+  it('leaves the request when a status question rides along in one breath (HADESK-1410)', () => {
+    const said = '换成星期三。还要多久？'
+
+    expect(isVoiceRequestWords(said)).toBe(true)
+    expect(withoutStatusQuestions(said)).toBe('换成星期三。')
+  })
+
+  it('still splits Latin sentences after a full stop', () => {
+    expect(withoutStatusQuestions("Actually swap Paris for Rome. How's it going?")).toBe(
+      'Actually swap Paris for Rome.'
+    )
+    expect(withoutStatusQuestions("How's it going? Swap Paris for Rome.")).toBe('Swap Paris for Rome.')
+    expect(withoutStatusQuestions('Swap Paris for Rome.')).toBe('Swap Paris for Rome.')
   })
 })

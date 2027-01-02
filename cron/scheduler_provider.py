@@ -379,8 +379,8 @@ def fire_overdue_jobs(
         return 0
 
     from cron.jobs import (
-        ONESHOT_GRACE_SECONDS, _elapsed_seconds, _ensure_aware, _hermes_now,
-        is_job_runnable, load_jobs,
+        ONESHOT_GRACE_SECONDS, _compute_grace_seconds, _elapsed_seconds, _ensure_aware,
+        _hermes_now, advance_next_run, is_job_runnable, load_jobs,
     )
 
     if now is None:
@@ -418,6 +418,24 @@ def fire_overdue_jobs(
                 ONESHOT_GRACE_SECONDS,
             )
             continue
+        # Recurring jobs: apply the same per-job catch-up policy as the built-in ticker
+        # (cron.catch_up_missed / job["catch_up"] / job["grace_minutes"]). Without this a job
+        # that opted out of catch-up still fires hours late through this backstop.
+        if str(schedule.get("kind") or "") != "once":
+            from cron.missed_runs import job_catches_up
+            job_grace_seconds = _compute_grace_seconds(schedule, job.get("grace_minutes"))
+            if overdue_seconds > job_grace_seconds and not job_catches_up(job):
+                advance_next_run(job_id)
+                logger.warning(
+                    "Misfire catch-up: job %s (%s) was due %s (%.0f min overdue) — past its "
+                    "%ss catch-up window and catch-up is off for this job; skipped, re-armed.",
+                    job_id,
+                    job.get("name") or "unnamed",
+                    next_run_at,
+                    overdue_seconds / 60,
+                    job_grace_seconds,
+                )
+                continue
         logger.warning(
             "Misfire catch-up: job %s (%s) was due %s (%.0f min overdue) and "
             "no external fire arrived — firing locally.",

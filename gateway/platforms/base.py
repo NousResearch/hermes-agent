@@ -434,7 +434,7 @@ from gateway.platforms.helpers import (
     typing_refresh_wanted, hash_for_log)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback, turn_run_generation
 from gateway.platforms.base_delivery_ledger import (
-    finalize_final_obligation, is_peer_wait, ledger_attempted, ledger_bracket, record_final_obligation, redeliver_after_peer_wrote, send_ledgered_final)
+    finalize_final_obligation, is_peer_wait, ledger_attempted, ledger_bracket, record_final_obligation, redeliver_after_peer_wrote, send_ledgered_final, transform_outbound_text)
 from gateway.platforms.base_exec_approval import (  # approval_kind(_scope) / is_schedule_kind / is_prose_kind / ea_key / ea_t / code_fence: published to adapters
     approval_expired_text, approval_kind, is_schedule_kind, is_prose_kind, approval_timeout_seconds, approval_kind_scope, ea_action_labels, ea_default_reason_text, ea_header_text, ea_key, ea_t,
     ea_reason_label_text, ea_smart_deny_line_text, exec_approval_cmd_budget, format_approval_deadline_line,
@@ -4056,7 +4056,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
         is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable) -> None:
         """Normal-lane final: the ledger bracket plus the message-id owner's ephemeral delete."""
         result, delivery_adapter = await self.send_final_ledgered(
-            event, session_key, text_content, metadata,
+            event, session_key, transform_outbound_text(self, event, session_key, text_content), metadata,
             reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response)
         record_delivery(result)
         if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:

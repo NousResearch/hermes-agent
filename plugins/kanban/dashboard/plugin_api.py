@@ -1251,22 +1251,6 @@ def get_config():
 # Each gateway platform has at most one "home" (chat_id, thread_id, name); a toggle-on writes
 # exactly the notify_subs row ``/kanban create`` would, so the gateway notifier needs no plumbing.
 
-def _configured_home_channels() -> list[dict]:
-    """Every platform with a home_channel, from the live GatewayConfig (so env overlays
-    like ``TELEGRAM_HOME_CHANNEL`` are honored), sorted by platform."""
-    try:
-        from gateway.config import load_gateway_config
-        gw_cfg = load_gateway_config()
-    except Exception:
-        return []
-    result = [
-        {"platform": platform.value, "chat_id": pcfg.home_channel.chat_id,
-         "thread_id": pcfg.home_channel.thread_id or "", "name": pcfg.home_channel.name or "Home"}
-        for platform, pcfg in gw_cfg.platforms.items() if pcfg and pcfg.home_channel]
-    result.sort(key=lambda r: r["platform"])
-    return result
-
-
 def _active_profile_name() -> str:
     """Current Hermes profile name for notify-sub ownership."""
     try:
@@ -1277,7 +1261,7 @@ def _active_profile_name() -> str:
 
 
 def _home_for_platform(platform: str, detail: str) -> dict:
-    home = next((h for h in _configured_home_channels() if h["platform"] == platform), None)
+    home = next((h for h in kbn.configured_home_channels() if h["platform"] == platform), None)
     if not home:
         raise HTTPException(status_code=404, detail=detail)
     return home
@@ -1287,7 +1271,7 @@ def _home_for_platform(platform: str, detail: str) -> dict:
 def get_home_channels(task_id: Optional[str] = Query(None), board: Optional[str] = Query(None)):
     """Every platform with a home channel plus whether *task_id* (if given) is
     subscribed to it; without ``task_id`` every ``subscribed`` is false."""
-    homes = _configured_home_channels()
+    homes = kbn.configured_home_channels()
     subscribed_homes: set[tuple[str, str, str]] = set()
     if task_id:
         with _board_conn(board) as (board, conn):
@@ -1323,6 +1307,26 @@ def unsubscribe_home(task_id: str, platform: str, board: Optional[str] = Query(N
         kbn.remove_notify_sub(
             conn, task_id=task_id, platform=platform, chat_id=home["chat_id"], thread_id=home["thread_id"] or None)
         return {"ok": True, "task_id": task_id, "home_channel": home}
+
+
+@router.get("/tasks/{task_id}/notify-subs")
+def list_task_notify_subs(task_id: str, board: Optional[str] = Query(None)):
+    """Every notification subscription for *task_id* — platform, delivery mode,
+    owner, chat type and home match — the read-only verification companion to
+    the home-subscribe trio, assembled by ``kanban_db_notify.notify_sub_report``.
+
+    Visibility is admin-wide behind the dashboard auth gate: it reads every row
+    the gate already authorizes on the resolved board and widens no access.
+    ``chat_type`` is an intentionally exposed verification field (the writer's
+    own metadata copy, recognized categories only); other metadata values are
+    withheld to allowlisted keys plus a bounded count. Bounded at
+    ``NOTIFY_SUB_REPORT_CAP`` rows, ``truncated`` marks overflow and
+    ``info_partial`` flags incomplete evidence. 404 names a missing task, so a
+    client can tell it from the route-absent 404 of an older core.
+    """
+    with _board_conn(board) as (board, conn):
+        _require_task(conn, task_id)
+        return kbn.notify_sub_report(conn, task_id, board)
 
 
 # --- Stats / assignees / worker log / dispatch / model options ---------------

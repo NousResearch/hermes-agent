@@ -973,6 +973,442 @@ def test_home_channels_lists_only_platforms_with_home(client, with_home_channels
     for h in r.json()["home_channels"]:
         assert h["subscribed"] is False
 
+
+# ---------------------------------------------------------------------------
+# GET /tasks/:id/notify-subs — redacted read-only subscription enumeration
+# ---------------------------------------------------------------------------
+#
+# The verification companion to the home-subscribe trio: lists every
+# kanban_notify_subs row for one task with destination ids redacted. Tests
+# seed rows through the native writer (kbn.add_notify_sub) or a minimal
+# legacy INSERT; the route itself never touches SQLite directly.
+
+def _seed_notify_sub(task_id: str, board=None, **kwargs) -> None:
+    from hermes_cli import kanban_db_notify as kbn
+    with kbc.connect(board=board) as conn:
+        kbn.add_notify_sub(conn, task_id=task_id, **kwargs)
+
+
+def test_notify_subs_missing_task_and_board_errors(client):
+    """404 names the missing task so clients distinguish it from a 404 'Not
+    Found' (route absent on an older core); malformed board -> 400, unknown
+    board -> 404, both via the shared _resolve_board path."""
+    r = client.get("/api/plugins/kanban/tasks/t_nope/notify-subs")
+    assert r.status_code == 404
+    assert r.json()["detail"] == "task t_nope not found"
+    r = client.get("/api/plugins/kanban/tasks/t_x/notify-subs", params={"board": "BAD SLUG"})
+    assert r.status_code == 400
+    r = client.get("/api/plugins/kanban/tasks/t_x/notify-subs", params={"board": "ghost"})
+    assert r.status_code == 404
+
+
+def test_notify_subs_empty_task_is_count_zero_not_absent(client):
+    """A task with no subscriptions answers 200 + count 0 (avoid misleading
+    absence); an empty home set does not mark the answer partial."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "quiet"}).json()["task"]["id"]
+    r = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["count"] == 0 and body["subscriptions"] == []
+    assert body["truncated"] is False and body["info_partial"] is False
+    assert body["task_id"] == t and body["board"] is None
+
+
+def test_notify_subs_cross_board_isolation(client):
+    """The same task id string on two boards resolves independently: only the
+    addressed board's subscriptions are listed."""
+    kb.create_board("altboard")
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "shared id"}).json()["task"]["id"]
+    _seed_notify_sub(t, platform="telegram", chat_id="home-chat", chat_type="group")
+    # Clone the task row onto altboard under the SAME id, plus an extra sub there.
+    src = kbc.connect()
+    try:
+        row = src.execute("SELECT * FROM tasks WHERE id = ?", (t,)).fetchone()
+        cols = list(row.keys())
+        dst = kbc.connect(board="altboard")
+        try:
+            dst.execute(
+                f"INSERT INTO tasks ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                tuple(row[c] for c in cols))
+            dst.commit()
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    _seed_notify_sub(t, board="altboard", platform="discord", chat_id="alt-chat")
+
+    r = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs")
+    assert r.status_code == 200, r.text
+    assert r.json()["count"] == 1
+    assert [s["platform"] for s in r.json()["subscriptions"]] == ["telegram"]
+    r = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs", params={"board": "altboard"})
+    assert r.status_code == 200, r.text
+    assert r.json()["count"] == 1
+    assert [s["platform"] for s in r.json()["subscriptions"]] == ["discord"]
+
+
+def test_notify_subs_lists_home_and_extra_routes(client, with_home_channels):
+    """Home toggle (idempotent) + a CLI-style extra sub are all listed;
+    matches_home, has_thread/has_user_id and metadata keys-only are correct.
+    The home row carries an owner stamp but no caller chat type: the stored
+    'dm' column default is not evidence, so it reports null + partial."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "notify"}).json()["task"]["id"]
+    r = client.post(f"/api/plugins/kanban/tasks/{t}/home-subscribe/telegram")
+    assert r.status_code == 200, r.text
+    client.post(f"/api/plugins/kanban/tasks/{t}/home-subscribe/telegram")  # idempotent
+    _seed_notify_sub(t, platform="telegram", chat_id="7654321", user_id="u-9",
+                     chat_type="group", notifier_profile="ops",
+                     delivery_mode="wake", delivery_metadata={"parent_chat_id": "1234567"})
+    body = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").json()
+    assert body["count"] == 2 and body["info_partial"] is True
+    home = [s for s in body["subscriptions"] if s["matches_home"]]
+    extra = [s for s in body["subscriptions"] if not s["matches_home"]]
+    assert len(home) == 1 and len(extra) == 1
+    assert home[0]["has_thread"] is True and home[0]["notifier_profile"]
+    assert home[0]["chat_type"] is None and home[0]["partial"] is True
+    assert extra[0]["has_user_id"] is True and extra[0]["delivery_mode"] == "wake"
+    assert extra[0]["chat_type"] == "group" and extra[0]["partial"] is False
+    # add_notify_sub mirrors a supplied chat_type into the metadata copy; keys only.
+    assert extra[0]["metadata_keys"] == ["chat_type", "parent_chat_id"]
+
+
+def test_notify_subs_legacy_row_reports_null_and_partial(client):
+    """Legacy rows without owner/chat_type report null fields + partial true —
+    never a fabricated 'dm'/default; info_partial flags the incomplete answer."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "legacy"}).json()["task"]["id"]
+    with kbc.connect() as conn:
+        conn.execute(
+            "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id, created_at)"
+            " VALUES (?, 'telegram', '111', '', 1)", (t,))
+        conn.commit()
+    body = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").json()
+    sub = body["subscriptions"][0]
+    assert sub["chat_type"] is None and sub["notifier_profile"] is None
+    assert sub["partial"] is True and body["info_partial"] is True
+    assert sub["delivery_mode"] == "notify"  # stored column default, reported as stored
+
+
+def test_notify_subs_implicit_default_is_not_evidence(client):
+    """The verification gap, at the writer level: add_notify_sub stores 'dm' in
+    the column when no caller type is given but mirrors the supplied type into
+    delivery metadata only. An owner-stamped, type-less row therefore reports
+    null chat_type + partial (never a fabricated verified 'dm'); an explicitly
+    supplied 'dm' is evidence and reports verified."""
+    t_implicit = client.post("/api/plugins/kanban/tasks", json={"title": "imp"}).json()["task"]["id"]
+    t_explicit = client.post("/api/plugins/kanban/tasks", json={"title": "exp"}).json()["task"]["id"]
+    _seed_notify_sub(t_implicit, platform="telegram", chat_id="c-imp", notifier_profile="ops")
+    _seed_notify_sub(t_explicit, platform="telegram", chat_id="c-exp", chat_type="dm",
+                     notifier_profile="ops")
+    imp = client.get(f"/api/plugins/kanban/tasks/{t_implicit}/notify-subs").json()["subscriptions"][0]
+    exp = client.get(f"/api/plugins/kanban/tasks/{t_explicit}/notify-subs").json()["subscriptions"][0]
+    assert imp["chat_type"] is None and imp["partial"] is True
+    assert imp["metadata_keys"] == [] and imp["notifier_profile"] == "ops"
+    assert exp["chat_type"] == "dm" and exp["partial"] is False
+    assert exp["metadata_keys"] == ["chat_type"]
+
+
+def test_notify_subs_unsupported_chat_type_reports_null_and_partial(client):
+    """Only recognized chat-type categories are verified evidence: an unsupported
+    nonblank category reports ``null`` + ``partial`` (never echoed as verified),
+    while a valid-category control, a supported thread-family alias and a
+    case/space variant of a canonical value stay verified and normalized."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "ct-evidence"}).json()["task"]["id"]
+    _seed_notify_sub(t, platform="telegram", chat_id="c-bad", chat_type="banana-boat",
+                     notifier_profile="ops")
+    _seed_notify_sub(t, platform="telegram", chat_id="c-ok", chat_type="group",
+                     notifier_profile="ops")
+    _seed_notify_sub(t, platform="telegram", chat_id="c-alias", chat_type="topic",
+                     notifier_profile="ops")
+    _seed_notify_sub(t, platform="telegram", chat_id="c-case", chat_type=" Group ",
+                     notifier_profile="ops")
+    body = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").json()
+    assert body["count"] == 4
+    assert body["info_partial"] is True
+    unverified = [r for r in body["subscriptions"] if r["partial"]]
+    assert len(unverified) == 1 and unverified[0]["chat_type"] is None
+    verified = [r["chat_type"] for r in body["subscriptions"] if not r["partial"]]
+    assert sorted(verified) == ["group", "group", "topic"]
+
+
+def test_notify_subs_legacy_evidence_precedence_and_missing_mode(client):
+    """Direct-SQL legacy rows: a metadata copy overrides a stale default column;
+    a non-default column with no metadata is unverified (null + partial); an
+    empty delivery_mode reports null, never a fabricated mode."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "legacy-ev"}).json()["task"]["id"]
+    with kbc.connect() as conn:
+        conn.execute(
+            "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id,"
+            " chat_type, notifier_profile, delivery_mode, delivery_metadata, created_at)"
+            " VALUES (?, 'telegram', 'ev-a', '', 'dm', 'ops', 'notify',"
+            " '{\"chat_type\": \"group\"}', 1)", (t,))
+        conn.execute(
+            "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id,"
+            " chat_type, notifier_profile, delivery_mode, delivery_metadata, created_at)"
+            " VALUES (?, 'telegram', 'ev-b', '', 'group', 'ops', '', NULL, 2)", (t,))
+        conn.commit()
+    subs = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").json()["subscriptions"]
+    by_created = {s["created_at"]: s for s in subs}
+    a, b = by_created[1], by_created[2]
+    assert a["chat_type"] == "group" and a["partial"] is False  # evidence beats stale column
+    assert b["chat_type"] is None and b["partial"] is True  # column alone is not evidence
+    assert b["delivery_mode"] is None  # missing mode reported as null
+
+
+def test_notify_subs_api_server_default_mode_reported(client):
+    """api_server subs default to notify+wake at the DB layer; report the stored value."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "api"}).json()["task"]["id"]
+    _seed_notify_sub(t, platform="api_server", chat_id="srv")
+    sub = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").json()["subscriptions"][0]
+    assert sub["delivery_mode"] == "notify+wake"
+
+
+def test_notify_subs_redacts_destination_ids(client):
+    """No chat/thread/user ids or metadata VALUES cross the wire — only keys."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "redact"}).json()["task"]["id"]
+    _seed_notify_sub(t, platform="telegram", chat_id="SECRETCHAT", thread_id="SECRETTHREAD",
+                     user_id="SECRETUSER", delivery_metadata={"parent_chat_id": "SECRETMETA"})
+    r = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs")
+    assert r.status_code == 200, r.text
+    for secret in ("SECRETCHAT", "SECRETTHREAD", "SECRETUSER", "SECRETMETA"):
+        assert secret not in r.text
+    sub = r.json()["subscriptions"][0]
+    assert sub["metadata_keys"] == ["parent_chat_id"]
+    assert sub["metadata_other_count"] == 0
+    assert set(sub) == {"platform", "delivery_mode", "chat_type", "notifier_profile",
+                        "matches_home", "has_thread", "has_user_id", "metadata_keys",
+                        "metadata_other_count", "created_at", "partial"}
+
+
+def test_notify_subs_truncates_at_cap(client):
+    """>cap subscriptions truncate with truncated=true and a bounded count."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "many"}).json()["task"]["id"]
+    for i in range(60):
+        _seed_notify_sub(t, platform="discord", chat_id=f"d{i:03d}")
+    body = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").json()
+    assert body["count"] == 50 and body["truncated"] is True
+
+
+def test_notify_subs_backward_compat_shapes(client, with_home_channels):
+    """The home-subscribe trio keeps its response shapes; POST then DELETE and
+    notify-subs round-trips to count 0."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "compat"}).json()["task"]["id"]
+    r = client.post(f"/api/plugins/kanban/tasks/{t}/home-subscribe/telegram")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True and body["task_id"] == t
+    assert body["home_channel"]["platform"] == "telegram"
+    assert client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").json()["count"] == 1
+    r = client.delete(f"/api/plugins/kanban/tasks/{t}/home-subscribe/telegram")
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").json()["count"] == 0
+
+
+def test_notify_subs_metadata_allowlist_excludes_unknown_keys(client):
+    """Only allowlisted native-writer keys cross the wire; arbitrary legacy keys
+    reduce to a bounded count, never a key name or value."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "allowlist"}).json()["task"]["id"]
+    _seed_notify_sub(t, platform="telegram", chat_id="c1", chat_type="group",
+                     delivery_metadata={"parent_chat_id": "ANCHORVAL", "mystery_key": "MYSTERYVAL"})
+    r = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs")
+    assert r.status_code == 200, r.text
+    sub = r.json()["subscriptions"][0]
+    # add_notify_sub mirrors the supplied chat_type into the metadata copy.
+    assert sub["metadata_keys"] == ["chat_type", "parent_chat_id"]
+    assert sub["metadata_other_count"] == 1
+    assert "mystery_key" not in r.text
+    assert "MYSTERYVAL" not in r.text and "ANCHORVAL" not in r.text
+
+
+def test_notify_subs_matches_home_unknown_when_config_unreadable(client, monkeypatch):
+    """An unreadable gateway config marks matches_home unknown (None) and the
+    whole answer info_partial — never a fabricated not-home False."""
+    import gateway.config as gateway_config
+
+    def _unreadable(*args, **kwargs):
+        raise OSError("config unreadable")
+
+    monkeypatch.setattr(gateway_config, "load_gateway_config", _unreadable)
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "unknown-home"}).json()["task"]["id"]
+    _seed_notify_sub(t, platform="telegram", chat_id="1234567", chat_type="group")
+    r = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["info_partial"] is True
+    assert [s["matches_home"] for s in body["subscriptions"]] == [None]
+
+
+def test_notify_subs_malformed_created_at_is_safe(client):
+    """A direct-write legacy row with a non-integer created_at must not 500:
+    it passes through as stored text and sorts first within its platform."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "malformed"}).json()["task"]["id"]
+    with kbc.connect() as conn:
+        conn.execute(
+            "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, created_at)"
+            " VALUES (?, 'telegram', 'legacy-a', 'garbage')", (t,))
+        conn.execute(
+            "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, created_at)"
+            " VALUES (?, 'telegram', 'legacy-b', 5)", (t,))
+        conn.commit()
+    r = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs")
+    assert r.status_code == 200, r.text
+    subs = r.json()["subscriptions"]
+    assert len(subs) == 2
+    assert subs[0]["created_at"] == "garbage"  # sorts first (epoch 0), stored as text
+    assert subs[1]["created_at"] == 5
+
+
+def test_notify_subs_shares_the_router_auth_gate(kanban_home):
+    """The new route rides the same dashboard auth middleware as every other
+    /api/plugins/kanban route: unauthenticated -> 401, authenticated -> served.
+    No per-route auth surface was added or weakened."""
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _gate(request, call_next):
+        if request.headers.get("authorization") != "Bearer tok":
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
+    app.include_router(_load_plugin_router(), prefix="/api/plugins/kanban")
+    c = TestClient(app)
+    auth = {"authorization": "Bearer tok"}
+    t = c.post("/api/plugins/kanban/tasks", json={"title": "auth"}, headers=auth).json()["task"]["id"]
+    assert c.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").status_code == 401
+    assert c.get(f"/api/plugins/kanban/tasks/{t}/notify-subs", headers=auth).status_code == 200
+    assert c.get("/api/plugins/kanban/home-channels").status_code == 401
+    assert c.get("/api/plugins/kanban/home-channels", headers=auth).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Config-backend outage at the report boundary (review P2)
+# ---------------------------------------------------------------------------
+#
+# ``ConfigBackendUnavailable`` is a ``SystemExit``, so ``_gateway_home_rows``'s
+# ``except Exception`` cannot catch it — before the fix it escaped the mounted
+# notify-subs route (the whole ASGI request). The report's own boundary
+# (``_home_channel_keys``) must degrade to unknown home matches +
+# ``info_partial``, while the existing home-subscribe routes keep the config
+# policy's fail-closed propagation and ordinary exits still propagate.
+
+
+def _authed_dashboard_client(kanban_home):
+    """The router behind the same auth gate the dashboard mounts it under."""
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _gate(request, call_next):
+        if request.headers.get("authorization") != "Bearer tok":
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
+    app.include_router(_load_plugin_router(), prefix="/api/plugins/kanban")
+    return TestClient(app)
+
+
+def _inject_backend_outage(monkeypatch):
+    """The review seam: the gateway YAML layer raises the real backend exception."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    import gateway.config_loader
+
+    def _unavailable(*args, **kwargs):
+        raise ConfigBackendUnavailable("synthetic backend outage")
+
+    monkeypatch.setattr(gateway.config_loader, "load_yaml_layer", _unavailable)
+    return ConfigBackendUnavailable
+
+
+def test_notify_subs_config_backend_unavailable_degrades_to_unknown_home(kanban_home, monkeypatch):
+    """A backend outage degrades the report: 200, every ``matches_home`` unknown
+    (``None``), ``info_partial`` true — no backend error text, destination ids or
+    metadata values on the wire, envelope shape unchanged."""
+    exc_cls = _inject_backend_outage(monkeypatch)
+    c = _authed_dashboard_client(kanban_home)
+    auth = {"authorization": "Bearer tok"}
+    t = c.post("/api/plugins/kanban/tasks", json={"title": "outage"}, headers=auth).json()["task"]["id"]
+    _seed_notify_sub(t, platform="telegram", chat_id="SECRETCHAT", thread_id="SECRETTHREAD",
+                     user_id="SECRETUSER", chat_type="group",
+                     delivery_metadata={"parent_chat_id": "SECRETMETA"})
+    r = c.get(f"/api/plugins/kanban/tasks/{t}/notify-subs", headers=auth)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) == {"task_id", "board", "count", "truncated", "info_partial", "subscriptions"}
+    assert body["count"] == 1 and body["truncated"] is False
+    assert body["info_partial"] is True
+    assert [s["matches_home"] for s in body["subscriptions"]] == [None]
+    for secret in ("SECRETCHAT", "SECRETTHREAD", "SECRETUSER", "SECRETMETA",
+                   exc_cls.__name__, "synthetic backend outage"):
+        assert secret not in r.text
+
+
+def test_notify_subs_config_backend_unavailable_empty_task_still_partial(kanban_home, monkeypatch):
+    """The outage degrades the empty-task case too: count 0 with no rows, but
+    ``info_partial`` true — the home evidence is unknown, not empty."""
+    _inject_backend_outage(monkeypatch)
+    c = _authed_dashboard_client(kanban_home)
+    auth = {"authorization": "Bearer tok"}
+    t = c.post("/api/plugins/kanban/tasks", json={"title": "outage-empty"}, headers=auth).json()["task"]["id"]
+    r = c.get(f"/api/plugins/kanban/tasks/{t}/notify-subs", headers=auth)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["count"] == 0 and body["subscriptions"] == [] and body["truncated"] is False
+    assert body["info_partial"] is True
+
+
+def test_notify_subs_config_backend_unavailable_leaves_home_routes_fail_closed(kanban_home, monkeypatch):
+    """The narrow boundary must not leak into the existing routes: the
+    home-channel reader still lets ``ConfigBackendUnavailable`` propagate,
+    exactly as the config fail-closed policy dictates. Deterministic unit
+    seam — the mounted-request variant depended on cache/order state."""
+    from hermes_cli import kanban_db_notify as kbn
+    exc_cls = _inject_backend_outage(monkeypatch)
+    with pytest.raises(exc_cls):
+        kbn.configured_home_channels()
+
+
+def test_home_routes_unknown_home_keeps_absence_semantics(kanban_home, monkeypatch):
+    """Counterpart: a genuinely unconfigured platform keeps the established
+    absence semantics (200 list without it / 404 not-configured) — the outage
+    signal must not swallow the unknown-home answer."""
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "abc:fake")
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "disc_fake")
+    monkeypatch.setenv("DISCORD_HOME_CHANNEL", "9999999")
+    monkeypatch.setenv("DISCORD_HOME_CHANNEL_NAME", "Main Discord")
+    c = _authed_dashboard_client(kanban_home)
+    auth = {"authorization": "Bearer tok"}
+    t = c.post("/api/plugins/kanban/tasks", json={"title": "no-home"}, headers=auth).json()["task"]["id"]
+    r = c.get("/api/plugins/kanban/home-channels", headers=auth)
+    assert r.status_code == 200, r.text
+    assert {h["platform"] for h in r.json()["home_channels"]} == {"discord"}
+    p = c.post(f"/api/plugins/kanban/tasks/{t}/home-subscribe/telegram", headers=auth)
+    assert p.status_code == 404, p.text
+    assert "No home channel configured" in p.text
+
+
+def test_notify_subs_config_backend_unavailable_unit_seam_keeps_ordinary_exits(kanban_home, monkeypatch):
+    """Isolated unit seam: only ``ConfigBackendUnavailable`` degrades — an
+    ordinary ``SystemExit`` and ``KeyboardInterrupt`` still propagate out of
+    the report boundary, never swallowed."""
+    from hermes_cli import kanban_db_notify as kbn
+    import gateway.config as gateway_config
+
+    def _exit7(*args, **kwargs):
+        raise SystemExit(7)
+
+    monkeypatch.setattr(gateway_config, "load_gateway_config", _exit7)
+    with pytest.raises(SystemExit) as excinfo:
+        kbn._home_channel_keys()
+    assert excinfo.value.code == 7
+
+    def _interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(gateway_config, "load_gateway_config", _interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        kbn._home_channel_keys()
+
+
 # ---------------------------------------------------------------------------
 # Recovery endpoints (reclaim + reassign) and warnings field
 # ---------------------------------------------------------------------------

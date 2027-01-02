@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from hermes_cli.kanban_db import Event
 
 
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.kanban_constants import NOTIFY_DELIVERY_MODES as _NOTIFY_DELIVERY_MODES
 
 _SCALAR_TYPES = (str, int, float, bool)
@@ -199,6 +200,141 @@ def list_notify_subs(
             item["delivery_metadata"] = _decode_notify_delivery_metadata(item.get("delivery_metadata"))
         out.append(item)
     return out
+
+
+#: Metadata keys native writers/readers actually record on a subscription
+#: (thread anchors, platform scope/ownership stamps, chat-type evidence).
+#: Anything else on a legacy row is reported as a bounded count, never as an
+#: arbitrary key on the wire.
+KNOWN_NOTIFY_METADATA_KEYS = frozenset({
+    "chat_type", "thread_id", "parent_chat_id", "guild_id", "slack_team_id",
+    "team_id", "scope_id", "hermes_profile", "direct_messages_topic_id",
+    "telegram_dm_topic_reply_fallback", "telegram_reply_to_message_id",
+})
+
+#: Chat-type categories the native writers and adapters actually record: the
+#: CLI ``--chat-type`` choices (``hermes_cli.kanban_parser``), the notifier's
+#: thread-family vocabulary (``kanban_watchers_notifier._THREAD_CHAT_TYPES``),
+#: DM aliases (``gateway.session_display``) and the webhook lane. Any other
+#: nonblank value on a row is an unverified category: reported as ``null`` +
+#: ``partial``, never echoed as evidence.
+KNOWN_NOTIFY_CHAT_TYPES = frozenset({
+    "dm", "group", "channel", "thread", "webhook",
+    "direct", "private",
+    "forum", "forum_post", "forum-post", "topic",
+})
+
+
+def _safe_sub_epoch(value: Any) -> int:
+    """Sort-safe epoch for a subscription row: a malformed legacy ``created_at``
+    sorts as 0, never raises."""
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0
+
+
+def redacted_notify_sub(sub: dict, home_keys: set, homes_ok: bool) -> dict:
+    """One ``kanban_notify_subs`` row reduced to dashboard verification metadata:
+    no chat/thread/user ids or metadata VALUES cross the wire (allowlisted keys
+    plus a bounded count of the rest). ``chat_type`` reports the caller-supplied
+    type the writer mirrors into ``delivery_metadata`` — the same evidence the
+    notifier's route gate reads — but only for a recognized category
+    (``KNOWN_NOTIFY_CHAT_TYPES``, normalized): an unsupported nonblank value is
+    unverified and reports ``null`` + ``partial`` rather than echoing itself.
+    The stored column alone is NOT evidence (it defaults to ``"dm"`` when no
+    type was given), so a row without that metadata copy reports ``null`` +
+    ``partial`` likewise. Missing ownership reports ``partial`` likewise;
+    ``matches_home`` is unknown (``None``) when the gateway config was
+    unreadable (``homes_ok`` False) rather than a fabricated not-home."""
+    profile = sub.get("notifier_profile") or None
+    metadata = sub.get("delivery_metadata") or {}
+    evidenced = metadata.get("chat_type")
+    normalized = evidenced.strip().lower() if isinstance(evidenced, str) else ""
+    chat_type = normalized if normalized in KNOWN_NOTIFY_CHAT_TYPES else None
+    return {
+        "platform": str(sub.get("platform") or ""),
+        "delivery_mode": sub.get("delivery_mode") or None,
+        "chat_type": chat_type,
+        "notifier_profile": profile,
+        "matches_home": ((str(sub.get("platform") or ""), str(sub.get("chat_id") or ""),
+                          str(sub.get("thread_id") or "")) in home_keys) if homes_ok else None,
+        "has_thread": bool(sub.get("thread_id")),
+        "has_user_id": bool(sub.get("user_id") or sub.get("user_id_alt")),
+        "metadata_keys": sorted(str(k) for k in metadata if str(k) in KNOWN_NOTIFY_METADATA_KEYS),
+        "metadata_other_count": sum(1 for k in metadata if str(k) not in KNOWN_NOTIFY_METADATA_KEYS),
+        "created_at": sub.get("created_at"),
+        "partial": not (profile and chat_type),
+    }
+
+
+#: Rows a redacted subscription report returns before it marks ``truncated``:
+#: deterministic order, bounded payload, never a silent drop.
+NOTIFY_SUB_REPORT_CAP = 50
+
+
+def _gateway_home_rows() -> tuple[list[dict], bool]:
+    """``(platform, chat_id, thread_id, name)`` per configured home channel, sorted
+    by platform, plus whether the gateway config was readable at all."""
+    try:
+        from gateway.config import load_gateway_config
+        gw_cfg = load_gateway_config()
+    except Exception:  # health: allow BLE001 -- degradation boundary: an unreadable gateway config yields no home rows and marks ``matches_home`` unknown, never 500 the caller
+        return [], False
+    rows = [
+        {"platform": platform.value, "chat_id": pcfg.home_channel.chat_id,
+         "thread_id": pcfg.home_channel.thread_id or "", "name": pcfg.home_channel.name or "Home"}
+        for platform, pcfg in gw_cfg.platforms.items() if pcfg and pcfg.home_channel]
+    rows.sort(key=lambda r: r["platform"])
+    return rows, True
+
+
+def configured_home_channels() -> list[dict]:
+    """Every platform with a home_channel, from the live GatewayConfig (so env overlays
+    like ``TELEGRAM_HOME_CHANNEL`` are honored), sorted by platform."""
+    return _gateway_home_rows()[0]
+
+
+def _home_channel_keys() -> tuple[set[tuple[str, str, str]], bool]:
+    """Configured-home keys ``(platform, chat_id, thread_id)`` for ``matches_home``
+    comparisons, plus whether the gateway config was readable at all — ``False``
+    marks every ``matches_home`` unknown (``None``) and the report ``info_partial``
+    instead of silently reporting every sub as not-home.
+
+    A backend this build cannot serve raises ``ConfigBackendUnavailable`` (a
+    ``SystemExit``, so ``_gateway_home_rows``'s ``except Exception`` misses it and
+    it would escape the caller). This report boundary is the one degradation
+    point: the fail-closed config policy and the home-subscribe routes keep
+    propagating it, no default destination is ever loaded, and ordinary
+    ``SystemExit``/``KeyboardInterrupt`` still propagate."""
+    try:
+        rows, ok = _gateway_home_rows()
+    except ConfigBackendUnavailable:
+        return set(), False
+    return {(str(r["platform"]), str(r["chat_id"]), str(r["thread_id"])) for r in rows}, ok
+
+
+def notify_sub_report(conn: sqlite3.Connection, task_id: str, board: Optional[str]) -> dict:
+    """Every notification subscription for *task_id* as one bounded dashboard
+    payload: each row reduced by :func:`redacted_notify_sub` (destination ids and
+    metadata VALUES withheld), in deterministic order.
+
+    ``count`` is the rows returned and ``truncated`` marks overflow; ``info_partial``
+    covers the RETURNED rows — an unreadable gateway config marks every
+    ``matches_home`` unknown rather than a fabricated not-home. A malformed legacy
+    ``created_at`` passes through as stored text and sorts first.
+    """
+    subs = list_notify_subs(conn, task_id)
+    home_keys, homes_ok = _home_channel_keys()
+    subs.sort(key=lambda s: (str(s.get("platform") or ""), _safe_sub_epoch(s.get("created_at")),
+                             str(s.get("chat_id") or ""), str(s.get("thread_id") or "")))
+    rows = [redacted_notify_sub(s, home_keys, homes_ok) for s in subs[:NOTIFY_SUB_REPORT_CAP]]
+    return {
+        "task_id": task_id, "board": board, "count": len(rows),
+        "truncated": len(subs) > NOTIFY_SUB_REPORT_CAP,
+        "info_partial": not homes_ok or any(r["partial"] for r in rows),
+        "subscriptions": rows,
+    }
 
 
 def count_notify_subs(

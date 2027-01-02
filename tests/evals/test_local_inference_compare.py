@@ -135,6 +135,7 @@ def _relay(upstream: int, port: int | None = None):
     raise RuntimeError("relay child never listened")
 
 
+
 def _sleeper():
     """A live direct child that serves nothing: what an unrelated PID in a PID file looks like."""
     return _child("-c", "import time; time.sleep(60)")
@@ -950,6 +951,43 @@ def test_an_unrelated_live_pid_neither_certifies_a_cold_start_nor_lends_its_rss(
             assert row["ok"] and (row["peak_rss_mb"] is not None) is has_rss
     finally:
         _reap([relay, *owned])
+        srv.shutdown()
+
+
+def test_an_ipv6_only_listener_is_verified_over_localhost():
+    # The IPv4-only relay above covers localhost -> ::1-first fallback; this is
+    # the mirror image (#181484): an IPv6-only listener must verify through
+    # both spellings, and an unrelated live PID must still not. In-process
+    # listener (own PID), so the ownership proof does not depend on how the
+    # test interpreter's executable spawns children.
+    import os
+    import socket
+
+    class _V6Server(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, format, *args):
+            pass
+
+    try:
+        srv = _V6Server(("::1", 0), _Handler)
+    except OSError:
+        pytest.skip("IPv6 loopback unavailable")
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    stranger = _sleeper()
+    port = srv.server_port
+    try:
+        assert harness._serves(os.getpid(), f"http://localhost:{port}/v1") is True
+        assert harness._serves(os.getpid(), f"http://[::1]:{port}/v1") is True
+        assert harness._serves(stranger.pid, f"http://localhost:{port}/v1") is False
+    finally:
+        _reap([stranger])
         srv.shutdown()
 
 

@@ -483,6 +483,42 @@ def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     return ip.ipv4_mapped or ip if isinstance(ip, ipaddress.IPv6Address) else ip
 
 
+def _connect_loopback(host: str, port: int, deadline: float) -> socket.socket | None:
+    """Connect to a loopback ``(host, port)``, trying each resolved address in turn.
+
+    Each attempt gets an equal share of the time left, recomputed per attempt.
+    ``socket.create_connection`` instead hands the whole timeout to *every*
+    address, so against an IPv4-only listener a ``localhost`` probe burns the
+    entire budget on the blackholed ``::1`` attempt and never reaches the
+    working IPv4 fallback (#181484). Resolved addresses are filtered to
+    loopback here, whatever DNS or the hosts file made of the name.
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return None
+    addrs, seen = [], set()
+    for family, type_, proto, _canon, sockaddr in infos:
+        ip = _ip(str(sockaddr[0]))
+        if ip is None or not ip.is_loopback or sockaddr in seen:
+            continue
+        seen.add(sockaddr)
+        addrs.append((family, type_, proto, sockaddr))
+    for index, (family, type_, proto, sockaddr) in enumerate(addrs):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        sock = socket.socket(family, type_, proto)
+        sock.settimeout(left / (len(addrs) - index))
+        try:
+            sock.connect(sockaddr)
+        except OSError:
+            sock.close()
+            continue
+        return sock
+    return None
+
+
 def _serves(pid: int | None, base_url: str, *, deadline: float | None = None) -> bool:
     """Whether ``pid`` itself owns the loopback listener behind ``base_url``; False when not provable.
 
@@ -501,10 +537,10 @@ def _serves(pid: int | None, base_url: str, *, deadline: float | None = None) ->
         deadline = time.monotonic() + 2.0
     try:
         proc = psutil.Process(pid)
-        left = deadline - time.monotonic()
-        if left <= 0:
+        probe = _connect_loopback(host, port, deadline)
+        if probe is None:
             return False
-        with socket.create_connection((host, port), timeout=min(2.0, left)) as probe:
+        with probe:
             ours = (_ip(probe.getsockname()[0]), probe.getsockname()[1])
             for _ in range(50):  # the server accepts the probe asynchronously
                 if time.monotonic() >= deadline:

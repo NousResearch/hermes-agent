@@ -58,6 +58,12 @@ def finish_flow(session_id: str) -> None:
         _shutdown_listener(rec)
 
 
+def deregister_flow(session_id: str) -> None:
+    """Remove a flow record that never got a worker, so it stops counting as active."""
+    with _sessions_lock:
+        _sessions.pop(session_id, None)
+
+
 def start_flow(
     hermes_home: str, server_name: str, cfg: dict, *, reconnect_live: bool = False,
     persist_config: bool = True, url_timeout: float = 30.0,

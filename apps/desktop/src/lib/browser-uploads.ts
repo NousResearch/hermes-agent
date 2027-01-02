@@ -124,6 +124,9 @@ function uploadFailure(status: number, detail: unknown): string {
 
 type OnStaged = (path: string, name: string, staged?: HermesStagedUpload, mediaMime?: string) => void
 
+// Base64 uploads can take longer than the default browser API deadline.
+const BUFFERED_UPLOAD_TIMEOUT_MS = 180_000
+
 /** A clip goes to /api/chat/media-upload (base64 JSON, as image-upload), not the 16 MiB file route. */
 async function stageBrowserMedia(
   bootstrap: BrowserBootstrap,
@@ -139,7 +142,7 @@ async function stageBrowserMedia(
     method: 'POST',
     path: '/api/chat/media-upload',
     profile,
-    timeoutMs: 180_000
+    timeoutMs: BUFFERED_UPLOAD_TIMEOUT_MS
   })
 
   const payload = stageResponse(text)
@@ -354,7 +357,8 @@ export function createBrowserUploadsBridge({
         },
         method: 'POST',
         path: '/api/chat/image-upload',
-        profile
+        profile,
+        timeoutMs: BUFFERED_UPLOAD_TIMEOUT_MS
       })
 
       return uploaded.path || ''

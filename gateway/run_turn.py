@@ -1723,8 +1723,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         """``edit_streamed_message`` plus ``gateway_message_delivered`` (kind="final", streamed=True)
         when the in-place edit delivered the final reply (``response["already_sent"]`` set)."""
         from gateway.run_turn_final_reconcile import edit_streamed_message
-        await edit_streamed_message(_sc, source, response, content, **kwargs)
-        if response.get("already_sent"):
+        outcome = await edit_streamed_message(_sc, source, response, content, **kwargs)
+        if outcome is not None and not getattr(_sc, "_delivery_ambiguous", False):
             self._notify_streamed_final_delivered(_sc, source, session_key, content, session_id=session_id)
 
     def _notify_streamed_final_delivered(self, _sc, source, session_key, text, *, session_id=None) -> None:

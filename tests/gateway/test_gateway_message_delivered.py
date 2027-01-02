@@ -371,6 +371,22 @@ class TestStreamedFinal:
         response = _mark(consumer, confirmed=False)
         assert "already_sent" not in response and fired == []
 
+    @pytest.mark.parametrize("success", [False, True])
+    def test_uncertain_overflow_reconcile_does_not_notify(self, fired, success):
+        result = SendResult(success=success, message_id="56", raw_response={
+            "delivery_uncertain": True, "delivered_prefix": "complete answer"})
+        adapter = SimpleNamespace(edit_message=AsyncMock(return_value=result))
+        consumer = _consumer(final_content_delivered=True, delivered_final_matches=lambda _f: False, adapter=adapter)
+        response = _mark(consumer, confirmed=False)
+        assert response["already_sent"] is True and response["delivery_uncertain"] is True
+        assert fired == []
+
+    def test_receiptless_reconcile_does_not_notify(self, fired):
+        adapter = SimpleNamespace(edit_message=AsyncMock(return_value=None))
+        consumer = _consumer(final_content_delivered=True, delivered_final_matches=lambda _f: False, adapter=adapter)
+        _mark(consumer, confirmed=False)
+        assert fired == []
+
     def test_unconfirmed_stream_leaves_it_to_the_normal_send(self, fired):
         _mark(_consumer(), confirmed=False)
         assert fired == []   # the ledgered normal send fires instead — never both

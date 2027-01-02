@@ -231,6 +231,12 @@ def test_a_waived_run_that_ends_red_is_green_for_publication_only_while_every_re
     assert state({**green, CI_JOB: "failure"}) == "green"
     assert state({**green, "Build signed release candidates (win32-x64) / bundled win32-x64 (sign)": "failure"}) == "burned"
     assert state({**green, "Stable release is green": "failure"}) == "burned"
+    # Hermes Light: its Linux jobs never gate, its macOS and Windows ones do.
+    light = "Build diagnostic Hermes Light / "
+    for name in ("Linux arm64 / bundled linux-arm64", "Linux x64 / Smoke Linux x64 AppImage / Linux install and chat"):
+        assert state({**green, light + name: "failure"}) == "green", name
+    for name in ("light darwin-arm64", "light win32-x64", "Smoke Hermes Light on Windows x64 / Windows install and chat"):
+        assert state({**green, light + name: "failure"}) == "burned", name
 
 
 def test_a_red_best_effort_job_never_blocks_the_auto_waive_of_a_flaky_leg():

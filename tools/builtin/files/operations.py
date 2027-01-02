@@ -1002,10 +1002,8 @@ class ShellFileOperations(FileOperations):
 
         Base64-encodes the snippet so it survives every shell/quoting layer
         as pure ASCII: Windows ``subprocess`` list-arg quoting and ``bash``
-        double-quote processing both eat backslashes, which otherwise
-        corrupts Windows paths (``C:\\Users\\x``) and byte literals
-        (``b'\\xfe\\xff'``) embedded in a ``-c`` program. ``exec`` decodes
-        and runs it unchanged.
+        double-quote processing both eat backslashes, which corrupts Windows
+        paths (``C:\\Users\\x``) and byte literals in a ``-c`` program.
         """
         encoded = base64.b64encode(snippet.encode("utf-8")).decode("ascii")
         if py is None:
@@ -1013,6 +1011,14 @@ class ShellFileOperations(FileOperations):
         return self._exec(
             f"{py} -c \"import base64; exec(base64.b64decode('{encoded}').decode())\""
         )
+
+    def _exec_any_python(self, snippet: str) -> ExecuteResult:
+        """``python3``, else ``python``: the only name on some systems, and beside Microsoft's ``python3`` stand-in."""
+        for py in (None, "python"):
+            result = self._exec_python_snippet(snippet, py=py)
+            if result.exit_code != 127 and not (result.exit_code and "Python was not found" in (result.stdout or "")):
+                return result
+        return ExecuteResult(stdout=result.stdout, exit_code=127)
 
     def _try_read_utf16(self, path: str, offset: int, limit: int,
                         file_size: int) -> Optional[ReadResult]:
@@ -1023,10 +1029,7 @@ class ShellFileOperations(FileOperations):
             return None
         snippet = read_page_snippet(
             path, offset, limit, max_bytes=self._UTF16_MAX_BYTES, sample_bytes=self._UTF16_SAMPLE_BYTES)
-        result = self._exec_python_snippet(snippet)
-        if result.exit_code != 0 and "python3" in (result.stdout or ""):
-            result = self._exec_python_snippet(snippet, py="python")
-
+        result = self._exec_any_python(snippet)
         stdout = _strip_terminal_fence_leaks(result.stdout or "")
         marker = stdout.find("HERMES_UTF16:OK")
         if result.exit_code != 0 or marker < 0:
@@ -1595,13 +1598,10 @@ class ShellFileOperations(FileOperations):
             "    print(str(exc), file=sys.stderr); sys.exit(1)\n"
         )
 
-        result = self._exec_python_snippet(snippet)
-
-        # Fall back to ``python`` (remote backends / older systems where there's no
-        # ``python3`` symlink but a ``python`` binary is on PATH).
-        if result.exit_code != 0 and "python3" in (result.stdout or ""):
-            result = self._exec_python_snippet(snippet, py="python")
-
+        result = self._exec_any_python(snippet)
+        if result.exit_code == 127:  # no Python there at all
+            arg = self._escape_shell_arg(path)
+            result = self._exec(f"[ ! -d {arg} ] || [ -L {arg} ] || {{ echo 'is a directory'; exit 2; }}; rm -f -- {arg} 2>&1")
         if result.exit_code != 0:
             return WriteResult(error=f"Failed to delete {path}: {(result.stdout or '').strip() or 'unknown error'}")
         return WriteResult()

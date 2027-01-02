@@ -9,6 +9,8 @@ import { INSTALL_STAMP, type InstallStamp, type PayloadRuntime } from './install
 export interface PayloadInfo extends PayloadRuntime {
   root: string
   shim: string
+  /** `shim` is a Windows app alias, the one program of this payload that Light can start. */
+  viaAlias?: boolean
 }
 
 export function bundledPayload(
@@ -55,7 +57,7 @@ export function bundledBackend(payload: PayloadInfo, args: string[], env: NodeJS
     command: payload.shim,
     args: [...args],
     env: { ...env, HERMES_RUNTIME_DIR: payload.toolsDir },
-    ...payloadTicketRuntime(payload),
+    ...(payload.viaAlias ? { viaAlias: true } : payloadTicketRuntime(payload)),
     root: payload.repoDir,
     bootstrap: false,
     shell: false,

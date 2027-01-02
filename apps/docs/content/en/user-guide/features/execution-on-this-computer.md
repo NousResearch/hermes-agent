@@ -75,10 +75,33 @@ Deleting an agent from the Desktop app removes its setting, so a new agent creat
 name is asked again; renaming it keeps the setting. Removing a connection, or pointing it at
 another machine, removes the settings of every agent on it.
 
-**Hermes Light** asks in the same way and keeps its own answers, apart from the full Desktop app's. On
-Windows the first command after **Allow** can take a minute while Light unpacks its built-in Git. Pointing a
+**Hermes Light** asks in the same way and keeps its own answers, apart from the full Desktop app's. The first
+command after **Allow** takes longer while Light unpacks the tools it carries. Pointing a
 connection at another machine clears only the agents you allowed; the ones you turned off stay off. For a
 gateway Light has no saved connection for, nothing is saved and **Allow** covers that chat.
+
+## Tools the agent can use there
+
+Commands run with the programs already on your computer. Where you have no working Python, Node.js, uv,
+ripgrep or Git, the agent gets the copy that comes with the Desktop app; yours always wins, and nothing is
+installed system-wide. The stand-ins an operating system ships (the Microsoft Store's `python3`, and macOS's
+`python3` and `git` without the developer tools) do not count as your own. Git Bash on Windows and the
+computer-use driver come with the app too.
+
+The app puts these tools in its own data folder the first time you allow an agent, so the first command takes
+longer. Full Desktop does that only when your computer lacks at least one of them, and then sets up the whole set
+(over 400 MB); its local agent does not use them. **Hermes Light**, which has no agent of its own, always sets
+them up, with the computer-use driver. A Desktop app installed from source offers the copies Hermes has already
+installed for itself.
+
+The **Commands** row under **This computer** (**Commands and computer use** in Light) removes the tools again,
+until you choose **Install** there or allow an agent again. Updates keep the Python that virtual environments were
+made with; removing the tools removes it, and those environments stop working. What an agent adds with
+`npm install -g` is gone after an update that replaces the tools.
+
+The Git that comes with the app on macOS and Linux reads your usual Git settings. It has no Git LFS and no
+credential manager: for private repositories over HTTPS, set up a credential helper or use an SSH address. Hermes
+Light also uses it to install desktop plugins when your computer has no working Git.
 
 ## What the agent sees
 

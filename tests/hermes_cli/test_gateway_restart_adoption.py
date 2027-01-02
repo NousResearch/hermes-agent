@@ -28,3 +28,23 @@ def test_user_restart_never_reads_the_system_unit(tmp_path, monkeypatch):
     gw.systemd_restart(system=False)
 
     assert seen == [(False, 5151)]
+
+
+def test_systemd_restart_starts_a_unit_that_was_not_running_the_gateway(monkeypatch):
+    """Start at login was turned on while the gateway ran: nothing relaunches it, so waiting for that is down time."""
+    calls = []
+    for name, value in {
+        "_systemd_scope_preamble": lambda *args, **_: False,
+        "refresh_systemd_unit_if_needed": lambda system=False: None,
+        "_get_restart_exit_wait_budget": lambda: 27.0,
+        "_graceful_restart_via_sigusr1": lambda pid, timeout, **_: True,
+        "_read_systemd_unit_properties": lambda **_: {"ActiveState": "inactive", "MainPID": "0"},
+        "_run_systemctl": lambda args, **_: calls.append(args[0]),
+        "_wait_for_systemd_service_restart": lambda **_: calls.append("wait") or True,
+    }.items():
+        monkeypatch.setattr(gw, name, value)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda: 654)
+
+    gw.systemd_restart()
+
+    assert calls == ["reset-failed", "start", "wait"]

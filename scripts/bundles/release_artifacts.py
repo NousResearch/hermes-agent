@@ -1372,7 +1372,6 @@ def write_embedded_appinstaller(out: Path, *, tag: str, archive: str, bundle: st
 
 
 STABLE_DARWIN_DMG_CONTENT_TYPE = "application/x-apple-diskimage"
-STABLE_DARWIN_DMG_DISPOSITION = 'attachment; filename="HermesBundled-mac-arm64.dmg"'
 WINDOWS_MSIXBUNDLE_CONTENT_TYPE = "application/msixbundle"
 
 
@@ -1562,6 +1561,7 @@ def _check_stable_dmg_state(
     tag: str,
     expected_size: int,
     expected_sha256: str,
+    disposition: str,
 ) -> bool:
     from hermes_cli.update_channel import is_canary_tag, is_commit_tag
     from scripts.releases import semver
@@ -1585,7 +1585,7 @@ def _check_stable_dmg_state(
         and existing.header("x-amz-meta-sha256") == expected_sha256
         and existing.header("x-amz-meta-release") == tag
         and existing.header("cache-control") == "no-store"
-        and existing.header("content-disposition") == STABLE_DARWIN_DMG_DISPOSITION
+        and existing.header("content-disposition") == disposition
         and existing.header("content-type") == STABLE_DARWIN_DMG_CONTENT_TYPE
     )
     return not matches_live
@@ -1659,24 +1659,65 @@ def _verify_public_bytes(public_base: str, key: str, expected_bytes: bytes) -> N
 
 
 @dataclass(frozen=True)
-class StableDownloads:
-    """The stable macOS DMG alias and downloads page for one accepted candidate.
-
-    ``prepare`` runs every check (the DMG receipt, its source object and the single-copy limit,
-    the order against the live alias and page) before any feed moves. ``promote`` calls
-    ``publish_dmg`` right after the macOS feed, so a failed copy leaves the Windows and Termux
-    pointers on the previous release, and ``publish_page`` after every feed pointer, so a failed
-    feed write leaves the page there too. Each object this promotion writes or finds already in
-    place is read back through the public origin."""
+class StableDmg:
+    """One app's stable macOS DMG alias for one release. ``prepare`` checks the source object, the
+    single-copy limit and the order against the live alias; ``publish`` copies and reads it back."""
 
     tag: str
     public_base: str
     creds: dict[str, str] = field(repr=False)
     base: str
     bucket: str
-    source_dmg: CopySource
-    dmg_sha256: str
-    dmg_needs_copy: bool
+    key: str
+    source: CopySource
+    sha256: str
+    disposition: str
+    needs_copy: bool
+
+    @classmethod
+    def prepare(cls, *, tag: str, public_base: str, source_key: str, size: int, sha256: str,
+                light: bool = False) -> StableDmg:
+        from scripts.releases import r2
+
+        creds, base, bucket = r2.credentials()
+        now = r2.amz_timestamp()
+        key = r2.channel_dmg_key_for("stable", light=light)
+        disposition = f'attachment; filename="{key.rsplit("/", 1)[-1]}"'
+        source = r2.copy_source(creds, base, bucket, source_key, now, expected_size=size)
+        needs_copy = _check_stable_dmg_state(
+            r2.head_object(creds, base, bucket, key, now),
+            tag=tag, expected_size=size, expected_sha256=sha256, disposition=disposition)
+        return cls(tag=tag, public_base=public_base, creds=creds, base=base, bucket=bucket, key=key,
+                   source=source, sha256=sha256, disposition=disposition, needs_copy=needs_copy)
+
+    def publish(self) -> None:
+        from scripts.releases import r2
+
+        if self.needs_copy:
+            r2.copy_object(
+                self.creds, self.base, self.bucket, self.source, self.key, r2.amz_timestamp(),
+                content_type=STABLE_DARWIN_DMG_CONTENT_TYPE, content_disposition=self.disposition,
+                metadata={"sha256": self.sha256, "release": self.tag, "source": self.source.key},
+            )
+        _verify_public_head_size(self.public_base, self.key, self.source.size)
+
+
+@dataclass(frozen=True)
+class StableDownloads:
+    """The stable macOS DMG alias and downloads page for one accepted candidate.
+
+    ``prepare`` runs every check (the DMG receipt, its source object and the single-copy limit,
+    the order against the live alias and page) before any feed moves. ``promote`` calls
+    ``dmg.publish`` right after the macOS feed, so a failed copy leaves the Windows and Termux
+    pointers on the previous release, and ``publish_page`` after every feed pointer, so a failed
+    feed write leaves the page there too. Each object this promotion writes or finds already in
+    place is read back through the public origin."""
+
+    public_base: str
+    creds: dict[str, str] = field(repr=False)
+    base: str
+    bucket: str
+    dmg: StableDmg
     page_bytes: bytes | None = field(repr=False)
     page_conditions: dict[str, str] | None
 
@@ -1691,37 +1732,15 @@ class StableDownloads:
         repo = os.environ.get("GITHUB_REPOSITORY") or DEFAULT_REPO
         page_bytes = render_channel_page_from_manifest(manifest, public_base, repo=repo).encode("utf-8")
         creds, base, bucket = r2.credentials()
-        now = r2.amz_timestamp()
-        source_dmg = r2.copy_source(creds, base, bucket, source_dmg_key, now, expected_size=dmg_item["size"])
-        dmg_needs_copy = _check_stable_dmg_state(
-            r2.head_object(creds, base, bucket, r2.channel_dmg_key_for("stable"), now),
-            tag=manifest["tag"],
-            expected_size=dmg_item["size"],
-            expected_sha256=dmg_item["sha256"],
-        )
+        dmg = StableDmg.prepare(tag=manifest["tag"], public_base=public_base, source_key=source_dmg_key,
+                                size=dmg_item["size"], sha256=dmg_item["sha256"])
         page_bytes, page_conditions = _check_stable_page_state(
             R2ChannelStore(creds, base, bucket).get(r2.channel_page_key_for("stable")),
             tag=manifest["tag"],
             page_bytes=page_bytes,
         )
-        return cls(
-            tag=manifest["tag"], public_base=public_base, creds=creds, base=base, bucket=bucket,
-            source_dmg=source_dmg, dmg_sha256=dmg_item["sha256"],
-            dmg_needs_copy=dmg_needs_copy, page_bytes=page_bytes, page_conditions=page_conditions,
-        )
-
-    def publish_dmg(self) -> None:
-        from scripts.releases import r2
-
-        dmg_key = r2.channel_dmg_key_for("stable")
-        if self.dmg_needs_copy:
-            r2.copy_object(
-                self.creds, self.base, self.bucket, self.source_dmg, dmg_key, r2.amz_timestamp(),
-                content_type=STABLE_DARWIN_DMG_CONTENT_TYPE,
-                content_disposition=STABLE_DARWIN_DMG_DISPOSITION,
-                metadata={"sha256": self.dmg_sha256, "release": self.tag, "source": self.source_dmg.key},
-            )
-        _verify_public_head_size(self.public_base, dmg_key, self.source_dmg.size)
+        return cls(public_base=public_base, creds=creds, base=base, bucket=bucket, dmg=dmg,
+                   page_bytes=page_bytes, page_conditions=page_conditions)
 
     def publish_page(self) -> None:
         from scripts.releases import r2
@@ -1771,7 +1790,7 @@ def promote(manifest: dict, root: Path, public_base: str, *, verified_root: Path
     finalize(tag=manifest["tag"], dir=root, archive=manifest["archive"], verify_bytes=False)
     publish_pointer = _pointer_publisher(manifest["tag"], public_base)
     if stable_downloads is not None:
-        stable_downloads.publish_dmg()
+        stable_downloads.dmg.publish()
         publish_pointer("releases/win32/stable/stable.appinstaller", appinstaller)
     else:
         # The canary feed keeps its bundle beside it, as it always has: canary archives are pruned

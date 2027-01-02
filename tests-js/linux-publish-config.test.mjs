@@ -16,7 +16,8 @@ const linuxPublish = (env) => JSON.parse(execFileSync(process.execPath, ['-e',
 it.each([
   ['bundled', 'v0.28.0', 'stable', false],
   ['bundled', 'canary.20260906T000000Z-v0.29.0', 'canary', false],
-  ['light', 'canary.20260906T000000Z-v0.29.0', 'canary', true]
+  ['light', 'canary.20260906T000000Z-v0.29.0', 'canary', true],
+  ['light', 'v0.28.0', 'stable', true]
 ])('the %s AppImage of %s bakes the %s feed the client reads', (variant, tag, channel, light) => {
   const baked = linuxPublish({ HERMES_DESKTOP_VARIANT: variant, HERMES_PAYLOAD_TAG: tag })
   // R2 answers a multipart Range request with 400, which turns every delta into a full download.
@@ -28,7 +29,7 @@ it.each([
 })
 
 it('bakes no feed where nothing publishes one', () => {
-  expect(linuxPublish({ HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: 'v0.28.0' })).toBeNull()
+  expect(linuxPublish({ HERMES_DESKTOP_VARIANT: 'light', HERMES_BUILD_COMMIT: 'a'.repeat(40) })).toBeNull()
   expect(linuxPublish({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_PAYLOAD_TAG: 'v0.28.0', CLOUDFLARE_R2_PUBLIC_URL: '' }))
     .toBeNull()
   expect(linuxPublish({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_BUILD_COMMIT: 'a'.repeat(40) })).toBeNull()

@@ -88,7 +88,9 @@ try {
     # Stable admission checks that quad against the claim epoch; here it must only match the input manifest (above).
     $appInstaller = Suspend-SmokeAppInstallerOnLaunch $pkg.PackageFamilyName $pkg.PackageFullName
     # Light finds its updates only through the feed Windows registered from the package.
-    if ($Variant -eq 'light' -and $Tag -and -not "$($appInstaller.uri)".EndsWith('/releases/win32/light/canary/canary.appinstaller')) {
+    $channel = if ($Tag -like 'canary.*') { 'canary' } else { 'stable' }
+    if ($Variant -eq 'light' -and $Tag -and $Tag -notlike 'commit.*' -and
+        -not "$($appInstaller.uri)".EndsWith("/releases/win32/light/$channel/$channel.appinstaller")) {
         throw "Hermes Light did not register its own update feed (got '$($appInstaller.uri)')"
     }
     @{ packageFullName=$pkg.PackageFullName; publisher=$pkg.Publisher; architecture=$pkg.Architecture.ToString();
@@ -103,6 +105,15 @@ try {
         } else {
             Run-Node @((Join-Path $Assets 'desktop-smoke.ts'), '--exe', $exe, '--root', $root, '--origin', 'bundled',
                 '--home', $HomeDir, '--user-data', $UserData, '--out', $Out, '--phase', 'installed', '--expect-commit', $Commit)
+            # A remote agent gets this app's tools too. Only the package's alias may start what is inside it.
+            # A retried older release is smoked by this script too, and its app has no such tools.
+            if (Select-String -Quiet -SimpleMatch '"portable-git"' (Join-Path $root 'hermes-agent\pm\lock.json')) {
+                $alias = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\$($pkg.PackageFamilyName)\hermes*.exe") |
+                    Sort-Object { $_.Name.Length } | Select-Object -First 1
+                if (-not $alias) { throw 'The package has no hermes command' }
+                Run-Node @((Join-Path $Assets 'light-smoke.ts'), '--exe', $exe, '--hermes', $alias.FullName, '--work', (Join-Path $Work 'remote'),
+                    '--out', $Out, '--expect-commit', $Commit)
+            }
         }
     } finally { Pop-Location }
     # Plugins whose Python dependencies PM builds must work inside the package (#135236).

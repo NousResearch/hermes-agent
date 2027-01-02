@@ -14,41 +14,24 @@ import type {
   UserDeviceState
 } from '../../../shared/src/user-device'
 
-export type LightRipgrepAction = 'state' | 'install' | 'cancel' | 'remove'
+/** `toolkit`: Python, Node, uv, ripgrep, and where the app carries them so, Git and cua-driver. */
+export type LightToolName = 'git' | 'toolkit'
 
-export interface LightRipgrepState {
-  version: string
-  status:
-    | 'missing'
-    | 'installing'
-    | 'cancelled'
-    | 'installed'
-    | 'failed'
-    | 'invalid'
-    | 'removeFailed'
-    | 'removing'
-    | 'unavailable'
-}
-
-export type LightToolName = 'git' | 'cua-driver'
-
-export type LightToolsAction = LightRipgrepAction
+export type LightToolsAction = 'state' | 'install' | 'cancel' | 'remove'
 
 export interface LightToolsState {
-  /** `none`: this computer already has them, or Light has none for it. */
+  /** `none`: this computer already has them, or this build carries none. */
   status: 'none' | 'missing' | 'installing' | 'cancelled' | 'failed' | 'installed' | 'removing' | 'removeFailed'
   /** What is being installed or an install would add, else what is installed. */
   tools: LightToolName[]
-  /** What Light put on this computer and can remove. */
+  /** What the toolkit holds, by name. */
+  programs: string[]
+  /** What the app put on this computer and can remove. */
   installed: LightToolName[]
-  /** Still to download for `tools`. */
-  megabytes: number
-  percent?: number
 }
 
 export interface UserDeviceBridge {
   tools?: (action: LightToolsAction) => Promise<LightToolsState>
-  ripgrep?: (action: LightRipgrepAction) => Promise<LightRipgrepState>
   state: () => Promise<UserDeviceState>
   /** Light saves On only with the digest of the gateway the switch or card was shown for. */
   setMode: (agent: UserDeviceAgent, mode: UserDeviceMode, displayedTarget?: string) => Promise<UserDeviceState>

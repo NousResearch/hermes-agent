@@ -1145,7 +1145,7 @@ def test_reconcile_promotes_linux_stable_feeds_only_after_actual_publication(tmp
         version,
         manifest_digest=manifest_digest,
         final_tags=False,
-        lanes=lane_set.select(with_=["linux"]),
+        lanes=lane_set.select(with_=["linux"], without=["light"]),
     )
     # Stage Linux handoffs and cross-run smoke evidence under rc.1-v0.23.6 (for commit 'a'*40).
     monkeypatch.setattr("tests.scripts.test_release_linux.COMMIT", commit)
@@ -1189,6 +1189,27 @@ def test_reconcile_promotes_linux_stable_feeds_only_after_actual_publication(tmp
 def _linux_record(archive="rc.1-v0.23.6"):
     return {"state": "published", "lanes": frozenset({"linux"}), "version": "0.23.6",
             "tag": "v0.23.6", "claim_tag": archive, "commit": "a" * 40}
+
+
+@pytest.mark.parametrize("failed,red", [([], False), (["linux"], False), (["windows"], True), (None, True)])
+def test_light_left_behind_fails_the_pass_only_for_macos_and_windows(monkeypatch, failed, red):
+    from scripts.releases import light, sequencer
+
+    seen = []
+
+    def publish(record, base):
+        seen.append((record["version"], base))
+        if failed is None:
+            raise OSError("R2 is down")
+        return {"published": [], "failed": failed, "held": [], "page": None, "agents": []}
+
+    monkeypatch.setattr(light, "publish_stable", publish)
+    records = [{**_linux_record(), "version": version, "state": state, "lanes": frozenset(lanes)} for version, state, lanes in (
+        ("0.23.9", "green", ["light"]), ("0.23.10", "published", ["light"]), ("0.23.8", "published", ["light"]),
+        ("0.23.11", "published", ["docker"]))]
+    error = sequencer._reconcile_light({"CLOUDFLARE_R2_PUBLIC_URL": "https://cdn.example"}, records)
+    assert seen == [("0.23.10", "https://cdn.example")]
+    assert bool(error) is red
 
 
 def test_reconcile_linux_warns_when_a_truncated_r2_read_outlasts_the_retries(r2_server, monkeypatch, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name

@@ -194,6 +194,13 @@ wait_mount_gone "$mount2"
 unpack_count=$(grep -Fc '[payload] unpacking the AppImage payload' "$work/home/logs/desktop.log" || true)
 [[ $unpack_count == 1 ]] || fail "Expected exactly one payload unpack across both launches, saw $unpack_count"
 
+# A remote agent uses this computer: its tools come out of the app. The app's own agent is the gateway.
+# A retried older release is smoked by this script too, and its app has no such tools.
+if grep -q '"portable-git"' "$payload_root/hermes-agent/pm/lock.json"; then
+  mkdir "$work/remote"
+  "$node" "$assets/light-smoke.ts" --exe "$installed" --hermes "$cli_target" --work "$work/remote" --out "$out" --expect-commit "$commit"
+fi
+
 sha256sum "$artifact" > "$out/artifact-after.sha256"
 cmp "$out/artifact-before.sha256" "$out/artifact-after.sha256"
 

@@ -4,10 +4,10 @@ import { createPrimaryRemoteChecks } from './global-remote-in-use'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
-import { lightToolsDir } from './light-tools'
+import { lightBundledGit, lightToolsDir } from './light-tools'
 import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, GATEWAY_RESTART_CLIENT_TIMEOUT_MS, gatewayOwnerProfile, gatewayRestartReason, localGatewayDial, nativeGatewayHttpHeaders, primaryGatewayLaunch, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { attachRunningLocalGateway, profileBeforeConnect } from './local-gateway-attach'
-import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
+import { closeGatewayTicketBridges, createGatewayTicketResolver, type ResolvedTicketBackend } from './local-gateway-python'
 import { looksBinary } from './looks-binary'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
 const localGatewayDials = createLocalGatewayDials()
@@ -391,7 +391,7 @@ import { notifyLauncherWindowRevealed } from './linux-launcher-ready'
 import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia-egl-fallback'
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
-import { assertLocalAgentStartable, localAgentDefaultChosen, localAgentPrimaryChosen, localAgentUsed, prepareLocalAgentUpdate, registerLocalAgent, runnablePayload } from './local-agent/host'
+import { assertLocalAgentStartable, localAgentDefaultChosen, localAgentPrimaryChosen, localAgentUsed, prepareLocalAgentPackageUpdate, prepareLocalAgentUpdate, registerLocalAgent, runnablePayload } from './local-agent/host'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { createLocalFileUploader, requestPayload, writePayload } from './local-file-upload'
 import { isLaunchableLocalPath } from './local-filesystem-path'
@@ -3057,7 +3057,7 @@ const resolveGitBinary = cachedBinaryResolver(async () => {
   if (!IS_WINDOWS) {
     const candidates = findPathCandidates('git')
 
-    return resolvePosixGitBinary({ candidates, fallbackDirs: POSIX_SANE_PATH_ENTRIES, fileExists, binaryRuns })
+    return resolvePosixGitBinary({ bundled: lightBundledGit(), candidates, fallbackDirs: POSIX_SANE_PATH_ENTRIES, fileExists, binaryRuns })
   }
 
   // The bundled payload's Git (a Store/MSIX install has no other), fixed
@@ -3302,7 +3302,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
           feedBaseUrl: resolveDesktopFeedBaseUrl(), identityName: PRODUCT_IDENTITY.msixAppIdWithOrg,
           appVersion: INSTALL_STAMP?.channelBuild?.windowsVersion ?? app.getVersion(),
           log: rememberLog, teardownBundledBackend: handoff.teardown, restoreBundledBackend: handoff.restore,
-          emitUpdateProgress, activeWork: handoff.activeWork
+          emitUpdateProgress, activeWork: handoff.activeWork, prepareCompanion: prepareLocalAgentPackageUpdate
         },
         target
       )
@@ -4765,7 +4765,7 @@ async function resolveHermesBackend(backendArgs: string[], progress?: typeof adv
   }
 }
 
-interface ResolvedHermesBackend {
+interface ResolvedHermesBackend extends Pick<ResolvedTicketBackend, 'ticketCommand' | 'ticketEnv' | 'viaAlias'> {
   kind: string
   label: string
   command: string | null
@@ -4775,8 +4775,6 @@ interface ResolvedHermesBackend {
   shell: boolean
   local?: LocalSetupKind
   root?: string
-  ticketCommand?: string
-  ticketEnv?: NodeJS.ProcessEnv
   installStamp?: Readonly<InstallStamp> | null
   activeRoot?: string
   isPackaged?: boolean
@@ -15021,7 +15019,7 @@ ipcMain.on('hermes:feature-flags', (event: IpcMainEvent): void => {
   const isMainSender = !mainWindow || mainWindow.isDestroyed() || event.sender.id === mainWindow.webContents.id
   const isRemote = Boolean(windowConnectionRoutes.get(event.sender.id) || primaryBackendIsRemote())
   const remoteLaunch = !isMainSender || windowConnectionRoutes.get(event.sender.id) || !primaryBackendIsRemote() ? null : resolveRemoteLaunchTarget({ profile: primaryProfileKey(), config: readDesktopConnectionConfig(), registry: readAvailableConnections(), env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, normalizeBaseUrl: normalizeRemoteBaseUrl, loadNativeTokens: _loadNativeTokens, decryptHeaders: decryptRemoteHeaders, decryptSecret: decryptDesktopSecret })
-  event.returnValue = resolveLaunchFacts({ argv: process.argv, canary: resolveUpdaterChannelFromStamp() === 'canary', localProfile: isRemote ? null : profileBeforeConnect({ hermesHome: HERMES_HOME, profile: readActiveDesktopProfile() }, primaryProfileKey()), packaged: app.isPackaged, remoteLaunch })
+  event.returnValue = resolveLaunchFacts({ argv: process.argv, canary: resolveUpdaterChannelFromStamp() === 'canary', deviceTools: lightToolsDir() !== null, localProfile: isRemote ? null : profileBeforeConnect({ hermesHome: HERMES_HOME, profile: readActiveDesktopProfile() }, primaryProfileKey()), packaged: app.isPackaged, remoteLaunch })
 })
 
 ipcMain.on('hermes:translucency', (_event, payload) => {

@@ -41,6 +41,9 @@ class DeviceEnvironment(BaseEnvironment):
     is_local = False
     uses_host_filesystem = False
     exact_read_chunk_bytes = _FETCH_CHUNK_BYTES
+    # The app defines this (electron/user-device/executor.ts): it adds the tools it supplies to PATH. The saved PATH
+    # is from the chat's first command, and the tools may have been installed or moved by an app update since.
+    _after_snapshot = "declare -F _hermes_device_tools >/dev/null && _hermes_device_tools"
 
     def __init__(self, route: DeviceRoute, cwd: str, timeout: int):
         self._route = route

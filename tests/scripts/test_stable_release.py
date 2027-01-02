@@ -436,7 +436,7 @@ def test_claim_object_movement_and_lightweight_tags_fail_closed(tmp_path, monkey
         "claim_tag": "rc.1-v1.2.3", "claim_object": claim_object,
         "tag": "v1.2.3", "version": "1.2.3", "attempt": 1, "commit": commit,
         # A claim cut before lanes existed reads as the lane set that gated the same jobs.
-        "autopublish": False, "lanes": lane_set.DEFAULT, "require_green": True,
+        "autopublish": False, "lanes": lane_set.DEFAULT - {"light"}, "require_green": True,
         "claim_epoch": 1_790_000_000, "policy": "stable",
     }
     # The metadata binds the attempt its ref names.
@@ -503,10 +503,10 @@ def test_a_claim_cut_before_lanes_existed_reads_as_the_lane_set_that_gated_the_s
            "claimEpoch": 1_790_000_000}
     raw = json.dumps(old, sort_keys=True, separators=(",", ":"))
     parsed = _claim_metadata(raw, version="0.21.7", attempt=11, commit=commit)
-    assert parsed == {**old, "lanes": lane_set.DEFAULT}
+    assert parsed == {**old, "lanes": lane_set.DEFAULT - {"light"}}
     assert old == json.loads(raw)  # the caller's record is not mutated
     both = {**old, "includeMacosIntel": False, "includeTermux": True}
-    assert validate_claim(both, version="0.21.7", attempt=11, commit=commit)["lanes"] == lane_set.DEFAULT | {"termux"}
+    assert validate_claim(both, version="0.21.7", attempt=11, commit=commit)["lanes"] == lane_set.DEFAULT - {"light"} | {"termux"}
     # macOS Intel is no longer built: a claim that opted into it cannot be honoured.
     with pytest.raises(ValueError, match="metadata is invalid: it opts into macOS Intel"):
         validate_claim({**old, "includeMacosIntel": True}, version="0.21.7", attempt=11, commit=commit)
@@ -529,10 +529,8 @@ def test_a_claim_cut_before_lanes_existed_reads_as_the_lane_set_that_gated_the_s
                   {**new, "lanes": "windows"}, {**old, "lanes": ["docker"]}):
         with pytest.raises(ValueError, match="metadata is invalid"):
             validate_claim(wrong, version="0.21.7", attempt=11, commit=commit)
-    # A lane stable can never run is refused at admission, not silently dropped from the run.
-    with pytest.raises(ValueError, match="stable claim cannot run light"):
-        validate_claim({**new, "lanes": ["docker", "light"], "lanesRevision": lane_set.LANES_REVISION},
-                       version="0.21.7", attempt=11, commit=commit)
+    light = {**new, "lanes": ["docker", "light"], "lanesRevision": lane_set.LANES_REVISION}
+    assert validate_claim(light, version="0.21.7", attempt=11, commit=commit)["lanes"] == frozenset({"docker", "light"})
 
 
 def test_a_default_claim_builds_no_termux_and_lanes_restore_it(
@@ -540,9 +538,8 @@ def test_a_default_claim_builds_no_termux_and_lanes_restore_it(
     from scripts.releases import stable
 
     # A stable release never runs the canary or commit publication jobs.
-    # Light has only canary feeds, so a stable claim never builds it, even asked for every lane.
-    never = {"publish-canary", "publish-commit", "candidates-light"}
-    off = {"candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64", *never}
+    never = {"publish-canary", "publish-commit"}
+    off = {"candidates-termux", "termux-checks", *never}
     required = ["admit", *lane_set.JOB_LANES]
     default = stable.gate_expectations(required, lane_set.DEFAULT)
     assert {name for name, result in default.items() if result == "skipped"} == off

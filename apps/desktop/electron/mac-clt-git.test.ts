@@ -378,3 +378,26 @@ test.skipIf(process.platform === 'win32')('the main thread can release a pending
   fs.writeFileSync(release, '')
   assert.equal(await pending, '/Developer')
 })
+
+test('the app’s own git is used only when the computer has none that works', async () => {
+  const dir = makeTempDir('hermes-mac-clt-bundled-')
+  const stub = makeExecutable(path.join(dir, 'usr_bin', 'git'))
+  const theirs = makeExecutable(path.join(dir, 'homebrew', 'git'))
+
+  const select = (candidates: string[], works = true) =>
+    resolvePosixGitBinary({
+      bundled: '/app/git',
+      candidates,
+      platform: 'darwin',
+      env: {},
+      appleStubPath: stub,
+      developerDirProbe: async () => '',
+      cache: createCltGitCache(),
+      fileExists: candidate => fs.existsSync(candidate),
+      binaryRuns: async () => works
+    })
+
+  assert.equal(await select([stub]), '/app/git')
+  assert.equal(await select([stub, theirs]), theirs)
+  assert.equal(await select([theirs], false), '/app/git')
+})

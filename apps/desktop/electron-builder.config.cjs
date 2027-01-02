@@ -92,10 +92,7 @@ if (!/^\d+\.\d+\.\d+$/.test(electronVersion)) {
 const feedChannel = channel === 'canary' || channel === 'light-canary' ? 'canary' : 'stable'
 const macFeed = channelRequest ? null : feedContract.darwinFeed(feedChannel, light)
 const publicUrl = feedContract.feedBaseUrl(process.env.CLOUDFLARE_R2_PUBLIC_URL)
-// Only Canaries publish a Light AppImage feed; a stable Light would poll one that doesn't exist.
-const linuxFeed = channelRequest || (light && feedChannel !== 'canary')
-  ? null
-  : feedContract.linuxFeed(feedChannel, 'x64', light)
+const linuxFeed = channelRequest ? null : feedContract.linuxFeed(feedChannel, 'x64', light)
 const autoUpdateFeed = sideloadAutoUpdateFeed({
   tag: process.env.HERMES_PAYLOAD_TAG,
   store,
@@ -177,6 +174,9 @@ module.exports = {
     ...(['bundled', 'store'].includes(process.env.HERMES_DESKTOP_VARIANT || '')
       ? [{ from: 'build/agent-payload', to: 'agent-payload' }]
       : []),
+    // Put outside the app before a remote agent runs them (electron/light-tools.ts). Full Desktop copies the tools from
+    // its agent payload, so this has only what that copy needs besides them.
+    ...(process.env.HERMES_DESKTOP_VARIANT ? [{ from: 'build/device-tools', to: 'device-tools' }] : []),
     {
       from: 'assets/icon.ico',
       to: 'icon.ico'

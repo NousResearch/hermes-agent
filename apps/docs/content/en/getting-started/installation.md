@@ -17,39 +17,52 @@ platform-gated features are supported), see **[Platform Support](./platform-supp
 ## Quick Install
 ### Desktop packages on macOS, Windows, and Linux
 
-Download **Stable** for macOS or Windows from the
-[Hermes website](https://hermesagent.com/). On Linux, use
-[`install.sh`](#linux--macos--wsl2) if your Stable release doesn't list an
-AppImage. You can also build an AppImage with `scripts/build-bundle.sh` (see the
+Download **Stable** from the [Hermes website](https://hermesagent.com/) or the
+[Stable downloads page](https://hermes-assets.nousresearch.com/releases/stable/index.html).
+There are two apps:
+
+- **Hermes Light** is the default and the small download. It has no agent inside.
+  When you open it, you connect to an agent running on another computer or server,
+  or add the full agent to this computer. You can also add it later from
+  **Settings → Machines**, and removing it keeps your chats, memory and settings.
+- **Hermes Desktop** is the large download, with the agent already inside.
+
+Each app updates itself and stays the app you chose: an update never turns
+Hermes Desktop into Hermes Light. The two can be installed side by side. The
+**Microsoft Store** has only Hermes Desktop. Switching that listing to Light
+would change the app existing Store users already have.
+
+On Linux, use [`install.sh`](#linux--macos--wsl2) if your Stable release doesn't
+list an AppImage. You can also build an AppImage with `scripts/build-bundle.sh` (see the
 [desktop build guide](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/BUILDING.md)).
 A local build is a one-off commit build: its CLI command is
 `hermes-<short-sha>`, and it does not update itself.
 
 - **Windows (Windows 11 22H2 / `10.0.22621.0` or later, x64 or ARM64):**
-  install from the Microsoft Store, or download the `.appinstaller` file and
+  download the `.appinstaller` file (or install Hermes Desktop from the Microsoft Store) and
   open it with Windows App Installer to install the signed MSIX bundle and
   register its update source. Microsoft Store packages have separate Store
   ownership.
 - **macOS (macOS 13 Ventura or later, Apple Silicon `arm64`):** open the DMG,
-  then copy `Hermes Agent.app` to Applications. The ZIP artifact carries the
+  then copy the app (`Hermes Light.app` or `Hermes Agent.app`) to Applications. The ZIP artifact carries the
   signed app used by the in-app updater.
 - **Linux (AppImage, `x86_64` or `arm64`):** make the `.AppImage` executable
-  (`chmod +x HermesBundled-*.AppImage`) and run it. Requires **Ubuntu 22.04 /
+  (`chmod +x Hermes*.AppImage`) and run it. Requires **Ubuntu 22.04 /
   Debian 12 (`glibc 2.35`)** or later on `x86_64` (optional CUDA/ROCm local
   inference engines require `glibc 2.38`),
   or **Ubuntu 24.04 / Debian 13 (`glibc 2.39`)** or later on `arm64`. On the
-  first launch of each build from its FUSE mount, the AppImage unpacks its
+  first launch of each build from its FUSE mount, the Hermes Desktop AppImage unpacks its
   bundled `agent-payload` into
   `$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
   (`~/.local/share/hermes/bundles/` when `XDG_DATA_HOME` is unset), so CLI
   symlinks (`~/.local/bin/`) and the background gateway remain usable after the
   AppImage exits. An extracted AppImage makes no copy and runs the payload in
   place (see the note below). Canary lists the AppImages and updates the Linux
-  feeds only after both architectures pass install and chat checks. Stable
-  releases include Linux only when built with `--with linux`; the Stable feeds
-  advance only after publication and verification of both builds.
+  feeds only after both architectures pass install and chat checks. Stable lists
+  Hermes Light for Linux under the same rule, and includes Hermes Desktop for
+  Linux only in releases built with `--with linux`.
 
-Bundled packages contain the agent, Python, supported dependencies, and prebuilt
+Hermes Desktop packages contain the agent, Python, supported dependencies, and prebuilt
 interfaces. First launch does not build that base runtime. Provider access and
 optional integrations can still require network access. See
 [Bundled desktop updates](./updating.md#bundled-desktop-updates) for package
@@ -59,19 +72,17 @@ sizes and expected download versus local install/swap times.
 alongside Stable as **Hermes Agent Canary** (`hermes-canary`). Back up your
 Hermes home before trying it: both apps share your agents, configuration, and
 sessions. The [Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html)
-lists macOS and Windows packages and, when available, Linux AppImages.
+lists both apps for macOS and Windows and, when available, Linux AppImages.
 
 A `Hermes-Setup` bootstrap installer is different: it downloads a source
 installation and builds the desktop app. See [Hermes Desktop](../user-guide/desktop.md).
 
-Stable has no separate remote-only download. To use Desktop with a Hermes
-backend on another machine, install one of the packages above and connect it
-from **Settings → Machines**; see
+Both apps can use a Hermes agent on another machine. Hermes Light asks for one
+on its welcome screen, and both connect from **Settings → Machines**; see
 [Connecting to a remote backend](../user-guide/desktop.md#connecting-to-a-remote-backend).
-Canary also offers **Hermes Light**, a smaller app that asks for a remote
-connection on its welcome screen. On Linux you can add a local agent to it from
-the welcome screen or **Settings → Machines**. The agent updates with the app,
-and removing it keeps your chats, memory and settings.
+You can add the full agent to Hermes Light on macOS, Windows and Linux, from the
+welcome screen or **Settings → Machines**. The agent updates with the app, and
+removing it keeps your chats, memory and settings.
 
 :::note[Desktop bundle OS requirements and fallbacks]
 - **macOS Desktop Bundle:** requires **macOS 13 Ventura or later on Apple Silicon (`arm64`)**. Intel (x86_64) Macs and macOS 12 Monterey or earlier are not supported by the desktop bundle — use the [CLI / source installer (`install.sh`)](#linux--macos--wsl2) below.

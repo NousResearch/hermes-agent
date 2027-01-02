@@ -28,7 +28,6 @@ import { SettingsCard, SettingsGroup } from '../settings/settings-card'
 
 import type { AgentRouteOwner } from './data'
 import { agentMachine } from './landing'
-import { LightRipgrepSetting } from './light-ripgrep-setting'
 import { LightToolsSetting } from './light-tools-setting'
 
 /** A registry connection other than This device is another machine; so is a primary configured
@@ -205,7 +204,8 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
     return null
   }
 
-  const offersTools = device.on && Boolean(userDeviceBridge()?.tools)
+  // Only Light brings Git Bash there.
+  const offersTools = device.on && Boolean(device.state.boundToGateway && userDeviceBridge()?.tools)
 
   return (
     <SettingsGroup title={copy.section}>
@@ -218,7 +218,6 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
           wide={redesign}
         />
         <LightToolsSetting offer={device.on} />
-        <LightRipgrepSetting />
       </SettingsCard>
     </SettingsGroup>
   )

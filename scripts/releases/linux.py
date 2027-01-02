@@ -77,7 +77,7 @@ class AdmissionResult:
 
 def linux_feed_spec(channel: str, arch: str, *, light: bool = False) -> dict[str, Any]:
     """Feed directory and filename contract (parity with apps/desktop/update-feed.cjs)."""
-    if channel not in ({"canary"} if light else {"canary", "stable"}):
+    if channel not in {"canary", "stable"}:
         raise ValueError(f"Unsupported Linux feed channel: {channel!r}")
     if arch not in APPIMAGE_ARCH:
         raise ValueError(f"Unsupported Linux architecture: {arch!r}")
@@ -427,7 +427,7 @@ def _put_and_verify_feed(
         raise ValueError(f"Linux {plan['arch']} feed readback differs after PUT to {plan['key']}")
 
 
-def _try_refresh_canary_downloads_page(
+def _try_refresh_downloads_page(
     *,
     creds: dict[str, str],
     base: str,
@@ -436,12 +436,12 @@ def _try_refresh_canary_downloads_page(
     rows: str,
     insert: Callable[[str], str | None],
 ) -> str:
-    page_key = r2.channel_page_key_for("canary")
+    page_key = r2.channel_page_key_for(r2.channel_for_tag(tag))
     store = R2ChannelStore(creds, base, bucket)
     for attempt in range(2):
         current = store.get(page_key)
         if current is None:
-            print(f"::warning::{page_key} is absent; leaving canary downloads page untouched", file=sys.stderr)
+            print(f"::warning::{page_key} is absent; leaving the downloads page untouched", file=sys.stderr)
             return "skipped:missing"
         existing_bytes, etag = current
         existing_html = existing_bytes.decode("utf-8")
@@ -449,7 +449,7 @@ def _try_refresh_canary_downloads_page(
         if existing_tag != tag:
             print(
                 f"::warning::{page_key} describes {existing_tag!r} rather than {tag!r}; "
-                "leaving canary downloads page untouched",
+                "leaving the downloads page untouched",
                 file=sys.stderr,
             )
             return "skipped:mismatched_build"
@@ -487,7 +487,7 @@ def _try_refresh_canary_downloads_page(
     return "skipped:conflict"
 
 
-def refresh_canary_downloads_page(
+def refresh_downloads_page(
     *,
     creds: dict[str, str],
     base: str,
@@ -496,13 +496,13 @@ def refresh_canary_downloads_page(
     rows: str,
     insert: Callable[[str], str | None],
 ) -> str:
-    """Rewrite the live canary downloads page through ``insert`` while it still describes ``tag``.
+    """Rewrite the live downloads page of ``tag``'s channel through ``insert`` while it still describes ``tag``.
 
     ``insert`` maps the page's HTML to the HTML with this caller's ``rows``, or None when it cannot
     place them. Downstream of feed publication: an error here must never undo or fail live feeds.
     """
     try:
-        return _try_refresh_canary_downloads_page(
+        return _try_refresh_downloads_page(
             creds=creds,
             base=base,
             bucket=bucket,
@@ -510,9 +510,9 @@ def refresh_canary_downloads_page(
             rows=rows,
             insert=insert,
         )
-    except Exception as err:  # health: allow BLE001 -- downstream canary page refresh must never fail already-published feeds
+    except Exception as err:  # health: allow BLE001 -- downstream page refresh must never fail already-published feeds
         print(
-            f"::warning::failed to refresh {r2.channel_page_key_for('canary')} for {tag} "
+            f"::warning::failed to refresh {r2.channel_page_key_for(r2.channel_for_tag(tag))} for {tag} "
             f"after {rows} feed publication: {err}",
             file=sys.stderr,
         )
@@ -548,6 +548,7 @@ def publish_admitted(
     arch_evidence: Mapping[str, ArchEvidence],
     authority: ChannelAuthority,
     archive: str | None = None,
+    light: bool = False,
 ) -> dict[str, Any]:
     """Publish both Linux updater feeds only when admission and preflight pass for both arches.
 
@@ -567,14 +568,14 @@ def publish_admitted(
             "canary_page": None,
         }
 
-    plans = plan_linux_feeds(feeds_by_arch, tag, archive=archive)
+    plans = plan_linux_feeds(feeds_by_arch, tag, archive=archive, light=light)
     creds, base, bucket = r2.credentials()
     written, skipped = write_feeds(plans, creds, base, bucket)
 
     canary_page: str | None = None
     if authority.channel == "canary":
         sizes = {plan["artifact_key"]: plan["feed"]["files"][0].get("size") for plan in plans.values()}
-        canary_page = refresh_canary_downloads_page(
+        canary_page = refresh_downloads_page(
             creds=creds,
             base=base,
             bucket=bucket,
@@ -592,13 +593,19 @@ def publish_admitted(
     }
 
 
-def load_feeds_from_dir(directory: str, tag: str) -> dict[str, str]:
+def _staged(name: str, light: bool) -> str:
+    """``name`` as the shared claim archive keys it: Light's feeds, receipts and evidence sit beside
+    full Desktop's under a prefix (scripts/releases/light.py)."""
+    return f"light-{name}" if light else name
+
+
+def load_feeds_from_dir(directory: str, tag: str, *, light: bool = False) -> dict[str, str]:
     """Read both staged Linux feed files from ``directory`` for ``tag``."""
     channel = "canary" if is_canary_tag(tag) else "stable"
     feeds: dict[str, str] = {}
     for arch in ARCHES:
         spec = linux_feed_spec(channel, arch)
-        path = os.path.join(directory, spec["fileName"])
+        path = os.path.join(directory, _staged(spec["fileName"], light))
         if not os.path.isfile(path):
             raise FileNotFoundError(f"Missing staged Linux {arch} feed file: {path}")
         with open(path, encoding="utf-8-sig") as handle:
@@ -612,25 +619,26 @@ def fetch_staged_feeds(
     directory: str,
     *,
     archive: str | None = None,
+    light: bool = False,
 ) -> dict[str, str]:
     """Download both staged Linux feeds through the receipt-bound handoff transport, then read them."""
     channel = "canary" if is_canary_tag(tag) else "stable"
     for arch in ARCHES:
         # One receipt per fetch, so each arch's feed can only come from that arch's own receipt.
-        include = linux_feed_spec(channel, arch)["fileName"]
-        handoff.fetch(archive or tag, commit, [f"linux-{arch}"], Path(directory), [include])
-    return load_feeds_from_dir(directory, tag)
+        include = _staged(linux_feed_spec(channel, arch)["fileName"], light)
+        handoff.fetch(archive or tag, commit, [_staged(f"linux-{arch}", light)], Path(directory), [include])
+    return load_feeds_from_dir(directory, tag, light=light)
 
 
 def _is_true(value: str | None) -> bool:
     return (value or "").strip().lower() == "true"
 
 
-def evidence_key(archive: str) -> str:
+def evidence_key(archive: str, *, light: bool = False) -> str:
     """Immutable R2 key for cross-run Linux smoke evidence under a claim archive."""
     if not archive or "/" in archive or ".." in archive:
         raise ValueError(f"Invalid archive tag: {archive!r}")
-    return r2.staging_key_for(archive, EVIDENCE_FILENAME)
+    return r2.staging_key_for(archive, _staged(EVIDENCE_FILENAME, light))
 
 
 def parse_evidence(
@@ -714,6 +722,7 @@ def record_evidence(
     commit: str,
     arch_evidence: Mapping[str, ArchEvidence],
     archive: str | None = None,
+    light: bool = False,
 ) -> dict[str, Any]:
     """Persist immutable cross-run Linux smoke evidence under releases/tag/<archive>/.
 
@@ -728,8 +737,8 @@ def record_evidence(
         return {"recorded": False, "key": None, "reasons": reasons}
 
     with tempfile.TemporaryDirectory() as directory:
-        feeds = fetch_staged_feeds(tag, commit, directory, archive=archive_tag)
-    plans = plan_linux_feeds(feeds, tag, archive=archive_tag)
+        feeds = fetch_staged_feeds(tag, commit, directory, archive=archive_tag, light=light)
+    plans = plan_linux_feeds(feeds, tag, archive=archive_tag, light=light)
     creds, base, bucket = r2.credentials()
     now = r2.amz_timestamp()
     for arch in ARCHES:
@@ -737,7 +746,7 @@ def record_evidence(
         artifact_url = r2.R2Scope.configured().object_url(base, bucket, plans[arch]["artifact_key"])
         r2.verify_remote_artifact(artifact_url, creds, now, entry["size"], entry["sha512"])
 
-    key = evidence_key(archive_tag)
+    key = evidence_key(archive_tag, light=light)
     payload_text = json.dumps(
         {
             "schema": 1,
@@ -767,14 +776,14 @@ def record_evidence(
     return {"recorded": True, "key": key, "skipped": False, "reasons": []}
 
 
-def record_evidence_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
+def record_evidence_from_env(env: Mapping[str, str] | None = None, *, light: bool = False) -> dict[str, Any]:
     """Record cross-run Linux smoke evidence from workflow env when both arches passed."""
     source = os.environ if env is None else env
     tag = (source.get("RELEASE_TAG") or "").strip()
     archive = (source.get("RELEASE_ARCHIVE_TAG") or tag).strip()
     commit = (source.get("RELEASE_COMMIT") or "").strip()
     evidence = _evidence_from_env(source, archive, commit)
-    return record_evidence(tag=tag, commit=commit, arch_evidence=evidence, archive=archive)
+    return record_evidence(tag=tag, commit=commit, arch_evidence=evidence, archive=archive, light=light)
 
 
 def read_evidence(
@@ -782,24 +791,26 @@ def read_evidence(
     commit: str,
     *,
     archive: str | None = None,
+    light: bool = False,
 ) -> dict[str, ArchEvidence] | None:
     """Read and validate staged Linux smoke evidence from R2, or return None on 404."""
     archive_tag = archive or tag
     creds, base, bucket = r2.credentials()
     now = r2.amz_timestamp()
-    text = _get_r2_text(creds, base, bucket, evidence_key(archive_tag), now)
+    text = _get_r2_text(creds, base, bucket, evidence_key(archive_tag, light=light), now)
     if text is None:
         return None
     return parse_evidence(text, tag=tag, commit=commit, archive=archive_tag)
 
 
-def publish_stable_record(record: Mapping[str, Any]) -> dict[str, Any]:
+def publish_stable_record(record: Mapping[str, Any], *, light: bool = False) -> dict[str, Any]:
     """Publish stable Linux updater feeds for a sequencer-verified published release.
 
     Only records whose ``state == 'published'`` and whose lanes include ``'linux'``
-    are eligible; held rehearsals, abandoned claims, and releases without the
-    opt-in Linux lane return immediately with zero R2 requests.
+    (``'light'`` for Hermes Light's AppImages) are eligible; held rehearsals, abandoned
+    claims, and releases without that lane return immediately with zero R2 requests.
     """
+    lane = "light" if light else "linux"
     if record.get("state") != "published":
         return {
             "published": False,
@@ -807,23 +818,23 @@ def publish_stable_record(record: Mapping[str, Any]) -> dict[str, Any]:
             "skipped": [],
             "reasons": [f"release state is {record.get('state')!r}, not 'published'"],
         }
-    if "linux" not in record.get("lanes", ()):
+    if lane not in record.get("lanes", ()):
         return {
             "published": False,
             "written": [],
             "skipped": [],
-            "reasons": ["linux lane was not opted into for this release"],
+            "reasons": [f"the {lane} lane was off for this release"],
         }
     tag = str(record["tag"])
     archive = str(record["claim_tag"])
     commit = str(record["commit"])
-    evidence = read_evidence(tag, commit, archive=archive)
+    evidence = read_evidence(tag, commit, archive=archive, light=light)
     if evidence is None:
         return {
             "published": False,
             "written": [],
             "skipped": [],
-            "reasons": [f"missing staged Linux smoke evidence receipt at {evidence_key(archive)}"],
+            "reasons": [f"missing staged Linux smoke evidence receipt at {evidence_key(archive, light=light)}"],
         }
     authority = ChannelAuthority(
         channel="stable",
@@ -840,7 +851,7 @@ def publish_stable_record(record: Mapping[str, Any]) -> dict[str, Any]:
             "reasons": list(admission.reasons),
         }
     with tempfile.TemporaryDirectory() as directory:
-        feeds = fetch_staged_feeds(tag, commit, directory, archive=archive)
+        feeds = fetch_staged_feeds(tag, commit, directory, archive=archive, light=light)
     return publish_admitted(
         tag=tag,
         commit=commit,
@@ -848,6 +859,7 @@ def publish_stable_record(record: Mapping[str, Any]) -> dict[str, Any]:
         feeds_by_arch=feeds,
         arch_evidence=evidence,
         authority=authority,
+        light=light,
     )
 
 
@@ -893,18 +905,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Linux AppImage updater feed publication")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("publish", help="Publish Linux updater feeds when admission and preflight pass")
-    sub.add_parser("record-evidence", help="Persist cross-run Linux smoke evidence under the claim archive")
+    recording = sub.add_parser("record-evidence", help="Persist cross-run Linux smoke evidence under the claim archive")
+    recording.add_argument("--light", action="store_true", help="Record Hermes Light's AppImages instead of full Desktop's")
     args = parser.parse_args(argv)
     if args.command == "publish":
         result = publish_from_env()
         tag = os.environ.get("RELEASE_TAG", "").strip()
         if result["published"] and is_canary_tag(tag):
             result["agents"] = local_agent.publish(
-                tag, os.environ.get("RELEASE_ARCHIVE_TAG", "").strip() or tag, os.environ["RELEASE_COMMIT"].strip())
+                tag, os.environ.get("RELEASE_ARCHIVE_TAG", "").strip() or tag, os.environ["RELEASE_COMMIT"].strip(),
+                local_agent.LINUX_TARGETS)
         print(json.dumps(result, sort_keys=True))
         return 0
     if args.command == "record-evidence":
-        result = record_evidence_from_env()
+        result = record_evidence_from_env(light=args.light)
         print(json.dumps(result, sort_keys=True))
         return 0
     return 2

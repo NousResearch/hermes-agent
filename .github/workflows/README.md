@@ -837,8 +837,13 @@ jobs: they stage to the tag archive and gate nothing
 (`scripts.releases.job_groups.DIAGNOSTIC_JOBS`). On canaries, `stable-release.yml`'s
 `publish-linux-updater` writes the Linux canary feeds only when both arches staged and passed
 the diagnostic smoke and `publish-canary` succeeded; its failure blocks nothing. `desktop-release-light.yml`
-builds and smokes Hermes Light (the remote-only Desktop) for macOS, Windows and Linux on canaries,
-signed as full Desktop is on each platform and equally non-gating; `publish-light` then moves each platform's Light feed on its own.
+builds and smokes Hermes Light, the default desktop download, for macOS, Windows and Linux on canary and
+stable claims, signed as full Desktop is on each platform. On a canary it gates nothing, and `publish-light`
+moves each platform's Light feed on its own. On stable, a red macOS or Windows job blocks `publishable`, Linux
+never gates, `stage-light-evidence` records the AppImage smokes, and `Stable Release Publication`'s sequencer
+moves the stable Light feeds once the release is public. A commit claim builds it with `--with light` (macOS and
+Windows): its build legs get no R2 secret, and `stage-commit` stages from the controller's code. The Microsoft
+Store package stays full Desktop.
 
 | Mode | How it starts | Key inputs | Publishes |
 |---|---|---|---|

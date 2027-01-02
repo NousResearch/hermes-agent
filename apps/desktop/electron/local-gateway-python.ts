@@ -83,9 +83,9 @@ class TicketBridge {
   private output = ''
   private closed = false
 
-  constructor(command: string, cwd: string, env: NodeJS.ProcessEnv, private key: string) {
+  constructor(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, private key: string) {
     // SAFETY: stdio is explicitly ['pipe', 'pipe', 'pipe'], so stdin/stdout/stderr are non-null streams.
-    this.child = spawn(command, ['-P', '-u', '-c', TICKET_SCRIPT], hiddenWindowsChildOptions({
+    this.child = spawn(command, [...args, TICKET_SCRIPT], hiddenWindowsChildOptions({
       cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe']
     })) as ChildProcessWithoutNullStreams
     this.child.stderr.resume()
@@ -195,7 +195,7 @@ export function releaseGatewayTicketBridges(): void {
   bridgesHeld = false
 }
 
-interface ResolvedTicketBackend {
+export interface ResolvedTicketBackend {
   command: string | null
   kind: string
   shell?: boolean
@@ -204,6 +204,15 @@ interface ResolvedTicketBackend {
   /** A bundled CLI still launches normally, but ticket minting needs its interpreter. */
   ticketCommand?: string
   ticketEnv?: NodeJS.ProcessEnv
+  /** `command` is a Windows app alias: its Python cannot be started, so the launcher runs the helper. */
+  viaAlias?: boolean
+}
+
+interface TicketRuntime {
+  command: string
+  /** Precedes the helper's code. */
+  args?: string[]
+  env?: NodeJS.ProcessEnv
 }
 
 const RUNTIME_COMMAND_TIMEOUT_MS = 30_000
@@ -273,7 +282,11 @@ function hasBackendCommand(backend: ResolvedTicketBackend): backend is ResolvedT
   return Boolean(backend.command)
 }
 
-export async function ticketRuntimeFor(backend: ResolvedTicketBackend): Promise<{ command: string; env?: NodeJS.ProcessEnv }> {
+export async function ticketRuntimeFor(backend: ResolvedTicketBackend): Promise<TicketRuntime> {
+  if (backend.viaAlias && hasBackendCommand(backend)) {
+    return { command: backend.command, args: ['--run-module', 'hermes_cli.run_code'], env: backend.env }
+  }
+
   if (backend.ticketCommand) {
     return { command: backend.ticketCommand, env: { ...backend.env, ...backend.ticketEnv } }
   }
@@ -295,7 +308,7 @@ export async function ticketRuntimeFor(backend: ResolvedTicketBackend): Promise<
  *  start just resolved, so the first ticket does not repeat that start's runtime probes: on a cold Windows
  *  machine they can outlast the first connection's time limit (#175814). */
 export function createGatewayTicketResolver(resolveBackend: () => Promise<ResolvedTicketBackend>, cwd: () => string) {
-  let cached: Promise<{ command: string; env?: NodeJS.ProcessEnv }> | undefined
+  let cached: Promise<TicketRuntime> | undefined
   let cachedGeneration = -1
   let started: undefined | { backend: ResolvedTicketBackend; generation: number }
 
@@ -334,7 +347,7 @@ export function createGatewayTicketResolver(resolveBackend: () => Promise<Resolv
 }
 
 export function mintGatewayTicketWithPython(
-  backend: { command: string; env?: NodeJS.ProcessEnv },
+  backend: TicketRuntime,
   cwd: string,
   endpoint: TicketEndpoint,
   purpose: GatewayTicketPurpose
@@ -349,7 +362,7 @@ export function mintGatewayTicketWithPython(
   let bridge = bridges.get(key)
 
   if (!bridge) {
-    bridge = new TicketBridge(backend.command, cwd, env, key)
+    bridge = new TicketBridge(backend.command, backend.args ?? ['-P', '-u', '-c'], cwd, env, key)
     bridges.set(key, bridge)
   }
 

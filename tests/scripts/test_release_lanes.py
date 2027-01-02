@@ -12,7 +12,7 @@ def test_diagnostic_linux_is_neither_a_bundle_nor_a_candidate():
 @pytest.mark.parametrize("kwargs,expected", [
     # The request that motivated lanes: only the Windows bundles and the image, no tests.
     ({"only": ["windows", "docker"]}, {"windows", "docker"}),
-    ({"with_": ["termux", "linux"]}, set(lane_set.NAMES) - {"light"}),
+    ({"with_": ["termux", "linux"]}, set(lane_set.NAMES)),
     ({"without": ["macos-arm64", "upgrade"]}, set(lane_set.DEFAULT) - {"macos-arm64", "upgrade"}),
     ({"only": ["windows"], "with_": ["smoke"], "without": ["windows"]}, {"smoke"}),
     ({"only": []}, set()),
@@ -110,7 +110,7 @@ def test_a_claim_without_a_lanes_revision_keeps_the_store_bundle_it_was_cut_with
 def test_a_pre_lanes_claim_reads_only_while_it_left_macos_intel_out():
     """Published pre-lanes claims carry includeMacosIntel:false; no build can honour true any more."""
     legacy = {"skipBundles": False, "skipTests": False}
-    assert lane_set.claim_lanes({**legacy, "includeMacosIntel": False}) == lane_set.DEFAULT
+    assert lane_set.claim_lanes({**legacy, "includeMacosIntel": False}) == lane_set.DEFAULT - {"light"}
     with pytest.raises(ValueError, match="invalid: it opts into macOS Intel.*no longer built"):
         lane_set.claim_lanes({**legacy, "includeMacosIntel": True})
 
@@ -136,9 +136,18 @@ def test_the_desktop_channel_moves_only_for_the_full_desktop_set():
     assert not lane_set.moves_channels(["windows"]) and not lane_set.moves_channels([])
 
 
-def test_light_builds_on_every_canary_and_no_other_release():
-    assert "light" in lane_set.CANARY
-    for policy in ("stable", "commit"):
-        assert not lane_set.jobs_to_run(lane_set.NAMES, policy)["candidates-light"], policy
-        with pytest.raises(ValueError, match="light"):
-            lane_set.select(with_=["light"], policy=policy)
+def test_light_builds_by_default_on_stable_and_canary_and_by_request_on_a_commit():
+    for lanes, policy in ((lane_set.DEFAULT, "stable"), (lane_set.CANARY, "canary")):
+        jobs = lane_set.jobs_to_run(lanes, policy)
+        # The Linux Light downloads its agent from full Desktop's Linux build.
+        assert jobs["candidates-light"] and jobs["candidates-linux-x64"] and jobs["candidates-linux-arm64"], policy
+    assert "light" not in lane_set.select(policy="commit")
+    commit = lane_set.jobs_to_run(lane_set.select(with_=["light"], policy="commit"), "commit")
+    assert commit["candidates-light"] and not commit["candidates-linux-x64"]
+
+
+def test_a_claim_cut_before_stable_light_keeps_the_lanes_it_was_cut_with():
+    claim = {"lanes": sorted(lane_set.DEFAULT - {"light"}), "lanesRevision": lane_set.LANES_REVISION}
+    jobs = lane_set.jobs_to_run(lane_set.claim_lanes(claim))
+    assert not jobs["candidates-light"] and not jobs["candidates-linux-x64"]
+    assert jobs["publishable"] and jobs["publish-bundles"]

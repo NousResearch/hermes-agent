@@ -65,7 +65,7 @@ export interface UserDeviceAuthorityDeps {
   /** The shell `exec` spawns; null when none is installed. */
   shell: () => null | string
   /** Everything of the spawn spec that is the host's, not the request's. */
-  execHost: () => Pick<DeviceExecSpec, 'env' | 'isWindows' | 'spawnCwd'>
+  execHost: () => Pick<DeviceExecSpec, 'cuaDriver' | 'env' | 'isWindows' | 'spawnCwd' | 'tools'>
   run: (spec: DeviceExecSpec) => RunningDeviceExec
   now?: () => number
 }

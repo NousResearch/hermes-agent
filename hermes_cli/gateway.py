@@ -3579,11 +3579,7 @@ def _systemd_graceful_restart_action(system: bool, pid: int) -> str | None:
     """SIGUSR1-drain the live gateway ``pid``; return the follow-up ``systemctl`` verb (``"start"`` /
     ``"restart"``) the caller must still issue, or None when systemd already owns the relaunch."""
     scope_label = _service_scope_label(system).capitalize()
-    # Graceful in-band restart, mirroring the systemd branch. Previously this sent a bare SIGTERM and waited
-    # ``_get_restart_drain_timeout()`` — which defaults to 0, so the wait could never succeed and every
-    # restart fell through to ``kickstart -k``. A bare SIGTERM also leaves ``restart_requested`` False, so
-    # the gateway exits 1 instead of 75 and reports itself to chat as "shutting down" rather than
-    # "restarting", losing the resume_pending handoff. SIGUSR1 is the drain-aware path: refuse new turns,
+    # A bare SIGTERM loses the resume_pending handoff. SIGUSR1 is the drain-aware path: refuse new turns,
     # wait for in-flight work (``agent.restart_after_turn_timeout``), then stop() within
     # ``agent.restart_drain_timeout``. The wait budget must cover BOTH phases plus headroom (#77184) — the
     # raw drain timeout covers only the second. Announce the wait BEFORE it runs: it can last the full
@@ -3598,11 +3594,15 @@ def _systemd_graceful_restart_action(system: bool, pid: int) -> str | None:
     from gateway.status import get_process_start_time
     from hermes_cli.update_cmd_drain_report import drain_progress_reporter, leave_restart_pending
     born = get_process_start_time(pid)  # the identity signalled: a recycled PID never reads as pending
+    # systemd relaunches only what it runs, not a gateway that was up before its unit was installed.
+    unit_runs_it = _read_systemd_unit_properties(system=system).get("ActiveState") not in {"inactive", "failed"}
     if not _graceful_restart_via_sigusr1(pid, wait_budget, on_progress=drain_progress_reporter(budget_s=wait_budget)):
         if leave_restart_pending(pid, f"Gateway PID {pid}", start_time=born):  # the budget bounds the wait, never the work
             return None
         print(f"⚠ Graceful restart did not complete within {int(wait_budget)}s; forcing a service restart...")
         return "restart"
+    if not unit_runs_it:
+        return "start"
 
     # Exit 75 hands restart ownership to systemd; observe that replacement rather than restarting again.
     replacement_observed: list[bool] = []

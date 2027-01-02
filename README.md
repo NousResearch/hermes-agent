@@ -47,7 +47,7 @@ Use any model you want — [Nous Portal](https://portal.nousresearch.com), OpenR
 <tr>
   <td width="33%" align="center" valign="top">
     <a href="https://hermesagent.com/desktop#downloads"><img src="assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
-    <p dir="auto">Use the app on macOS, Windows, or Linux.</p>
+    <p dir="auto">Use the app on macOS, Windows, or Linux. The default download is Hermes Light, the small one: connect to an agent elsewhere, or add one to this computer from inside the app.</p>
     <a href="https://hermesagent.com/desktop#downloads"><strong>Download Desktop →</strong></a>
   </td>
   <td width="33%" align="center" valign="top">

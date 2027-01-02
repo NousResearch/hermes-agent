@@ -1,14 +1,10 @@
-/** Resumable download and unpacking of one agent archive. */
-import { spawn } from 'node:child_process'
+/** Resumable download of one agent archive. */
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import fs from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
-import { Writable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
-import zlib from 'node:zlib'
 
 import { DOWNLOAD_STALL_MS } from '../updater/download-stall'
 
@@ -167,55 +163,3 @@ export async function downloadAgent(
 
 export const downloadedBytes = (directory: string, release: AgentRelease) =>
   sizeOf(path.join(directory, archiveName(release)))
-
-/** tar can exit before its input is closed, which a pipeline straight into it reports as a failure. */
-function feedTar(stdin: Writable): Writable {
-  stdin.on('error', () => undefined)
-
-  return new Writable({
-    write(chunk, _encoding, done) {
-      if (stdin.destroyed) {
-        done()
-      } else {
-        stdin.write(chunk, () => done())
-      }
-    },
-    // Also runs after a failure, when tar would otherwise wait for more input.
-    destroy(error, done) {
-      stdin.end()
-      done(error)
-    }
-  })
-}
-
-/** Decompressed here because many systems have tar but no zstd. */
-export async function unpackAgent(archive: string, into: string): Promise<void> {
-  const tar = spawn('tar', ['-xf', '-', '--no-same-owner', '-C', into], { stdio: ['pipe', 'ignore', 'pipe'] })
-  let stderr = ''
-  tar.stderr.on('data', chunk => void (stderr = `${stderr}${chunk}`.slice(-2000)))
-
-  const exited = new Promise<null | number>((resolve, reject) => {
-    tar.on('error', reject)
-    tar.on('close', resolve)
-  })
-
-  const [fed, code] = await Promise.allSettled([
-    pipeline(createReadStream(archive), zlib.createZstdDecompress(), feedTar(tar.stdin)),
-    exited
-  ])
-
-  if (code.status === 'rejected') {
-    throw new LocalAgentFailure('failed', `Could not run tar: ${String(code.reason)}`)
-  }
-
-  if (code.value !== 0) {
-    throw new LocalAgentFailure(
-      /No space left|quota/i.test(stderr) ? 'space' : 'failed',
-      `Unpacking failed (${code.value}): ${stderr.trim()}`
-    )
-  }
-
-  if (fed.status === 'rejected') {
-    throw new LocalAgentFailure('verify', `The download could not be unpacked: ${String(fed.reason)}`)
-  }
-}

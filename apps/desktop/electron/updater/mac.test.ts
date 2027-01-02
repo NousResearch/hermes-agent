@@ -58,6 +58,18 @@ function fixture(version = '0.29.0') {
 afterEach(() => vi.useRealTimers())
 
 describe('macOS strategy', () => {
+  it('stops nothing until the companion of the update is ready', async () => {
+    const { deps, events } = fixture()
+    const prepareCompanion = vi.fn(async (_version: string) => void events.push('companion'))
+    const strategy = new MacStrategy({ ...deps, light: true, prepareCompanion })
+    prepareCompanion.mockRejectedValueOnce(new Error('offline'))
+    await expect(strategy.apply()).rejects.toThrow('offline')
+    expect(events).not.toContain('stop')
+
+    await strategy.apply()
+    expect(events.slice(-3)).toEqual(['companion', 'stop', 'install'])
+  })
+
   function installation() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-handoff-'))
     onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }))

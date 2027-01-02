@@ -263,7 +263,7 @@ export const EMBEDDED_APPINSTALLER_PATH = 'app\\resources\\Update.appinstaller'
  * Resolve the authoritative sideload Windows App Installer feed for uap13:AutoUpdate.
  * Strictly returns null for Store, commit, dev/local (no release tag or no HTTPS
  * R2 base), and unqualified channelRequest builds so only official stable/canary sideload
- * release packages embed AutoUpdate. Light has a feed on canary only.
+ * release packages embed AutoUpdate.
  *
  * @param {{ tag?: string, store?: boolean, light?: boolean, channelRequest?: unknown, publicUrl?: string | null, variant?: string }} params
  * @returns {{ channel: 'stable' | 'canary', publicBase: string } | null}
@@ -273,7 +273,7 @@ export function sideloadAutoUpdateFeed({ tag, store, light, channelRequest, publ
   const value = String(tag || '')
   /** @type {'stable' | 'canary' | null} */
   let channel = null
-  if (STABLE_TAG_RE.test(value) && !light) channel = 'stable'
+  if (STABLE_TAG_RE.test(value)) channel = 'stable'
   else if (CANARY_TAG_RE.test(value)) channel = 'canary'
   else return null
 

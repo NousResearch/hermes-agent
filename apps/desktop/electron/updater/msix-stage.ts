@@ -108,7 +108,7 @@ try {
 
 // Windows PowerShell 5.1 reads piped stdin in the console code page: a raw UTF-8 non-ASCII
 // profile path no longer opens, so the path travels as JSON \u escapes.
-function asciiJson(value: unknown): string {
+export function asciiJson(value: unknown): string {
   return JSON.stringify(value).replace(
     /[\u007f-\uffff]/g,
     (char: string): string => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`

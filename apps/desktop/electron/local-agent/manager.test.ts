@@ -11,15 +11,16 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { releaseTagVersion } from '../feature-flags'
 
-import { unpackAgent } from './download'
 import { type LifecycleResult, LocalAgent, type LocalAgentHost } from './manager'
 import { fetchAgentRelease, findAgentRelease, LocalAgentFailure } from './release'
 import { type AgentRecord, agentStoreRoot, buildKeys, linkedInPlace } from './store'
 import type { LocalAgentState } from './types'
+import { unpackAgent } from './unpack'
 
 const OLD = 'canary.20270101T000000Z-v1.0.0'
 const NEW = 'canary.20270102T000000Z-v1.0.0'
 const COMMIT = 'a'.repeat(40)
+const LINUX = { platform: 'linux', arch: 'x64' }
 
 let tmp: string
 let root: string
@@ -84,8 +85,8 @@ function launch(tag = OLD, overrides: Partial<LocalAgentHost> = {}) {
   const host: LocalAgentHost = {
     root,
     tag,
-    findRelease: () => findAgentRelease(origin, tag, 'x64'),
-    releaseFor: next => fetchAgentRelease(origin, next, 'x64'),
+    findRelease: () => findAgentRelease(origin, tag, LINUX),
+    releaseFor: next => fetchAgentRelease(origin, next, LINUX),
     findExisting: async () => null,
     hasSourceInstall: async () => false,
     holdBorrowed: async () => true,
@@ -201,23 +202,35 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect(launch().seen.record).toBeNull()
   })
 
-  test('tar exiting before its input is closed is not an error, and a truncated stream still is', async () => {
+  test('an archive unpacks as it was packed, and a cut-off one is refused', async () => {
     const dir = payload(path.join(tmp, 'src'), OLD)
-    const tar = execFileSync('tar', ['-cf', '-', '-C', dir, 'agent-payload'])
+    const base = path.join(dir, 'agent-payload')
+    const deep = path.join(base, ...Array.from({ length: 12 }, () => 'a-folder-with-a-long-name'))
+    fs.mkdirSync(deep, { recursive: true })
+    fs.writeFileSync(path.join(deep, 'ünïcode'), 'deep', { mode: 0o600 })
+    fs.writeFileSync(path.join(base, 'large'), randomBytes(3_000_001))
+    fs.linkSync(path.join(base, 'large'), path.join(base, 'same'))
+    fs.utimesSync(path.join(base, 'large'), 1e9, 1e9)
+    const tar = execFileSync('tar', ['--format=posix', '-cf', '-', '-C', dir, 'agent-payload'], { maxBuffer: 1e8 })
     const archive = path.join(tmp, 'agent.tar.zst')
-    const into = Array.from({ length: 20 }, () => fs.mkdtempSync(path.join(tmp, 'into-')))
+    const into = () => fs.mkdtempSync(path.join(tmp, 'into-'))
 
     fs.writeFileSync(archive, zlib.zstdCompressSync(tar))
-    await Promise.all(into.map(folder => unpackAgent(archive, folder)))
-    expect(into.filter(folder => !fs.existsSync(path.join(folder, 'agent-payload/bin/hermes')))).toEqual([])
+    const out = into()
+    await unpackAgent(archive, out)
+    expect(execFileSync('diff', ['-r', '--no-dereference', dir, out]).toString()).toBe('')
+    const unpacked = (...name: string[]) => fs.statSync(path.join(out, 'agent-payload', ...name))
+    expect(unpacked('bin/hermes').mode & 0o777).toBe(0o755)
+    expect(unpacked('large').mtimeMs).toBe(1e12)
+    expect(unpacked('same').ino).toBe(unpacked('large').ino)
 
+    // Complete files, but not the end of the stream: then its checksum never ran.
     const padded = zlib.zstdCompressSync(Buffer.concat([tar, Buffer.alloc(1_000_000)]))
-    fs.writeFileSync(archive, padded.subarray(0, padded.length - 4))
-    await expect(unpackAgent(archive, into[0])).rejects.toMatchObject({ code: 'verify' })
 
-    const whole = fs.readFileSync(archive)
-    fs.writeFileSync(archive, whole.subarray(0, 100_000))
-    await expect(unpackAgent(archive, into[1])).rejects.toThrow(/Unpacking failed|could not be unpacked/)
+    for (const length of [padded.length - 4, 100_000]) {
+      fs.writeFileSync(archive, padded.subarray(0, length))
+      await expect(unpackAgent(archive, into())).rejects.toMatchObject({ code: 'verify' })
+    }
   })
 
   test('a cancelled or dropped download resumes where it stopped', async () => {
@@ -347,6 +360,17 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect((await launch(NEW).agent.act('state')).version).toBe(releaseTagVersion(NEW))
   })
 
+  test('an app that lands on an older release than was staged still gets its own agent', async () => {
+    const LATER = 'canary.20270103T000000Z-v1.0.0'
+    ;[OLD, NEW, LATER].forEach(tag => publish(tag))
+    const run = launch()
+    await run.install()
+    await run.agent.prepareUpdate(releaseTagVersion(LATER)!, () => undefined)
+
+    await launch(NEW).agent.catchUp()
+    expect((await launch(NEW).agent.act('state')).version).toBe(releaseTagVersion(NEW))
+  })
+
   test('damaged files are reported and repaired', async () => {
     publish(OLD)
     const run = launch()
@@ -423,7 +447,7 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     await damaged.agent.prepareUpdate(releaseTagVersion(NEW)!, () => undefined)
     fs.rmSync((await damaged.agent.payload())!.shim)
     files.delete(`/releases/tag/${NEW}/agent.tar.zst`)
-    const later = launch(OLD, { findRelease: () => fetchAgentRelease(origin, NEW, 'x64') })
+    const later = launch(OLD, { findRelease: () => fetchAgentRelease(origin, NEW, LINUX) })
     expect(await later.install()).toMatchObject({ status: 'ready', version: releaseTagVersion(NEW) })
   })
 
@@ -453,7 +477,7 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
           throw new LocalAgentFailure('network', 'offline')
         }
 
-        return findAgentRelease(origin, NEW, 'x64')
+        return findAgentRelease(origin, NEW, LINUX)
       }
     })
     expect(await run.agent.act('state')).toMatchObject({ status: 'available', size: null, error: 'network' })
@@ -478,7 +502,7 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect((await launch().agent.act('state')).status).toBe('unavailable')
     publish(OLD)
     feed(OLD)
-    expect((await findAgentRelease(origin, NEW, 'x64'))?.tag).toBe(OLD)
+    expect((await findAgentRelease(origin, NEW, LINUX))?.tag).toBe(OLD)
   })
 
   test('an install that cannot read the saved data is not borrowed', async () => {
@@ -569,14 +593,14 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
 
   test('separate Hermes homes and app data get separate stores', () => {
     const env = { XDG_DATA_HOME: '/data' }
-    const usual = agentStoreRoot(env, '/u', '/u/.hermes')
+    const usual = agentStoreRoot(env, '/u', '/u/.hermes', OLD)
     expect(usual).toBe('/data/hermes/light-agent')
 
     const others = [
-      agentStoreRoot(env, '/u', '/u/.hermes-beta'),
-      agentStoreRoot(env, '/u', '/elsewhere'),
-      agentStoreRoot({ ...env, HERMES_DATA_DIR_SUFFIX: '-beta' }, '/u', '/u/.hermes'),
-      agentStoreRoot({ ...env, HERMES_DESKTOP_USER_DATA_DIR: '/rehearsal' }, '/u', '/u/.hermes')
+      agentStoreRoot(env, '/u', '/u/.hermes-beta', OLD),
+      agentStoreRoot(env, '/u', '/elsewhere', OLD),
+      agentStoreRoot({ ...env, HERMES_DATA_DIR_SUFFIX: '-beta' }, '/u', '/u/.hermes', OLD),
+      agentStoreRoot({ ...env, HERMES_DESKTOP_USER_DATA_DIR: '/rehearsal' }, '/u', '/u/.hermes', OLD)
     ]
     expect(new Set([usual, ...others]).size).toBe(5)
     expect(others.every(other => other.endsWith('/hermes/light-agent'))).toBe(true)

@@ -41,7 +41,7 @@ class Kind(enum.Enum):
     AGGREGATOR = "an aggregator that runs whatever upstream did"
     NEEDED = "a job other jobs wait on"
     CALL = "a reusable-workflow call"
-    # Job-level ``continue-on-error: true``: its red never fails its workflow, and jobs that
+    # Job-level ``continue-on-error``: its red never fails its workflow, and jobs that
     # need it see it succeed and run, so a red here hides no test (best-effort preparation).
     ADVISORY = "a best-effort job (continue-on-error) whose red fails nothing"
 
@@ -80,11 +80,19 @@ def aggregator(job: dict) -> bool:
     return "always()" in str(job.get("if", ""))
 
 
-def _kind(workflow: str, job_id: str) -> Kind:
+def _best_effort(job: dict, given: dict) -> bool:
+    """Whether ``continue-on-error`` holds: literally, or as the ``inputs.<name> == true`` its caller
+    passed a literal true for (``given``, the call's ``with``). Any other expression does not count."""
+    value = job.get("continue-on-error")
+    asked = re.fullmatch(r"\$\{\{ inputs\.([\w-]+) == true \}\}", value) if isinstance(value, str) else None
+    return value is True or (asked is not None and given.get(asked.group(1)) is True)
+
+
+def _kind(workflow: str, job_id: str, given: dict) -> Kind:
     jobs = jobs_of(workflow)
     if "uses" in jobs[job_id]:
         return Kind.CALL
-    if jobs[job_id].get("continue-on-error") is True:
+    if _best_effort(jobs[job_id], given):
         return Kind.ADVISORY
     if aggregator(jobs[job_id]):
         return Kind.AGGREGATOR
@@ -100,7 +108,7 @@ def _job(workflow: str, job_id: str, kind: Kind) -> Job:
         shown += _MATRIX
     uses = str(job.get("uses", ""))
     called = uses.removeprefix(_LOCAL) if uses.startswith(_LOCAL) else None
-    children = tuple(_job(called, child, _kind(called, child)) for child in jobs_of(called)) if called else ()
+    children = tuple(_job(called, child, _kind(called, child, job.get("with") or {})) for child in jobs_of(called)) if called else ()
     return Job(workflow, job_id, kind, re.compile(shown, re.DOTALL), "x".join(parts).count(_SEP) + 1,
                sum(map(len, parts)), len(parts) > 1, children)
 

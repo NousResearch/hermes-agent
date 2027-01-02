@@ -115,16 +115,17 @@ pnpm run pack         # unpacked app under release/ (no installer)
 These are ordinary packaging commands, not complete tagged payload builds.
 Use [BUILDING.md](BUILDING.md) for the native bundled builder, Azure/Apple
 signing, R2 artifact publication, and release gates. The current release matrix
-publishes Windows and macOS packages; Linux AppImages build on canary tags as
-unpublished diagnostic artifacts.
+publishes Hermes Light, the default download, and full Desktop for Windows and
+macOS. Linux AppImages publish when both architectures pass their smoke, and never
+hold a release back.
 
 ### How it works
 
 The bundled app carries the Electron shell, native React chat surface, and
 local agent payload. It runs the payload directly from resources. User data
 lives in `HERMES_HOME` outside the app. Bootstrap builds instead provision a
-source installation. A remote-only Light variant exists as a build target but
-is not published.
+source installation. Hermes Light carries no agent payload: it connects to an
+agent elsewhere, or downloads one for this computer on request.
 
 The app has three boundaries:
 

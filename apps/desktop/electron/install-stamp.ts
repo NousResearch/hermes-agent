@@ -147,13 +147,15 @@ export function installShape(stamp: Readonly<InstallStamp> | null = INSTALL_STAM
   return stamp?.payload === 'bundled' || (stamp?.payload === 'light' && added) ? 'bundled' : 'checkout'
 }
 
-/** Light canary builds for Linux can add the agent full Desktop ships (local-agent/). */
+/** The targets scripts/releases/local_agent.py publishes the agent for. */
+const AGENT_TARGETS = new Set(['linux-x64', 'linux-arm64', 'darwin-arm64', 'win32-x64', 'win32-arm64'])
+
+/** Released Light builds can add the agent full Desktop ships (local-agent/). */
 export function localAgentSupported(stamp: Readonly<InstallStamp> | null = INSTALL_STAMP): boolean {
   return (
     stamp?.payload === 'light' &&
-    process.platform === 'linux' &&
-    (process.arch === 'x64' || process.arch === 'arm64') &&
-    /^canary\./.test(stamp.tag ?? '')
+    AGENT_TARGETS.has(`${process.platform}-${process.arch}`) &&
+    /^(canary\.|v\d)/.test(stamp.tag ?? '')
   )
 }
 

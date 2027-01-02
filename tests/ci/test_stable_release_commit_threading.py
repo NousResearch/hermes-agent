@@ -84,6 +84,10 @@ def test_claim_admitting_workflows_verify_custody_and_checkout_admitted_sha():
             assert checkouts, f"{name}:{job_name} has no checkout"
             for step in checkouts:
                 ref = (step.get("with") or {}).get("ref", "")
+                if ref == "${{ github.sha }}":
+                    # Controller-only: it handles what a commit claim's unreviewed build left behind.
+                    assert "startsWith(inputs.tag, 'commit.')" in job["if"], f"{name}:{job_name}"
+                    continue
                 assert "needs.validate.outputs.sha" in ref, f"{name}:{job_name} checks out {ref!r}"
 
 

@@ -461,8 +461,9 @@ jobs:
   candidates-linux-x64:
     name: Build diagnostic Linux bundle (linux-x64)
     needs: [admit, archive-inputs]
-    # Diagnostic only (scripts/releases/lanes.py DIAGNOSTIC_CALLS): off on default stable,
-    # on for canaries, never in candidate-manifest, publish-canary, acceptance, or complete needs.
+    # Diagnostic only (scripts/releases/lanes.py DIAGNOSTIC_CALLS): runs for the `linux` lane, and for
+    # `light`, whose app downloads this build's agent. Never in candidate-manifest, publish-canary,
+    # acceptance, or complete needs.
     if: >-
       !cancelled() && needs.admit.result == 'success'
       && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
@@ -484,8 +485,9 @@ jobs:
   candidates-linux-arm64:
     name: Build diagnostic Linux bundle (linux-arm64)
     needs: [admit, archive-inputs]
-    # Diagnostic only (scripts/releases/lanes.py DIAGNOSTIC_CALLS): off on default stable,
-    # on for canaries, never in candidate-manifest, publish-canary, acceptance, or complete needs.
+    # Diagnostic only (scripts/releases/lanes.py DIAGNOSTIC_CALLS): runs for the `linux` lane, and for
+    # `light`, whose app downloads this build's agent. Never in candidate-manifest, publish-canary,
+    # acceptance, or complete needs.
     if: >-
       !cancelled() && needs.admit.result == 'success'
       && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
@@ -507,8 +509,10 @@ jobs:
   candidates-light:
     name: Build diagnostic Hermes Light
     needs: [admit, archive-inputs]
-    # Diagnostic only (scripts/releases/lanes.py DIAGNOSTIC_CALLS): canaries only, never in
-    # candidate-manifest, publish-canary, acceptance, or complete needs.
+    # Never in candidate-manifest, publish-canary or acceptance needs, so it cannot hold full Desktop
+    # back there. On a canary its jobs are best effort and it gates nothing. On a stable release a red
+    # macOS or Windows job turns this call red, and `publishable` requires it. The name keeps its
+    # prefix because the canary red tracker skips those jobs by it.
     if: >-
       !cancelled() && needs.admit.result == 'success'
       && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
@@ -521,6 +525,7 @@ jobs:
     uses: ./.github/workflows/desktop-release-light.yml
     secrets: inherit
     with:
+      bundle_env: ${{ needs.admit.outputs.bundle-env }}
       tag: ${{ needs.admit.outputs.tag }}
       claim-tag: ${{ needs.admit.outputs.claim-tag }}
       claim-object: ${{ needs.admit.outputs.claim-object }}
@@ -888,16 +893,18 @@ jobs:
   publishable:
     name: Stable release is publishable
     # Stable only (lanes.POLICY_JOBS). Passes once every job whose output ships passed: the
-    # builds, signing, staging and native smokes (candidate-manifest), Docker with its tests
-    # (publish-docker) and the versioned bundle publish (publish-bundles). The test callers keep
+    # builds, signing, staging and native smokes (candidate-manifest), Hermes Light for macOS and
+    # Windows (candidates-light, the default download), Docker with its tests (publish-docker) and
+    # the versioned bundle publish (publish-bundles). The test callers keep
     # running and reporting. The sequencer reads this job's success in a run still in progress
     # as "publishable with pending tests", which only `release.py publish --accept-pending`
     # ships (scripts/releases/sequencer.py); complete still waits for every test, and only a
-    # green (or accepted auto-waived) run autopublishes.
+    # green (or accepted auto-waived) run autopublishes. No canary runs this job, so there
+    # Light only delays `complete`, which reports last, and never changes its result.
     # The transition planners pin the published OLD before an early publication can move it
     # (else they would read this candidate as OLD and skip the signed-package tests); they are
     # waited for, not required.
-    needs: [admit, docker, candidate-manifest, publish-docker, publish-bundles, transitions-win32, transitions-darwin-arm64]
+    needs: [admit, docker, candidate-manifest, candidates-light, publish-docker, publish-bundles, transitions-win32, transitions-darwin-arm64]
     if: always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['publishable']
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-signing
@@ -912,7 +919,7 @@ jobs:
       - uses: ./.github/actions/setup-pm
         with:
           cache-python: false
-      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit docker candidate-manifest publish-docker publish-bundles
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit docker candidate-manifest candidates-light publish-docker publish-bundles
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}
@@ -1059,6 +1066,7 @@ jobs:
     # platform's Light feed moves only when its packages staged and passed their install smoke; with
     # none ready it only lists on the canary page what an earlier run of this canary published.
     # Never listed in acceptance, publish-canary, publication, complete, or track-canary-red.
+    # Stable Light is published by the sequencer once its release is public (light.publish_stable).
     needs: [admit, candidates-light, publish-canary]
     if: >-
       always() && !cancelled()
@@ -1147,6 +1155,48 @@ jobs:
         # Feed validation uses hermes_yaml (ruamel); bootstrap Python has none.
         run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.linux record-evidence
 
+  stage-light-evidence:
+    name: Record diagnostic Hermes Light AppImage smoke evidence
+    # The same receipt for Light's AppImages (releases/tag/<claim>/light-linux-evidence.json): the
+    # sequencer moves releases/linux/light/stable/ only with it. macOS and Windows need none, because
+    # a stable release cannot be published with either red. A retry that reuses the Light build, which
+    # needs every smoke in it green, records again what the earlier run may have failed to.
+    needs: [admit, candidates-light]
+    if: >-
+      always() && !cancelled()
+      && needs.admit.result == 'success'
+      && needs.admit.outputs.policy == 'stable'
+      && (needs.candidates-light.outputs.linux-ready == 'true' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-light'))
+    continue-on-error: true
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ needs.admit.outputs.tag }}
+      RELEASE_ARCHIVE_TAG: ${{ needs.admit.outputs.claim-tag }}
+      RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
+      # linux-ready is exactly these four (desktop-release-light.yml).
+      LINUX_X64_STAGED: 'true'
+      LINUX_X64_SMOKE_PASSED: 'true'
+      LINUX_ARM64_STAGED: 'true'
+      LINUX_ARM64_SMOKE_PASSED: 'true'
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - name: Record Hermes Light's Linux smoke evidence receipt
+        # Feed validation uses hermes_yaml (ruamel); bootstrap Python has none.
+        run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.linux record-evidence --light
+
   publish-commit:
     name: Render the commit build's page
     # Commit policy only (lanes.POLICY_JOBS). A commit build publishes to no channel, feed,
@@ -1154,8 +1204,9 @@ jobs:
     # archive (releases/tag/<claim>/); this job lists every staged downloadable artifact of the
     # accepted candidate there as the builds page (releases/tag/<claim>/index.html) and in the run
     # summary. Like publish-canary its claim decides what it waits for: with require-green, every
-    # suite green; without, the accepted candidate.
-    needs: [admit, candidate-manifest, acceptance]
+    # suite green; without, the accepted candidate. Hermes Light (--with light) is listed once every
+    # job that built and smoked it passed; a red one leaves it off the page and the run red.
+    needs: [admit, candidate-manifest, candidates-light, acceptance]
     if: >-
       !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-commit']
       && needs.candidate-manifest.result == 'success'
@@ -1170,6 +1221,7 @@ jobs:
       # The admitted claim's bundle defaults, listed on the page (stable verify bound every
       # candidate leg's bundle env to the same claim).
       CLAIM_BUNDLE_ENV: ${{ needs.admit.outputs.bundle-env }}
+      LIGHT: ${{ needs.candidates-light.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-light') }}
       CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
       CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
       CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
@@ -1184,7 +1236,9 @@ jobs:
           cache-python: false
       - name: Render the builds page from the accepted candidate
         run: |
-          python scripts/render-builds-table.py --tag "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+          args=()
+          if [ "$LIGHT" = true ]; then args+=(--light); fi
+          python scripts/render-builds-table.py "${args[@]}" --tag "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --archive "$RELEASE_CLAIM_TAG" --r2-base-url "$CLOUDFLARE_R2_PUBLIC_URL" \
             --candidate-manifest-sha256 "$CANDIDATE_MANIFEST_SHA256" --candidate-commit "$RELEASE_COMMIT" \
             --bundle-env-json "$CLAIM_BUNDLE_ENV" --summary-out "$GITHUB_STEP_SUMMARY"
@@ -1386,7 +1440,7 @@ jobs:
     # (Docker-only), and can fail after it moved them. A canary publishes only through
     # publish-canary. Otherwise nothing was published and nothing is purged.
     needs: [admit, publication, publish-bundles, publish-canary, publish-linux-updater, publish-light,
-            stage-linux-evidence, complete]
+            stage-linux-evidence, stage-light-evidence, complete]
     if: >-
       always() && !cancelled()
       && needs.admit.result == 'success'

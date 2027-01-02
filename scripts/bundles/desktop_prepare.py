@@ -334,19 +334,6 @@ def _prepare(request: BuildRequest) -> Path:
         return result
 
 
-def stage_light_git(source: Path, tools: Path, target: str) -> None:
-    """Give a Windows Light build the pinned Git, still packed (electron/light-tools.ts unpacks it)."""
-    from pm.lock import Lockfile
-    from pm.store import Store
-
-    store = Store(tools)
-    with store.scratch() as scratch:
-        [package] = store.fetch_many(Lockfile(source / "pm/lock.json").artifacts("git", target), scratch)
-        staged = source / "apps/desktop/build/portable-git.sfx"
-        staged.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(package, staged)
-
-
 def prepare_in_worker(request: BuildRequest) -> Path:
     from scripts.bundles.desktop import run
     from scripts.bundles.desktop_toolchain import prepare_tools
@@ -384,13 +371,16 @@ def prepare_in_worker(request: BuildRequest) -> Path:
          "--native-deps", str(native), "--packaging", str(packager / "prepared.json"),
          "--out", str(request.work / "native-probe"), "--native-toolchain", native_toolchain],
         cwd=request.source, env=env)
+    from scripts.bundles.light_tools import stage_light_tools, stage_payload_toolkit
     payload = None
     if request.variant != "light":
-        payload = prepare_native(out=request.source / "apps/desktop/build/agent-payload", ref=request.commit,
+        tree = request.source / "apps/desktop/build/agent-payload"
+        payload = prepare_native(out=tree, ref=request.commit,
                                  source=request.source, cache=Path(env["UV_CACHE_DIR"]),
                                  tools=request.cache / "tools", env=env)
-    elif request.target.startswith("win32-"):
-        stage_light_git(request.source, request.cache / "tools", request.target)
+        stage_payload_toolkit(request.source, tree, request.target)
+    else:
+        stage_light_tools(request.source, request.cache / "tools", request.target, cache=Path(env["UV_CACHE_DIR"]))
     require_source(request.source, request.commit)
     prepared = PreparedDesktop.record(request, python=python, node=node, icon_python=icon_python,
                                       native=native, packager=packager / "prepared.json", payload=payload,

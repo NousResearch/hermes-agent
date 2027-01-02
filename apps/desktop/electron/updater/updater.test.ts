@@ -23,12 +23,12 @@ describe('build stamp → update ownership', () => {
   it.each([
     ['win32', 'bundled', 'app-installer', 'app-installer'],
     ['win32', 'store', 'microsoft-store', 'microsoft-store'],
-    ['win32', 'light', 'external', 'external'],
+    ['win32', 'light', 'app-installer', 'app-installer'],
     ['darwin', 'bundled', 'electron-updater', 'electron-updater'],
-    ['darwin', 'light', 'external', 'external'],
+    ['darwin', 'light', 'electron-updater', 'electron-updater'],
     ['darwin', 'store', 'microsoft-store', 'microsoft-store'],
     ['linux', 'bundled', 'electron-updater', 'electron-updater'],
-    ['linux', 'light', 'external', 'external'],
+    ['linux', 'light', 'electron-updater', 'electron-updater'],
     ['win32', '', 'self', 'windows-handoff'],
     ['darwin', '', 'self', 'posix-handoff'],
     ['linux', '', 'self', 'posix-handoff']

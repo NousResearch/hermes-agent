@@ -169,6 +169,10 @@ describe('macOS client wiring', () => {
       channel: 'canary'
     })
     expect(client.allowPrerelease).toBe(true)
+    createMacStrategy(deps('https://updates.example/', true, 'stable'))
+    expect(client.setFeedURL).toHaveBeenLastCalledWith(
+      expect.objectContaining({ url: 'https://updates.example/releases/darwin/light/stable/', channel: 'stable' })
+    )
     expect(() => createMacStrategy(deps('http://untrusted.example'))).toThrow('HTTPS')
   })
 })

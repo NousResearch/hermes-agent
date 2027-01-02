@@ -84,7 +84,9 @@ test.each([
   ['canary.20260907T001800Z-v0.27.1', '', true, 'NousResearch.HermesBundledCanary',
     'releases/win32/canary/canary.appinstaller', version => `releases/win32/canary/HermesBundled-${version}-win.msixbundle`],
   ['canary.20260907T001800Z-v0.27.1', '', true, 'NousResearch.HermesLightCanary',
-    'releases/win32/light/canary/canary.appinstaller', version => `releases/win32/light/canary/HermesLight-${version}-win.msixbundle`]
+    'releases/win32/light/canary/canary.appinstaller', version => `releases/win32/light/canary/HermesLight-${version}-win.msixbundle`],
+  ['v0.27.1', 'rc.2-v0.27.1', false, 'NousResearch.HermesLight',
+    'releases/win32/light/stable/stable.appinstaller', version => `releases/tag/rc.2-v0.27.1/HermesLight-${version}-win.msixbundle`]
 ])(
   'sideload release manifest %s (archive "%s") embeds uap13:AutoUpdate and the descriptor its promotion publishes',
   (tag, archive, canary, expectedIdentity, feed, bundle) => {
@@ -127,7 +129,7 @@ test.each([
   }
 )
 
-test('Store, commit, dev, stable Light, and channel-request builds strictly exclude uap13 and Update.appinstaller', () => {
+test('Store, commit, dev, and channel-request builds strictly exclude uap13 and Update.appinstaller', () => {
   // Store manifest never gets uap13 and clears any stale Update.appinstaller.
   const storeFx = makeFixture({ store: true, tag: 'v0.27.1' })
   const staleAi = path.join(storeFx.app, 'build', 'Update.appinstaller')
@@ -141,7 +143,7 @@ test('Store, commit, dev, stable Light, and channel-request builds strictly excl
   // Eligibility gate rejects every non-sideload-release mode.
   const base = 'https://hermes-assets.nousresearch.com'
   expect(sideloadAutoUpdateFeed({ tag: 'v0.27.1', store: true, light: false, channelRequest: null, publicUrl: base, variant: 'store' })).toBeNull()
-  expect(sideloadAutoUpdateFeed({ tag: 'v0.27.1', store: false, light: true, channelRequest: null, publicUrl: base, variant: 'light' })).toBeNull()
+  expect(sideloadAutoUpdateFeed({ tag: 'commit.20260907T001800Z-v0.27.1', store: false, light: true, channelRequest: null, publicUrl: base, variant: 'light' })).toBeNull()
   expect(sideloadAutoUpdateFeed({ tag: 'commit.20260907T001800Z-v0.27.1', store: false, light: false, channelRequest: null, publicUrl: base, variant: 'bundled' })).toBeNull()
   expect(sideloadAutoUpdateFeed({ tag: '', store: false, light: false, channelRequest: null, publicUrl: base, variant: 'bundled' })).toBeNull()
   expect(sideloadAutoUpdateFeed({ tag: 'v0.27.1', store: false, light: false, channelRequest: null, publicUrl: '', variant: 'bundled' })).toBeNull()
@@ -206,7 +208,7 @@ test('electron-builder win.extraResources includes Update.appinstaller only for 
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_PAYLOAD_TAG: 'v0.27.1', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(true)
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_PAYLOAD_TAG: 'canary.20260907T001800Z-v0.27.1', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(true)
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'store', HERMES_PAYLOAD_TAG: 'v0.27.1', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(false)
-  expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: 'v0.27.1', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(false)
+  expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: 'v0.27.1', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(true)
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: 'canary.20260907T001800Z-v0.27.1', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(true)
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_BUILD_COMMIT: 'a'.repeat(40), CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(false)
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_PAYLOAD_TAG: '', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(false)

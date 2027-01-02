@@ -2,7 +2,11 @@
  * Fresh-install smoke for Hermes Light, which carries no agent. The gateway is a real
  * `hermes serve` this driver starts from the checkout, under its own home; the installed app
  * connects to it through the welcome screen, chats, quits, then relaunches still connected
- * and chats again. Nothing Light owns may run or contain an agent.
+ * and chats again. Nothing Light owns may run or contain an agent. The agent on the "other
+ * computer" then uses this one: every tool Light carries must run from where Light put it.
+ *
+ * With `--hermes` (the `hermes` command in full Desktop's own payload, which then runs the gateway)
+ * the app is full Desktop: it starts on that gateway, and only the use of this computer is checked.
  */
 import { type ChildProcess, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -29,9 +33,9 @@ const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
 const absolutePath = z.string().refine(path.isAbsolute, 'Expected an absolute path')
 
 const optionsSchema = z.object({
-  exe: absolutePath, python: absolutePath, work: absolutePath, out: absolutePath,
+  exe: absolutePath, python: absolutePath.optional(), hermes: absolutePath.optional(), work: absolutePath, out: absolutePath,
   'expect-commit': z.string().regex(/^[0-9a-f]{40}$/),
-})
+}).refine(({ python, hermes }): boolean => Boolean(python) !== Boolean(hermes), 'Expected --python for Light or --hermes for full Desktop')
 
 type LightSmokeOptions = z.infer<typeof optionsSchema>
 type LightPhase = 'installed' | 'relaunch'
@@ -88,9 +92,10 @@ async function startGateway(options: LightSmokeOptions, mockUrl: string): Promis
   const url = `http://127.0.0.1:${port}`
   const log = fs.openSync(path.join(options.out, 'light-gateway.log'), 'w')
 
-  const child: ChildProcess = spawn(options.python, ['-m', 'hermes_cli.main', 'serve', '--host', '127.0.0.1', '--port', String(port)], {
+  const [program, ...start] = options.hermes ? [options.hermes] : [options.python!, '-m', 'hermes_cli.main']
+  const child: ChildProcess = spawn(program, [...start, 'serve', '--host', '127.0.0.1', '--port', String(port)], {
     cwd: root, stdio: ['ignore', log, log],
-    env: { ...env, PYTHONPATH: REPO_ROOT, PYTHONUTF8: '1', HERMES_DASHBOARD_SESSION_TOKEN: token,
+    env: { ...env, ...(options.hermes ? {} : { PYTHONPATH: REPO_ROOT }), PYTHONUTF8: '1', HERMES_DASHBOARD_SESSION_TOKEN: token,
       HERMES_GATEWAY_LOCK_DIR: path.join(root, 'gateway-locks'),
       // A fresh home would otherwise download the default plugins behind this smoke's back.
       HERMES_DISABLE_LAZY_INSTALLS: '1' },
@@ -131,12 +136,12 @@ async function connectFromWelcome(page: Page, gateway: Gateway): Promise<void> {
   await page.getByRole('button', { name: 'Connect', exact: true }).click({ timeout: 60_000 })
 }
 
-/** What only a remote-only app may report: the installed executable, no agent of its own, our gateway. */
-async function verifyRemoteOnly(app: ElectronApplication, page: Page, gateway: Gateway): Promise<{ resources: string; baseUrl: string }> {
+/** The app runs on our gateway; *light*: and is one that has no agent of its own. */
+async function verifyRemote(app: ElectronApplication, page: Page, gateway: Gateway, light: boolean): Promise<{ resources: string; baseUrl: string }> {
   // SAFETY: this callback runs in Electron main, whose process includes resourcesPath.
   const resources = await app.evaluate((): string => (process as NodeJS.Process & { resourcesPath: string }).resourcesPath)
 
-  if (fs.existsSync(path.join(resources, 'agent-payload'))) { throw new Error('Hermes Light carries an agent payload') }
+  if (light === fs.existsSync(path.join(resources, 'agent-payload'))) { throw new Error(`Wrong app: agent payload ${light ? 'in Light' : 'missing'}`) }
 
   const connection = await page.evaluate(async (): Promise<{ baseUrl: string; mode?: string; remoteOnly?: boolean }> => {
     // SAFETY: the desktop preload owns this bridge.
@@ -149,17 +154,81 @@ async function verifyRemoteOnly(app: ElectronApplication, page: Page, gateway: G
     return { baseUrl, mode, remoteOnly: bridge.remoteOnlyBackend }
   })
 
-  if (connection.mode !== 'remote' || connection.remoteOnly !== true || new URL(connection.baseUrl).origin !== gateway.url) {
-    throw new Error(`Hermes Light is not on the remote gateway: ${JSON.stringify({ ...connection, baseUrl: new URL(connection.baseUrl).origin })}`)
+  if (connection.mode !== 'remote' || connection.remoteOnly !== light || new URL(connection.baseUrl).origin !== gateway.url) {
+    throw new Error(`The app is not on the remote gateway: ${JSON.stringify({ ...connection, baseUrl: new URL(connection.baseUrl).origin })}`)
   }
 
   return { resources, baseUrl: gateway.url }
+}
+
+// On Windows, Git is the Git Bash the command itself runs in.
+const DEVICE_TOOLS = ['python3', 'node', 'uv', 'rg', ...(process.platform === 'win32' ? [] : ['git'])]
+// The https attempt must fail at the closed port, not for want of a library.
+const GIT_CHECK = `git --version
+git init -q 'a repo' && cd 'a repo' && git -c user.name=smoke -c user.email=smoke@invalid commit -q --allow-empty -m made && git log -1 --format='git commit %s'
+git ls-remote https://127.0.0.1:1/none`
+
+/**
+ * The agent runs a command on this computer, through the consent card, with nothing on PATH but what the app supplies:
+ * a runner has a Python, Node and Git of its own, which would hide a toolkit that is missing, unsigned or unusable.
+ */
+async function useThisComputer(page: Page, options: LightSmokeOptions): Promise<string> {
+  const posix = (file: string): string => file.replaceAll('\\', '/')
+  const script = path.join(options.work, 'device-tools.sh')
+  const report = path.join(options.out, 'light-device-tools.txt')
+  fs.writeFileSync(script, `(
+cd '${posix(options.work)}'
+PATH=/nonexistent
+_hermes_device_tools
+python3 -c 'import sqlite3, ssl; print("python", 6 * 7)'
+node -e 'console.log("node", 6 * 7)'
+uv --version
+rg --version
+cua-driver --version
+${DEVICE_TOOLS.includes('git') ? GIT_CHECK : ''}
+for tool in ${DEVICE_TOOLS.join(' ')} cua-driver; do echo "$tool at $(type -P "$tool")"; done
+echo finished
+) > '${posix(report)}' 2>&1
+`)
+  const composer = page.locator('[data-slot="composer-rich-input"]').first()
+  await composer.click()
+  await page.keyboard.insertText(`E2E_CALL(terminal)[${JSON.stringify({ command: `source '${posix(script)}'`, device: 'user' })}]`)
+  await page.keyboard.press('Enter')
+  await page.getByRole('button', { name: 'Allow', exact: true }).click({ timeout: 120_000 })
+  await page.screenshot({ path: path.join(options.out, 'light-device-tools.png') }).catch((): void => {})
+
+  let found = ''
+
+  // The first command waits while Light puts its tools in place; on Windows a virus scan reads every file of them.
+  for (const deadline = Date.now() + 300_000; !/^finished\r?$/m.test(found); ) {
+    if (Date.now() > deadline) { throw new Error(`The agent's command on this computer never finished: ${found || 'no output'}`) }
+    await new Promise((resolve): void => { setTimeout(resolve, 1000) })
+    found = fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : ''
+  }
+
+  const wrong = [/^python 42/m, /^node 42/m, /^uv \d/m, /^ripgrep \d/m, /^cua-driver \d/m,
+    ...(DEVICE_TOOLS.includes('git') ? [/^git version \d/m, /^git commit made/m, /127\.0\.0\.1:1.*(connect|refused)/im] : []),
+    ...[...DEVICE_TOOLS, ...(options.hermes ? [] : ['cua-driver'])].map((tool: string): RegExp =>
+      new RegExp(`^${tool} at .*${options.hermes ? 'device' : 'light'}-tools.(toolkit|python)-`, 'm'))]
+    .filter((expected: RegExp): boolean => !expected.test(found))
+
+  if (wrong.length) { throw new Error(`The app's own tools do not all run on this computer (${wrong.join(', ')}):\n${found}`) }
+
+  return found
 }
 
 async function runPhase(options: LightSmokeOptions, phase: LightPhase, gateway: Gateway, mockUrl: string): Promise<void> {
   const home = path.join(options.work, 'home')
   const userData = path.join(options.work, 'user-data')
   const env = smokeEnvironment(process.env, home, userData)
+
+  if (options.hermes) {
+    Object.assign(env, { HERMES_DESKTOP_REMOTE_URL: gateway.url, HERMES_DESKTOP_REMOTE_TOKEN: gateway.token })
+
+    // Full Desktop sets its tools up only on a computer that lacks some: the system's folders have no uv.
+    if (process.platform !== 'win32') { env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin' }
+  }
+
   // Electron resolves these shell folders before app 'ready' and dies when one is missing.
   for (const dir of [userData, env.HOME, env.APPDATA, env.LOCALAPPDATA, env.XDG_CONFIG_HOME, env.XDG_DATA_HOME, env.XDG_CACHE_HOME]) {
     fs.mkdirSync(dir, { recursive: true })
@@ -181,7 +250,7 @@ async function runPhase(options: LightSmokeOptions, phase: LightPhase, gateway: 
       stage = 'preparing the window for input'
       await prepareWindowForInput(launched, picked)
 
-      if (phase === 'installed') {
+      if (phase === 'installed' && !options.hermes) {
         stage = 'connecting from the welcome screen'
         await picked.screenshot({ path: path.join(options.out, 'light-welcome.png') }).catch((): void => {})
         await connectFromWelcome(picked, gateway)
@@ -191,7 +260,7 @@ async function runPhase(options: LightSmokeOptions, phase: LightPhase, gateway: 
       await waitForChatReady(picked, 180_000, { discoverySplash: 'dismiss' })
       stage = 'checking the connection'
 
-      return { picked, remote: await verifyRemoteOnly(launched, picked, gateway) }
+      return { picked, remote: await verifyRemote(launched, picked, gateway, !options.hermes) }
     })(), 480_000, (): string => stage)
 
     const chat = await runDesktopChatSmoke(picked, {
@@ -199,14 +268,16 @@ async function runPhase(options: LightSmokeOptions, phase: LightPhase, gateway: 
       provenanceCommit: options['expect-commit'],
     })
 
+    const deviceTools = phase === 'installed' ? await useThisComputer(picked, options) : undefined
+
     await gracefulClose(launched)
     app = undefined
     // Light keeps its own settings here; an agent's state would mean something ran locally.
     const local = ['state.db', 'gateway_state.json', '.env'].filter((name: string): boolean => fs.existsSync(path.join(home, name)))
 
-    if (local.length) { throw new Error(`Hermes Light left agent state on this computer: ${local.join(', ')}`) }
+    if (local.length && !options.hermes) { throw new Error(`Hermes Light left agent state on this computer: ${local.join(', ')}`) }
 
-    fs.writeFileSync(path.join(options.out, `desktop-chat-${phase}.json`), `${JSON.stringify({ ...chat, executable: options.exe, remote }, null, 2)}\n`)
+    fs.writeFileSync(path.join(options.out, `desktop-chat-${phase}.json`), `${JSON.stringify({ ...chat, executable: options.exe, remote, deviceTools }, null, 2)}\n`)
   } catch (error) {
     await captureFailureScreens(page, options.out, phase)
     throw error
@@ -229,7 +300,7 @@ export async function runLightSmoke(options: LightSmokeOptions): Promise<void> {
 
     try {
       await runPhase(options, 'installed', gateway, mock.url)
-      await runPhase(options, 'relaunch', gateway, mock.url)
+      if (!options.hermes) { await runPhase(options, 'relaunch', gateway, mock.url) }
     } finally {
       await gateway.stop()
     }
@@ -240,7 +311,7 @@ export async function runLightSmoke(options: LightSmokeOptions): Promise<void> {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
-    exe: { type: 'string' }, python: { type: 'string' }, work: { type: 'string' }, out: { type: 'string' }, 'expect-commit': { type: 'string' },
+    exe: { type: 'string' }, python: { type: 'string' }, hermes: { type: 'string' }, work: { type: 'string' }, out: { type: 'string' }, 'expect-commit': { type: 'string' },
   } })
 
   // Playwright leaves sibling watchers' rejections unhandled when the app dies at launch (see desktop-smoke.ts).

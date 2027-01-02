@@ -5,7 +5,7 @@ A stable release is a set of lanes. A build lane produces something users get
 claim records the set, ``admit`` turns it into one flag per lane and one run
 flag per workflow job, and every gate judges each job against that same set.
 
-``release.py release`` starts from DEFAULT (every lane except Termux) and edits it with ``--only``, ``--with`` and ``--without``.
+``release.py release`` starts from DEFAULT (every lane except Termux and full Desktop on Linux) and edits it with ``--only``, ``--with`` and ``--without``.
 
 Lanes are independent switches, but a job runs only when every lane it needs
 is on (JOB_LANES), so a test lane for something that is not built is inert:
@@ -31,7 +31,7 @@ LANES = (
     Lane("macos-arm64", True, "macOS Apple Silicon DMG + ZIP"),
     Lane("termux", False, "Termux (Android aarch64) APT package"),
     Lane("linux", False, "diagnostic Linux x64 + arm64 AppImage builds (non-gating)"),
-    Lane("light", False, "Hermes Light, the remote-only Desktop, for macOS, Windows and Linux (canary only, non-gating)"),
+    Lane("light", True, "Hermes Light, the default desktop download, for macOS, Windows and Linux (on stable, macOS and Windows gate)"),
     Lane("ci", True, "the full CI pipeline"),
     Lane("nix", True, "Nix checks"),
     Lane("docker-tests", True, "tests of the Docker image before it is published"),
@@ -59,11 +59,11 @@ CANARY = frozenset(NAMES) - {"upgrade", "termux", "windows-store"}
 # A commit build runs only the bundle and smoke lanes (no shared CI/Docker/Nix/E2E/Store/upgrade
 # suites). Those shared suites run reusable workflows on the default branch whose cache-save gates
 # assume trusted branch commits, and a commit build publishes to no channel, feed, GitHub release,
-# Docker tag or Store: its packages and builds page live only in its claim archive. COMMIT is the base a commit claim starts from (Termux stays opt-in via --with
-# termux, like DEFAULT); --only/--with/--without narrow or widen it within COMMIT_ALLOWED.
-COMMIT_ALLOWED = frozenset({"windows", "macos-arm64", "termux", "smoke"})
+# Docker tag or Store: its packages and builds page live only in its claim archive. COMMIT is the base a commit claim starts from (Termux and Light are opt-in via
+# --with); --only/--with/--without narrow or widen it within COMMIT_ALLOWED.
+COMMIT_ALLOWED = frozenset({"windows", "macos-arm64", "termux", "light", "smoke"})
 COMMIT_REFUSED = frozenset(NAMES) - COMMIT_ALLOWED
-COMMIT = DEFAULT - COMMIT_REFUSED
+COMMIT = DEFAULT - COMMIT_REFUSED - {"light"}
 
 DESKTOP = ("windows", "macos-arm64")
 WINDOWS = ("windows", "windows-store")
@@ -72,13 +72,15 @@ BUNDLES = (*DESKTOP, "windows-store", "termux")
 # built every desktop package the channel serves. A partial set still stages, verifies and (for
 # Windows) submits its packages, but leaves the channels on the previous release.
 CHANNEL_DESKTOP = ("windows", "macos-arm64")
-DERIVED = ("bundles", "desktop-channel", "windows-build", "archive-inputs")
+DERIVED = ("bundles", "desktop-channel", "windows-build", "linux-build", "shippable", "archive-inputs")
 
 # Each stable-release.yml job and the lanes that must all be on for it to run. A job named here
 # reports `skipped` when one is off and `success` otherwise; a job not named never skips. DERIVED
 # names are computed from the lanes: "bundles" is any build lane except docker, "desktop-channel"
 # is the full desktop set the protected channel serves, "windows-build" is either Windows lane (the
 # per-arch builds and the bundle assembly are shared, each lane only picks which package they make),
+# "linux-build" is full Desktop on Linux or Light, which downloads that build's agent, "shippable" is
+# anything a desktop or Termux user installs, and
 # "archive-inputs" is any bundle or diagnostic build that consumes pinned R2 inputs.
 JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs in {
     "ci": ("ci",),
@@ -96,8 +98,8 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
     "candidates-win32-x64": ("windows-build",),
     "candidates-win32-bundle": ("windows-build",),
     "candidates-termux": ("termux",),
-    "candidates-linux-x64": ("linux",),
-    "candidates-linux-arm64": ("linux",),
+    "candidates-linux-x64": ("linux-build",),
+    "candidates-linux-arm64": ("linux-build",),
     "candidates-light": ("light",),
     "smoke-darwin-arm64": ("macos-arm64", "smoke"),
     "smoke-win32-arm64": ("windows", "smoke"),
@@ -105,8 +107,8 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
     "candidate-manifest": ("bundles",),
     "publish-bundles": ("bundles",),
     # The stable gate that turns a run publishable before its test callers finish (a release
-    # with no bundles has nothing to ship early: it waits for complete).
-    "publishable": ("bundles",),
+    # with nothing to install has nothing to ship early: it waits for complete).
+    "publishable": ("shippable",),
     # A canary only advances channels, so it publishes only the full desktop set they serve.
     "publish-canary": ("desktop-channel",),
     # A commit build publishes only its claim archive's builds page, listing the bundles it built.
@@ -119,8 +121,9 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
     "windows-packaged-wait": ("windows", "upgrade"),
 }.items()}
 
-# Diagnostic builds run in parallel on canaries (and when opted into) without entering
-# candidate-manifest or gating publication.
+# Builds outside candidate-manifest, so they never hold full Desktop's own staging back. On a canary
+# they gate nothing. On a stable release Light's macOS and Windows jobs can turn `candidates-light`
+# red, and `publishable` requires it (stable-release.yml); every Linux job stays non-gating.
 DIAGNOSTIC_LANES = frozenset({"linux", "light"})
 DIAGNOSTIC_CALLS = frozenset({"candidates-linux-x64", "candidates-linux-arm64", "candidates-light"})
 CANDIDATE_CALLS = tuple(job for job in JOB_LANES
@@ -139,14 +142,16 @@ POLICY_JOBS: dict[str, frozenset[str]] = {
     "publish-canary": frozenset({"canary"}),
     "publish-commit": frozenset({"commit"}),
     "publish-docker": frozenset({"stable", "canary"}),
+    # Commit builds carry no Linux packages.
+    "candidates-linux-x64": frozenset({"stable", "canary"}),
+    "candidates-linux-arm64": frozenset({"stable", "canary"}),
 }
 # The lane set a claim of each policy starts from, and the lanes it can never run: a canary is its
 # own app identity, so no signed package of it can upgrade anything (see CANARY); a commit build
 # runs only COMMIT_ALLOWED (bundles + smoke) so untrusted branch commits never enter shared CI/
-# Docker/Nix/E2E/Store/upgrade workflows. Light has only canary feeds, so a stable claim, whose
-# Light builds would have nothing to update from, refuses it.
+# Docker/Nix/E2E/Store/upgrade workflows.
 POLICY_BASE = {"stable": DEFAULT, "canary": CANARY, "commit": COMMIT}
-POLICY_REFUSED = {"stable": frozenset({"light"}), "canary": frozenset({"upgrade"}), "commit": COMMIT_REFUSED}
+POLICY_REFUSED = {"stable": frozenset(), "canary": frozenset({"upgrade"}), "commit": COMMIT_REFUSED}
 
 # Candidate handoff group and manifest target, each with the lane that builds it.
 HANDOFF_LANE = {"win32-x64": "windows-build", "win32-arm64": "windows-build", "windows-universal": "windows-build",
@@ -159,6 +164,7 @@ LEFT_OUT = {
     "windows-store": "no Microsoft Store submission",
     "macos-arm64": "no macOS Apple Silicon package",
     "termux": "the Termux APT channel stays on its previous release",
+    "light": "Hermes Light stays on its previous release and is not on the downloads page",
 }
 
 
@@ -207,6 +213,8 @@ def effective(lanes: Iterable[str]) -> frozenset[str]:
     return lanes | {name for name, derived in (("bundles", has_bundles(lanes)),
                                                ("desktop-channel", advances_desktop(lanes)),
                                                ("windows-build", bool(lanes & set(WINDOWS))),
+                                               ("linux-build", bool(lanes & DIAGNOSTIC_LANES)),
+                                               ("shippable", has_bundles(lanes) or "light" in lanes),
                                                ("archive-inputs", has_bundles(lanes) or bool(lanes & DIAGNOSTIC_LANES))) if derived}
 
 
@@ -307,7 +315,7 @@ def claim_lanes(metadata: Mapping) -> frozenset[str]:
     if metadata.get("includeMacosIntel"):
         raise ValueError("Stable claim metadata is invalid: it opts into macOS Intel (includeMacosIntel), "
                          "which is no longer built")
-    lanes = set(DEFAULT)
+    lanes = set(DEFAULT) - {"light"}  # no stable claim of that age built it
     if metadata.get("includeTermux"):
         lanes.add("termux")
     if metadata["skipBundles"]:

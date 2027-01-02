@@ -234,6 +234,8 @@ const EXEMPT_PATTERNS = [
   // when it writes a console-script shim. Present on every platform.
   // Live under the payload python store entry AND the relocatable venv.
   /agent-payload[/\\](tools[/\\]python-[^/\\]+[/\\](Lib|lib[/\\]python[\d.]+)|venv[/\\](Lib|lib[/\\]python[\d.]+))[/\\]site-packages[/\\](setuptools|pip[/\\]_vendor[/\\]distlib)[/\\]/i,
+  // The same templates in the Python that Hermes Light carries for remote agents.
+  /resources[/\\]device-tools[/\\]python-[^/\\]+[/\\](Lib|lib[/\\]python[\d.]+)[/\\]site-packages[/\\](setuptools|pip[/\\]_vendor[/\\]distlib)[/\\]/i,
   // PortableGit internals under the payload tool store.
   /agent-payload[/\\]tools[/\\]git(-[^/\\]+)?[/\\](ucrt64|mingw64|clangarm64|usr|cmd)[/\\]/i,
   // discord.py ships x64 and x86 opus; opus.py loads by bitness.

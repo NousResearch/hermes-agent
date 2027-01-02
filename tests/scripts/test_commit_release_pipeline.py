@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import zipfile
@@ -266,6 +267,13 @@ def test_commit_claim_page_lists_all_downloadable_assets_commit_link_and_bundle_
                      "-mac-arm64.dmg", "-mac-arm64.zip", ".deb"):
         assert expected in summary, expected
     assert ".blockmap" not in summary
+
+    # --with light adds its own rows beside full Desktop's.
+    light = [name.replace("HermesBundled", "HermesLight") for name in files if "HermesBundled" in name]
+    both = render.render_commit_claim_tables([*files, *light], PUBLIC_BASE)
+    for rest in ("win.msixbundle", "win-x64.msix", "win-arm64.msix", "mac-arm64.dmg", "mac-arm64.zip"):
+        assert re.search(rf"HermesLight-[^)/]+-{rest}\)", both) and re.search(rf"HermesBundled-[^)/]+-{rest}\)", both), rest
+    assert "Hermes Light DMG" in both and "Hermes Light" not in summary
 
     # Missing source commit is refused for a commit claim page.
     with pytest.raises(ValueError, match="exact source commit"):

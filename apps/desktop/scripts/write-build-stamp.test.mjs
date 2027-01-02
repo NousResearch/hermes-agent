@@ -99,19 +99,17 @@ test('bundled stamp carries the builder contract and refuses an unstaged payload
   assert.equal(buildStampPayload(baseStamp, { HERMES_DESKTOP_VARIANT: 'light' }, 'darwin', { runtime }).runtime, undefined)
 })
 
-test('Light names its own updater only where a Canary publishes a feed for it', () => {
+test('Light names its own updater only where a release publishes a feed for it', () => {
   const mechanism = (platform, tag) =>
     buildStampPayload(baseStamp, { HERMES_DESKTOP_VARIANT: 'light', ...(tag ? { HERMES_PAYLOAD_TAG: tag } : {}) }, platform)
       .updateMechanism
-  const canary = 'canary.20260906T000000Z-v0.29.0'
-  assert.equal(mechanism('win32', canary), 'app-installer')
-  assert.equal(mechanism('linux', canary), 'electron-updater')
-  assert.equal(mechanism('darwin', canary), 'electron-updater')
-  // No stable Light feed exists: a self-built Light must not poll one (#165315).
-  for (const platform of ['win32', 'linux', 'darwin']) {
-    assert.equal(mechanism(platform, 'v0.29.0'), 'external')
-    assert.equal(mechanism(platform), 'external')
+  for (const tag of ['canary.20260906T000000Z-v0.29.0', 'v0.29.0']) {
+    assert.equal(mechanism('win32', tag), 'app-installer')
+    assert.equal(mechanism('linux', tag), 'electron-updater')
+    assert.equal(mechanism('darwin', tag), 'electron-updater')
   }
+  // A self-built Light has no feed of its own to poll (#165315).
+  for (const platform of ['win32', 'linux', 'darwin']) assert.equal(mechanism(platform), 'external')
 })
 
 test('source builds declare the same artifact schema, without a payload', () => {

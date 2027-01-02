@@ -27,6 +27,8 @@ export interface AppInstallerClientDeps {
   appVersion: string
   log: (message: string) => void
   activeWork?: AppInstallerStrategyDeps['activeWork']
+  /** Given the address of the package about to be installed. */
+  prepareCompanion?: (url: string, onProgress: (percent: number) => void) => Promise<void>
   teardownBundledBackend: () => void | Promise<void>
   restoreBundledBackend: () => Promise<void>
   emitUpdateProgress: AppInstallerStrategyDeps['emitUpdateProgress']
@@ -97,6 +99,9 @@ export function createAppInstallerStrategy(deps: AppInstallerClientDeps, target?
             onProgress,
             log: deps.log
           }),
+    prepareCompanion: async (descriptorFile, onProgress) => {
+      await deps.prepareCompanion?.((await readAppInstallerMainEntry(descriptorFile)).uri, onProgress)
+    },
     activeWork: deps.activeWork,
     teardownBundledBackend: deps.teardownBundledBackend,
     restoreBundledBackend: deps.restoreBundledBackend,

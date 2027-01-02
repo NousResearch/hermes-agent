@@ -854,6 +854,27 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # The same payload on its own, for Hermes Light to download. It must never cost the packages their verdict.
+      - name: Stage the standalone agent for Hermes Light
+        if: inputs.skip-signed != true && (inputs.upload_release == true || inputs.release-phase == 'candidate') && (startsWith(inputs.tag, 'canary.') || startsWith(inputs.tag, 'v'))
+        continue-on-error: true
+        shell: bash
+        timeout-minutes: 25
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          TARGET: ${{ matrix.target.label }}
+          RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+        run: |
+          # This checkout is the release commit, which may predate the packer.
+          if ! python -m scripts.releases.local_agent --help 2>/dev/null | grep -q -- "$TARGET"; then exit 0; fi
+          # The signed package itself: the Store build that follows it reuses the unpacked folder.
+          sources=(apps/desktop/release/HermesBundled-*-win-"${TARGET##*-}".msix)
+          python -m scripts.releases.local_agent stage --payload "${sources[0]}" \
+            --out .build/local-agent --tag "$HERMES_PAYLOAD_TAG" --archive "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" \
+            --commit "$RELEASE_COMMIT" --target "$TARGET"
+
   build-win32-arm64-release:
     name: bundled win32-arm64
     if: >-
@@ -1590,6 +1611,27 @@ jobs:
             apps/desktop/release/*.blockmap
           if-no-files-found: error
           retention-days: 7
+
+      # The same payload on its own, for Hermes Light to download. It must never cost the packages their verdict.
+      - name: Stage the standalone agent for Hermes Light
+        if: (inputs.upload_release == true || inputs.release-phase == 'candidate') && (startsWith(inputs.tag, 'canary.') || startsWith(inputs.tag, 'v'))
+        continue-on-error: true
+        shell: bash
+        timeout-minutes: 25
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          TARGET: ${{ matrix.target.label }}
+          RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+        run: |
+          # This checkout is the release commit, which may predate the packer.
+          if ! python -m scripts.releases.local_agent --help 2>/dev/null | grep -q -- "$TARGET"; then exit 0; fi
+          # The signed and notarized app, so every binary keeps its Developer ID signature.
+          sources=(apps/desktop/release/mac*/*.app/Contents/Resources/agent-payload)
+          python -m scripts.releases.local_agent stage --payload "${sources[0]}" \
+            --out .build/local-agent --tag "$HERMES_PAYLOAD_TAG" --archive "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" \
+            --commit "$RELEASE_COMMIT" --target "$TARGET"
 
   build-darwin-arm64-commit:
     name: bundled darwin-arm64 (commit)

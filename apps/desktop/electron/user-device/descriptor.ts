@@ -182,8 +182,51 @@ export function findCuaDriver(host: DescriptorHost): null | string {
   return CUA_DRIVER_NAMES.map(name => host.findOnPath(name)).find(Boolean) ?? null
 }
 
+/** A tool Hermes can supply: the folder that has it, and the commands that show this computer has its own. */
+export interface DeviceTool {
+  commands: string[]
+  dir: string
+}
+
+/** PM's folder name for each, and where its commands are in it outside Windows (there: at the top). */
+export const DEVICE_TOOLS = [
+  { bin: 'bin', commands: ['python3', 'python'], entry: 'python-' },
+  { bin: 'bin', commands: ['node'], entry: 'node-' },
+  { bin: '', commands: ['uv'], entry: 'uv-' },
+  { bin: '', commands: ['rg'], entry: 'ripgrep-' },
+  // Windows has Git Bash instead, whose Git is always on PATH.
+  { bin: 'bin', commands: ['git'], entry: 'portable-git-' }
+]
+
+/** The newest complete copy of each tool under the PM tools dirs, earlier dirs first. */
+export function findDeviceTools(host: Pick<DescriptorHost, 'exists' | 'platform' | 'readdir'>, roots: string[]): DeviceTool[] {
+  const windows = host.platform === 'win32'
+  const listed = roots.map(root => {
+    try {
+      return { entries: host.readdir(root), root }
+    } catch {
+      return { entries: [], root }
+    }
+  })
+
+  return DEVICE_TOOLS.flatMap(({ bin, commands, entry }) => {
+    const dir = listed
+      .flatMap(({ entries, root }) =>
+        entries
+          .filter(name => name.startsWith(entry))
+          .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+          .map(name => path.join(root, name, windows ? '' : bin))
+      )
+      .find(folder => host.exists(path.join(folder, windows ? `${commands[0]}.exe` : commands[0])))
+
+    return dir ? [{ commands, dir }] : []
+  })
+}
+
 export interface DeviceFacts {
   descriptor: Omit<UserDeviceDescriptor, 'mode'>
+  /** What commands get when this computer has no working copy of its own. */
+  tools: DeviceTool[]
   /** The spawnable shell, native path (null: commands cannot run). */
   shellExecutable: null | string
   /** The cua-driver commands run with: its dir is prepended to the exec PATH so `cua-driver` names it. */
@@ -213,6 +256,8 @@ export function detectDeviceFacts(host: DescriptorHost, deviceId: string): Devic
       temp_dir: shellPath(host.tmpdir, host.platform),
       username: host.username
     },
-    shellExecutable
+    shellExecutable,
+    // Never the app's own copies: a signed app or an AppImage's mount is no place for what an agent installs.
+    tools: findDeviceTools(host, host.hermesToolsDirs)
   }
 }

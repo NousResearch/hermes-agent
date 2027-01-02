@@ -35,6 +35,7 @@ directly (tests/scripts/test_desktop_cli_wrapper.py).
 
 import importlib
 import os
+import runpy
 import site
 import sys
 
@@ -121,6 +122,12 @@ def main(argv=None):
     here = launcher_dir(argv[0] if argv else sys.argv[0])
     configure(here)
     importlib.import_module("hermes_bootstrap")
+    if argv[1:2] == ["--run-module"]:  # as in the POSIX launchers (scripts/build/launchers.py)
+        if len(argv) < 3:
+            sys.exit("hermes: --run-module needs a module")
+        sys.argv = argv[2:]
+        runpy.run_module(argv[2], run_name="__main__", alter_sys=True)
+        return 0
     module = importlib.import_module(HERMES_ENTRY_MODULE)
     target = getattr(module, HERMES_ENTRY_FUNC)
     # main() reads sys.argv; hand it the real argv (argv[0] stays the

@@ -33,9 +33,13 @@ from these package floors.
 Windows desktop packaging uses MSIX, not NSIS or MSI.
 
 `bundled` carries the local runtime. `store` carries the same runtime under
-Partner Center's package identity. `light` is a remote-only client without
-Python or a local agent. Every canary builds and smoke-tests it for macOS,
-Windows and Linux (`desktop-release-light.yml`); stable releases do not build it yet.
+Partner Center's package identity. `light` is the default desktop download: the
+app without an agent inside. It carries tools for remote agents that work on this computer
+(`resources/device-tools`: Python, Node, uv, ripgrep, cua-driver, and Git on macOS
+and Linux). Every canary and stable release builds and smoke-tests it for macOS, Windows and Linux
+(`desktop-release-light.yml`). On stable, a red macOS or Windows one blocks the
+release. For signed Light packages of a pushed commit, run
+`python scripts/release.py --build-commit REV --with light --remote origin --publish`.
 
 ## Testing Hermes Light
 
@@ -46,9 +50,9 @@ from the repository root, substituting the full checked-out commit. These
 commands package the commit, **not** uncommitted changes. For a working-tree
 smoke test, run `HERMES_DESKTOP_VARIANT=light pnpm run pack` in `apps/desktop`
 with the desktop dependencies installed. That produces an unpacked app, not a
-release installer. On Windows it also needs `build/portable-git.sfx`, which
-`python scripts/bundles/desktop.py --variant=light --commit=FULL_SHA
---prepare-only` fetches; packaging stops without it.
+release installer. It also needs `build/device-tools`, and on Windows
+`build/portable-git.sfx`. `python scripts/bundles/desktop.py --variant=light
+--commit=FULL_SHA --prepare-only` fetches both; packaging stops without them.
 
 Check `resources/install-stamp.json` for `payload: light` and confirm that
 `resources/agent-payload` is absent. Start with a fresh OS user or isolated
@@ -77,20 +81,30 @@ connection later points somewhere else, Light asks again; **Don't allow**
 stays. On a gateway with no saved connection nothing is saved: **Allow**
 covers that chat. Released Light canaries up to `1.1.2` start **off** instead
 and send `on_profiles`, so gateways must keep `device_bridge_allowlist`.
-Installing the optional, checksum-verified ripgrep utility does not grant
-command access. It can be cancelled, retried and removed independently.
-Windows ARM64 does not offer the utility because its PM build needs a runtime
-DLL that Light does not ship.
 
-Light uses Git Bash and `cua-driver` from the computer when it finds them.
-When it does not, Safety offers `cua-driver` as a download once access is on,
-at the version and hash PM pins. The Windows build carries PM's Git, still
-packed, and unpacks it (374 MB, under `%LOCALAPPDATA%`) when access is allowed
-or a plugin cannot be read without Git. The first command waits for that, and
-is refused if unpacking fails or is cancelled. Having them grants no access.
-They can be removed with access off, or with it on once nothing is missing;
-until then Safety offers the missing tool instead. On macOS and Linux, private
-and uncatalogued desktop plugins still need the computer's own Git.
+Light carries the tools a remote agent needs here (`scripts/bundles/light_tools.py`,
+`electron/light-tools.ts`), at the versions PM pins: Python, Node, uv, ripgrep,
+`cua-driver` and on macOS and Linux `portable-git`, and on Windows PM's Git, still
+packed (374 MB unpacked, under `%LOCALAPPDATA%`). They are put outside the app when access is allowed, and Git also
+when a plugin cannot be read without it. The first command waits for that. If it
+fails or is cancelled, commands run with what the computer has, except on Windows
+without Git Bash, where they are refused. Having the tools grants no access, and
+they can be removed with access off. The computer's own working Python, Node, uv,
+ripgrep and Git come first (`toolsPrelude` in `electron/user-device/executor.ts`).
+On macOS and Linux, private or uncatalogued desktop plugins use the Git inside the
+app where the computer has none that works.
+
+Full Desktop gives agents on other machines the same tools, apart from cua-driver
+and Git Bash, which it runs from its payload. `resources/device-tools` holds only
+`toolkit.json`, which names the payload tools to copy, and on Linux the launchers
+and libraries their copy needs. Before the first grant of a run, the app runs the
+prelude's own check in a login shell; only when this computer, and the folders where
+PM installs tools, lack one does it copy the set to `device-tools` in its data
+folder. The local agent keeps using the payload.
+
+On Linux two tools need libraries a stock Ubuntu lacks: Node needs libatomic, and
+Git's https helper needs libcurl. Staging copies both from the build machine, so it
+needs `libatomic1` and `libcurl4`.
 
 To exercise the Linux unpacked build above, run this in `apps/desktop` with
 an isolated test interpreter that can run the checkout's gateway:
@@ -127,9 +141,10 @@ venv executable. Startup can create user-state records and CLI links.
 Provider calls, model downloads, and optional integration setup can still use
 the network.
 
-Git is a platform exception: Windows stages Git for Windows with Bash.
-POSIX targets use system Git. A Mac without Command Line Tools can therefore
-need them for Git-dependent operations.
+Git is a platform exception: Windows stages Git for Windows with Bash, and the
+local agent uses it. On macOS and Linux it uses the system's Git, so a Mac without
+Command Line Tools can need them. The payload's `portable-git` there is only for
+remote agents that work on this computer, and is never on the local agent's PATH.
 
 User data remains outside the package. Optional additions use writable PM
 storage and complete Python environment generations, not writes into the app.
@@ -229,7 +244,7 @@ The builder:
 4. Assembles the PM payload, places JS assets, relocates links, and generates launchers.
 5. Consumes the prepared Electron archive and utilities to package the current OS.
 
-Use `--variant store` with a stable tag on Windows, or `--variant light` for the remote client.
+Use `--variant store` with a stable tag on Windows, or `--variant light` for Hermes Light.
 Arguments after `--` go to the prepared wrapper, which rejects overrides of
 the admitted target, tools, output and configuration. `electron-builder.config.cjs`
 is the sole packaging configuration. The wrapper disables automatic publishing;
@@ -402,11 +417,11 @@ The build stamp declares `updateMechanism`: `app-installer` for sideload bundles
 `microsoft-store` for Store builds, `electron-updater` for macOS packages, and
 `self` for source-built apps. Settings shows Microsoft Store for a Store build.
 The runtime does not infer Store ownership from Electron flags or carry a
-second Store boolean. A Light canary declares the same mechanism as full Desktop
-on each platform. Light has no Python, so on Windows it asks PowerShell for the
+second Store boolean. A Light release, canary or stable, declares the same mechanism as
+full Desktop on each platform. Light has no Python, so on Windows it asks PowerShell for the
 registered source and reads that feed itself
 (`electron/updater/light-app-installer.ts`). Any other Light build
-declares `external`, because only canaries publish a Light feed to check.
+declares `external`, because only releases publish a Light feed to check.
 
 Store builds use `Windows.Services.Store.StoreContext` to check, download,
 and request installation inside Hermes. The native consent UI attaches to the

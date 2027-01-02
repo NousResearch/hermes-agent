@@ -16,6 +16,8 @@ from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
 from hermes_cli import managed_scope
 from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
 from hermes_cli.config_backend import get_config_backend
+from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+from hermes_cli.home_layout import HomeLayout
 from hermes_constants import get_hermes_home, get_routing_process_hermes_home, hermes_home_key
 from utils import file_cache_version
 
@@ -270,7 +272,7 @@ def _registered_adapter_secret_env() -> frozenset:
 _HOME_DECLARED_KEY_ENV_CACHE: dict[str, tuple] = {}
 
 
-def _home_declared_key_env() -> frozenset:
+def _home_declared_key_env(home: Optional[Path] = None) -> frozenset:
     """Env names the bound profile's config.yaml points a credential at, upper-folded: pointer
     fields (``key_env``, ``api_key_env``, ``keyEnv``, ... :func:`_config_declared_key_envs`) and
     ``${VAR}`` refs in credential fields (:func:`_config_credential_env_refs`), ``mcp_servers``
@@ -284,17 +286,24 @@ def _home_declared_key_env() -> frozenset:
     loading it creates the home as a side effect of a scrub. Per home, recomputed only when the
     read-only raw reader hands back a new object (it caches on the file signature), so an edit
     takes effect on the next spawn. An unreadable file falls back to the newest ``good`` backup and
-    keeps the names this home already denied instead of reopening the leak."""
+    keeps the names this home already denied instead of reopening the leak.
+
+    *home* asks for another home's names than the bound one: the LAUNCH profile's, for a child built
+    while a routed profile is bound. The launch environment (a unit file, a container) puts such a
+    value in ``os.environ`` for every profile the process serves. The managed-scope file's names are
+    left out of that answer: they are every profile's, not residue of the launch one."""
     from hermes_cli.config import FailedConfigRead, get_config_path, read_raw_config_readonly
     from hermes_cli.config_backups import load_newest_good_backup
     from hermes_constants import hermes_home_key
 
-    key = hermes_home_key()
-    raw = read_raw_config_readonly()
+    key = hermes_home_key(home)
+    config_path = get_config_path() if home is None else HomeLayout.for_home(home).config_file
+    raw = (read_raw_config_readonly() if home is None else
+           ConfigStore.for_path(config_path).read(ConfigLayer.RAW, on_error=OnReadError.EMPTY, readonly=True))
     cached = _HOME_DECLARED_KEY_ENV_CACHE.get(key)
     if cached is None or cached[0] is not raw:
         failed = isinstance(raw, FailedConfigRead)
-        source = (load_newest_good_backup(get_config_path()) or {}) if failed else raw
+        source = (load_newest_good_backup(config_path) or {}) if failed else raw
         pointers = _config_declared_key_envs({k: v for k, v in source.items() if k != "mcp_servers"})
         names = frozenset(n.upper() for n in pointers | _config_credential_env_refs(source))
         templates = frozenset(p for p in pointers if "${" in p)
@@ -302,6 +311,8 @@ def _home_declared_key_env() -> frozenset:
             names, templates = names | cached[1], templates | cached[2]
         cached = _HOME_DECLARED_KEY_ENV_CACHE[key] = (None if failed else raw, names, templates)
     managed_names, managed_templates = _managed_declared_key_env()
+    if home is not None:
+        return (cached[1] | _expanded_key_env_pointers(cached[2])) - managed_names - _expanded_key_env_pointers(managed_templates)
     return cached[1] | managed_names | _expanded_key_env_pointers(cached[2] | managed_templates)
 
 

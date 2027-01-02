@@ -452,6 +452,31 @@ _SPECS = [
              "class is reported and left untouched (fail-closed). Exits 0 when the DB is healthy "
              "or was repaired, non-zero when it is still corrupt."
          )),
+    _cmd("doctor", [
+        _arg("--fix", action="store_true",
+             help="Apply the reversible repairs (clear an expired pause lease; restore a frozen "
+                  "kanban.max_spawn 0 to the last good value)"),
+        _json_flag(help="Emit the report as JSON"),
+    ], help="Diagnose a frozen kanban queue (spawn cap, pause lease, dispatcher tick, triage age)",
+         description=(
+             "One read of everything that can stop the dispatcher from spawning: the "
+             "kanban.max_spawn cap, the pause lease, the global `hermes pause` sentinel, the "
+             "dispatcher's last tick, and per-board running/ready/triage/blocked counts. "
+             "Triage cards older than 24h are listed (never promoted). Read-only unless --fix."
+         )),
+    _cmd("pause", [
+        _reason("Why spawns are being held (shown in status and logs)"),
+        _arg("--ttl-minutes", type=float, default=15.0,
+             help="How long the lease holds spawns before it expires on its own (default 15; max 360)"),
+    ], help="Hold new kanban spawns with a time-limited lease (spawns resume when it expires)",
+         description=(
+             "Write a pause lease for the kanban dispatcher. While the lease is unexpired no "
+             "workers are spawned and auto-decompose is held; in-flight workers keep running and "
+             "reclaim/stale handling still ticks. Unlike `kanban.max_spawn: 0`, a lease expires on "
+             "its own, so a crashed script cannot freeze the queue. Release early with "
+             "`hermes kanban resume`."
+         )),
+    _cmd("resume", [], help="Release the kanban pause lease (spawns resume on the next tick)"),
 ]
 
 

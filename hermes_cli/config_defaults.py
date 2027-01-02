@@ -1801,6 +1801,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "review_dispatch": True,
         # Seconds between dispatcher ticks. Lower = snappier pickup; higher = less SQL pressure.
         "dispatch_interval_seconds": 60,
+        # Consecutive stuck dispatcher ticks (ready queue non-empty, 0 spawned) before one chat
+        # notice goes to each served profile's home channel. Floored at 6; the alert repeats only
+        # after work moves again or the gateway restarts.
+        "stuck_alert_ticks": 10,
         # Auto-block after this many consecutive non-success attempts (spawn_failed, timed_out,
         # crashed) for the same task/profile. Reassignment resets the streak.
         "failure_limit": 2,

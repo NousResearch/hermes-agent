@@ -308,6 +308,7 @@ export function startUiPreferencesSync(
     }
 
     const fill = fillFields.get(key)
+    const before = parseRecord(pending.get(key) ?? null)
 
     pending.set(key, rebaseLocal(key, pendingBase.get(key) ?? null, current, pending.get(key) ?? null, fill))
     pendingBase.set(key, current)
@@ -316,10 +317,9 @@ export function startUiPreferencesSync(
     // fill-only, so a later peer answer still wins.
     if (fill) {
       const answered = parseRecord(current)
-      const mine = parseRecord(pending.get(key) ?? null)
 
       for (const field of [...fill]) {
-        if (answered && mine && Object.hasOwn(answered, field) && answered[field] !== mine[field]) {
+        if (answered && before && Object.hasOwn(answered, field) && answered[field] !== before[field]) {
           fill.delete(field)
         }
       }

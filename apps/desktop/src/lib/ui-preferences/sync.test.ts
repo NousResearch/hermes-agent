@@ -268,9 +268,9 @@ describe('machine UI preferences sync', () => {
     stop = startUiPreferencesSync(store.bridge)
     await vi.runAllTimersAsync()
 
-    // This tab turns Radio off; its own edit is not fill-only.
+    // This tab turns Radio off; its own edit is not fill-only, and it is still queued.
     writeKey(BUNDLED_DECISIONS, migrated)
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(50)
 
     // A tab that closed had queued the Kanban migration for the same record.
     const orphan = `${'hermes:ui-preferences:outbox:'}gone`
@@ -289,6 +289,39 @@ describe('machine UI preferences sync', () => {
 
     // The hand-off keeps Kanban fill-only instead of turning it into an edit.
     expect(store.writes.at(-1)?.fillFields).toEqual({ [BUNDLED_DECISIONS]: ['kanban'] })
+  })
+
+  it('lets a closed tab’s newer choice beat this tab’s queued reset', async () => {
+    const store = memoryStore({ [BUNDLED_DECISIONS]: JSON.stringify({ kanban: true }) })
+
+    window.localStorage.setItem(BUNDLED_DECISIONS, JSON.stringify({ kanban: true }))
+    stop = startUiPreferencesSync(store.bridge)
+    await vi.runAllTimersAsync()
+
+    // This tab reset Kanban back to the default and the change is still queued.
+    writeKey(BUNDLED_DECISIONS, null)
+    await vi.advanceTimersByTimeAsync(50)
+
+    // A tab that closed since saved a newer choice for the same record.
+    const chose = JSON.stringify({ kanban: false })
+
+    window.localStorage.setItem(BUNDLED_DECISIONS, chose)
+
+    const orphan = `${'hermes:ui-preferences:outbox:'}chose`
+    window.localStorage.setItem(
+      orphan,
+      JSON.stringify({
+        bases: { [BUNDLED_DECISIONS]: JSON.stringify({ kanban: true }) },
+        beat: Date.now(),
+        closed: true,
+        values: { [BUNDLED_DECISIONS]: chose }
+      })
+    )
+    window.dispatchEvent(new StorageEvent('storage', { key: orphan, newValue: window.localStorage.getItem(orphan) }))
+    await vi.runAllTimersAsync()
+
+    // The newer choice stands; this tab's older reset does not erase it.
+    expect(store.writes.at(-1)?.values[BUNDLED_DECISIONS]).toBe(chose)
   })
 
   it('sends a migration’s record write as fill-if-absent', async () => {

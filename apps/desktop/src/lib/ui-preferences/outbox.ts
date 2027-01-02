@@ -212,8 +212,13 @@ export function mergePending(
   held: PendingChange,
   incoming: PendingChange
 ): { fillFields: string[]; value: null | string } {
-  if (held.value === null || incoming.value === null) {
+  // The incoming change is the newer one: its delete wins, and its choice beats an older reset.
+  if (incoming.value === null) {
     return { fillFields: [], value: null }
+  }
+
+  if (held.value === null) {
+    return { fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
   }
 
   const fillFields = [...new Set([...held.fillFields, ...incoming.fillFields])].filter(
@@ -255,10 +260,9 @@ function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
     into.fillFields.delete(name)
   }
 
-  if (Object.hasOwn(doc.bases, name)) {
+  // An entry this outbox already holds keeps the base its own edit was made on.
+  if (!into.bases.has(name) && Object.hasOwn(doc.bases, name)) {
     into.bases.set(name, doc.bases[name] ?? null)
-  } else {
-    into.bases.delete(name)
   }
 }
 

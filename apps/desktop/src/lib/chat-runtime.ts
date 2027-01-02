@@ -6,6 +6,7 @@ import type { QuickModelOption } from '@/app/chat/composer/types'
 import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { labelWithoutLeadingRefs } from '@/components/assistant-ui/reference-kinds'
+import { translateNow } from '@/i18n'
 import {
   branchRowSessions,
   type ChatMessage,
@@ -73,12 +74,14 @@ export function markReasoningEffortPending(state: ClientSessionState): ClientSes
 }
 
 export function sessionTitle(session: SessionInfo): string {
-  return session.title?.trim() || labelWithoutLeadingRefs(session.preview?.trim() ?? '') || 'Untitled session'
+  return session.title?.trim() || labelWithoutLeadingRefs(session.preview?.trim() ?? '') || translateNow('sidebar.row.untitledPlaceholder')
 }
 
 /** What a session is called before it has been sent — and before its composer
  *  has been typed into, which is the only thing that can name it earlier. */
-export const NEW_SESSION_TITLE = 'New session'
+export function newSessionTitle(): string {
+  return translateNow('commandCenter.nav.newChat.title')
+}
 
 /** A completion's reply text and its runtime footer: `text` ends with the footer for viewers that do
  *  not draw it themselves; here it is drawn under the reply, as the stored row's is. */

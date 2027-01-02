@@ -2616,8 +2616,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "port": 0,  # Port for the managed server. 0 = pick a free port at spawn.
         # Extra ports detection probes for an external llama-server (besides 8080 and 9931).
         "detect_ports": [],
+        # Unified-memory hosts only: fraction of the pool the window planner keeps as headroom.
+        # 0.20 leaves the window budget at 80 % of RAM (the default). Raise it on a host that also
+        # runs a monitor or other services: on 24 GiB, 0.50 leaves 12 GiB (a 144K window for a
+        # ~9B model), 0.55 leaves 10.8 GiB (96K). Clamped to 0.05-0.90; junk uses 0.20.
+        "uma_headroom_fraction": 0.20,
     },
-    "_config_version": 69,  # Config schema version - bump this when adding new required fields
+    "_config_version": 70,  # Config schema version - bump this when adding new required fields
 }
 
 

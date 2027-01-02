@@ -14,11 +14,13 @@ import importlib.machinery
 import importlib.metadata
 import importlib.util
 import logging
+import math
 import re
 import sys
 import threading
 import types
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Union
@@ -52,8 +54,85 @@ _ABANDONED_LOADERS: list[threading.Thread] = []
 _ABANDONED_LOADERS_LOCK = threading.Lock()
 # Guards creating a manager's plugin host, so concurrent first callers share one host process.
 _PLUGIN_HOST_CREATE_LOCK = threading.Lock()
-# PluginContexts of the outermost deadline-bounded load; set only inside its worker.
-_IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[list[PluginContext]]] = contextvars.ContextVar(
+
+
+# Lock ownership follows the thread, even after retirement removes a manager
+# from the cache. A copied context must never inherit the parent's locks.
+_discovery = threading.local()
+
+
+class DiscoveryLock:
+    """Reentrant manager lock tracking discovery across nested managers on this thread."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if not self._lock.acquire(blocking, timeout):
+            return False
+        _discovery.depth = getattr(_discovery, "depth", 0) + 1
+        return True
+
+    def release(self) -> None:
+        self._lock.release()
+        _discovery.depth -= 1
+
+    def _is_owned(self) -> bool:
+        """Per-manager ownership differs from the thread's aggregate discovery depth."""
+        return self._lock._is_owned()  # ty: ignore[missing-attribute] -- RLock ownership probe
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+@dataclass
+class _PluginLoadScope:
+    """Only synchronous calls on the deadline worker share its timeout."""
+
+    contexts: list[PluginContext]
+    parent: Optional[_PluginLoadScope] = None  # the load whose context this one's caller carried
+    worker: threading.Thread = field(init=False, repr=False)
+    active: bool = True
+    # The loading thread is still in join(). It stops waiting at the deadline, while an abandoned worker stays active.
+    waiting: bool = True
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def join_load(self, ctx: PluginContext) -> bool:
+        """Put a nested load under this deadline; False when nobody would enforce it: the join ended, or
+        the caller is another thread running a copied context, which the worker does not wait for."""
+        with self.lock:
+            joined = self.waiting and threading.current_thread() is self.worker
+            if joined:
+                self.contexts.append(ctx)
+            return joined
+
+    def leave_load(self, ctx: PluginContext) -> bool:
+        """End a joined load; False when the deadline passed while it ran."""
+        with self.lock:
+            self.contexts.remove(ctx)
+            return self.waiting
+
+    def blocks_discovery_lock(self, lock: object) -> bool:
+        """True while a join depends on a thread holding *lock*: the joining thread holds the outer load's
+        manager lock, and inline loads hold theirs on the worker, which alone can re-enter them."""
+        with self.lock:
+            if not self.waiting:
+                return False
+            # The registry may already be locked: snapshot, and take no manager lock.
+            contexts = self.contexts[:1] if threading.current_thread() is self.worker else list(self.contexts)
+        return any(ctx._manager._discovery_lock is lock for ctx in contexts)
+
+    def stop_waiting(self) -> tuple[PluginContext, ...]:
+        """End the join; returns the loads it covered, which no nested load can join afterwards."""
+        with self.lock:
+            self.waiting = False
+            return tuple(self.contexts)
+
+
+_IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[_PluginLoadScope]] = contextvars.ContextVar(
     "hermes_plugin_load_scope", default=None,
 )
 
@@ -62,9 +141,43 @@ class PluginLoadTimeout(Exception):
     """Raised on the loading thread when a plugin's import + ``register()`` overran its deadline."""
 
 
+def _active_load() -> Optional[_PluginLoadScope]:
+    scope = _IN_PLUGIN_LOAD.get()
+    return scope if scope is not None and scope.active else None
+
+
 def in_plugin_load_worker() -> bool:
-    """True on a deadline worker thread; re-entrant discovery from there must not block on its own parent."""
-    return _IN_PLUGIN_LOAD.get() is not None
+    """True on a deadline worker thread; re-entrant discovery from there must not block on its own parent.
+
+    Still true after the deadline: an abandoned worker can be inside an import that runs discovery, and waiting
+    for the sweep there would hold that module's import lock against the plugins the sweep loads next."""
+    return _active_load() is not None
+
+
+def plugin_load_awaited() -> bool:
+    """True in a load whose parent is still in join(), so a wait for anything the parent holds cannot end."""
+    scope = _active_load()
+    return scope is not None and scope.waiting
+
+
+def in_plugin_discovery() -> bool:
+    """Discovery owners and workers joined by those owners cannot wait for a YAML writer."""
+    # By thread as well: a plugin host builds its base context from an empty one, which hides _IN_PLUGIN_LOAD.
+    load = getattr(_discovery, "load", None)
+    if getattr(_discovery, "depth", 0) > 0 or (load is not None and load.active):
+        return True
+    # Another thread running in a copied context is an ordinary reader once nobody waits for the load.
+    return plugin_load_awaited()
+
+
+def plugin_load_parent_holds(lock: object) -> bool:
+    """A copied thread may start its own load while callers further out still wait in join()."""
+    scope = _active_load()
+    while scope is not None:
+        if scope.blocks_discovery_lock(lock):
+            return True
+        scope = scope.parent
+    return False
 
 
 def _resolve_plugin_load_timeout() -> float:
@@ -82,8 +195,8 @@ def _resolve_plugin_load_timeout() -> float:
         return default
     except Exception:
         return default
-    if timeout < 0:
-        logger.warning("plugins.load_timeout_seconds=%g is negative; using default %gs", timeout, default)
+    if math.isnan(timeout) or timeout < 0:
+        logger.warning("plugins.load_timeout_seconds=%g is invalid; using default %gs", timeout, default)
         return default
     if timeout > _MAX_LOAD_TIMEOUT_SECS:
         logger.warning("plugins.load_timeout_seconds=%g exceeds max %gs; clamping", timeout,
@@ -106,6 +219,21 @@ def _reserve_abandoned_loader_slot() -> None:
     )
 
 
+def _abandon_worker(worker: threading.Thread, contexts: tuple[PluginContext, ...]) -> None:
+    """The join ended with *worker* still running: refuse what it registers from now on and count it."""
+    # Every registrar closes before the first host notification can block or re-enter.
+    for ctx in contexts:
+        ctx._load_abandoned = True
+    with _ABANDONED_LOADERS_LOCK:
+        _ABANDONED_LOADERS.append(worker)
+    for ctx in contexts:
+        try:
+            ctx._abandon_load()
+        except Exception:  # health: allow BLE001 -- host errors may contain private configuration
+            # A failed notification must neither skip another host nor mask the timeout.
+            logger.warning("Failed to notify plugin host after load timeout")
+
+
 def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[], Any]) -> Any:
     """Run ``fn`` (a plugin's import + ``register()``) under the per-plugin deadline.
 
@@ -114,14 +242,18 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     and :class:`PluginLoadTimeout` is raised on the calling thread so the usual failure path records the
     reason and disposes whatever was registered before the hang.
     """
-    # Re-entrant load on our own deadline worker: run inline; the outer deadline covers it.
-    outer_scope = _IN_PLUGIN_LOAD.get()
-    if outer_scope is not None:
-        outer_scope.append(ctx)
+    # Re-entrant load on our own deadline worker: run inline; the outer deadline covers it. After that deadline
+    # nobody is waiting, so the load gets its own: inline it could hold the discovery lock without a limit.
+    outer_scope = _active_load()
+    if outer_scope is not None and outer_scope.join_load(ctx):
         try:
-            return fn()
+            result = fn()
         finally:
-            outer_scope.remove(ctx)
+            in_time = outer_scope.leave_load(ctx)
+        if not in_time:
+            # The deadline already closed this load's registrars; success would publish it half registered.
+            raise PluginLoadTimeout("the enclosing plugin load timed out while this one was loading")
+        return result
     timeout = _resolve_plugin_load_timeout()
     if timeout <= 0:
         return fn()
@@ -129,27 +261,33 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     outcome: list[Any] = []
     failure: list[BaseException] = []
 
-    scope = [ctx]
+    scope = _PluginLoadScope([ctx], parent=_active_load())
 
     def _worker() -> None:
+        _discovery.load = scope
         token = _IN_PLUGIN_LOAD.set(scope)
         try:
             outcome.append(fn())
         except BaseException as exc:  # re-raised on the loading thread, KeyboardInterrupt included
             failure.append(exc)
         finally:
+            # reset() alone cannot invalidate a context copied by register() for later use.
+            scope.active = False
             _IN_PLUGIN_LOAD.reset(token)
 
     worker = threading.Thread(
         target=contextvars.copy_context().run, args=(_worker,), name=f"{_LOADER_THREAD_PREFIX}{plugin_key}", daemon=True,
     )
-    worker.start()
-    worker.join(timeout)
-    if worker.is_alive():
-        for loaded_ctx in scope:
-            loaded_ctx._abandon_load()
-        with _ABANDONED_LOADERS_LOCK:
-            _ABANDONED_LOADERS.append(worker)
+    scope.worker = worker
+    try:
+        worker.start()
+        worker.join(timeout)
+    finally:  # KeyboardInterrupt ends the wait too, and can leave register() running
+        covered = scope.stop_waiting()
+        overran = worker.is_alive()
+        if overran:
+            _abandon_worker(worker, covered)
+    if overran:
         raise PluginLoadTimeout(f"load timed out after {timeout:g}s (import + register() never returned)")
     if failure:
         raise failure[0]
@@ -656,6 +794,7 @@ class PluginLoaderMixin:
                         return
                     self._load_plugin_scoped(_manifest)
 
+            _loader.runs_under = self._discovery_lock  # ty: ignore[missing-attribute] -- the PluginManager host owns it
             previous = platform_registry.snapshot_registration(platform_name, scope=scope)
             platform_registry.register_deferred(platform_name, _loader, scope=scope)
             # Lets the gateway config pass recognise an env-only setup (sms: TWILIO_*) without

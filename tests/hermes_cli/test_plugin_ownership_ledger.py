@@ -5,7 +5,6 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from threading import Event
-from time import monotonic, sleep
 from types import FunctionType, MethodType
 
 import hermes_yaml as yaml
@@ -1049,7 +1048,7 @@ def test_resolved_deferred_platform_restores_its_displaced_loader():
 
 
 def test_unload_cancels_a_deferred_platform_before_module_load():
-    """Losing the in-flight race cannot publish registrations after unload."""
+    """A lookup that waits for the discovery lock while its platform is unloaded publishes nothing of it."""
     from gateway.platform_registry import platform_registry
     from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 
@@ -1071,6 +1070,23 @@ def test_unload_cancels_a_deferred_platform_before_module_load():
         )
     platform_registry.register_deferred(name, old_loader, scope=scope)
     manager = PluginManager(scope_key=scope)
+    wanted = Event()
+
+    class Lock:
+        """The discovery lock; ``wanted`` is set when a thread that does not hold it asks for it."""
+
+        def __init__(self, lock):
+            self.lock = lock
+
+        def __enter__(self):
+            if not self.lock._is_owned():
+                wanted.set()
+            self.lock.acquire()
+
+        def __exit__(self, *exc):
+            self.lock.release()
+
+    manager._discovery_lock = Lock(manager._discovery_lock)
     manifest = PluginManifest(
         name=f"{name}-platform",
         key=f"{name}-platform",
@@ -1091,12 +1107,9 @@ def test_unload_cancels_a_deferred_platform_before_module_load():
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             with manager._discovery_lock:
+                wanted.clear()
                 lookup = pool.submit(platform_registry.get, name)
-                deadline = monotonic() + 1
-                while (scope, name) not in platform_registry._inflight:
-                    if monotonic() >= deadline:
-                        raise AssertionError("deferred loader never became in-flight")
-                    sleep(0.001)
+                assert wanted.wait(timeout=5), "the lookup never asked for the discovery lock"
                 assert manager.unload(manifest) is True
             restored_entry = lookup.result(timeout=1)
         assert restored_entry is not None

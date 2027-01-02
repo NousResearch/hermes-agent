@@ -52,7 +52,7 @@ from hermes_cli.plugins_discovery import (
     resolve_manifest_winners, scan_directory,
 )
 from hermes_cli.plugins_loader import (
-    PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
+    DiscoveryLock, PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
     _plugin_home_scope, _serialized_replacement, evict_home_modules, in_plugin_load_worker,
 )
 from hermes_cli.plugins_dispatch import (
@@ -307,7 +307,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # first lookup (background discovery) is removed, not never created.
         self._saw_home = os.path.isdir(self.home_path)
         self.legacy_notices = _plugin_process.legacy_notices
-        self._discovery_lock = threading.RLock()
+        self._discovery_lock = DiscoveryLock()
         self._discovered: bool = False
         # Set once a sweep has finished: ``_discovered`` flips when one starts (re-entrancy guard).
         self._sweep_finished: bool = False

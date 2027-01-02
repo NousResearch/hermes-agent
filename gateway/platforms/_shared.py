@@ -24,6 +24,17 @@ from agent.secret_scope import UnscopedSecretError as _UnscopedSecretError
 from agent.secret_scope import get_secret as _scoped_get_secret
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, bridged_text, check_bridged_env
 from gateway.bridged_env import YAML_ENV_LOCK as _YAML_ENV_LOCK
+from gateway.bridged_env import (
+    BRIDGE_PUBLICATION,
+    acquire_unless_loading,
+    bridge_change,
+    canonical_env_key,
+    committed_env_get,
+    committed_env_read_view,
+    copy_process_env,
+    set_pre_load_env,
+    under_plugin_discovery,
+)
 from persistence.authority.coordination import is_peer_wait
 
 logger = logging.getLogger(__name__)
@@ -76,7 +87,7 @@ def get_scoped_secret(name: str, default: Any = None, *, external_fallback: bool
     try:
         val = _scoped_get_secret(name, None)
     except _UnscopedSecretError:
-        val = os.getenv(name)
+        val = committed_env_get(name)
     if val is None and external_fallback and _current_scope() is None:
         val = _unscoped_profile_secrets().get(name)
     return val if val is not None else default
@@ -123,7 +134,7 @@ def platform_gate_env(name: str, default: str = "") -> str:
         if scope is not None and is_multiplex_active():
             val = scope.get(name)
             return default if val is None else str(val).strip()
-    return (os.getenv(name) or default).strip()
+    return (committed_env_get(name) or default).strip()
 
 
 def decode_json_list_literal(raw):
@@ -229,6 +240,8 @@ def bridge_env_skipped() -> bool:
     multiplex still bridge, as on main, and so does the live allowlist reload of the launch profile's
     own config under its bound scope (``_LAUNCH_GATE_RELOAD``).
     """
+    if getattr(_YAML_ENV_LOAD, "unbridged", False):
+        return True
     if _LAUNCH_GATE_RELOAD.get():
         return _foreign_home_load()
     return profile_scoped() or _foreign_home_load()
@@ -309,7 +322,10 @@ class _YamlEnvLoad:
             marker = bridged_env_marker(name)
             if (name not in self.seen and bridges_env(name) and os.getenv(marker) == digest
                     and _is_bridge_leftover(name, digest) and not _supplied_by_operator(name)):
-                self.prior.setdefault(name, (os.getenv(name), digest))
+                key = canonical_env_key(name)
+                prior_pair = (os.getenv(name), digest)
+                with BRIDGE_PUBLICATION:
+                    self.prior.setdefault(key, prior_pair)
                 os.environ.pop(name, None)
                 os.environ.pop(marker, None)
 
@@ -338,13 +354,15 @@ def cancel_yaml_env_refresh() -> None:
 def abort_yaml_env_refresh() -> None:
     """Undo this load's bridged writes now: its caller caught a failure and continues on a fallback
     config, so neither the writes nor a retraction of missing settings may be published."""
+    load = getattr(_YAML_ENV_LOAD, "current", None)
+    if load is None:  # nothing bridged by this thread: do not wait for another thread's load
+        return
     with _YAML_ENV_LOCK:
-        load = getattr(_YAML_ENV_LOAD, "current", None)
-        if load is not None:
-            load.restore()
+        load.restore()
+        with bridge_change():
             load.prior.clear()
-            load.undo.clear()
-            load.failed = True
+        load.undo.clear()
+        load.failed = True
 
 
 @contextlib.contextmanager
@@ -353,18 +371,36 @@ def yaml_env_transaction():
 
     ``load_gateway_config`` holds it across typed construction and env overrides, so a load that fails
     after the YAML layer publishes nothing; the retraction itself happens at the YAML layer's end
-    (:func:`yaml_env_refresh`), before anything reads the env it cleans."""
+    (:func:`yaml_env_refresh`), before anything reads the env it cleans.
+
+    A load inside a plugin's ``register()`` runs under the discovery lock, which the load in progress may be
+    waiting for: it reads the config without bridging rather than wait for that load."""
     if bridge_env_skipped():
         yield
         return
-    with _YAML_ENV_LOCK:
+    if not under_plugin_discovery():
+        _YAML_ENV_LOCK.acquire()
+    elif acquire_unless_loading() is not None:
+        prev_unbridged = getattr(_YAML_ENV_LOAD, "unbridged", False)
+        _YAML_ENV_LOAD.unbridged = True  # the load in progress publishes the same config.yaml
+        try:
+            with committed_env_read_view():
+                yield
+        finally:
+            _YAML_ENV_LOAD.unbridged = prev_unbridged
+        return
+    try:
         if getattr(_YAML_ENV_LOAD, "current", None) is not None:
             yield  # A nested load participates in the outer load, never clears its partial writes.
             return
+        from gateway.config_loader import bridged_allow_all_users
+        before = copy_process_env()
+        pre_load = (before, bridged_allow_all_users())
         load = _YamlEnvLoad(before={
-            key[len(BRIDGED_ENV_MARKER_PREFIX):]: value for key, value in os.environ.items()
+            key[len(BRIDGED_ENV_MARKER_PREFIX):]: value for key, value in before.items()
             if key.startswith(BRIDGED_ENV_MARKER_PREFIX) and key != BRIDGED_ENV_MARKER_PREFIX})
         _YAML_ENV_LOAD.current = load
+        set_pre_load_env(pre_load, load.prior)
         try:
             try:
                 yield
@@ -374,7 +410,10 @@ def yaml_env_transaction():
             if not load.committed:
                 load.retract_leftovers()
         finally:
+            set_pre_load_env(None)
             del _YAML_ENV_LOAD.current
+    finally:
+        _YAML_ENV_LOCK.release()
 
 
 @contextlib.contextmanager
@@ -384,8 +423,14 @@ def yaml_env_refresh():
     if bridge_env_skipped():
         yield
         return
-    with yaml_env_transaction(), _YAML_ENV_LOCK:
-        load = _YAML_ENV_LOAD.current
+    with yaml_env_transaction():
+        # A direct YAML layer may have just entered the read-only discovery path.
+        # An active transaction already owns the lock. Reacquiring here would
+        # make the read-only participant wait on the very writer it must unblock.
+        load = getattr(_YAML_ENV_LOAD, "current", None)
+        if load is None:
+            yield
+            return
         if load.in_layer or load.committed:
             yield  # a nested or later layer: only the transaction's first layer decides retraction
             return
@@ -402,9 +447,15 @@ def record_yaml_env_prior(name: str, undo: Callable[[], None]) -> None:
     so a load that raises restores it and runs *undo* to roll back that writer's ownership flag."""
     with _YAML_ENV_LOCK:
         load = getattr(_YAML_ENV_LOAD, "current", None)
-        if load is not None and name not in load.prior:
-            load.prior[name] = (os.getenv(name), os.getenv(bridged_env_marker(name)))
-            load.undo.append(undo)
+        if load is not None:
+            key = canonical_env_key(name)
+            prior_pair = (os.getenv(name), os.getenv(bridged_env_marker(name)))
+            with BRIDGE_PUBLICATION:
+                recorded = key not in load.prior
+                if recorded:
+                    load.prior[key] = prior_pair
+            if recorded:
+                load.undo.append(undo)
 
 
 def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
@@ -445,9 +496,13 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
                     # loses to an explicit config.yaml key: config.yaml wins for non-secret settings.
                     logger.info("config.yaml sets %s; replacing the inherited environment value", name)
             if load is not None:
-                load.prior.setdefault(name, (current, os.getenv(marker)))
-            os.environ[name] = bridged
-            os.environ[marker] = bridged_env_digest(bridged) or ""
+                key = canonical_env_key(name)
+                prior_pair = (current, os.getenv(marker))
+                with BRIDGE_PUBLICATION:
+                    load.prior.setdefault(key, prior_pair)
+            with contextlib.nullcontext() if load is not None else bridge_change():
+                os.environ[name] = bridged
+                os.environ[marker] = bridged_env_digest(bridged) or ""
 
     return set_env
 
@@ -465,9 +520,10 @@ def replace_bridged_env(name: str, value: str) -> None:
     with _YAML_ENV_LOCK:
         marker = bridged_env_marker(name)
         owned = _is_bridge_leftover(name, os.getenv(marker))
-        os.environ[name] = value
-        if owned:
-            os.environ[marker] = bridged_env_digest(value) or ""
+        with bridge_change():
+            os.environ[name] = value
+            if owned:
+                os.environ[marker] = bridged_env_digest(value) or ""
 
 
 # ---------------------------------------------------------------------------

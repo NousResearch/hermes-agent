@@ -30,10 +30,11 @@ def _stop(manager) -> None:
 
 
 def _write(path, source: str, stamp: int) -> None:
-    """Every revision gets the same whole-second mtime; only the nanoseconds tell them apart."""
+    """Keep the same whole-second bytecode timestamp but distinct file revisions."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source, encoding="utf-8")
-    ns = 1_700_000_000_000_000_000 + stamp
+    # Windows rounds 1 ns and 2 ns to the same tick. Milliseconds survive that rounding.
+    ns = 1_700_000_000_000_000_000 + stamp * 1_000_000
     os.utime(path, ns=(ns, ns))
 
 
@@ -78,6 +79,13 @@ AT_IMPORT
 """
 
 
+def _load_stalling_plugin(manager, mode):
+    # The deadline must expire inside the plugin, not during the host's startup handshake.
+    if mode == "host":
+        manager._plugin_host().ensure_started()
+    manager.discover_and_load(force=True)
+
+
 @pytest.mark.parametrize("mode", ["in_process", "host"])
 @pytest.mark.parametrize("where", ["AT_IMPORT", "AT_START"])
 def test_setup_that_outlives_its_deadline_leaves_nothing_running(tmp_path, monkeypatch, mode, where):
@@ -88,7 +96,7 @@ def test_setup_that_outlives_its_deadline_leaves_nothing_running(tmp_path, monke
         {"plugins": {"enabled": ["slow"], "isolation": mode, "load_timeout_seconds": 3}}), encoding="utf-8")
     manager = plugins.get_plugin_manager()
     try:
-        manager.discover_and_load(force=True)
+        _load_stalling_plugin(manager, mode)
         assert (box / "stalled").exists()
         [failed] = manager.failed_loads()
         assert "timed out" in failed.error
@@ -120,7 +128,7 @@ def test_hosted_setup_that_outlives_a_replacement_load_leaves_nothing_running(tm
         {"plugins": {"enabled": ["slow"], "isolation": "host", "load_timeout_seconds": 3}}), encoding="utf-8")
     manager = plugins.get_plugin_manager()
     try:
-        manager.discover_and_load(force=True)
+        _load_stalling_plugin(manager, "host")
         assert manager.failed_loads() and (box / "stalled").exists()
         (box / "__init__.py").write_text(
             "from hermes_sdk import Plugin\nplugin = Plugin()\n@plugin.tool\ndef slow_probe(): return 'new'\n",
@@ -161,7 +169,7 @@ def test_replacing_a_timed_out_load_releases_what_its_setup_registered_before_th
         {"plugins": {"enabled": ["slow"], "isolation": mode, "load_timeout_seconds": 3}}), encoding="utf-8")
     manager = plugins.get_plugin_manager()
     try:
-        manager.discover_and_load(force=True)
+        _load_stalling_plugin(manager, mode)
         assert manager.failed_loads() and (box / "stalled").exists()
         workers = [t for t in threading.enumerate() if t.name == "plugin-load:slow"]
         assert workers

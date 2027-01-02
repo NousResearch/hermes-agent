@@ -45,7 +45,10 @@ def _yaml_block_names(yaml_cfg: Any) -> set[str]:
 
 
 def _env_names(home: Optional[Path]) -> set[str]:
-    names = {k for k, v in os.environ.items() if str(v).strip()}
+    from gateway.bridged_env import current_committed_env
+
+    source_env = current_committed_env()
+    names = {k for k, v in (os.environ if source_env is None else source_env).items() if str(v).strip()}
     try:
         from agent.secret_scope import current_secret_scope  # health: allow PLC0415 -- importing agent preloads jiter; this module imports without it
         scope = current_secret_scope()

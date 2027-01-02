@@ -24,9 +24,12 @@ import enum
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, Collection, Mapping, Optional
+from typing import TYPE_CHECKING, Callable, Collection, Mapping, Optional
 
 from hermes_cli import profile_env, profiles_run_elsewhere
+
+if TYPE_CHECKING:
+    from gateway.bridged_env import BridgeGrant
 
 
 class Layer(str, enum.Enum):
@@ -78,7 +81,8 @@ class ProfileSecretSnapshot:
 
 def build_profile_secret_snapshot(hermes_home: Path, *, process_home: Optional[bool] = None,
                                   template_env: Optional[dict[str, str]] = None,
-                                  launch_env: Optional[Mapping[str, str]] = None) -> ProfileSecretSnapshot:
+                                  launch_env: Optional[Mapping[str, str]] = None,
+                                  bridge_grant: Optional[BridgeGrant] = None) -> ProfileSecretSnapshot:
     """*hermes_home*'s secrets, ``PROFILE_SECRET_PRECEDENCE`` applied in order.
 
     *process_home* says whether *hermes_home* is this process's own profile, for a caller that decided it by
@@ -88,7 +92,7 @@ def build_profile_secret_snapshot(hermes_home: Path, *, process_home: Optional[b
     keeps the live env's value. *launch_env* is ``Layer.LAUNCH_ENV`` as given (process-global names already
     dropped); only ``launch_secret_scope`` passes it."""
     home = Path(hermes_home)
-    layers = _layers(home, process_home=process_home, launch_env=launch_env)
+    layers = _layers(home, process_home=process_home, launch_env=launch_env, bridge_grant=bridge_grant)
     return _walk(home, layers, process_home=process_home, template_env=template_env)
 
 
@@ -155,6 +159,7 @@ def prefer_profile_value(name: str, values: Mapping[str, str],
 
 
 def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Mapping[str, str]],
+            bridge_grant: Optional[BridgeGrant] = None,
             process_globals: Collection[Layer] = (Layer.PROFILE_DOTENV,),
             read: Optional[tuple[Path, Mapping[str, str]]] = None) -> dict[Layer, dict[str, str]]:
     """Each layer's values as read, dotenv templates still raw: the walk decides which value wins first. A dotenv
@@ -181,7 +186,7 @@ def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Ma
     sources = {k: v for k, v in sources.items() if not profile_env.is_global_env(k)}
     if profiles_run_elsewhere.home_runs_elsewhere(home):  # that backend's, as its .env is
         sources = {}
-    bridged = bridged_allow_all_users()
+    bridged = bridged_allow_all_users() if bridge_grant is None else bridge_grant.value
     # A secondary never inherits the process's own profile's grant (#80099 class).
     owned_grant = bridged is not None and _owns(home, process_home)
     return {

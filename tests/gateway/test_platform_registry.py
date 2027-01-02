@@ -1,5 +1,6 @@
 """Tests for the platform adapter registry and dynamic Platform enum."""
 
+import contextvars
 import threading
 from unittest.mock import MagicMock
 
@@ -109,6 +110,216 @@ class TestPlatformRegistry:
         assert reg.get("beta") is None
         assert reg.unregister("beta") is False  # already gone
 
+
+    @pytest.mark.parametrize("timeout", [2, 0])
+    def test_ordinary_plugin_can_query_its_managers_deferred_platform(self, monkeypatch, timeout):
+        """Only the owning thread can re-enter the discovery lock during register()."""
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+        monkeypatch.setattr(plugins_loader, "_resolve_plugin_load_timeout", lambda: timeout)
+        manager = PluginManager()
+        ctx = PluginContext(PluginManifest(name="ordinary"), manager)
+        reg = PlatformRegistry()
+        entry, _ = self._make_entry("pending")
+        loads = []
+
+        def load():
+            loads.append(entry.name)
+            reg.register(entry)
+
+        def register():
+            assert reg.configured_load(lambda name: name == "unrelated") == ([], False)
+            return reg.configured_load(lambda name: name == entry.name), contextvars.copy_context()
+
+        load.runs_under = manager._discovery_lock
+        reg.register_deferred(entry.name, load)
+        with manager._discovery_lock:
+            result, saved = plugins_loader.run_with_load_deadline("ordinary", ctx, register)
+            assert result == (([], True) if timeout else ([entry], False))
+        # A callback saved by register() no longer has a waiting parent.
+        assert saved.run(reg.get, entry.name) is entry
+        assert reg.configured_load(lambda name: name == entry.name) == ([entry], False)
+        assert loads == [entry.name]
+
+    @pytest.mark.parametrize("through_lookup", [False, True], ids=["sweep", "deferred platform load"])
+    def test_a_timed_out_register_no_longer_refuses_its_managers_deferred_platform(self, monkeypatch, through_lookup):
+        """Nothing joins an abandoned worker: once discovery is released, both a context register() copied and
+        the still-running worker load deferred platforms themselves, and its late registrations stay refused.
+        The load that timed out can itself be a deferred platform's, started by a lookup."""
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+        monkeypatch.setattr(plugins_loader, "_resolve_plugin_load_timeout", lambda: 2)
+        manager = PluginManager()
+        ctx = PluginContext(PluginManifest(name="slow"), manager)
+        reg = PlatformRegistry()
+        entries = {name: self._make_entry(name)[0] for name in ("copied", "worker")}
+        for name, entry in entries.items():
+            def load(entry=entry):
+                reg.register(entry)
+
+            load.runs_under = manager._discovery_lock
+            reg.register_deferred(name, load)
+        release = threading.Event()
+        workers, saved, from_worker = [], [], []
+
+        def register():
+            workers.append(threading.current_thread())
+            saved.append(contextvars.copy_context())
+            release.wait(10)
+            from_worker.append(reg.get("worker"))
+            ctx.register_hook("post_tool_call", lambda **kwargs: None)
+
+        def load_slow():
+            with pytest.raises(plugins_loader.PluginLoadTimeout):
+                plugins_loader.run_with_load_deadline("slow", ctx, register)
+
+        load_slow.runs_under = manager._discovery_lock
+        try:
+            if through_lookup:
+                reg.register_deferred("slow", load_slow)
+                assert reg.get("slow") is None
+            else:
+                with manager._discovery_lock:
+                    load_slow()
+            assert saved, "the load never started"
+            from_copy = saved[0].run(reg.configured_load, lambda name: name == "copied")
+        finally:
+            release.set()
+            if workers:
+                workers[0].join(5)
+        assert not workers[0].is_alive()
+        assert (from_copy, from_worker) == (([entries["copied"]], False), [entries["worker"]])
+        assert not manager._hooks.get("post_tool_call")
+
+    @pytest.mark.parametrize("inflight", [False, True])
+    def test_nested_worker_leaves_an_independent_busy_platform_pending(self, monkeypatch, inflight):
+        """Both an independent discovery lock and its in-flight publication can wait on our worker."""
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+        monkeypatch.setattr(plugins_loader, "_resolve_plugin_load_timeout", lambda: 3)
+        reg = PlatformRegistry()
+        outer, inner, other = PluginManager(), PluginManager(), PluginManager()
+        ctx = PluginContext(PluginManifest(name="outer"), outer)
+        nested = PluginContext(PluginManifest(name="inner"), inner)
+        entry, _ = self._make_entry("busy")
+        ready, release = threading.Event(), threading.Event()
+        loads = []
+
+        def hold():
+            ready.set()
+            assert release.wait(10)
+
+        def load():
+            loads.append(entry.name)
+            if inflight:
+                hold()
+            reg.register(entry)
+
+        def compete():
+            with other._discovery_lock:
+                if inflight:
+                    reg.get(entry.name)
+                else:
+                    hold()
+
+        def register():
+            with inner._discovery_lock:
+                return plugins_loader.run_with_load_deadline(
+                    "inner", nested, lambda: reg.configured_load(lambda name: name == entry.name),
+                )
+
+        load.runs_under = other._discovery_lock
+        reg.register_deferred(entry.name, load)
+        competitor = threading.Thread(target=compete, daemon=True)
+        competitor.start()
+        try:
+            assert ready.wait(5)
+            with outer._discovery_lock:
+                assert plugins_loader.run_with_load_deadline("outer", ctx, register) == ([], True)
+            assert reg.pending_names() == [entry.name]
+        finally:
+            release.set()
+            competitor.join(5)
+        assert not competitor.is_alive()
+        assert reg.get(entry.name) is entry
+        assert loads == [entry.name]
+
+    @pytest.mark.parametrize("inflight", [False, True], ids=["sweep holds the lock", "sweep is loading it"])
+    def test_a_timed_out_worker_never_waits_for_the_sweep_to_look_up_a_platform(self, monkeypatch, inflight):
+        """The worker may be inside an import: waiting there keeps that module from the plugins loaded next."""
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+        monkeypatch.setattr(plugins_loader, "_resolve_plugin_load_timeout", lambda: 1)
+        manager = PluginManager()
+        ctx = PluginContext(PluginManifest(name="slow"), manager)
+        reg = PlatformRegistry()
+        entry = self._make_entry("busy")[0]
+        timed_out, looked_up = threading.Event(), threading.Event()
+        workers, seen, in_time = [], [], []
+
+        def sweep_goes_on():
+            timed_out.set()
+            in_time.append(looked_up.wait(5))
+
+        def load():
+            if inflight:
+                sweep_goes_on()
+            reg.register(entry)
+
+        def register():
+            workers.append(threading.current_thread())
+            assert timed_out.wait(10)
+            seen.append(reg.get(entry.name))
+            looked_up.set()
+
+        load.runs_under = manager._discovery_lock
+        reg.register_deferred(entry.name, load)
+        try:
+            with manager._discovery_lock:
+                with pytest.raises(plugins_loader.PluginLoadTimeout):
+                    plugins_loader.run_with_load_deadline("slow", ctx, register)
+                if inflight:
+                    assert reg.get(entry.name) is entry
+                else:
+                    sweep_goes_on()
+        finally:
+            timed_out.set()
+            if workers:
+                workers[0].join(5)
+        assert in_time == [True], "the abandoned worker waited for the sweep"
+        assert seen == [None]
+        assert reg.get(entry.name) is entry
+
+    def test_replaced_loader_releases_previous_manager_before_acquiring_next(self):
+        reg = PlatformRegistry()
+        entry, _ = self._make_entry("switch")
+        held = []
+
+        def replacement():
+            assert held == ["new"]
+            reg.register(entry)
+
+        def original():
+            pytest.fail("superseded loader ran")
+
+        class Guard:
+            def __init__(self, name):
+                self.name = name
+
+            def __enter__(self):
+                assert not held
+                held.append(self.name)
+                if self.name == "old":
+                    reg.register_deferred("switch", replacement)
+
+            def __exit__(self, *exc):
+                held.pop()
+
+        original.runs_under = Guard("old")
+        replacement.runs_under = Guard("new")
+        reg.register_deferred("switch", original)
+        assert reg.get("switch") is entry
+        assert not held
 
     def test_registered_names_includes_deferred_without_materializing(self):
         reg = PlatformRegistry()

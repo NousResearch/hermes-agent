@@ -365,44 +365,62 @@ class PlatformRegistry:
             return True
 
     def _resolve(self, name: str, scope: Optional[str] = None) -> None:
-        """Run the deferred loader for *name* if one is pending."""
+        """Retry a changed registration only after releasing the previous manager's lock."""
+        active_scope = scope or self.current_scope_key()
+        while self._resolve_once(name, active_scope):
+            continue
+
+    def _resolve_once(self, name: str, active_scope: str, *, held: Any = None) -> bool:
+        """Return True when a competing publication requires a fresh lookup.
+
+        A loader that ``runs_under`` a lock (its plugin manager's discovery lock) is in flight only while this
+        thread holds that lock (*held*): another holder may look the same platform up, and would wait for a
+        load that waits for it (#168172)."""
         loader: Optional[_Loader] = None
         is_loader = False
         with self._lock:
-            active_scope = scope or self.current_scope_key()
             entries, deferred = self._scope_maps(active_scope)
             scoped_key = (active_scope, name)
             global_key = (None, name)
             event = self._inflight.get(scoped_key)
             load_key = scoped_key
             if event is None and name not in entries and self._loading.get():
-                from hermes_cli.plugins_loader import in_plugin_load_worker
-                if in_plugin_load_worker():
-                    return  # on a deadline worker: never block on a sibling load the parent may hold the lock for; caller sees it unloaded
+                from hermes_cli.plugins_loader import plugin_load_awaited
+                if plugin_load_awaited():
+                    return False  # A deadline worker cannot wait on a sibling blocked by its parent.
             if event is None and name not in entries:
-                loader = deferred.pop(name, None)
+                loader = deferred.get(name)
             if event is None and loader is None and name not in entries:
-                load_key = global_key
+                load_key, deferred = global_key, self._deferred
                 event = self._inflight.get(global_key)
                 if event is None:
-                    loader = self._deferred.pop(name, None)
-            if event is None and loader is not None:
+                    loader = deferred.get(name)
+            owner = self._inflight_loaders.get(load_key) if event is not None else loader
+            runs_under: Any = getattr(owner, "runs_under", None)
+            if runs_under is not None:
+                from hermes_cli.plugins_loader import plugin_load_parent_holds
+                if plugin_load_parent_holds(runs_under):
+                    # Even an ordinary plugin's register() can walk the registry. Its parent
+                    # cannot release discovery or finish a deferred load until this worker exits.
+                    return False
+            if held is not None and (event is not None or runs_under is not held):
+                # The registration changed while we waited. Never wait for an event or
+                # acquire a replacement manager's lock while holding the original one.
+                return True
+            if event is None and loader is not None and runs_under is held:
+                del deferred[name]
                 event = threading.Event()
                 self._inflight[load_key] = event
                 self._inflight_loaders[load_key] = loader
                 is_loader = True
-            if event is None:
-                return
-            if not is_loader and load_key in self._loading.get():
+            if event is None and loader is None:
+                return False
+            if event is not None and not is_loader and load_key in self._loading.get():
                 logger.warning("Deferred platform '%s' recursively requested while loading", name)
-                return
+                return False
         if not is_loader:
-            event.wait()
-            # Teardown may have restored an older deferred generation while cancelling the one
-            # we waited for; resolve that predecessor instead of a one-shot false negative.
-            self._resolve(name, active_scope)
-            return
-        assert loader is not None
+            return self._resolve_pending(name, active_scope, runs_under, event)
+        assert loader is not None and event is not None
         token = self._loading.set(self._loading.get() | {load_key})
         try:
             loader()
@@ -421,8 +439,28 @@ class PlatformRegistry:
                 self._inflight_loaders.pop(load_key, None)
                 self._cancelled_inflight.discard(load_key)
                 event.set()
-        if was_cancelled:
-            self._resolve(name, active_scope)
+        return was_cancelled
+
+    def _resolve_pending(
+        self, name: str, active_scope: str, runs_under: Any, event: Optional[threading.Event],
+    ) -> bool:
+        """Never wait across independent discovery chains that may each hold the other's lock."""
+        from hermes_cli.plugins_loader import in_plugin_discovery
+
+        if in_plugin_discovery():
+            # Leave the lease intact on contention. A free or reentrant lock can still load inline.
+            if event is not None or not runs_under.acquire(blocking=False):
+                return False
+            try:
+                return self._resolve_once(name, active_scope, held=runs_under)
+            finally:
+                runs_under.release()
+        if event is None:
+            with runs_under:
+                return self._resolve_once(name, active_scope, held=runs_under)
+        event.wait()
+        # Teardown may have restored a predecessor while cancelling the load we waited for.
+        return True
 
     def is_deferred_load_cancelled(self, name: str, *, scope: Optional[str] = None) -> bool:
         """Whether ownership teardown cancelled an in-flight loader."""
@@ -475,6 +513,8 @@ class PlatformRegistry:
             entries = list({**self._entries, **self._scoped_entries.get(scope, {})}.values())
             unresolved = {name for (owner, name) in self._consumed_loaders if owner in (None, scope)}
             unresolved.update(name for (owner, name) in self._failed_loads if owner in (None, scope))
+            # A worker may have left a wanted adapter for its parent. Keep its YAML settings.
+            unresolved.update(self._pending_names(scope))
             unresolved.difference_update(entry.name for entry in entries)
         return entries, any(wanted(name) for name in unresolved)
 

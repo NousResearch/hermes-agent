@@ -15,6 +15,7 @@ from enum import Enum
 
 from hermes_cli.config import get_hermes_home
 from agent.secret_scope import current_secret_scope, get_secret as _get_secret
+from gateway.bridged_env import committed_env_get
 from gateway.shutdown_watchdog import (
     DEFAULT_LOOP_WATCHDOG_INTERVAL_S,
     DEFAULT_LOOP_WATCHDOG_MAX_STRIKES,
@@ -36,7 +37,7 @@ def _env_multiplex_profiles_override() -> bool | None:
     a provisioned-but-unpopulated Fly secret arrives as ``""`` and must NOT shadow
     a config.yaml opt-in.
     """
-    raw = os.getenv("GATEWAY_MULTIPLEX_PROFILES")
+    raw = committed_env_get("GATEWAY_MULTIPLEX_PROFILES")
     if raw is None or not raw.strip():
         return None
     parsed = _bool_token(raw)
@@ -61,7 +62,7 @@ def _env_on_all_adapters_down_override() -> str | None:
     spawns ``hermes serve`` directly) set ``stay_alive``: a failure exit there only severs the
     UI's websocket connections and drops in-flight assistant messages (#118080).
     """
-    raw = os.getenv("GATEWAY_ON_ALL_ADAPTERS_DOWN")
+    raw = committed_env_get("GATEWAY_ON_ALL_ADAPTERS_DOWN")
     if not (raw or "").strip():
         return None
     token = raw.strip().lower()
@@ -195,11 +196,12 @@ def _dict_slot(container: dict, key: str) -> dict:
 
 def _getenv(name: str, default: Optional[str] = None) -> Optional[str]:
     """Env read through the active profile secret scope when present (multiplexed
-    per-profile secrets must win); otherwise legacy ``os.getenv``."""
+    per-profile secrets must win); otherwise the thread's committed bridge read view
+    when active, else ``os.environ``."""
     if current_secret_scope() is not None:
         scope_val = _get_secret(name, None)
         return scope_val if scope_val is not None else default
-    return os.environ.get(name, default)
+    return committed_env_get(name, default)
 
 
 def _getenv_str(name: str, default: str = "") -> str:

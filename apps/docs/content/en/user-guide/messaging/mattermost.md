@@ -224,6 +224,24 @@ Set it in your `~/.hermes/.env`:
 MATTERMOST_REPLY_MODE=thread
 ```
 
+### Direct messages in thread mode
+
+In `thread` mode, Hermes also answers a top-level DM in a thread. `dm_top_level_threads_as_sessions` decides which session that top-level DM belongs to:
+
+| Value | Behavior |
+|-------|----------|
+| `false` (default) | All top-level DMs continue one rolling session. A reply inside a thread uses that thread's own session, which does not include the message that started the thread. |
+| `true` | Each top-level DM starts its own session, shared with every reply in its thread. Separate top-level DMs do not share context. |
+
+Set it in `~/.hermes/config.yaml`, then restart the gateway:
+
+```yaml
+mattermost:
+  dm_top_level_threads_as_sessions: true
+```
+
+Choose `true` if you follow up inside the thread, and `false` if you keep writing top-level DMs. The setting has no effect when the reply mode is `off`, and channels are unaffected: in `thread` mode a top-level channel post always shares a session with its thread.
+
 ## Mention Behavior
 
 By default, the bot only responds in channels when `@mentioned`. You can change this:

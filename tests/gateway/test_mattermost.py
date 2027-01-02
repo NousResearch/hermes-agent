@@ -605,6 +605,47 @@ async def test_mattermost_top_level_channel_post_is_thread_root():
     assert msg_event.message_id == "top_post_123"
 
 
+async def _dm_session_keys(reply_mode, mattermost_cfg):
+    """Session keys for two top-level DMs and a threaded reply to the first, as the adapter emits them."""
+    from gateway.session import build_session_key
+    from plugins.platforms.mattermost.adapter import MattermostAdapter, _apply_yaml_config
+
+    extra = {"url": "https://mm.example.com", "reply_mode": reply_mode}
+    extra.update(_apply_yaml_config({}, mattermost_cfg) or {})
+    adapter = MattermostAdapter(PlatformConfig(enabled=True, token="test-token", extra=extra))
+    adapter._bot_user_id = "bot_user_id"
+    adapter.handle_message = AsyncMock()
+    for post_id, root_id in (("root_1", ""), ("root_2", ""), ("reply_1", "root_1")):
+        post = {"id": post_id, "user_id": "user_123", "channel_id": "dm_456", "message": "hi", "root_id": root_id}
+        await adapter._handle_ws_event({
+            "event": "posted",
+            "data": {"post": json.dumps(post), "channel_type": "D", "sender_name": "@alice"},
+        })
+    return [build_session_key(call.args[0].source) for call in adapter.handle_message.call_args_list]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [True, "true"])
+async def test_dm_thread_sessions_opt_in_keeps_root_and_reply_together(value):
+    first, second, reply = await _dm_session_keys("thread", {"dm_top_level_threads_as_sessions": value})
+
+    assert reply == first
+    assert second != first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply_mode, cfg", [
+    ("thread", {}),
+    ("thread", {"dm_top_level_threads_as_sessions": "false"}),
+    ("off", {"dm_top_level_threads_as_sessions": True}),
+])
+async def test_top_level_dms_share_one_session_without_opt_in_or_thread_mode(reply_mode, cfg):
+    first, second, reply = await _dm_session_keys(reply_mode, cfg)
+
+    assert second == first
+    assert reply != first
+
+
 # ---------------------------------------------------------------------------
 # Multiplex secondary-profile scope
 # ---------------------------------------------------------------------------

@@ -190,6 +190,54 @@ describe('session.reclaimed', () => {
     expect($sessionStates.get()[ACTIVE_SID]).toBeUndefined()
   })
 
+  it('settles a retained stream bubble and branch bookkeeping on reclaim', () => {
+    mountStream('stale-ref')
+    $activeSessionId.set('live-visible')
+    publishSessionState('live-visible', {
+      ...createClientSessionState('stored-1'),
+      busy: true,
+      heartbeatSettledStreamId: 'stream-1',
+      messages: [
+        { id: 'user-1', parts: [{ text: 'visible turn', type: 'text' }], role: 'user' },
+        { id: 'stream-1', parts: [{ text: 'half', type: 'text' }], pending: true, role: 'assistant' }
+      ],
+      pendingBranchGroup: 'branch-a',
+      streamId: 'stream-1',
+      turnLive: true
+    })
+
+    reclaim('live-visible')
+
+    const kept = $sessionStates.get()['live-visible']
+    expect(kept).toMatchObject({
+      busy: false,
+      heartbeatSettledStreamId: null,
+      pendingBranchGroup: null,
+      streamId: null,
+      turnLive: false
+    })
+    expect(kept?.messages.find(message => message.id === 'stream-1')).toMatchObject({ pending: false })
+  })
+
+  it('treats a duplicate reclaim of the same runtime as a no-op', () => {
+    mountStream('stale-ref')
+    $activeSessionId.set('live-visible')
+    publishSessionState('live-visible', {
+      ...createClientSessionState('stored-1'),
+      busy: true,
+      messages: [{ id: 'user-1', parts: [{ text: 'visible turn', type: 'text' }], role: 'user' }]
+    })
+
+    reclaim('live-visible')
+    const kept = $sessionStates.get()['live-visible']
+    const sequence = $sessionResumeRequest.get()?.sequence
+
+    reclaim('live-visible')
+
+    expect($sessionStates.get()['live-visible']).toBe(kept)
+    expect($sessionResumeRequest.get()?.sequence).toBe(sequence)
+  })
+
   it('does not navigate the primary chat when a background runtime is reclaimed', () => {
     mountStream()
     $activeSessionId.set('live-kept')

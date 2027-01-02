@@ -279,7 +279,7 @@ This makes it obvious when the bot has seen your message versus when it's still 
 
 ### Voice messages
 
-WhatsApp distinguishes between a "voice note" (the green waveform bubble) and a generic audio file attachment. The difference is purely codec: voice notes need to be `audio/ogg` with `opus` encoding.
+WhatsApp distinguishes between a "voice note" (the green waveform bubble) and a generic audio file attachment. A voice note needs both `audio/ogg` with `opus` encoding and the `voice` flag on the outbound message. Hermes sets the flag for spoken replies and for files sent with `[[audio_as_voice]]`; any other audio file arrives as a normal attachment.
 
 Hermes TTS produces MP3. Two paths:
 

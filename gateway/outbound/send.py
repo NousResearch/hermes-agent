@@ -471,8 +471,8 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
             return {"error": (f"Live adapter does not implement native {media_kind} delivery; "
                               f"media file {index + 1}/{total} was not sent")}
         send_file = getattr(adapter, method_name)
-        # Only an explicit request: without the flag each adapter keeps its own default for plain audio.
-        voice = _optional_sender_kwargs(send_file, is_voice=True) if is_voice and method_name == "send_voice" else {}
+        # Both values, like the gateway and cron lanes: without the flag an adapter takes plain audio for auto-TTS.
+        voice = _optional_sender_kwargs(send_file, is_voice=is_voice) if method_name == "send_voice" else {}
         try:
             last_result = await send_file(chat_id, media_path, caption=caption if index == 0 else None,
                                           reply_to=thread_id, metadata=metadata, **voice)

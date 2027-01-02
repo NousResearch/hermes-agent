@@ -37,6 +37,8 @@ from gateway.run_first_login import note_first_login_owed, send_start_warnings
 from gateway.run_shutdown import _log_suppressed, _send_error
 from gateway.run_startup_warmup import GatewayStartupWarmupMixin
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
+from hermes_platform.host.facts import os_family
+from utils.env import env_var_enabled
 from gateway.shutdown_watchdog import (
     DEFAULT_HEARTBEAT_INTERVAL_S, loop_heartbeat_forever,
 )
@@ -880,15 +882,17 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
 
     def _start_install_faulthandler(self) -> None:
         """Enable faulthandler (stderr or a log file) plus the SIGUSR2 stack-dump hook."""
-        # sys.stderr may be None (Windows VBS / pythonw / detached service): fall back to a log file.
-        try:
-            # Enable faulthandler for stack dumps on freezes/crashes (#70344). Falls back to a log file when
-            # sys.stderr is None (Windows VBS / pythonw / detached service) — otherwise the gateway would
-            # die here and take every adapter offline. See #71671.
-            faulthandler.enable()
-        except (RuntimeError, ValueError, OSError):
-            with _log_suppressed(logging.DEBUG, "faulthandler.enable() unavailable", exc_info=True):
-                faulthandler.enable(file=self._open_faulthandler_log(), all_threads=True)
+        # A detached Windows launcher can give us a valid stderr backed by a hidden console.
+        # Prefer a persistent trace there. Either sink may be unavailable (e.g. pythonw, #71671).
+        log_first = os_family() == "win32" and env_var_enabled("HERMES_GATEWAY_DETACHED")
+        for use_log in (log_first, not log_first):
+            with _log_suppressed(logging.DEBUG, "Could not enable faulthandler on %s",
+                                 "gateway_faulthandler.log" if use_log else "stderr", exc_info=True):
+                if use_log:
+                    faulthandler.enable(file=self._open_faulthandler_log(), all_threads=True)
+                else:
+                    faulthandler.enable()
+                break
         # SIGUSR2 stack dump to file for service managers that drop stderr; POSIX-only.
         # chain=False: SIGUSR2's default disposition is "terminate", so chaining to it
         # dumps the stacks and then kills the gateway the operator was trying to inspect.

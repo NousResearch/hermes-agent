@@ -262,3 +262,37 @@ class TestLocalStaleBreakerReset:
             assert h.retry_recovered_local_server(agent) is False
             health.assert_not_called()
         assert agent._consecutive_stale_streams == 5
+
+    def test_custom_loopback_probes_and_clears_streak(self):
+        from agent import chat_completion_helpers as helpers
+        from agent import chat_completion_local as h
+
+        agent = SimpleNamespace(_consecutive_stale_streams=5, api_mode="chat_completions",
+                                base_url="http://127.0.0.1:8082/v1")
+        with patch.object(h, "_streams_llamacpp", return_value=False), \
+                patch.object(h, "_local_server_answers", return_value=True) as health:
+            assert h.retry_recovered_local_server(agent) is True
+            health.assert_called_once()
+        assert agent._consecutive_stale_streams == 0
+        helpers._check_stale_giveup(agent)  # a cleared streak does not fail the next call
+
+    def test_custom_loopback_unhealthy_keeps_streak(self):
+        from agent import chat_completion_local as h
+
+        agent = SimpleNamespace(_consecutive_stale_streams=5, api_mode="chat_completions",
+                                base_url="http://localhost:8082/v1")
+        with patch.object(h, "_streams_llamacpp", return_value=False), \
+                patch.object(h, "_local_server_answers", return_value=False):
+            assert h.retry_recovered_local_server(agent) is False
+        assert agent._consecutive_stale_streams == 5
+
+    def test_cloud_endpoint_skips_local_probe(self):
+        from agent import chat_completion_local as h
+
+        agent = SimpleNamespace(_consecutive_stale_streams=5, api_mode="chat_completions",
+                                base_url="https://api.example.com/v1")
+        with patch.object(h, "_streams_llamacpp", return_value=False), \
+                patch.object(h, "_local_server_answers", return_value=True) as health:
+            assert h.retry_recovered_local_server(agent) is False
+            health.assert_not_called()
+        assert agent._consecutive_stale_streams == 5

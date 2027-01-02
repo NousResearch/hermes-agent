@@ -4,16 +4,19 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $lastRoster } from '@/plugins/hermes-bots/data'
 import { botsText } from '@/plugins/hermes-bots/i18n'
+import type * as ScreenConnection from '@/plugins/hermes-bots/screen-connection'
 import type * as ScreenPortal from '@/plugins/hermes-bots/screen-portal'
 
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
-import { AgentScreenRow } from './portal-agent-screen'
+import { AgentScreenRow, OverviewAgentScreen } from './portal-agent-screen'
 
 const plugin = vi.hoisted(() => ({
   bots: [] as unknown[],
+  status: null as unknown,
   tone: 'live' as ScreenPortal.PortalTone,
   open: vi.fn(),
+  start: vi.fn(async (_bot: unknown) => {}),
   route: null as unknown
 }))
 
@@ -22,8 +25,17 @@ vi.mock('@/plugins/hermes-bots/screen-portal', async original =>
   (await import('@/test/bots-screen-mocks')).screenPortalMock(original, plugin)
 )
 
-vi.mock('@/plugins/hermes-bots/screen-open', () => ({ openBotScreen: plugin.open }))
+vi.mock('@/plugins/hermes-bots/screen-open', () => ({ openBotScreen: plugin.open, startBotScreen: plugin.start }))
 vi.mock('@/plugins/hermes-bots/screen-hero', () => ({ ScreenHero: () => null }))
+vi.mock('../simplified-bot-chat-row', async importActual => ({
+  ...(await importActual<Record<string, unknown>>()),
+  useBotModeLoaded: () => true
+}))
+// The Overview card asks for a screengrab; none comes back here.
+vi.mock('@/plugins/hermes-bots/screen-connection', async importActual => ({
+  ...(await importActual<typeof ScreenConnection>()),
+  displayRequest: vi.fn(async () => ({}))
+}))
 
 const copy = botsText().screen
 const OPS: SimplifiedAgent = { connectionId: 'lab', gateway: 'Lab box', id: 'lab/ops', label: 'ops', profile: 'ops' }
@@ -31,6 +43,8 @@ const row = () => screen.queryByRole('button', { name: new RegExp(`^${copy.porta
 
 beforeEach(() => {
   plugin.open.mockReset()
+  plugin.start.mockClear()
+  plugin.status = null
   vi.spyOn(host, 'profileRoutes').mockResolvedValue([])
 })
 afterEach(() => {
@@ -89,4 +103,33 @@ it('falls back to the alias that serves the profile when it has no row of its ow
   render(<AgentScreenRow agent={OPS} />)
 
   expect(plugin.bots.at(-1)).toMatchObject({ name: 'nightly' })
+})
+
+it('starts a screen that is off from the Start over its Overview picture, without opening it', async () => {
+  plugin.tone = 'off'
+  render(<OverviewAgentScreen connectionId="lab" profile="ops" />)
+
+  fireEvent.click(screen.getByRole('button', { name: copy.start }))
+
+  await waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(1))
+  expect(plugin.start.mock.calls[0][0]).toMatchObject({ connectionId: 'lab', name: 'ops' })
+  expect(plugin.open).not.toHaveBeenCalled()
+})
+
+it.each(['live', 'missing'] as const)('offers no Start over the Overview picture of a screen that is %s', tone => {
+  plugin.tone = tone
+  render(<OverviewAgentScreen connectionId="lab" profile="ops" />)
+
+  expect(screen.queryByRole('button', { name: copy.start })).toBeNull()
+})
+
+it.each([
+  ['a blocker', { blocker: 'Not enough memory' }],
+  ['a pending image switch', { image_switch: { current_image: 'a', target_image: 'b' } }]
+])('offers no Start over the Overview picture of a screen that is off with %s: its card explains', (_why, status) => {
+  plugin.tone = 'off'
+  plugin.status = status
+  render(<OverviewAgentScreen connectionId="lab" profile="ops" />)
+
+  expect(screen.queryByRole('button', { name: copy.start })).toBeNull()
 })

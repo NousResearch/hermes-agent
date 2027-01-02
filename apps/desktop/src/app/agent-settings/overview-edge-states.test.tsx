@@ -35,7 +35,8 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@/app/chat/sidebar/portal/portal-agent-screen', () => ({
   AgentScreenThumbnail: () => null,
-  useAgentScreen: () => ({ bot: {}, open: vi.fn(), says: undefined, tone: 'unsupported' })
+  useAgentScreen: () => ({ bot: {}, open: vi.fn(), says: undefined, tone: 'unsupported' }),
+  useStartScreen: () => ({ start: vi.fn(), starting: false })
 }))
 vi.mock('@/app/chat/sidebar/simplified-bot-chat-row', () => ({ useBotModeLoaded: () => false }))
 vi.mock('../chat/sidebar/use-simplified-agents', () => ({ useSimplifiedAgents: () => ({ agents: [] }) }))

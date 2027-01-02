@@ -14,7 +14,8 @@ vi.mock('@/app/chat/sidebar/portal/portal-agent-screen', () => ({
     open: vi.fn(async () => true),
     says: state.tone === 'missing' ? 'Not installed on this host' : undefined,
     tone: state.tone
-  })
+  }),
+  useStartScreen: () => ({ start: vi.fn(), starting: false })
 }))
 
 vi.mock('@/plugins/hermes-bots/i18n', async importOriginal => ({

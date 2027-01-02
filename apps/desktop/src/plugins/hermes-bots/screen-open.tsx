@@ -1,6 +1,6 @@
 /**
- * Open a bot's Screen as a main-window workspace tab (host.openWorkspace),
- * one tab per bot; a second open refocuses the existing tab.
+ * Open a bot's Screen over the whole window, mounted in a workspace tab (host.openWorkspace),
+ * one per bot; a second open refocuses the existing one.
  */
 
 import { Codicon, host } from '@hermes/plugin-sdk'
@@ -21,6 +21,21 @@ const openTabs = new Map<string, () => void>()
 
 export function screenPaneId(bot: RosterRow): string {
   return `plugin-workspace:${ID}:screen:${botSelectionKey(bot)}`
+}
+
+/** Open the Overview, where a bot's screen shows as a picture, unless it is open already; whether this opened it.
+ *  Older shells have no Overview to open. */
+export function revealOverview(): boolean {
+  const open = host.state && 'overviewOpen' in host.state && host.state.overviewOpen?.get()
+
+  return !open && typeof host.toggleOverviewPane === 'function' && host.toggleOverviewPane()
+}
+
+/** The Screen covers the window while it is open (its tab is only where it mounts): leaving it closes the tab and
+ *  goes back to the Overview, where the screen's picture is, not to whichever tab sat beside it. */
+function exitBotScreen(key: string): void {
+  openTabs.get(key)?.()
+  revealOverview()
 }
 
 export function openBotScreen(bot: RosterRow, meta?: BotMeta | null): void {
@@ -44,7 +59,7 @@ export function openBotScreen(bot: RosterRow, meta?: BotMeta | null): void {
     minWidth: 'min(22rem, 100vw - 80px)',
     surface: 'tool-panel',
     tabLead: () => <Codicon name="hubot" size="0.8125rem" />,
-    render: () => <BotScreenPane bot={bot} />,
+    render: () => <BotScreenPane bot={bot} onExit={() => exitBotScreen(key)} />,
     onClose: () => {
       openTabs.delete(key)
       noteScreenTabClosed(bot)

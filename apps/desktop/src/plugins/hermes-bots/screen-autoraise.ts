@@ -1,8 +1,8 @@
 /**
- * Raise a bot's Screen tab the moment the bot starts driving its desktop, so
- * you watch it work instead of finding out afterwards. Opt-in per bot
+ * Open the Overview, which shows a bot's screen, the moment the bot starts
+ * driving its desktop with its chat in front, so you watch it. Opt-in per bot
  * (`BotMeta.screenAutoOpen`, row context menu): the Desktop rule is "offer,
- * don't hijack", and a tab appearing because a background bot touched its
+ * don't hijack", and a pane appearing because a background bot touched its
  * screen is a hijack unless the user asked for exactly that.
  *
  * What counts as "started driving": a live `tool.start` for a screen tool
@@ -12,13 +12,16 @@
  * seq-gated ring is not enough and the wake is also rate-limited per bot.
  *
  * Fencing rules, in order:
- *   - the tab is already open → nothing (never re-front over what you moved to)
+ *   - the Screen is already open → nothing (never re-front over what you moved to)
  *   - a manual Close holds until the NEXT fresh screen use, never re-raises
- *     mid-burst: a user closing the tab while the bot clicks around has said
- *     "not now", and the next tool.start of the same run must respect that
+ *     mid-burst: a user leaving the Screen, or closing the Overview a raise
+ *     opened, while the bot clicks around has said "not now", and the next
+ *     tool.start of the same run must respect that
  *   - one wake per bot per 30 s
- * Opening never moves keyboard focus: `openBotScreen` reveals the pane, and the
- * viewer only grabs keys when the human takes over.
+ *   - another agent's chat in front → nothing (its Overview shows that agent)
+ *   - a narrow window → nothing (the Overview would be a sheet over the chat)
+ * Opening never covers the window: the Overview's picture opens the Screen itself
+ * when you press it.
  */
 
 import { host } from '@hermes/plugin-sdk'
@@ -26,7 +29,7 @@ import type { RpcEvent } from '@hermes/plugin-sdk'
 
 import { $botMeta, $lastRoster, botSelectionKey } from './data'
 import { botRosterMeta, resolveBotConnectionRoute } from './routing'
-import { openBotScreen, screenPaneId } from './screen-open'
+import { revealOverview, screenPaneId } from './screen-open'
 import type { RosterRow } from './types'
 
 /** Tools whose first call means the bot is now using its screen. Browser tools count:
@@ -43,6 +46,8 @@ interface RaiseState {
 }
 
 const raiseState = new Map<string, RaiseState>()
+/** The bot whose raise opened the Overview, until that Overview closes: closing it is that bot's "not now". */
+let overviewRaisedBy: null | string = null
 /** Bot keys whose Screen tab is open right now (mirrors `screen-open`'s tab map without coupling to it). */
 const openTabs = new Set<string>()
 
@@ -117,6 +122,16 @@ export function noteScreenTabClosed(bot: RosterRow, now = Date.now()): void {
   raiseState.set(key, { lastRaisedAt: raiseState.get(key)?.lastRaisedAt ?? 0, closedAt: now })
 }
 
+export function noteOverviewClosed(now = Date.now()): void {
+  const key = overviewRaisedBy
+
+  overviewRaisedBy = null
+
+  if (key) {
+    raiseState.set(key, { lastRaisedAt: raiseState.get(key)?.lastRaisedAt ?? 0, closedAt: now })
+  }
+}
+
 export function handleScreenToolStart(event: RpcEvent, now = Date.now()): boolean {
   const payload = event.payload as { name?: string } | undefined
 
@@ -136,8 +151,20 @@ export function handleScreenToolStart(event: RpcEvent, now = Date.now()): boolea
     return false
   }
 
+  // The Overview shows the focused chat's agent, so it can show this bot's screen only while that chat is this bot's.
+  // On a narrow window it is a sheet that covers the chat and takes the keyboard: no raise there.
+  const owner = host.state && 'focusedSessionOwner' in host.state ? host.state.focusedSessionOwner?.get() : null
+  const narrow = host.state && 'viewport' in host.state && host.state.viewport?.get().narrow
+
+  if (!owner || botForEvent([bot], owner) !== bot || narrow) {
+    return false
+  }
+
   raiseState.set(key, { lastRaisedAt: now, closedAt: 0 })
-  openBotScreen(bot, botRosterMeta(bot, $botMeta.get()) ?? null)
+
+  if (revealOverview()) {
+    overviewRaisedBy = key
+  }
 
   return true
 }
@@ -148,15 +175,27 @@ export function startScreenAutoRaise(): () => void {
     return () => undefined
   }
 
-  return host.onEvent('tool.start', (event: RpcEvent) => {
+  const overview = host.state && 'overviewOpen' in host.state ? host.state.overviewOpen : null
+  const offOverview = overview?.listen(open => {
+    if (!open) {
+      noteOverviewClosed()
+    }
+  })
+  const offToolStart = host.onEvent('tool.start', (event: RpcEvent) => {
     handleScreenToolStart(event)
   })
+
+  return () => {
+    offToolStart()
+    offOverview?.()
+  }
 }
 
 /** Test seam. */
 export function resetScreenAutoRaise(): void {
   raiseState.clear()
   openTabs.clear()
+  overviewRaisedBy = null
 }
 
 export function screenTabPaneId(bot: RosterRow): string {

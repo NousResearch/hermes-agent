@@ -8,6 +8,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from bots import chat_mailbox as box, chat_send
+from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
@@ -136,3 +137,23 @@ def test_an_answer_is_returned_and_kept_until_the_tool_result_is_saved(chat, tmp
     agent._execution_thread_id = threading.get_ident()
     box.receive(agent, messages)  # between steps: the turn has it already, and now it is saved
     assert len(messages) == 3 and not box.is_waiting(tmp_path, "s1", "q1-a") and _given(agent) == 1
+
+
+def test_a_connection_lost_after_filing_is_not_reported_as_unsent_for_a_compressed_chat(chat, tmp_path, monkeypatch):
+    """The gateway files under the newest segment of a chat it had not adopted yet; the sender looks there too."""
+    sender = chat()
+    store = sender.persistence
+    seed_session(store, "old-root", "cli", model="m")
+    store.lineage.publish_compression_child(
+        "old-root", CompressionChild("old-tip", "cli", model="m"),
+        [NewMessage.from_live({"role": "user", "content": "Summary.", "_compressed_summary": True})],
+        require_compression_lease=False)
+    store.sessions.set_title("old-tip", "Old plan")
+
+    def filed_then_lost(_home, _method, params):
+        _file(tmp_path, id=params["id"], to="old-tip")
+        raise ConnectionError("connection lost")
+    monkeypatch.setattr("bots.live_delivery._authority_rpc", filed_then_lost)
+    monkeypatch.setattr(chat_send, "has_tool", lambda _agent: True)
+    receipt = json.loads(chat_send.message_chat(sender, "Old plan", "api is v2", False, 0, False))
+    assert receipt["status"] == "queued" and "Do not resend" in receipt["detail"]

@@ -1,0 +1,18 @@
+name: imagera
+title: Imagera
+repo: https://github.com/alexadams6ix/imagera-skills
+sha: "21d0142e79ca289e6bc0aba9dd1915b578e46aea"
+version: "1.0.0"
+description: "Make and edit pictures, video, voiceovers, music and 3D models from a chat: product photos, photo to video, captions and cuts, background removal, upscaling. Agent Plugins v1 package (plugin.json, mcp.json and 106 workflow skills), configuration only, no local code. Disclosure: submitted by Imagera, which operates the hosted service. Every tool call goes to its MCP server at https://mcp.imagera.ai/mcp; the prompts, links and files of a task are processed there and by the AI provider that runs the chosen model, and results are kept in your Imagera account. It needs an Imagera account with a paid plan or bought credits, and tools that make something spend those credits. estimate_cost, check_credits, find_models and check_job spend none. The package does not mark the server untrusted, so Hermes does not ask before each run by itself; you can set trust to untrusted for that, and set a daily credit limit on Imagera's sign-in page. Sign-in is OAuth with PKCE; Hermes stores the token. The tool list is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Imagera
+tier: community
+category: tools
+docs_url: https://imagera.ai/mcp
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

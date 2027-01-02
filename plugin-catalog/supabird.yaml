@@ -1,0 +1,19 @@
+name: supabird
+title: SupaBird
+repo: https://github.com/Farid18baku/supabird-mcp
+sha: 17626bd25f4226f78fc3f9fd0e889ae13bc178c1
+subdir: plugins/hermes
+version: "1.0.0"
+description: "Find posts and ideas, write in your voice, schedule, publish and review social media posts with SupaBird's hosted MCP server (Streamable HTTP at https://api.supabird.io/mcp, OAuth sign-in, no keys in config). SupaBird is a paid app with a free trial and no free plan. Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only. Disclosure — every tool call, with its arguments, goes to api.supabird.io, which uses AI models, public-data services and the user's connected social networks to answer; the tool set is served by that server at runtime and is not covered by the pinned sha. The tools can schedule, publish, edit and unschedule public posts, send public replies, hide or like comments, change or delete account data (drafts, posting slots, saved searches, comment rules, editing styles) and spend paid SupaBird credits. The package marks the server untrusted, so by default Hermes asks for approval before each SupaBird tool call, read-only calls included, and refuses when nobody can answer; it does not ask for tools you already allowed for the session or always, or when Hermes approvals are bypassed."
+maintainer: Farid18baku
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/Farid18baku/supabird-mcp/tree/main/plugins/hermes#readme
+image: https://raw.githubusercontent.com/Farid18baku/supabird-mcp/6c49dd3ab14fc056eb4bffbd0800107c51604d6f/docs/integrations/img/hermes-banner-1200x600.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -268,6 +268,29 @@ describe('refreshProfiles shared rail list (#49289)', () => {
     expect($profiles.get().map(profile => profile.name)).toEqual(['default'])
   })
 
+  it('reads the profile list over the connection it is filed under, not the ambient route', async () => {
+    // The window is on a registry connection that is not the primary: an
+    // unscoped read still rides the primary's route, and the primary's profile
+    // names would be stored as this connection's list (sidebar rows, and a
+    // dial per name).
+    $connection.set(remoteConn({ connectionId: 'conn-local-ai' }))
+    vi.mocked(getProfiles).mockResolvedValueOnce({ profiles: [profile('default', true)] })
+
+    await refreshProfiles()
+
+    expect(vi.mocked(getProfiles)).toHaveBeenCalledWith({ connectionId: 'conn-local-ai' })
+    expect($profilesByConnection.get().get('conn-local-ai')?.map(row => row.name)).toEqual(['default'])
+  })
+
+  it('keeps the ambient read for a legacy connection with no registry id', async () => {
+    $connection.set(remoteConn())
+    vi.mocked(getProfiles).mockResolvedValueOnce({ profiles: [profile('default', true)] })
+
+    await refreshProfiles()
+
+    expect(vi.mocked(getProfiles)).toHaveBeenCalledWith(undefined)
+  })
+
   it('publishes the unfinished profile deletes the backend lists beside its profiles', async () => {
     const { $unfinishedProfileDeletes, refreshProfiles } = await import('./profile')
     const gone = { message: 'Deletion of profile gone did not finish', name: 'gone', path: '/p/gone' }

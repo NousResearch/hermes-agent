@@ -1,0 +1,212 @@
+"""Run one agent from code and wait for its answer: :func:`run_agent`.
+
+The agent is an ordinary subagent. It is built, run, checked and cleaned up by ``agent.subagents``, so the user's
+``delegation`` settings (model route, approvals, worktree isolation, how many run at once) apply unchanged.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Iterator, Optional
+
+from agent.subagents.batch import _Batch
+
+logger = logging.getLogger(__name__)
+
+# A subagent status of "completed" with one of these exit reasons is an answer cut short, not a finished one.
+_UNFINISHED_EXITS = frozenset({"max_iterations", "incomplete"})
+
+
+class HermesPaused(RuntimeError):
+    """``hermes pause`` is on, so no new agent may start."""
+
+
+@dataclass(frozen=True)
+class AgentRun:
+    """What one agent returned.
+
+    ``status``: ``completed``, or why it is not: ``incomplete`` (ran out of turns), ``schema_invalid`` (``text`` is
+    the raw answer), ``blocked``, ``failed``, ``timeout``, ``interrupted``, ``error``. ``data`` is the parsed answer
+    when a schema was given and met. ``checks``: the commands the agent ran and how they ended, from its tool
+    results. ``error`` says what went wrong.
+    """
+
+    text: str
+    data: Any
+    status: str
+    checks: Any
+    child_id: str
+    error: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "completed"
+
+
+@dataclass
+class _FullTextBatch(_Batch):
+    """Keeps the whole answer: the batch trims it to fit a parent's context, and here no context receives it."""
+
+    full_text: str = ""
+
+    def run_child(self, i: int, task: dict[str, Any], child: Any) -> dict[str, Any]:
+        entry = super().run_child(i, task, child)
+        self.full_text = str(entry.get("summary") or "")
+        return entry
+
+
+_BUILD_LOCK = threading.Lock()  # agent construction is not thread-safe
+_hosts: dict[str, Any] = {}  # cwd -> parent agent
+_stopped = threading.Event()
+_slots: Optional[threading.BoundedSemaphore] = None
+_slots_lock = threading.Lock()
+_holding = threading.local()
+
+
+def max_agents() -> int:
+    """How many agents this process runs at once: ``delegation.max_concurrent_children``."""
+    from agent.subagents.config import _get_max_concurrent_children
+    return _get_max_concurrent_children()
+
+
+@contextlib.contextmanager
+def agent_slot() -> Iterator[None]:
+    """Wait for one of this process's agent slots. A thread that already holds one keeps it."""
+    global _slots
+    if getattr(_holding, "slot", False):
+        yield
+        return
+    with _slots_lock:
+        if _slots is None:
+            _slots = threading.BoundedSemaphore(max_agents())
+    while not _slots.acquire(timeout=0.5):
+        if _stopped.is_set():
+            break
+    else:
+        _holding.slot = True
+    try:
+        yield
+    finally:
+        if getattr(_holding, "slot", False):
+            _holding.slot = False
+            _slots.release()
+
+
+def stop_agents(reason: str) -> None:
+    """Stop every agent of this process, nested ones included. Later calls return ``interrupted`` at once."""
+    from agent.interrupt_compat import request_hard_interrupt
+    _stopped.set()
+    for host in list(_hosts.values()):
+        request_hard_interrupt(host, reason, tool_reason=reason)
+
+
+def stop_requested() -> bool:
+    return _stopped.is_set()
+
+
+def close_hosts() -> None:
+    """Release the parent agents (model clients, session store) at the end of the process."""
+    while _hosts:
+        _, host = _hosts.popitem()
+        with contextlib.suppress(Exception):
+            host.close()
+
+
+def _host(cwd: str) -> Any:
+    """The parent for *cwd*. Call with ``_BUILD_LOCK`` held."""
+    from agent.swarm.host import build_host, prepare_process
+    if cwd not in _hosts:
+        if not _hosts:
+            prepare_process()
+        _hosts[cwd] = build_host(cwd)
+    return _hosts[cwd]
+
+
+def run_agent(
+    prompt: str, *, label: Optional[str] = None, schema: Optional[dict[str, Any]] = None,
+    cwd: str | os.PathLike[str] | None = None, toolsets: Optional[list[str]] = None,
+) -> AgentRun:
+    """Run one agent on *prompt* and return when it ends. Safe to call from several threads.
+
+    *schema*: a JSON Schema the answer must meet (one correction turn is allowed). *cwd*: the folder it starts in,
+    default this process's. *toolsets*: narrows its tools; it never gets one the CLI chat lacks. An agent that fails
+    is returned with its status, not raised. ``ValueError`` means the call itself is wrong; :class:`HermesPaused`
+    that the user paused Hermes.
+    """
+    from agent.estop import is_engaged
+    from agent.subagents.output_schema import coerce_output_schema
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("prompt must be a non-empty string")
+    schema, error = coerce_output_schema(schema)
+    if error:
+        raise ValueError(error)
+    folder = os.path.realpath(os.path.expanduser(os.fspath(cwd)) if cwd else os.getcwd())
+    if not os.path.isdir(folder):
+        raise ValueError(f"cwd is not a folder: {folder}")
+    with agent_slot():
+        if _stopped.is_set():
+            return AgentRun("", None, "interrupted", None, "", "Stopped before it started.")
+        if is_engaged():
+            raise HermesPaused("Hermes is paused (`hermes resume` lifts it)")
+        batch = _build(prompt, schema, folder, toolsets)
+        if isinstance(batch, AgentRun):
+            return batch
+        logger.info("swarm agent %s started: %s", batch.children[0][2]._subagent_id, label or prompt[:80])
+        from agent.subagents.batch import _run_batch
+        entry = json.loads(_run_batch(batch, False))["results"][0]
+    return _agent_run(entry, batch.full_text, schema)
+
+
+def _build(prompt: str, schema: Optional[dict[str, Any]], folder: str,
+           toolsets: Optional[list[str]]) -> _FullTextBatch | AgentRun:
+    """The built subagent in a batch of one, or the refusal of a call no subagent could be built for."""
+    from agent.subagents import config
+    from agent.subagents.batch import _capture_origin
+    from agent.subagents.live_log import create_live_transcripts
+    from agent.subagents.spawn import _build_children, _parent_live_home, _routes_for
+    from agent.subagents.toolsets import plugin_list_error
+    cfg = config._load_config()
+    if refusal := config.limits_unavailable(cfg):
+        return AgentRun("", None, "error", None, "", refusal)
+    task = {"goal": prompt}
+    with _BUILD_LOCK:
+        host = _host(folder)
+        if toolsets and (problem := plugin_list_error(host, list(toolsets))):
+            raise ValueError(problem)
+        routes, error = _routes_for([task], cfg, None, host, {})
+        if error := error or routes[0].error:
+            return AgentRun("", None, "error", None, "", error)
+        home = _parent_live_home(host)
+        creds = routes[0].creds
+        live_id, writers, paths = create_live_transcripts(
+            [task], None, model=creds.get("model"), provider=creds.get("provider"), home=home)
+        origin = _capture_origin()
+        children, error = _build_children(
+            [task], [schema], routes, top_role="leaf", max_iterations=config._get_max_iterations(),
+            parent_agent=host, live_deleg_id=live_id, live_writers=writers,
+            rebuild=[{"toolsets": list(toolsets)}] if toolsets else None)
+    if error:
+        return AgentRun("", None, "error", None, "", error)
+    return _FullTextBatch([task], children, host, creds, None, "leaf", 1, live_id, writers, paths, *origin,
+                          time.monotonic(), live_home=home)
+
+
+def _agent_run(entry: dict[str, Any], text: str, schema: Optional[dict[str, Any]]) -> AgentRun:
+    from agent.subagents.output_schema import extract_json_candidate
+    status, data = str(entry.get("status") or "error"), None
+    error = str(entry.get("error") or "")
+    if status == "completed" and entry.get("exit_reason") in _UNFINISHED_EXITS:
+        status, error = "incomplete", error or "The agent stopped before it finished."
+    if schema is not None and status == "completed":
+        if entry.get("schema_valid"):
+            openers = {"object": "{", "array": "["}.get(str(schema.get("type")), "{[")
+            data = json.loads(extract_json_candidate(text, openers))
+        else:
+            status, error = "schema_invalid", "; ".join(entry.get("schema_errors") or ["The answer does not match."])
+    return AgentRun(text, data, status, entry.get("checks"), str(entry.get("subagent_id") or ""), error)

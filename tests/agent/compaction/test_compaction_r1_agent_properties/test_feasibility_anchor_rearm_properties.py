@@ -321,6 +321,37 @@ def test_a_moved_compression_route_reprobes_and_drops_the_old_summarisers_ceilin
                 assert engine.get_active_compression_failure_cooldown() is not None and cooldown_row is not None
 
 
+class _ChunkedEngine(ContextEngine):
+    """A plugin engine that summarises in pieces: the summariser's window does not limit its trigger."""
+
+    name = "chunked"
+    context_length, threshold_tokens, threshold_percent = 1_000_000, 750_000, 0.75
+
+    def update_from_response(self, usage: dict[str, Any]) -> None:
+        self.last_prompt_tokens = usage["prompt_tokens"]
+
+    def should_compress(self, prompt_tokens: Any = None) -> bool:
+        return (prompt_tokens or self.last_prompt_tokens) >= self.threshold_tokens
+
+    def compress(self, messages: list, **_kw: Any) -> list:
+        return messages
+
+
+def test_a_plugin_engine_keeps_its_own_trigger_and_nothing_is_announced(fake_llm, w3_second, hermes_home):
+    """Neither a summariser window under the trigger nor a moved route touches a plugin engine's sizing, its own
+    field named like the built-in ceiling included; there is nothing to act on, so no notice either."""
+    _config(hermes_home, _main_config(fake_llm, 1_000_000, 0.75))
+    with _agent(fake_llm) as agent:
+        engine = agent.context_compressor = _ChunkedEngine()
+        for window in (272_000, 300_000):
+            with session_auxiliary_scope({"compression": _aux(w3_second.base_url, f"s{window}", context_length=window)}):
+                ensure_compression_feasibility_checked(agent, 200_000)
+            assert (engine.threshold_tokens, engine.threshold_percent) == (750_000, 0.75)
+            assert not engine.should_compress(400_000) and _warns(agent) == []
+            engine.__dict__["_aux_context_ceiling"] = 700_000
+        assert engine.__dict__["_aux_context_ceiling"] == 700_000
+
+
 # -- feasibility: which provider entries the probe reads ------------------------------------------------------------
 
 

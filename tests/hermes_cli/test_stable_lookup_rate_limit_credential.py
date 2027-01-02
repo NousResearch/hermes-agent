@@ -81,3 +81,23 @@ def test_non_github_origin_never_resolves_a_credential_on_429(git, monkeypatch):
     with pytest.raises(ValueError):
         source_releases._resolve_stable("NousResearch/hermes-agent", ["git"], "/repo")
     assert git.lookups == [None]
+
+
+def test_persistent_authenticated_429_under_retrying_reads_stays_bounded(git, monkeypatch):
+    """An explicit update's retrying_reads() must not multiply credentialed 429 retries across probe attempts."""
+    from hermes_cli.release_channels import retrying_reads
+
+    monkeypatch.setattr(git_credentials, "_gh_cli_token", lambda: "gho_live")
+
+    def always_429(argv, *, cwd, timeout, env=None):
+        git.lookups.append(_auth_header(env or {}))
+        return subprocess.CompletedProcess(argv, 128, stdout="", stderr=RATE_LIMITED)
+
+    monkeypatch.setattr(source_check, "remote_git_run", always_429)
+
+    with retrying_reads(), pytest.raises(ValueError) as caught:
+        source_releases._resolve_stable("NousResearch/hermes-agent", ["git"], "/repo")
+
+    expected = "Authorization: basic " + base64.b64encode(b"x-access-token:gho_live").decode()
+    assert git.lookups == [None, expected]
+    assert "rate limiting" in str(caught.value)

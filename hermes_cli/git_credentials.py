@@ -240,7 +240,11 @@ _CREDENTIAL_REQUIRED_RE = re.compile(
 
 # GitHub throttles anonymous git per IP with HTTP 429 ("This request was rate-limited"); git never
 # asks a credential helper for a 429, only for a 401, so a stored login is never offered.
-_RATE_LIMITED_RE = re.compile(r"(?:http|error:)\s*429\b|rate[- ]limit", re.IGNORECASE)
+# Match throttling diagnostics rather than bare "rate-limit" so a failing ref name cannot trigger auth.
+_RATE_LIMITED_RE = re.compile(
+    r"(?:http|error:)\s*429\b|\brate[- ]limited\b|\brate[- ]limit\s+(?:exceeded|reached|hit)\b|\btoo many requests\b",
+    re.IGNORECASE,
+)
 
 
 def _output(result: subprocess.CompletedProcess) -> str:

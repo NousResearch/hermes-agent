@@ -112,3 +112,42 @@ def test_release_tag_fetch_after_a_rate_limited_update_also_retries(git, monkeyp
     assert git.fetches[0] is None and git.fetches[1] is not None and len(git.fetches) == 2
     assert git.outside_custody == []
     assert "Could not fetch" not in capsys.readouterr().out
+
+
+def test_non_throttling_failure_mentioning_rate_limit_ref_never_resolves_credential(git, monkeypatch):
+    """A ref or branch name containing 'rate-limit' must not trigger credential lookup or 429 classification."""
+    stderr = "fatal: couldn't find remote ref fix/update-fetch-rate-limit-credential\n"
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda argv, **kw: (
+            subprocess.CompletedProcess(argv, 0, stdout=git.url + "\n", stderr="") if "get-url" in argv
+            else subprocess.CompletedProcess(argv, 128, stdout="", stderr=stderr)
+        ),
+    )
+    monkeypatch.setattr(git_credentials, "_gh_cli_token", lambda: pytest.fail("credential resolved"))
+
+    result = _git_fetch(["git"], FETCH, "origin")
+
+    assert result.returncode == 128
+    assert not git_credentials.is_rate_limited(stderr)
+    assert "rate limiting" not in update_cmd._classify_fetch_failure(stderr)
+
+
+def test_verbose_rate_limited_failure_keeps_login_hint_visible(git, monkeypatch, capsys):
+    """The login hint stays visible even when stderr exceeds the 15-line excerpt cap."""
+    verbose_429 = "".join(f"remote: trace line {i}\n" for i in range(20)) + RATE_LIMITED
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda argv, **kw: (
+            subprocess.CompletedProcess(argv, 0, stdout=git.url + "\n", stderr="") if "get-url" in argv
+            else subprocess.CompletedProcess(argv, 128, stdout="", stderr=verbose_429)
+        ),
+    )
+    monkeypatch.setattr(git_credentials, "_gh_cli_token", lambda: None)
+
+    result = _git_fetch(["git"], FETCH, "origin")
+    update_cmd._print_fetch_failure(result.stderr)
+    out = capsys.readouterr().out
+
+    assert "more lines omitted" in out
+    assert "gh auth login" in out and "GITHUB_TOKEN" in out

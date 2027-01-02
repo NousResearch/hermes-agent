@@ -1004,7 +1004,7 @@ def github_unreachable(failure) -> bool:
     while failure is not None and id(failure) not in seen:
         seen.add(id(failure))
         if isinstance(failure, str):
-            if _has_http_code(failure, "429") or "rate limit" in failure.lower():
+            if is_rate_limited(failure):
                 return False
             # An anonymous fetch answered with a login prompt is GitHub during an outage (rules above).
             return (_has_http_code(failure, "500", "502", "503", "504") or "could not read Username" in failure
@@ -1036,10 +1036,16 @@ def _print_fetch_failure(stderr: str, *, git_cmd=None, root: Optional[Path] = No
     print(_damaged_checkout_message(Path(root)) if damaged else _classify_fetch_failure(stderr))
     if stderr:
         lines = stderr.splitlines()
-        for line in lines[:15]:
+        shown, omitted = lines[:15], lines[15:]
+        for line in shown:
             print(f"  {line}")
-        if len(lines) > 15:
-            print(f"  ... ({len(lines) - 15} more lines omitted)")
+        if omitted:
+            extra_hints = [line for line in omitted if line.startswith("hint:")]
+            hidden = len(omitted) - len(extra_hints)
+            if hidden:
+                print(f"  ... ({hidden} more lines omitted)")
+            for line in extra_hints:
+                print(f"  {line}")
     if updating and not damaged and github_unreachable(stderr):
         print(f"✗ {GITHUB_UNREACHABLE_NOTICE} No update was applied.")
 

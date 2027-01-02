@@ -263,11 +263,9 @@ def _record_snapshot_stage(args, snapshot_id) -> None:
     _completion_receipt.record_stage("snapshot", "success" if snapshot_id else "skipped" if skipped else "failed")
 
 
-
 def _git_run(git_cmd, args, cwd=None, *, check=False, network=False, env=None):
     """Run git capturing utf-8 text (default cwd: checkout); ``network=True`` disables the
-    terminal prompt so an HTTP 401 fails fast instead of hanging, and bounds the wait.
-    ``env`` replaces the child's environment (a network caller passes a no-prompt env).
+    terminal prompt so an HTTP 401 fails fast and bounds the wait; ``env`` overrides the child env.
 
     Every spawn carries ``windows_hide_flags()``: the updater's git children run under the
     console-less desktop backend, and a bare spawn flashes a console window each (#117781)."""
@@ -276,8 +274,7 @@ def _git_run(git_cmd, args, cwd=None, *, check=False, network=False, env=None):
     # calls, so layer them instead of passing the keyword twice.
     spawn_kwargs = {"timeout": NETWORK_GIT_TIMEOUT_SECONDS, **_no_prompt_git_kwargs()} if network else {}
     spawn_kwargs.setdefault("creationflags", windows_hide_flags())
-    if env is not None:
-        spawn_kwargs["env"] = env
+    spawn_kwargs.update({"env": env} if env is not None else {})
     from hermes_cli.update_custody import run_git
 
     # The one custody policy (R2): local mutators keep the update's checkout lock fd, network

@@ -127,18 +127,18 @@ export function AgentsPanelView({
           const route = fitRoute(row.route, row.goal, budget)
 
           return (
-          <Box flexDirection="column" key={row.key}>
-            <Text wrap="truncate-end">
-              <Text color={statusGlyph(row.status, t).color}>{statusGlyph(row.status, t).glyph} </Text>
-              <Text color={t.color.text}>
-                {compactPreview(row.goal, budget - (route ? stringWidth(route) + 3 : 0))}
+            <Box flexDirection="column" key={row.key}>
+              <Text wrap="truncate-end">
+                <Text color={statusGlyph(row.status, t).color}>{statusGlyph(row.status, t).glyph} </Text>
+                <Text color={t.color.text}>
+                  {compactPreview(row.goal, budget - (route ? stringWidth(route) + 3 : 0))}
+                </Text>
+                <Text color={t.color.muted}>
+                  {route ? ` · ${route}` : ''} {row.elapsedSeconds == null ? '' : fmtDuration(row.elapsedSeconds)}
+                </Text>
               </Text>
-              <Text color={t.color.muted}>
-                {route ? ` · ${route}` : ''} {row.elapsedSeconds == null ? '' : fmtDuration(row.elapsedSeconds)}
-              </Text>
-            </Text>
-            <Text color={t.color.muted} wrap="truncate-end">{`  ↳ ${compactPreview(row.detail, cols - 4)}`}</Text>
-          </Box>
+              <Text color={t.color.muted} wrap="truncate-end">{`  ↳ ${compactPreview(row.detail, cols - 4)}`}</Text>
+            </Box>
           )
         })}
       {!collapsed && processes.total ? (

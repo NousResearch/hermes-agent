@@ -88,3 +88,20 @@ describe('markdown prose renders tilde ranges and unknown tags literally', () =>
     expect(container.textContent).toContain('deleted')
   })
 })
+
+describe('blank amounts in estimates', () => {
+  it('keeps the dollar signs and formatting when a label touches the next blank', () => {
+    const text = '> **Materials: $____** and **Balance:$____**'
+    const { container } = render(<MarkdownTextContent isRunning={false} text={text} />)
+
+    expect(container.querySelector('blockquote')?.textContent?.trim()).toBe('Materials: $____ and Balance:$____')
+    expect(container.querySelector('.katex, .katex-error')).toBeNull()
+  })
+
+  it('keeps the underscores when two blanks could form emphasis', () => {
+    const text = 'Deposit: $____, balance: $____.'
+    const { container } = render(<MarkdownTextContent isRunning={false} text={text} />)
+
+    expect(container.textContent).toBe(text)
+  })
+})

@@ -1947,7 +1947,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   --pane-tab-close-width: 1.5rem;
 }
 
-[data-slot='pane-tab'][data-closeable]:hover > .pane-tab-content {
+[data-slot='pane-tab'][data-closeable]:is(:hover, [data-touched]) > .pane-tab-content {
   mask-image: linear-gradient(
     to right,
     #000 calc(100% - var(--pane-tab-close-width) - 1rem),

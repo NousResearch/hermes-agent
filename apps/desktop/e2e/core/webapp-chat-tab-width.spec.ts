@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, expect, type Page, test } from '@playwright/test'
+import { type Browser, type BrowserContextOptions, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
 
 import { launchCoreChromium } from './harness'
@@ -60,8 +60,8 @@ test.afterAll(async () => {
 const settle = (page: Page) =>
   page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 
-async function open(width: number, query: Record<string, number | string>) {
-  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 600, width } })
+async function open(width: number, query: Record<string, number | string>, options?: BrowserContextOptions) {
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 600, width }, ...options })
   const search = new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)]))
   // A network change on the host drops the page's modules (ERR_NETWORK_CHANGED): load it again.
   await expect(async () => {
@@ -194,6 +194,41 @@ test('the close button of a tool or plugin tab keeps its side and never covers t
     await page.close()
   }
 })
+
+for (const mouse of [false, true]) {
+  test(`a tap opens a tab, and only a tap on the close button it then shows closes it${mouse ? ', after a mouse was used' : ''}`, async () => {
+    const page = await open(1200, { chats: 3, extra: 'files,terminal', front: 'workspace' }, { hasTouch: true })
+
+    // The browser gives the hover back to a mouse after each tap.
+    if (mouse) {
+      await page.mouse.move(600, 400)
+    }
+
+    for (const id of ['session-tile:chat-2', 'files']) {
+      await tab(page, 'workspace').focus()
+      await page.keyboard.press('Enter')
+      await expect(tab(page, 'workspace')).toHaveAttribute('aria-selected', 'true')
+      const ids = Object.keys(await widths(page))
+      const close = tab(page, id).locator('[data-slot="pane-tab-close"]')
+      await expect(close).toHaveCSS('opacity', '0')
+      const box = (await close.boundingBox())!
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+
+      await page.touchscreen.tap(x, y)
+      await expect(tab(page, id)).toHaveAttribute('aria-selected', 'true')
+      await expect(close).toHaveCSS('opacity', '1')
+      expect(Object.keys(await widths(page)), `${id} opened`).toEqual(ids)
+
+      // The next tap may still count as a double-tap. A finger that keeps tapping closes the tab.
+      await expect(async () => {
+        await page.touchscreen.tap(x, y)
+        await expect(tab(page, id), `${id} closed`).toHaveCount(0, { timeout: 100 })
+      }).toPass({ intervals: [100], timeout: 5_000 })
+    }
+
+    await page.close()
+  })
+}
 
 test('a page and Logs have no plugin icon and close at the end, beside a plugin tab', async () => {
   for (const [chats, front] of [

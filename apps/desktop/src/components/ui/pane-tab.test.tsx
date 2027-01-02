@@ -106,6 +106,33 @@ describe('PaneTab hover close button', () => {
     expect(onPointerDown).not.toHaveBeenCalled()
   })
 
+  it('ignores a click on the ✕ whose press was on the tab, as a tap makes it', () => {
+    const onClose = vi.fn()
+    render(
+      <PaneTab onClose={onClose}>
+        <PaneTabLabel>tab</PaneTabLabel>
+      </PaneTab>
+    )
+
+    const close = screen.getByRole('button', { name: 'Close' })
+    fireEvent.pointerDown(screen.getByText('tab'), { button: 0 })
+    fireEvent.click(close, { button: 0, detail: 1 })
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(close, { button: 0 })
+    fireEvent.click(close, { button: 0, detail: 1 })
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // The tab may stay open, and then the next tap on it is a new press.
+    fireEvent.pointerDown(screen.getByText('tab'), { button: 0 })
+    fireEvent.click(close, { button: 0, detail: 1 })
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // A screen reader's click: no press, detail 0.
+    fireEvent.click(close, { detail: 0 })
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
   it('renders no ✕ without an onClose', () => {
     render(
       <PaneTab>

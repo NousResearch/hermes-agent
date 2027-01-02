@@ -181,8 +181,9 @@ def _fire_post_api_request_hook(
                 moa_references=_moa_reference_metrics_for_hook(agent),
                 moa_aggregator=_moa_aggregator_for_hook(agent),
             )
-    except Exception:
-        pass
+    except Exception:  # health: allow BLE001 -- plugin hook dispatch is a fail-open boundary
+        logging.getLogger(__name__).warning(
+            "post_api_request hook dispatch failed", exc_info=True)
 
 
 def _reasoning_preview(agent: Any, content: str, assistant_message: Any = None) -> str:

@@ -267,6 +267,7 @@ class FileSyncManager:
         self._synced_files: dict[str, tuple[int, int, int, int]] = {}  # remote_path -> file_signature
         self._pushed_hashes: dict[str, str] = {}  # remote_path -> sha256 hex digest
         self._upload_only_host_paths: set[str] = set()
+        self._last_credentials: set[str] = set()  # what the last sync listed, sent or not
         self._last_sync_time: float = 0.0  # monotonic; 0 ensures first sync runs
         self._sync_interval = sync_interval
 
@@ -305,11 +306,12 @@ class FileSyncManager:
             not force
             and not os.environ.get(_FORCE_SYNC_ENV)
             and _monotonic() - self._last_sync_time < self._sync_interval
-            and _credential_host_paths() <= self._upload_only_host_paths):  # a skill just registered one: sync now
+            and _credential_host_paths() <= self._last_credentials):  # a skill just registered one: sync now
             return
 
         current_files = self._current_files()
-        self._upload_only_host_paths.update(_credential_host_paths())
+        self._last_credentials = _credential_host_paths()
+        self._upload_only_host_paths |= self._last_credentials
         prev_files = dict(self._synced_files)
         prev_hashes = dict(self._pushed_hashes)
         try:

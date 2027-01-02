@@ -150,6 +150,38 @@ def test_a_file_registered_just_after_a_sync_does_not_wait_for_the_next_interval
     assert chat.sandbox.seen == [[], [CRED]]
 
 
+def _sync_now(sandbox, conversation):
+    with credential_files.bind_conversation(conversation):
+        sandbox.command()
+
+
+def test_a_file_removed_by_a_sync_and_listed_again_is_sent_before_the_next_command(chat):
+    """``/new`` on a kept connection, then the same skill again within the sync interval."""
+    manager = chat.sandbox.manager
+    chat("chat-a", LOAD, COMMAND)
+    _sync_now(chat.sandbox, "chat-after-new")
+    manager._sync_interval = 3600.0
+    chat("chat-after-new", COMMAND, LOAD, COMMAND)
+    assert chat.sandbox.seen == [[CRED], [], [], [CRED]]
+
+
+@pytest.mark.parametrize("trouble", ["cannot be sent", "gone from the host"])
+def test_a_file_that_cannot_be_there_does_not_force_a_sync_before_every_command(chat, trouble):
+    scans, manager = [], chat.sandbox.manager
+    files = manager._get_files_fn
+    manager._get_files_fn = lambda: scans.append(1) or files()
+    chat("chat-a", COMMAND, LOAD)
+    manager._last_sync_time, manager._sync_interval = file_sync._monotonic(), 3600.0
+    if trouble == "cannot be sent":
+        manager._upload_fn = lambda *_: (_ for _ in ()).throw(OSError("disk full"))
+    else:
+        (chat.home / "svc_cred.json").unlink()
+    before = len(scans)
+    for _ in range(5):
+        _sync_now(chat.sandbox, "chat-a")
+    assert len(scans) - before == (1 if trouble == "cannot be sent" else 0)
+
+
 def test_docker_mounts_do_not_change_during_a_conversation(chat, monkeypatch):
     """They are part of a container's identity and every chat of a profile shares it: see ``credential_mounts``."""
     from terminal_backends.docker import _readonly_skill_mount_args

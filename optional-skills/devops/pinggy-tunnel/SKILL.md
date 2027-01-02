@@ -1,7 +1,7 @@
 ---
 name: pinggy-tunnel
-description: Zero-install localhost tunnels over SSH via Pinggy.
-version: 0.1.0
+description: Expose localhost via Pinggy SSH tunnel; flags after `--`.
+version: 0.2.0
 author: Teknium (teknium1), Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -15,7 +15,27 @@ metadata:
 
 Expose a local service (dev server, webhook receiver, MCP endpoint, demo) to the public internet using a Pinggy SSH reverse tunnel. No daemon to install — the user's stock SSH client connects to `a.pinggy.io:443` and Pinggy hands back a public HTTP/HTTPS URL.
 
-Free tier: 60-minute tunnels, random subdomain, no signup. Pro tier ($3/mo) is an opt-in with a token.
+Free tier: 60-minute tunnels, random subdomain, no signup. Pro tier is an opt-in with a token.
+
+## Access-control syntax — READ THIS FIRST
+
+**There are two different places flags can go, and only one of them works.**
+
+| Mechanism | Where | Works? | Use for |
+|---|---|---|---|
+| **Remote args** | after `--` on the ssh command line | YES — this is the real API | `b:`, `k:`, `w:`, `a:`, `r:`, `u:`, `x:*` |
+| Username keywords | inside the SSH username, joined with `+` | NO — silently ignored or `Permission denied` | tunnel TYPE only (`tcp@`, `tls@`, `tlstcp@`, `force@`) and the Pro token |
+
+An earlier version of this skill (and the Hermes optional-skill page) documented `"k:token+free@a.pinggy.io"`. **That syntax does not work.** Verified: `k:…+free@a.pinggy.io`, `b:…+free@a.pinggy.io`, `co+free@a.pinggy.io`, `qr@free.pinggy.io` all fail — either the gate is silently not applied (request returns 200 with no auth challenge) or the connection is refused with `Permission denied (publickey,password)`. Do not use it.
+
+Correct form:
+
+```bash
+ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
+    free@a.pinggy.io -T -- "b:admin:secret" "x:https"
+```
+
+`-T` is not optional in practice — it disables the interactive TUI so the URL lines land cleanly on stdout. Without it the session stays in the rich TUI (the tunnel still works, but the output is not parseable).
 
 ## When to Use
 
@@ -40,33 +60,48 @@ Optional:
 ```bash
 # Plain HTTP/HTTPS tunnel for port 8000 (free tier)
 ssh -p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 \
-    -R0:localhost:8000 free@a.pinggy.io
-
-# TCP tunnel (databases, raw SSH, etc.)
-ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:5432 tcp@a.pinggy.io
-
-# TLS tunnel (Pinggy can't decrypt — bring your own certs at origin)
-ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:443 tls@a.pinggy.io
+    -R0:localhost:8000 free@a.pinggy.io -T
 
 # Basic auth gate (b:user:pass)
 ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
-    "b:admin:secret+free@a.pinggy.io"
+    free@a.pinggy.io -T -- "b:admin:secret"
 
-# Bearer token gate (k:token)
+# Bearer token gate (visitor sends: Authorization: Bearer <token>)
 ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
-    "k:mysecrettoken+free@a.pinggy.io"
+    free@a.pinggy.io -T -- "k:mysecrettoken"
 
-# IP whitelist (w:CIDR)
+# IP whitelist (single IP or CIDR, comma-separated)
 ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
-    "w:203.0.113.0/24+free@a.pinggy.io"
+    free@a.pinggy.io -T -- "w:203.0.113.0/24"
 
-# Enable CORS + force HTTPS redirect
+# Add / update / remove a request header
 ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
-    "co+x:https+free@a.pinggy.io"
+    free@a.pinggy.io -T -- "a:X-Request-Tag:pinggy"
+ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
+    free@a.pinggy.io -T -- "u:Host:example.com"
+ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
+    free@a.pinggy.io -T -- "r:Accept"
 
-# Pro tier (persistent URL, no 60-min cap)
-ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 "$PINGGY_TOKEN+a.pinggy.io"
+# Advanced x: options
+#   x:https          force HTTPS (301 redirect from http://)
+#   x:xff            add X-Forwarded-For (reverse-proxy mode already adds it by default)
+#   x:fullurl        add X-Pinggy-Url with the original request URL
+#   x:passpreflight  let CORS preflight (OPTIONS) through unmodified
+#   x:noreverseproxy strip X-Forwarded-* / Forwarded headers
+ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
+    free@a.pinggy.io -T -- "k:mykey" "x:passpreflight"
+
+# TCP tunnel (databases, raw SSH, etc.) — returns tcp://host:port
+ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:5432 tcp@a.pinggy.io -T
+
+# TLS tunnel (end-to-end: Pinggy forwards TLS opaque, origin's own cert is served)
+ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:443 tls@a.pinggy.io -T
+
+# Pro tier (persistent URL, no 60-min cap) — token is the username, host is pro.pinggy.io
+ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 "$PINGGY_TOKEN@pro.pinggy.io" -T
 ```
+
+Every example passes `-T`. Omit it only for an interactive human session that wants the rich TUI.
 
 ## Procedure — Start a Tunnel and Get the URL
 
@@ -83,41 +118,46 @@ If nothing is listening yet, start it first (e.g. `python -m http.server 8000 --
 
 ### 2. Launch the tunnel as a background process
 
-Use `terminal(background=True)` and capture output to a logfile (Pinggy prints the URLs on stdout, then keeps the connection open):
+Use `terminal(background=True)`. Do NOT wrap it in `nohup … &` — the Hermes terminal tool rejects shell-level backgrounding and you lose process tracking. Read the URL from `process_manage(action='log', session_id=…)`.
 
 ```bash
-LOG=~/.hermes/cache/scratch/pinggy-8000.log
-nohup ssh -p 443 \
+ssh -p 443 \
     -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null \
     -o ServerAliveInterval=30 \
     -o ServerAliveCountMax=3 \
-    -R0:localhost:8000 free@a.pinggy.io \
-    > "$LOG" 2>&1 &
-echo $! > ~/.hermes/cache/scratch/pinggy-8000.pid
+    -R0:localhost:8000 free@a.pinggy.io -T
 ```
 
 `StrictHostKeyChecking=no` + `UserKnownHostsFile=/dev/null` skips the first-run host-key prompt. `ServerAliveInterval=30` keeps the SSH session from getting torn down by an idle NAT.
 
 ### 3. Parse the URL out of the log
 
-Wait ~4 seconds, then `search_files` for `https://[a-z0-9-]+\.[a-z]+\.pinggy\.link` in `~/.hermes/cache/scratch/pinggy-8000.log`.
+Wait about 6 seconds, then call `process_manage(action='log', session_id=…)` with the session id step 2 returned.
 
-Expected output looks like:
+Expected output:
 
 ```
+Allocated port 9 for remote forward to localhost:8000
 You are not authenticated.
-Your tunnel will expire in 60 minutes.
-http://yqycl-98-162-69-48.a.free.pinggy.link
-https://yqycl-98-162-69-48.a.free.pinggy.link
+Your tunnel will expire in 60 minutes. Upgrade to Pinggy Pro to get unrestricted tunnels.
+https://lilnv-104-28-235-104.free.pinggy.net
+https://ndejf-104-28-235-104.run.pinggy-free.link
 ```
 
-Hand the `https://...pinggy.link` URL to the user.
+Two URLs are printed. **Both are `https://` and both work.** The `.free.pinggy.net` one is canonical; `.run.pinggy-free.link` is the alternate. This pattern covers both (for `search_files` on a saved log, or to pick the line out of the process log):
+
+```
+https://[a-z0-9-]+\.(free\.pinggy\.net|run\.pinggy-free\.link)
+```
+
+Older docs show `*.pinggy.link`; current free-tier tunnels are on the two domains above. Handle both if you are reading someone else's log.
 
 ### 4. Verify
 
 ```bash
-curl -sI https://<the-url>/ | head -3
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from step 3
+curl -sI "$URL/" | head -3
 # expect 200/302/whatever the local origin actually returns
 ```
 
@@ -125,73 +165,123 @@ If you get `502 Bad Gateway`, the SSH session is up but the local origin isn't l
 
 ### 5. Teardown
 
+Call `process_manage(action='kill', session_id=…)` with the tunnel's session id.
+
+If you no longer have the session id, find it with `process_manage(action='list')`. The list cuts long commands, so confirm the candidate with `process_manage(action='log', session_id=…)`: a tunnel's log names the forwarded port (`remote forward to localhost:8000`) and its URL. Then kill it the same way.
+
+Only if the tunnel is not in that list, find its process by the forwarded port. If more than one process matches, stop and ask the user which one to end.
+
 ```bash
-kill "$(cat ~/.hermes/cache/scratch/pinggy-8000.pid)"
-# or, if the pid file got lost:
-pkill -f 'ssh -p 443 .* free@a\.pinggy\.io'
+# Linux / macOS: prints the PID, end it with: kill <PID>
+pgrep -f '^ssh -p 443 .*-R0:localhost:8000 .*pinggy\.io'
 ```
 
-If you have a session_id from `terminal(background=True)`, prefer `process(action='kill', session_id=...)`.
+`pgrep` and `pkill` do not exist in the git-bash/MSYS shell on Windows. There, look for a Git Bash `ssh` first, and for Windows' own `ssh.exe` only if that prints nothing:
 
-## Access Control via Username Keywords
+```bash
+# Git Bash ssh: prints the PID, end it with: kill -9 <PID>
+PORT=8000
+for p in /proc/[0-9]*; do
+    tr '\0\n' '  ' 2>/dev/null <"$p/cmdline" \
+        | grep -qE "^([^ ]*/)?ssh(\.exe)? .*-R0:localhost:$PORT .*pinggy\.io" && echo "${p#/proc/}"
+done
+```
 
-Pinggy stacks control flags into the SSH username separated by `+`. Always quote the whole `user@host` argument when it contains a `+`:
+```bash
+# Windows' own ssh.exe: prints the PID, end it with: taskkill //F //PID <PID>
+PORT=8000
+powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.Name -eq 'ssh.exe' -and \$_.CommandLine -match '-R0:localhost:$PORT .*pinggy\.io' } | ForEach-Object { \$_.ProcessId }"
+```
 
-| Keyword | Effect |
-|---------|--------|
-| `b:user:pass` | HTTP Basic auth gate |
-| `k:token` | Bearer-token header gate (`Authorization: Bearer <token>`) |
-| `w:CIDR` | IP whitelist (single IP or CIDR, repeatable) |
-| `co` | Add `Access-Control-Allow-Origin: *` (CORS) |
-| `x:https` | Force HTTPS — auto-redirect HTTP to HTTPS |
-| `a:Name:Value` | Add request header |
-| `u:Name:Value` | Update request header |
-| `r:Name` | Remove request header |
-| `qr` | Print a QR code of the URL to stdout (handy for mobile sharing) |
+## Access Control — Verified Behaviour
 
-Combine freely: `"b:admin:secret+co+x:https+free@a.pinggy.io"`.
+All flags are **remote args** (after `--`), quoted individually.
+
+To *prove* a flag's effect rather than trusting the table — serve a header-echo origin and inspect what arrives, and read the effective config back from the web debugger (`/urls`, `/ipwhitelist`). Recipes and the observed per-flag results: `references/verifying-tunnel-flags.md`.
+
+| Flag | Effect | Verified response |
+|---|---|---|
+| `b:user:pass` | HTTP Basic auth gate | `401` + `WWW-Authenticate: Basic realm="Pinggy Basic Auth Failed"` without credentials; `200` with correct ones |
+| `k:token` | Bearer-token gate | `401` + `WWW-Authenticate: Bearer realm="Pinggy Key Auth Failed"` without/with wrong token; `200` with `Authorization: Bearer <token>` |
+| `w:IP[,IP…]` | IP whitelist; requests from other IPs get **no response at all** (connection hangs / TLS handshake fails), not a 403 | silences the tunnel entirely for non-listed sources |
+| `a:Name:Value` | append header to every request | header visible at the origin |
+| `u:Name:Value` | remove then add header | `Host` is special: updatable, never removable |
+| `r:Name` | remove header | header absent at the origin |
+| `x:https` | force HTTPS | `301` from `http://` to `https://` |
+| `x:passpreflight` | pass CORS preflight through unmodified | OPTIONS reaches the origin even under `k:` |
+| `x:fullurl` | add `X-Pinggy-Url` with the original URL | verified present |
+| `x:noreverseproxy` | strip `X-Forwarded-*` / `Forwarded` | verified absent |
+
+Notes that matter:
+
+- **Reverse-proxy mode is ON by default.** Every request already carries `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, and `Forwarded`. `x:xff` is a no-op unless you also pass `x:noreverseproxy`.
+- **`b:` and `k:` can be combined, but they are OR — either gate alone is sufficient.** Verified: with both set, a request carrying only the bearer token returns `200`, and one carrying only the Basic credential also returns `200`; only a request with neither gets `401`. Stack multiple values of the same kind by repeating the flag (`k:key1 k:key2`, `b:u1:p1 b:u2:p2`, `w:IP1,IP2`).
+- **`w:` evaluates the real client IP**, not a header the client controls. Sending `X-Forwarded-For: <listed IP>` does NOT get you in.
+- **There is no `co` flag.** Neither as a remote arg (`Unsupported argument provided.` → connection closed) nor as a username keyword (ignored). Pinggy does not add `Access-Control-Allow-Origin`; if the origin needs CORS, set the headers on the local server itself. Behind `k:` or `b:` a cross-origin browser call also needs `x:passpreflight`: the browser's `OPTIONS` preflight carries no credentials, so the gate refuses it otherwise.
+- **An unrecognised remote arg is fatal**, not ignored: the server prints `Unsupported argument provided.` and closes the connection. If a tunnel dies instantly, check the args.
+- **Do not tunnel anything sensitive without `b:`, `k:`, or `w:`.** A bare HTTP tunnel is reachable by anyone who has the URL.
+- **Prove a gate fires before reporting a URL as protected.** A `200` from the URL is not evidence of protection. Check the negative case: no credentials must return `401` with a `WWW-Authenticate` header, correct credentials `200`. If the negative case is also `200`, the flag never took effect — most often because it was put in the username instead of after `--`.
+- **Re-probe a URL after tearing its tunnel down.** A genuinely dead tunnel returns `000` (connection failure), never `200`. Do not conclude anything about reachability from a single probe on a URL you have just killed.
 
 ## Web Debugger (optional)
 
-Pinggy can mirror the inbound traffic to `localhost:4300` for inspection. Add a local forward to the SSH command:
+Add a local forward to the SSH command:
 
 ```bash
-ssh -p 443 -L4300:localhost:4300 -R0:localhost:8000 free@a.pinggy.io
+ssh -p 443 -L4300:localhost:4300 -R0:localhost:8000 free@a.pinggy.io -T
 ```
 
-Then open `http://localhost:4300` in a browser to see live request/response pairs.
+Then open `http://localhost:4300` for live request/response pairs, or query the API:
+
+```bash
+curl http://localhost:4300/urls          # {"urls": ["https://…", "https://…"]}
+curl http://localhost:4300/ipwhitelist   # ["104.28.235.104/32", "192.168.0.0/16"]
+```
+
+If `4300` is taken, map another local port: `-L9999:localhost:4300` and browse to that port. Use `-o ExitOnForwardFailure=yes` so a busy port fails loudly instead of silently dropping the debugger.
 
 ## Pitfalls
 
-- **60-minute hard cap on the free tier.** The SSH session terminates at the 60-minute mark; the URL goes dead. For longer shares, either use `PINGGY_TOKEN` (Pro) or auto-restart with a shell loop (note that the URL changes on every restart for free-tier).
+- **60-minute hard cap on the free tier.** The SSH session terminates at the 60-minute mark; the URL goes dead. For longer shares use a Pro token, or auto-restart with a shell loop. Note the URL changes on every restart.
 - **Free-tier URL is random and changes on restart.** Don't bookmark it, don't paste it into a config file. Re-parse from the log each time.
-- **Concurrent free tunnels are limited to one per source IP.** Starting a second tunnel from the same machine usually kills the first. Pro tier lifts this.
-- **`+` in usernames must be quoted.** Bare `ssh ... b:admin:secret+free@a.pinggy.io` works in bash but breaks under shells that treat `+` specially or when assembled programmatically. Always wrap in double quotes.
-- **Don't tunnel anything sensitive without an access-control flag.** A bare HTTP tunnel is reachable by anyone with the URL. Use `b:`, `k:`, or `w:` for non-public services.
-- **`process(action='log')` may miss SSH banner output.** Pinggy prints the URLs and then the SSH session goes interactive. Always redirect to a logfile and `search_files` the file directly.
-- **Host-key prompt on first run.** Default OpenSSH config asks the user to accept Pinggy's host key. Always pass `-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null` for unattended runs.
-- **TCP and TLS tunnels return a `<subdomain>.a.pinggy.online:<port>` pair, not an https URL.** Parse with a different regex (`tcp://` and a port). Don't assume every Pinggy tunnel is HTTP.
-- **Pro mode requires the token as the username, not a flag.** Use `"$PINGGY_TOKEN+a.pinggy.io"` (no `free@`). With a token you can also add `:persistent` for a stable subdomain — see `pinggy.io/docs/`.
+- **Free tier does NOT limit you to one concurrent tunnel.** Verified 8/8 simultaneous free tunnels from the same source IP, all serving 200. The old "one tunnel per IP" claim is stale — but keep tunnel count sane anyway.
+- **Free tunnels show a one-time browser screening page.** Only for real browser User-Agents. `curl`, webhook senders, and any custom `User-Agent` pass straight through; browsers can be sent `X-Pinggy-No-Screen: 1`. Verify with a size diff: the screening page is much larger than the origin's response.
+- **`-T` for parseable output.** Without it the rich TUI takes over and the URL lines are not cleanly greppable.
+- **Never use `nohup … &` with the Hermes terminal tool.** Pass `background=True` instead; the tool rejects shell-level backgrounding.
+- **`process_manage(action='log')` is the reliable way to read the URL.** Parsing a redirected logfile also works, but the session log is already captured for you.
+- **TCP and TLS tunnels return a different shape.** TCP gives `tcp://<subdomain>.run.pinggy-free.link:<port>`. TLS gives `tls://<subdomain>.run.pinggy-free.link` with **no port**, and it is end-to-end: Pinggy forwards TLS opaque, so the origin's own certificate is what the client sees and Pinggy cannot read the traffic. Verified with a self-signed origin cert served through the tunnel. Don't assume every tunnel is an https URL.
+- **Pro mode requires the token as the username**, and the host is `pro.pinggy.io`: `"$PINGGY_TOKEN@pro.pinggy.io"`. A persistent subdomain is assigned to the token in the dashboard, not via a flag.
+- **Pinggy needs no SSH key.** A password prompt means the client fell back to password auth; press enter, or use `auth` as a username keyword if a client insists.
 
 ## Recipes
 
 Composite patterns combining a local origin with a Pinggy tunnel. Each recipe is self-contained — start the origin, start the tunnel, parse the URL, hand it back to the user.
 
+Each block is its own `terminal` call, so shell variables do not carry over. The first block of a recipe creates a private directory for that run and prints its path; put that path in place of `RUN=CHANGE-ME` in the later blocks. The tunnel does not start when the credential file is missing or empty.
+
 ### Recipe 1 — Receive a webhook callback
 
 Use this when an external service (Stripe, GitHub, Discord, AgentMail, etc.) needs to POST to a publicly reachable URL during a local task.
 
-```python
-# 1. Tiny capturing server: write_file ~/.hermes/cache/scratch/webhook-server.py with this,
-#    so every request gets appended to ~/.hermes/cache/scratch/webhook-hits.log
+```bash
+# 1. Private directory for this run, with the bearer token that the tunnel and the check both read
+RUN=$(mktemp -d) && (umask 077; openssl rand -hex 12 >"$RUN/token") && echo "RUN=$RUN"
+```
+
+```bash
+# 2. Tiny capturing server: every request gets appended to a hits log next to this file
+#    (without the Authorization header, so the tunnel's token is not copied into the log).
+RUN=CHANGE-ME    # the directory step 1 printed
+cat >"$RUN/webhook-server.py" <<'PY'
 import http.server, json, datetime, pathlib
-LOG = pathlib.Path("~/.hermes/cache/scratch/webhook-hits.log").expanduser()
+LOG = pathlib.Path(__file__).resolve().with_name("webhook-hits.log")
+print("hits log:", LOG, flush=True)
 class H(http.server.BaseHTTPRequestHandler):
     def _capture(self):
         n = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(n).decode("utf-8", "replace") if n else ""
-        rec = {"t": datetime.datetime.utcnow().isoformat(), "path": self.path,
-               "method": self.command, "headers": dict(self.headers), "body": body}
+        rec = {"t": datetime.datetime.now().astimezone().isoformat(), "path": self.path,
+               "method": self.command, "headers": {k: v for k, v in self.headers.items() if k.lower() != "authorization"}, "body": body}
         with LOG.open("a") as f: f.write(json.dumps(rec) + "\n")
         self.send_response(200); self.send_header("content-type","application/json")
         self.end_headers(); self.wfile.write(b'{"ok":true}\n')
@@ -199,110 +289,183 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self): self._capture()
     def log_message(self,*a,**k): pass
 http.server.HTTPServer(("127.0.0.1", 18080), H).serve_forever()
+PY
 ```
 
 ```bash
-nohup python ~/.hermes/cache/scratch/webhook-server.py >~/.hermes/cache/scratch/webhook-server.log 2>&1 &
-echo $! >~/.hermes/cache/scratch/webhook-server.pid
-
-# 2. Tunnel — bearer-token-gate so randos can't pollute the capture log
-nohup ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-    -o ServerAliveInterval=30 \
-    -R0:localhost:18080 "k:$(openssl rand -hex 12)+free@a.pinggy.io" \
-    >~/.hermes/cache/scratch/webhook-pinggy.log 2>&1 &
-echo $! >~/.hermes/cache/scratch/webhook-pinggy.pid
-sleep 5
-URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' ~/.hermes/cache/scratch/webhook-pinggy.log | head -1)
-echo "Webhook URL: $URL"
-
-# 3. While the agent works, watch hits land
-tail -f ~/.hermes/cache/scratch/webhook-hits.log
+# 3. Start it: terminal(background=True)
+RUN=CHANGE-ME    # the directory step 1 printed
+python "$RUN/webhook-server.py"
 ```
 
-Hand `$URL` to the service that needs to call you. Teardown: `kill $(cat ~/.hermes/cache/scratch/webhook-server.pid) $(cat ~/.hermes/cache/scratch/webhook-pinggy.pid)`.
+```bash
+# 4. Tunnel: terminal(background=True). The token gate keeps strangers out of the capture log.
+RUN=CHANGE-ME    # the directory step 1 printed
+TOKEN=$(cat "$RUN/token") && [ -n "$TOKEN" ] &&
+ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o ServerAliveInterval=30 \
+    -R0:localhost:18080 free@a.pinggy.io -T -- "k:$TOKEN"
+```
+
+Read the URL from `process_manage(action='log', session_id=…)` of the tunnel session, then check the gate before handing the URL to anyone:
+
+```bash
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from the tunnel's log
+RUN=CHANGE-ME                            # the directory step 1 printed
+TOKEN=$(cat "$RUN/token")
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/"                                    # expect 401
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/" -H "Authorization: Bearer $TOKEN"   # expect 200
+```
+
+While the agent works, `read_file` the hits log to see the hits land. The capture server prints its full path when it starts (`process_manage(action='log', …)` of that session).
+
+Hand `$URL` to the service that needs to call you, plus `Authorization: Bearer <token>` (the token is in `$RUN/token`). Teardown: `process_manage(action='kill', …)` on both the tunnel and the capture server.
+
+**Senders that cannot add an `Authorization` header** (most webhook services) need a tunnel without `k:`. The steps differ:
+
+- Start the tunnel of step 4 without `-- "k:$TOKEN"`. Tell the user that the URL is open to anyone who learns it, and hand over only `$URL`.
+- The capture server answers `200` to every request and checks no signature. To trust a hit, first add the sender's signature check to `_capture`, computed over the raw bytes `self.rfile.read(n)` returns, before they are decoded.
+- Skip the `401` check: there is no gate, so a request without credentials returns `200`.
+- If the sender publishes its addresses, allow only those with `-- "w:IP,IP"`. Your own `curl` then gets no answer at all. Confirm the list through the web debugger's `/ipwhitelist` instead (`references/verifying-tunnel-flags.md`).
 
 ### Recipe 2 — Expose an MCP server over HTTP/SSE
 
 Use when a remote MCP client (Claude Desktop on another machine, a teammate's editor, etc.) needs to reach an MCP server running on the local box. Only works for MCP servers that speak HTTP transport — stdio-mode servers can't be tunneled.
 
 ```bash
-# 1. Start the MCP server in HTTP mode (example: a FastMCP server on port 8765)
-nohup python my_mcp_server.py --transport http --port 8765 \
-    >~/.hermes/cache/scratch/mcp-server.log 2>&1 &
-echo $! >~/.hermes/cache/scratch/mcp-server.pid
+# 1. Private directory for this run, with the bearer token that the tunnel and the check both read
+RUN=$(mktemp -d) && (umask 077; openssl rand -hex 16 >"$RUN/token") && echo "RUN=$RUN"
+```
 
-# 2. Tunnel with a bearer token — MCP traffic should not be open to the internet
-TOKEN=$(openssl rand -hex 16)
-nohup ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+```bash
+# 2. Start the MCP server in HTTP mode (example: a FastMCP server on port 8765): terminal(background=True)
+python my_mcp_server.py --transport http --port 8765
+```
+
+```bash
+# 3. Tunnel: terminal(background=True). MCP traffic should not be open to the internet.
+RUN=CHANGE-ME    # the directory step 1 printed
+TOKEN=$(cat "$RUN/token") && [ -n "$TOKEN" ] &&
+ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
     -o ServerAliveInterval=30 \
-    -R0:localhost:8765 "k:$TOKEN+free@a.pinggy.io" \
-    >~/.hermes/cache/scratch/mcp-pinggy.log 2>&1 &
-echo $! >~/.hermes/cache/scratch/mcp-pinggy.pid
-sleep 5
-URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' ~/.hermes/cache/scratch/mcp-pinggy.log | head -1)
-echo "MCP URL: $URL"
-echo "Bearer token: $TOKEN"
+    -R0:localhost:8765 free@a.pinggy.io -T -- "k:$TOKEN"
+```
+
+Read the URL from `process_manage(action='log', session_id=…)` of the tunnel session, then check the gate before handing the URL to anyone:
+
+```bash
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from the tunnel's log
+RUN=CHANGE-ME                            # the directory step 1 printed
+TOKEN=$(cat "$RUN/token")
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/"                                    # expect 401
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/" -H "Authorization: Bearer $TOKEN"   # expect the server's own answer, not 401
 ```
 
 The remote client connects to `$URL` with `Authorization: Bearer $TOKEN`. Hermes' own native MCP client config: `{"transport": "http", "url": "<URL>", "headers": {"Authorization": "Bearer <TOKEN>"}}`.
+
+Pinggy forwards the `Authorization` header unchanged, so the local server sees Pinggy's token. Let Pinggy do the gating and keep the local server on `127.0.0.1`.
 
 ### Recipe 3 — Expose a local LLM endpoint (Ollama / vLLM / llama.cpp)
 
 Share a local model with a remote caller (another agent, a phone, a teammate). Ollama listens on `:11434`, vLLM and llama.cpp typically on `:8000`.
 
-```bash
-# Pre-req: the model server is already running on 127.0.0.1:11434 (Ollama default)
-TOKEN=$(openssl rand -hex 16)
-nohup ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-    -o ServerAliveInterval=30 \
-    -R0:localhost:11434 "k:$TOKEN+co+free@a.pinggy.io" \
-    >~/.hermes/cache/scratch/llm-pinggy.log 2>&1 &
-echo $! >~/.hermes/cache/scratch/llm-pinggy.pid
-sleep 5
-URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' ~/.hermes/cache/scratch/llm-pinggy.log | head -1)
-echo "Endpoint: $URL"
-echo "Token:    $TOKEN"
+Pre-req: the model server is already running on `127.0.0.1:11434` (Ollama default).
 
-# Verify
-curl -s "$URL/api/tags" -H "Authorization: Bearer $TOKEN" | head
+```bash
+# 1. Private directory for this run, with the bearer token that the tunnel and the check both read
+RUN=$(mktemp -d) && (umask 077; openssl rand -hex 16 >"$RUN/token") && echo "RUN=$RUN"
 ```
 
-`co` enables CORS so a browser caller can hit the endpoint. Drop `co` for backend-only callers. For an OpenAI-compatible vLLM/llama.cpp endpoint, callers use base URL `$URL/v1` with `Authorization: Bearer $TOKEN` — but note Pinggy strips/replaces nothing in the body, so the model server itself sees Pinggy's token; the local server should be configured to ignore auth (it's already on `127.0.0.1`) and let Pinggy do the gating.
+```bash
+# 2. Tunnel: terminal(background=True). Without the gate anyone with the URL can use the model.
+RUN=CHANGE-ME    # the directory step 1 printed
+TOKEN=$(cat "$RUN/token") && [ -n "$TOKEN" ] &&
+ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o ServerAliveInterval=30 \
+    -R0:localhost:11434 free@a.pinggy.io -T -- "k:$TOKEN"
+```
+
+Read the URL from `process_manage(action='log', session_id=…)` of the tunnel session, then check the gate before handing the URL to anyone:
+
+```bash
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from the tunnel's log
+RUN=CHANGE-ME                            # the directory step 1 printed
+TOKEN=$(cat "$RUN/token")
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/api/tags"                                    # expect 401
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/api/tags" -H "Authorization: Bearer $TOKEN"   # expect 200
+```
+
+For an OpenAI-compatible vLLM/llama.cpp endpoint, callers use base URL `$URL/v1` with `Authorization: Bearer $TOKEN`. Pinggy does not touch the body, and **it does not add CORS headers**.
+
+A browser page on another origin first sends an `OPTIONS` preflight without the token, which the gate refuses. For such callers add `"x:passpreflight"` after `"k:$TOKEN"` in step 2, and let the model server answer the preflight with `Access-Control-Allow-Origin` for the page's origin, `Access-Control-Allow-Headers: authorization, content-type` and `Access-Control-Allow-Methods: GET, POST, OPTIONS`. The actual request needs `Access-Control-Allow-Origin` as well.
 
 ### Recipe 4 — Share a dev server with a one-shot password
 
-The fastest "let a teammate poke at my running app" pattern. Random password, prints once, dies when you Ctrl-C.
+The fastest "let a teammate poke at my running app" pattern. Random password, dies when you kill the session.
 
 ```bash
-PASS=$(openssl rand -base64 12 | tr -d '+/=' | head -c 12)
-echo "Dev server password: $PASS"
-ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-    -o ServerAliveInterval=30 \
-    -R0:localhost:3000 "b:dev:$PASS+co+x:https+free@a.pinggy.io"
-# URL prints to the terminal. Share URL + password. Ctrl-C to tear down.
+# 1. Private directory for this run, with the password that the tunnel and the check both read
+RUN=$(mktemp -d) && (umask 077; openssl rand -hex 8 >"$RUN/password") && echo "RUN=$RUN"
 ```
 
-`b:dev:$PASS` gates the URL with HTTP Basic auth. `x:https` forces TLS. `co` adds CORS for SPA frontends.
+```bash
+# 2. Tunnel: terminal(background=True)
+RUN=CHANGE-ME    # the directory step 1 printed
+PASS=$(cat "$RUN/password") && [ -n "$PASS" ] &&
+ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o ServerAliveInterval=30 \
+    -R0:localhost:3000 free@a.pinggy.io -T -- "b:dev:$PASS" "x:https"
+```
+
+Read the URL from `process_manage(action='log', session_id=…)` of the tunnel session, then check the gate before handing the URL to anyone:
+
+```bash
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from the tunnel's log
+RUN=CHANGE-ME                            # the directory step 1 printed
+PASS=$(cat "$RUN/password")
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/"                    # expect 401
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/" -u "dev:$PASS"     # expect the app's own answer, not 401
+```
+
+Share the URL, the user name `dev` and the password from `$RUN/password`. Teardown: `process_manage(action='kill', …)` on the tunnel session.
+
+`b:dev:$PASS` gates the URL with HTTP Basic auth. `x:https` forces TLS. An app that calls its own URL needs no CORS headers; for pages on another origin see the browser note in recipe 3.
 
 ## Verification
 
 ```bash
-# End-to-end: spin up a trivial origin, tunnel it, hit it, tear down
-python -m http.server 18000 --bind 127.0.0.1 >~/.hermes/cache/scratch/origin.log 2>&1 &
-ORIGIN_PID=$!
-
-nohup ssh -p 443 \
-    -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null \
-    -R0:localhost:18000 free@a.pinggy.io >~/.hermes/cache/scratch/pinggy-verify.log 2>&1 &
-SSH_PID=$!
-
-sleep 5
-URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' ~/.hermes/cache/scratch/pinggy-verify.log | head -1)
-echo "URL: $URL"
-curl -sI "$URL/" | head -1
-
-kill "$SSH_PID" "$ORIGIN_PID"
+# origin: terminal(background=True)
+python -m http.server 18000 --bind 127.0.0.1
 ```
 
-Expected: a `pinggy.link` URL and `HTTP/2 200` on the curl head.
+```bash
+# tunnel: terminal(background=True)
+ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -R0:localhost:18000 free@a.pinggy.io -T
+```
+
+Wait about 6 seconds and read the URL from `process_manage(action='log', session_id=…)` of the tunnel session, then:
+
+```bash
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from the tunnel's log
+curl -sI "$URL/" | head -1
+```
+
+Expected: a `https://<sub>.free.pinggy.net` (or `.run.pinggy-free.link`) URL and `HTTP/1.1 200` on the curl head. Tear down with `process_manage(action='kill', session_id=…)` on both sessions.
+
+Stronger check that an auth gate actually fires. Do this on every tunnel started with `k:` or `b:`, while it is still running, before reporting its URL as protected:
+
+```bash
+URL=https://CHANGE-ME.free.pinggy.net    # the https:// line from the tunnel's log
+curl -s -o /dev/null -w "%{http_code}\n" "$URL/"                                  # expect 401
+
+# k: tunnel, expect the origin's answer
+TOKEN=CHANGE-ME                          # the token after k: (in a recipe: $(cat "$RUN/token"))
+curl -s -o /dev/null -w "%{http_code}\n" "$URL/" -H "Authorization: Bearer $TOKEN"
+
+# b: tunnel, expect the origin's answer
+LOGIN=dev:CHANGE-ME                      # user:password after b: (in recipe 4: dev:$(cat "$RUN/password"))
+curl -s -o /dev/null -w "%{http_code}\n" "$URL/" -u "$LOGIN"
+```
+
+A `w:` allowlist sends no `401`: a source that is not listed gets no answer at all, so check it from an address outside the list.

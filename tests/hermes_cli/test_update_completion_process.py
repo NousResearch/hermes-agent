@@ -656,6 +656,32 @@ def test_progress_is_forwarded_before_held_stage_is_released(transition, monkeyp
 
 
 @pytest.mark.platforms("posix")
+def test_completion_without_a_valid_stdin_gets_eof(transition):
+    """A detached updater can lose its terminal before it launches the completion interpreter."""
+    root, _git, _old, _new, request = transition
+    shutil.copy2(update_completion.__file__, root / "hermes_cli/update_completion.py")
+    (root / "hermes_cli/update_cmd_maint.py").write_text(
+        "import sys\nfrom hermes_cli.probe import event\n"
+        "def _run_post_update_maintenance(**kw):\n"
+        "    event('stdin', data=sys.stdin.read(1))\n"
+        "    return True\n"
+    )
+    # Do not close pytest's own stdin. Closing fd 0 in the driver gives the same fstat(0)
+    # error as a revoked macOS terminal, without requiring a controlling terminal in CI.
+    driver = (
+        "import json, os, runpy, sys\n"
+        "run = runpy.run_path(sys.argv[1])['run_completion']\n"
+        "os.close(0)\n"
+        "result = run(json.loads(sys.argv[2]))\n"
+        "assert result['exit_code'] == 0, result\n"
+    )
+    subprocess.run([sys.executable, "-c", driver, update_completion.__file__, json.dumps(request)],
+                   cwd=root, stdin=subprocess.DEVNULL, check=True, timeout=30)
+    events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
+    assert [e["data"] for e in events if e["name"] == "stdin"] == [""]
+
+
+@pytest.mark.platforms("posix")
 def test_interactive_configuration_keeps_terminal_input(transition):
     import pty
     import select

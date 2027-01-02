@@ -61,6 +61,19 @@ def _bind_and_resume(proc: subprocess.Popen, request: dict, request_path: Path) 
     resume_suspended_child(proc)
 
 
+def _completion_stdin() -> int | None:
+    """Inherit a usable POSIX stdin, including a pipe or an interactive terminal."""
+    if os.name == "nt":
+        return subprocess.PIPE  # closed by the parent below
+    try:
+        # A revoked macOS tty can still occupy fd 0. Inheriting it aborts Python
+        # in init_sys_streams, before the child can publish a completion receipt.
+        os.fstat(0)
+    except OSError:
+        return subprocess.DEVNULL
+    return None
+
+
 def run_completion(request: dict) -> dict:
     """Wait for new code; zero exit without a correlated terminal result fails closed."""
     root = Path(request["source"])
@@ -97,11 +110,11 @@ def run_completion(request: dict) -> dict:
         # answerable, wedging the update with its lock held (#125437). A pipe closed before the
         # child runs reads as an honest non-interactive stdin (not NUL: CPython reports Windows
         # char devices as TTYs), so every prompt takes its documented non-interactive path.
-        # POSIX keeps stdin inherited for interactive prompts
+        # POSIX keeps a valid stdin inherited for interactive prompts
         # (test_interactive_configuration_keeps_terminal_input).
         proc = subprocess.Popen(
             command, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            stdin=subprocess.PIPE if os.name == "nt" else None,
+            stdin=_completion_stdin(),
             # detached-spawn: ok — awaited; holds the checkout lock fd so an update finishes atomically even if this parent dies
             **({"start_new_session": True, "pass_fds": checkout_lock_fds(root)} if os.name == "posix" else
                {"creationflags": subprocess.CREATE_NO_WINDOW | CREATE_SUSPENDED}))

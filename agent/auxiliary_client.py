@@ -5726,6 +5726,7 @@ def _get_cached_client(
         provider, async_mode=async_mode, base_url=base_url, api_key=api_key, api_mode=api_mode,
         main_runtime=main_runtime, is_vision=is_vision, task=task, model=model,
     )
+    evicted_to_close: tuple[Any, bool] | None = None
     with _client_cache_lock:
         if cache_key in _client_cache:
             cached_client, cached_default, cached_loop = _client_cache[cache_key]
@@ -5734,10 +5735,15 @@ def _get_cached_client(
             )
             if loop_ok:
                 return cached_client, _compat_model(cached_client, model, cached_default)
-            # Stale async entry — evict. Only a closed owner loop may be awaited here; a live
-            # foreign loop stays force-neutered.
-            _close_cached_client(cached_client, close_async=cached_loop is not None and cached_loop.is_closed())
+            # Stale async entry — evict. Only a closed owner loop may be awaited here. A RUNNING
+            # owner loop may have a request in flight on this client (parallel tool workers each run
+            # their own loop), so drop the entry unclosed and let refcount/GC retire it, matching
+            # FIFO eviction and _evict_cached_clients (#137365).
+            if cached_loop is None or not cached_loop.is_running():
+                evicted_to_close = (cached_client, cached_loop is not None and cached_loop.is_closed())
             del _client_cache[cache_key]
+    if evicted_to_close is not None:
+        _close_cached_client(evicted_to_close[0], close_async=evicted_to_close[1])
     # Build outside the lock. For pool-backed providers derive the key from the pool entry:
     # resolve_api_key_provider_credentials prefers env vars, which would bypass pool rotation
     # and retry an exhausted key. A custom entry peeks only its rows bound to the address called.
@@ -5762,6 +5768,7 @@ def _get_cached_client(
         # False and vision tools vanish for the process lifetime (#87654).
         return client, model or default_model
     if client is not None:
+        replaced_to_close: tuple[Any, bool] | None = None
         with _client_cache_lock:
             if cache_key not in _client_cache:
                 # FIFO safety-belt eviction. Do NOT close evicted clients: another caller may be
@@ -5770,10 +5777,25 @@ def _get_cached_client(
                     del _client_cache[next(iter(_client_cache))]
                 _client_cache[cache_key] = (client, default_model, current_loop)
             else:
-                built_client = client
-                client, default_model, _ = _client_cache[cache_key]
-                # Race loser was never exposed to a caller — safe to close now.
-                _close_cached_client(built_client, close_async=async_mode)
+                existing_client, existing_default, existing_loop = _client_cache[cache_key]
+                existing_compatible = not async_mode or (
+                    existing_loop is not None and existing_loop is current_loop and not existing_loop.is_closed()
+                )
+                if existing_compatible:
+                    # Race loser was never exposed to a caller — safe to close now.
+                    replaced_to_close = (client, async_mode)
+                    client, default_model = existing_client, existing_default
+                else:
+                    # Winning entry belongs to a foreign event loop; keep our loop's client and
+                    # never close a running foreign loop's entry.
+                    if existing_loop is None or not existing_loop.is_running():
+                        replaced_to_close = (
+                            existing_client,
+                            existing_loop is not None and existing_loop.is_closed(),
+                        )
+                    _client_cache[cache_key] = (client, default_model, current_loop)
+        if replaced_to_close is not None:
+            _close_cached_client(replaced_to_close[0], close_async=replaced_to_close[1])
     return client, _compat_model(client, model, default_model)
 
 

@@ -35132,6 +35132,53 @@
             "default": null,
             "title": "Allow Shortcut"
           },
+          "file": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewUploadFile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Path"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filename"
+          },
+          "mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mime"
+          },
           "room_id": {
             "anyOf": [
               {
@@ -35343,6 +35390,31 @@
           "profile"
         ],
         "title": "PreviewTabRequestParams",
+        "type": "object"
+      },
+      "PreviewUploadFile": {
+        "additionalProperties": false,
+        "description": "A gateway-side file an upload action carries to the guest page.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "type": {
+            "default": "application/octet-stream",
+            "title": "Type",
+            "type": "string"
+          },
+          "b64": {
+            "title": "B64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "b64"
+        ],
+        "title": "PreviewUploadFile",
         "type": "object"
       },
       "PreviewVaultOperation": {

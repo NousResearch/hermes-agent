@@ -116,6 +116,56 @@ def test_empty_answer_distinguishes_no_tab_from_a_stale_app():
     assert "older than this backend" in result["error"]
 
 
+def test_upload_sends_the_file_as_base64(tmp_path):
+    resume = tmp_path / "resume.pdf"
+    resume.write_bytes(b"%PDF-1.4")
+    seen = {}
+    result = json.loads(
+        ap.drive_preview_tool(
+            action="upload",
+            selector=".ashby-application-form-input-file",
+            path=str(resume),
+            callback=lambda p: seen.update(p) or json.dumps({"success": True}),
+        )
+    )
+
+    assert result == {"success": True}
+    assert seen["action"] == "upload"
+    assert seen["selector"] == ".ashby-application-form-input-file"
+    assert seen["file"] == {"name": "resume.pdf", "type": "application/pdf", "b64": "JVBERi0xLjQ="}
+
+
+def test_upload_overrides_name_and_type(tmp_path):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("hi")
+    seen = {}
+    ap.drive_preview_tool(
+        action="upload", path=str(notes), filename="resume.pdf", mime="application/pdf",
+        callback=lambda p: seen.update(p) or "{}",
+    )
+
+    assert seen["file"]["name"] == "resume.pdf"
+    assert seen["file"]["type"] == "application/pdf"
+
+
+def test_upload_needs_a_readable_file(tmp_path):
+    calls = []
+
+    def cb(payload):
+        calls.append(payload)
+        return "{}"
+
+    assert "needs path" in json.loads(ap.drive_preview_tool(action="upload", callback=cb))["error"]
+    assert "cannot read" in json.loads(ap.drive_preview_tool(action="upload", path=str(tmp_path / "missing.pdf"), callback=cb))["error"]
+    assert "is not a file" in json.loads(ap.drive_preview_tool(action="upload", path=str(tmp_path), callback=cb))["error"]
+    assert calls == []
+
+    empty = tmp_path / "empty.pdf"
+    empty.write_bytes(b"")
+    assert "is empty" in json.loads(ap.drive_preview_tool(action="upload", path=str(empty), callback=cb))["error"]
+    assert calls == []
+
+
 def test_every_schema_argument_reaches_the_app():
     """The agent's own dispatch lists the arguments it passes on by hand; one missing there is dropped in
     silence and the tool answers as if it was never given (#97115)."""
@@ -131,6 +181,8 @@ def test_every_schema_argument_reaches_the_app():
     INLINE_TOOL_EXECUTORS["drive_preview"](agent, args, InlineToolContext(effective_task_id="t", tool_call_id="c"))
 
     assert seen == args
+    assert args["action"] == "elements"
+    assert "file" not in seen
 
 
 def test_errors_name_the_tool_that_opens_a_page():

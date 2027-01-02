@@ -6696,9 +6696,19 @@ export interface PreviewActRequestParams {
   amount?: number | null
   max?: number | null
   allow_shortcut?: boolean | null
+  file?: PreviewUploadFile | null
+  path?: string | null
+  filename?: string | null
+  mime?: string | null
   room_id?: string | null
   profile?: string | null
   vault?: PreviewVaultOperation | null
+}
+/** A gateway-side file an upload action carries to the guest page. */
+export interface PreviewUploadFile {
+  name: string
+  type?: string
+  b64: string
 }
 /** Internal vault transport, never arguments exposed to the model. */
 export interface PreviewVaultOperation {

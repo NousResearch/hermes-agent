@@ -80,8 +80,9 @@ export type ThemeLayoutVariant = "standard" | "cockpit" | "tiled";
  *  emitted as a CSS var (`--theme-asset-<name>`). Plugin slots and
  *  shell chrome may consume these via CSS. */
 export interface ThemeAssets {
-  /** Full-viewport background image URL. Exposed as `--theme-asset-bg` for
-   *  the `backdrop` plugin slot or theme `customCSS`. */
+  /** Full-viewport background image URL. Exposed as `--theme-asset-bg`,
+   *  which the shell root (`ShellFrame`) paints as the dashboard backdrop;
+   *  plugins and theme `customCSS` can read it too. */
   bg?: string;
   /** Hero render (Gundam, mascot, wallpaper) — for plugin sidebars/overlays. */
   hero?: string;

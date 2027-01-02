@@ -190,11 +190,11 @@ The current variant is exposed as `document.documentElement.dataset.layoutVarian
 
 ### Theme assets (images as CSS vars)
 
-Ship artwork URLs with a theme. Each named slot becomes a CSS var (`--theme-asset-<name>`) that the built-in shell and any plugin can read. The `bg` slot is automatically wired into the backdrop; other slots are plugin-facing.
+Ship artwork URLs with a theme. Each named slot becomes a CSS var (`--theme-asset-<name>`) that the built-in shell and any plugin can read. The `bg` slot is automatically painted as the dashboard backdrop: a full-viewport background, centered and scaled to cover, beneath the sidebar, banners, page content and the `backdrop` plugin slot. Other slots are plugin-facing.
 
 ```yaml
 assets:
-  bg: "https://example.com/hero-bg.jpg"           # auto-wired into <Backdrop />
+  bg: "https://example.com/hero-bg.jpg"           # auto-wired as the dashboard backdrop
   hero: "/my-images/strike-freedom.png"           # for plugin sidebars
   crest: "/my-images/crest.svg"                   # for header-left plugins
   logo: "/my-images/logo.png"
@@ -586,7 +586,7 @@ window.__HERMES_PLUGINS__.registerSlot("my-plugin", "header-left", MyCrest);
 
 | Slot | Location |
 |------|----------|
-| `backdrop` | Inside the `<Backdrop />` layer stack, above the noise layer. |
+| `backdrop` | Full-viewport plugin layer above the theme's `bg` asset. |
 | `header-left` | Before the Hermes brand in the top bar. |
 | `header-right` | Before the theme/language switchers in the top bar. |
 | `header-banner` | Full-width strip below the nav. |

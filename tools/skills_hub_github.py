@@ -71,6 +71,35 @@ def _is_rate_limit_response(resp: httpx.Response) -> bool:
     )
 
 
+def _secondary_rate_limit_signal(resp: httpx.Response) -> bool:
+    """True when the 403 itself says it is a secondary limiter, not a permission denial."""
+    if parse_retry_after_seconds(resp.headers) is not None:
+        return True
+    try:
+        body = resp.text.lower()
+    except Exception:
+        return False
+    return "secondary rate limit" in body
+
+
+def _secondary_rate_limit_wait(resp: httpx.Response, backoff: float) -> Optional[float]:
+    """Seconds to wait on a transient secondary 403, or None when this is not one.
+
+    Remaining quota is not enough: a permission denial can carry the same header.
+    Require ``Retry-After`` or GitHub's secondary-limit message, then cap the wait
+    at 30s so a later primary-reset calculation cannot replace it.
+    """
+    if resp.status_code != 403:
+        return None
+    remaining = resp.headers.get("X-RateLimit-Remaining", "")
+    if remaining in ("", "0") or not _secondary_rate_limit_signal(resp):
+        return None
+    retry_after = parse_retry_after_seconds(resp.headers)
+    if retry_after is not None:
+        return min(float(retry_after), 30.0)
+    return min(float(backoff), 30.0)
+
+
 class GitHubAuth:
     """GitHub API authentication, tried in priority order: GITHUB_TOKEN / GH_TOKEN (PAT), `gh auth token`
     (gh CLI), GitHub App JWT + installation token, then unauthenticated (60 req/hr, public repos only)."""
@@ -508,9 +537,10 @@ class GitHubSource(SkillSource):
         """GET against the GitHub API with retry/backoff on transient failures. Returns the final
         response (caller inspects status) or None when every attempt raised a transport error.
         Retries rate-limit 403/429 (waiting until ``Retry-After`` / ``X-RateLimit-Reset`` when present,
-        capped 60s — one shared limit zeroes every GitHub tap at once during an index build), 5xx, and
-        transport errors with exponential backoff. Terminal rate-limit exhaustion flags the instance so
-        an index build fails loud instead of silently shipping zero GitHub skills."""
+        capped 60s — one shared limit zeroes every GitHub tap at once during an index build), secondary
+        403s whose primary quota is not exhausted (capped 30s), 5xx, and transport errors with
+        exponential backoff. Terminal rate-limit exhaustion flags the instance so an index build fails
+        loud instead of silently shipping zero GitHub skills. A secondary 403 does not set that flag."""
         hdrs = headers if headers is not None else self.auth.get_headers()
         backoff = 1.0
         last_resp: Optional[httpx.Response] = None
@@ -540,23 +570,31 @@ class GitHubSource(SkillSource):
                     return self._github_get(url, params=params, headers=retry, timeout=timeout,
                                             max_retries=max_retries)
                 if resp.status_code in (403, 429):
-                    limited = _is_rate_limit_response(resp)
-                    if not limited or last_attempt:
-                        if limited:  # terminal exhaustion: flag the instance so callers fail loud
-                            self._rate_limited = True
-                            logger.warning("GitHub API rate limit exhausted (unauthenticated: 60 req/hr). "
-                                           "Set GITHUB_TOKEN or install the gh CLI to raise the limit to 5,000/hr.")
-                        return resp
-                    reset = resp.headers.get("X-RateLimit-Reset", "")
-                    retry_after = parse_retry_after_seconds(resp.headers)
-                    if retry_after is not None:
-                        wait = min(retry_after, 60.0)
-                    elif reset.isdigit():
-                        delta = float(reset) - time.time()
-                        if 0 < delta <= 60.0:
-                            wait = delta
-                    logger.debug("GitHub rate limited on %s, waiting %.1fs (attempt %d/%d)",
-                                 url, wait, attempt + 1, max_retries)
+                    secondary_wait = None if last_attempt else _secondary_rate_limit_wait(resp, backoff)
+                    if secondary_wait is not None:
+                        wait = secondary_wait
+                        logger.debug(
+                            "GitHub secondary rate limit on %s, waiting %.1fs (attempt %d/%d)",
+                            url, wait, attempt + 1, max_retries,
+                        )
+                    else:
+                        limited = _is_rate_limit_response(resp)
+                        if not limited or last_attempt:
+                            if limited:  # terminal exhaustion: flag the instance so callers fail loud
+                                self._rate_limited = True
+                                logger.warning("GitHub API rate limit exhausted (unauthenticated: 60 req/hr). "
+                                               "Set GITHUB_TOKEN or install the gh CLI to raise the limit to 5,000/hr.")
+                            return resp
+                        reset = resp.headers.get("X-RateLimit-Reset", "")
+                        retry_after = parse_retry_after_seconds(resp.headers)
+                        if retry_after is not None:
+                            wait = min(retry_after, 60.0)
+                        elif reset.isdigit():
+                            delta = float(reset) - time.time()
+                            if 0 < delta <= 60.0:
+                                wait = delta
+                        logger.debug("GitHub rate limited on %s, waiting %.1fs (attempt %d/%d)",
+                                     url, wait, attempt + 1, max_retries)
                 elif not (500 <= resp.status_code < 600) or last_attempt:
                     return resp
             time.sleep(wait)

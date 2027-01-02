@@ -358,6 +358,24 @@ def _find_unique_match(entries: list[str], old_text: str) -> tuple[Optional[int]
     return (matches[0] if matches else None), False
 
 
+def _separate_entry_note(entries: list[str], old_text: str, new_content: str) -> Optional[str]:
+    """Note when an ambiguous replace's new text is already a different entry (#60089).
+
+    Live tool calls reject replace. This remains for the store and staged replay. Call it
+    only after selection has already refused the selector, so masked whole-entry and
+    look-alike handling stay in one place. A match candidate is not a separate entry.
+    The note names no truncated example.
+    """
+    match_idxs = _whole_matches(entries, old_text) or _substring_matches(entries, old_text)
+    unique_texts = {entries[i] for i in match_idxs}
+    if not (len(unique_texts) > 1 and new_content in entries and new_content not in unique_texts):
+        return None
+    return (
+        "new_content already exists as its own entry (no change needed if you meant a no-op). "
+        "To replace one matched entry, retry with old_text set to that entry in full."
+    )
+
+
 def _no_match_error(entries: list[str], old_text: str, verb: str, **extra) -> dict[str, Any]:
     """Zero-match error that names the fix: the entries sharing the most words with
     *old_text* (a paraphrased or stale old_text usually still shares most of them), and a
@@ -946,6 +964,11 @@ class MemoryStore:
         """Locked replace (``new_content`` set) or remove (None) of the entry matching *old_text*."""
         def _apply(entries, limit):
             idx = self._locate(entries, old_text, "replace" if new_content else "remove", matched_entry)
+            if isinstance(idx, dict) and new_content is not None and matched_entry is None:
+                if note := _separate_entry_note(entries, old_text, new_content):
+                    error = {**idx, "error": f"{idx.get('error', '').rstrip()} {note}"}
+                    error.pop("current_entries", None)
+                    return error
             if isinstance(idx, dict):
                 return idx
             if new_content is not None and (mask_error := _mask_error(new_content, entries[idx], self._hidden)):
@@ -1004,8 +1027,10 @@ class MemoryStore:
         else:
             idx, ambiguous = _find_unique_match(working, old_text)
             if ambiguous:
-                return (f"{pos}: '{old_text}' matched multiple distinct entries -- be more specific.", None,
-                        "ambiguous", None)
+                message = f"{pos}: '{old_text}' matched multiple distinct entries -- be more specific."
+                if act == "replace" and (note := _separate_entry_note(working, old_text, content)):
+                    message = f"{message} {note}"
+                return (message, None, "ambiguous", None)
             if idx is None:
                 miss = _no_match_error(working, old_text, act)
                 return f"{pos}: {miss['error']}", miss.get("closest_entries"), "no_match", None

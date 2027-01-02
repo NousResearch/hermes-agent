@@ -441,7 +441,7 @@ class FakeAppServer:
                                                                       "status": "inProgress"}})
         if params is not None:  # codex echoes the submitted input as a userMessage item
             ctx.item({"type": "userMessage", "id": ctx.new_id(), "content": params["input"]})
-        status, error = "completed", None
+        status, error = script.get("status", "completed"), None
         try:
             for step in script.get("steps", []):
                 ctx.check_interrupt()
@@ -449,6 +449,7 @@ class FakeAppServer:
         except _TurnEnded as ended:
             status, error = ended.args[0], (ended.args[1] if len(ended.args) > 1 else None)
         data = self.store.load()
+        data["threads"][thread_id]["usage"] = ctx.usage
         data["threads"][thread_id]["turns"].append({"id": turn_id, "items": ctx.items, "status": status})
         self.store.save(data)
         turn: dict = {"id": turn_id, "items": [], "status": status}
@@ -460,6 +461,7 @@ class FakeAppServer:
 class _TurnCtx:
     def __init__(self, server: FakeAppServer, thread_id: str, turn_id: str) -> None:
         self.server, self.thread_id, self.turn_id = server, thread_id, turn_id
+        self.usage = server.store.load()["threads"][thread_id].get("usage", {})
         self.items: list[dict] = []
         self._n = 0
 
@@ -534,11 +536,14 @@ def _step_message_partial(ctx: _TurnCtx, step: dict) -> None:
 
 
 def _step_usage(ctx: _TurnCtx, step: dict) -> None:
-    breakdown = {"inputTokens": step["input"], "cachedInputTokens": step.get("cached", 0),
-                 "outputTokens": step.get("output", 10), "reasoningOutputTokens": step.get("reasoning", 0)}
-    breakdown["totalTokens"] = breakdown["inputTokens"] + breakdown["outputTokens"]
-    ctx.server.notify("thread/tokenUsage/updated", ctx.scope(tokenUsage={
-        "last": breakdown, "total": breakdown, "modelContextWindow": step.get("window", 272000)}))
+    if not step.get("replay"):
+        last = {"inputTokens": step["input"], "cachedInputTokens": step.get("cached", 0),
+                "outputTokens": step.get("output", 10), "reasoningOutputTokens": step.get("reasoning", 0)}
+        last["totalTokens"] = last["inputTokens"] + last["outputTokens"]
+        previous = ctx.usage.get("total", {})
+        total = {key: previous.get(key, 0) + value for key, value in last.items()}
+        ctx.usage = {"last": last, "total": total, "modelContextWindow": step.get("window", 272000)}
+    ctx.server.notify("thread/tokenUsage/updated", ctx.scope(tokenUsage=ctx.usage))
 
 
 def _step_compaction(ctx: _TurnCtx, step: dict) -> None:

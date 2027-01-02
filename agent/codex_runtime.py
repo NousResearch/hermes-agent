@@ -33,7 +33,7 @@ from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
 from agent.compaction.context_accounting import set_usage_anchor
 from hermes_constants import PARTIAL_STREAM_STUB_ID
-from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
+from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY, CODEX_USAGE_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
 _codex_watchdog_state_var: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
@@ -217,7 +217,9 @@ def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bo
         with session_totals_lock(agent):
             agent.session_api_calls += 1
             commit_session_id = agent.session_id if agent._session_db else None
-        unlatch_compressor_on_usage_less_response(compressor, accepted=adjudicate)
+        # A repeated snapshot is no new response. Count the call but leave the verdict pending.
+        if getattr(turn, "token_usage_turn", None) != {}:
+            unlatch_compressor_on_usage_less_response(compressor, accepted=adjudicate)
         _queue_token_counts(
             agent, "Codex app-server api-call persistence failed (session=%s): %s",
             counts=lambda: billing(billing_mode="subscription_included"),
@@ -286,7 +288,8 @@ def _measured_thread(turn) -> bool:
     """A real reading of the thread: positive ``inputTokens``. After codex compacts a thread its usage report is
     a post-compaction estimate with ``inputTokens=0``; that is accounted, never treated as a measurement."""
     usage = getattr(turn, "token_usage_last", None)
-    return isinstance(usage, dict) and (usage.get("inputTokens") or 0) > 0
+    return (getattr(turn, "token_usage_turn", None) != {} and isinstance(usage, dict)
+            and (usage.get("inputTokens") or 0) > 0)
 
 
 @runtime_checkable
@@ -641,18 +644,31 @@ def _codex_developer_instructions(agent) -> str:
 _CODEX_THREAD_RESUME_NOTICE = "Codex thread could not be resumed; starting a new one."
 
 
-def _stored_codex_thread_id(agent) -> str | None:
+def _codex_session_value(agent, key: str):
     db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
     if db is None or not session_id:
         return None
     from agent.agent_init_session import agent_interface
     store = agent_interface(agent)
     getter = store.sessions.get_model_config_value if store is not None else db.get_session_model_config_value
-    thread_id = getter(session_id, CODEX_THREAD_ID_MODEL_CONFIG_KEY)
+    return getter(session_id, key)
+
+
+def _stored_codex_thread_id(agent) -> str | None:
+    thread_id = _codex_session_value(agent, CODEX_THREAD_ID_MODEL_CONFIG_KEY)
     return thread_id if isinstance(thread_id, str) and thread_id else None
 
 
-def _store_codex_thread_id(agent, thread_id: str | None) -> None:
+def _resume_checkpoint(agent, thread_id: str | None) -> dict | None:
+    if not thread_id:
+        return None
+    saved = _codex_session_value(agent, CODEX_USAGE_MODEL_CONFIG_KEY)
+    if isinstance(saved, dict) and saved.get("thread_id") == thread_id and isinstance(saved.get("total"), dict):
+        return saved["total"]
+    return None
+
+
+def _store_codex_thread_id(agent, thread_id: str | None, checkpoint: dict | None = None) -> None:
     """Merge (``None`` clears) the binding into the session row; a failed write only logs — the turn is done."""
     db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
     if db is None or not session_id:
@@ -660,8 +676,10 @@ def _store_codex_thread_id(agent, thread_id: str | None) -> None:
     from agent.agent_init_session import agent_interface
     store = agent_interface(agent)
     patcher = store.sessions.patch_model_config if store is not None else db.patch_session_model_config
+    # Publish both in one patch. A stale total must never suppress a different thread's first sample.
+    saved = {"thread_id": thread_id, "total": checkpoint} if thread_id and checkpoint else None
     _call_guarded(patcher, "codex thread id could not be stored on the session row",
-                  args=(session_id, {CODEX_THREAD_ID_MODEL_CONFIG_KEY: thread_id}))
+                  args=(session_id, {CODEX_THREAD_ID_MODEL_CONFIG_KEY: thread_id, CODEX_USAGE_MODEL_CONFIG_KEY: saved}))
 
 
 def _start_codex_thread(agent, messages: list[dict[str, Any]] | None = None) -> str:
@@ -813,6 +831,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
         developer_instructions=developer_instructions or None,
         model=_codex_wire_model(agent, model_provider), model_provider=model_provider,
         resume_thread_id=resume_thread_id, history_seed=history_seed,
+        usage_checkpoint=_resume_checkpoint(agent, resume_thread_id),
     )
 
 
@@ -968,7 +987,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         # The binding is published only once the transcript it belongs to is durable, and never for a
         # retired thread (the next agent would only resume into the same wedge).
         if _persist_projected_messages(agent, turn, messages) and not retire:
-            _store_codex_thread_id(agent, turn.thread_id)
+            _store_codex_thread_id(agent, turn.thread_id, getattr(turn, "usage_checkpoint", None))
         usage_result = _finish_codex_turn(
             agent, turn, messages, original_user_message=original_user_message,
             should_review_memory=should_review_memory, final_response=reply["final_response"],

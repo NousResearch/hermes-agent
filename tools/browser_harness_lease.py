@@ -177,7 +177,7 @@ def _lease_held(path: Path) -> bool:
 _unreadable_reported: set[str] = set()
 
 
-def _proved_idle(pid_file: Path, idle_s: float) -> bool:
+def _proved_idle(pid_file: Path, idle_s: Optional[float]) -> bool:
     """Positive proof that no process uses the daemon: the directory scan succeeded (errors reported, not
     skipped), every lease was readable and unlocked, and the activity stamp was read and is older than
     ``idle_s``. Anything else, including any OSError, is not proof."""
@@ -204,6 +204,8 @@ def _proved_idle(pid_file: Path, idle_s: float) -> bool:
             leases = [Path(entry.path) for entry in entries if _matches_daemon(entry.name)]
         if any(_lease_held(lease) for lease in leases):
             return False
+        if idle_s is None:  # takeover requires quiescence, not an idle interval
+            return True
         stamped = _stat(f"{pid_file}.activity").st_mtime
     except OSError as exc:
         logger.debug("idle check for %s failed, daemon kept: %s", pid_file, exc)
@@ -212,9 +214,9 @@ def _proved_idle(pid_file: Path, idle_s: float) -> bool:
 
 
 @contextlib.contextmanager
-def expiry_window(pid_file: Path, idle_s: float) -> Iterator[bool]:
+def expiry_window(pid_file: Path, idle_s: Optional[float]) -> Iterator[bool]:
     """Yield True only on positive proof (:func:`_proved_idle`) that no process is using the daemon behind
-    ``pid_file`` and none has for ``idle_s`` seconds; the caller stops it inside the window, which no new
+    ``pid_file`` and none has for ``idle_s`` seconds (None checks outstanding calls alone); the caller stops it inside the window, which no new
     call can enter. Fails closed: a gate held elsewhere or any gate I/O error yields False."""
     gate_fd = None
     held = False

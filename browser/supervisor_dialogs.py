@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import parse_qs, urlparse
 
+from browser.screen import lease as screen_lease
+
 # Logger-name parity with the origin module (records must look unchanged).
 logger = logging.getLogger("browser.supervisor")
 
@@ -59,6 +61,7 @@ RECENT_DIALOGS_MAX = 20
 # Magic host the bridge XHRs to; intercepted via CDP Fetch before any network
 # resolution, so it never has to exist. Keep ASCII + URL-safe (Fetch patterns gate on it).
 DIALOG_BRIDGE_HOST = "hermes-dialog-bridge.invalid"
+DIALOG_SIGNAL = "__hermesDialogSignal"
 DIALOG_BRIDGE_URL_PATTERN = f"http://{DIALOG_BRIDGE_HOST}/*"
 
 # Injected into every frame via Page.addScriptToEvaluateOnNewDocument. Sync GET with
@@ -70,6 +73,10 @@ _DIALOG_BRIDGE_SCRIPT = r"""
   if (window.__hermesDialogBridgeInstalled) return;
   window.__hermesDialogBridgeInstalled = true;
   const ENDPOINT = "http://hermes-dialog-bridge.invalid/";
+  // A separate input attachment needs the dialog lifetime, never its contents.
+  function signal(state) {
+    try { window["DIALOG_SIGNAL"]?.(state); } catch { /* viewer detached */ }
+  }
   function ask(kind, message, defaultPrompt) {
     try {
       const xhr = new XMLHttpRequest();
@@ -79,7 +86,8 @@ _DIALOG_BRIDGE_SCRIPT = r"""
         default_prompt: String(defaultPrompt == null ? "" : defaultPrompt),
       });
       xhr.open("GET", ENDPOINT + "?" + params.toString(), false);  // sync
-      xhr.send(null);
+      signal("open");
+      try { xhr.send(null); } finally { signal("closed"); }
       if (xhr.status !== 200) return null;
       let parsed;
       try { parsed = JSON.parse(xhr.responseText || ""); } catch (e) { return null; }
@@ -104,7 +112,7 @@ _DIALOG_BRIDGE_SCRIPT = r"""
     return r === null ? null : String(r);
   };
 })();
-"""
+""".replace("DIALOG_SIGNAL", DIALOG_SIGNAL)
 
 
 @dataclass
@@ -143,6 +151,12 @@ class DialogRecord:
 
 class DialogSupervisionMixin:
     """Dialog event handling for ``CDPSupervisor`` (all methods run on its loop)."""
+
+    _screen_home: str
+    dialog_policy: str
+    _pending_dialogs: dict[str, PendingDialog]
+    _dialog_responses: set[asyncio.Task]
+    _dialog_watchdogs: dict[str, asyncio.TimerHandle]
 
     async def _cdp_quiet(self, method: str, params: dict[str, Any], *, session_id: Optional[str],
                          timeout: float, what: str) -> None:
@@ -206,16 +220,20 @@ class DialogSupervisionMixin:
             opened_at=time.time(), cdp_session_id=session_id or self._page_session_id or "",
             frame_id=frame_id, bridge_request_id=bridge_request_id,
         )
-        auto = {DIALOG_POLICY_AUTO_DISMISS: (False, ""), DIALOG_POLICY_AUTO_ACCEPT: (True, default_prompt)}.get(
-            self.dialog_policy
-        )
-        if auto is not None:
-            with self._state_lock:
-                self._archive_dialog_locked(dialog, "auto_policy")
-            asyncio.create_task(self._respond_quiet(dialog, accept=auto[0], prompt_text=auto[1]))
-            return
+        # Record permission before publishing the pending dialog. A handback
+        # can land before the scheduled responder gets its first turn.
+        accept_epoch = None
+        if self.dialog_policy == DIALOG_POLICY_AUTO_ACCEPT:
+            current = screen_lease.get(self._screen_home)
+            if current.holder == screen_lease.AGENT:
+                accept_epoch = current.epoch
         with self._state_lock:
             self._pending_dialogs[dialog.id] = dialog
+        if self.dialog_policy != DIALOG_POLICY_MUST_RESPOND:
+            task = asyncio.create_task(self._respond_quiet(dialog, accept_epoch=accept_epoch, reason="auto_policy"))
+            self._dialog_responses.add(task)
+            task.add_done_callback(self._dialog_responses.discard)
+            return
         self._dialog_watchdogs[dialog.id] = asyncio.get_running_loop().call_later(
             self.dialog_timeout_s,
             lambda: asyncio.create_task(self._dialog_timeout_expired(dialog.id)),
@@ -245,10 +263,24 @@ class DialogSupervisionMixin:
             params["promptText"] = prompt_text
         await self._cdp("Page.handleJavaScriptDialog", params, session_id=session_id, timeout=5.0)
 
-    async def _respond_quiet(self, dialog: PendingDialog, *, accept: bool, prompt_text: Optional[str]) -> None:
-        """Auto-policy / watchdog response (already archived by the caller); failures logged only."""
+    async def _respond_quiet(self, dialog: PendingDialog, *, accept_epoch: Optional[int], reason: str) -> None:
+        """Only an uninterrupted agent lease may auto-accept a dialog."""
         try:
-            await self._respond(dialog, accept=accept, prompt_text=prompt_text)
+            with screen_lease.agent_command(profile_key=self._screen_home) as admitted:
+                if dialog.id not in self._pending_dialogs:
+                    return
+                accept = accept_epoch == admitted.epoch
+                self._retire_dialog(dialog.id, reason)
+                await self._respond(dialog, accept=accept, prompt_text=dialog.default_prompt if accept else None)
+        except screen_lease.HumanHasControl:
+            # A paused synchronous bridge request blocks the page. Retry only
+            # dismissal, never a delayed auto-accept after control changes.
+            if dialog.id in self._pending_dialogs:
+                if handle := self._dialog_watchdogs.get(dialog.id):
+                    handle.cancel()
+                self._dialog_watchdogs[dialog.id] = asyncio.get_running_loop().call_later(
+                    1.0, lambda: asyncio.create_task(self._dialog_timeout_expired(dialog.id)),
+                )
         except Exception as e:
             logger.debug("auto response failed for %s: %s", dialog.id, e)
 
@@ -265,11 +297,7 @@ class DialogSupervisionMixin:
             dialog = self._pending_dialogs.get(dialog_id)
         if dialog is None:
             return
-        logger.warning("CDP supervisor %s: dialog %s (%s) auto-dismissed after %ss timeout",
-                       self.task_id, dialog_id, dialog.type, self.dialog_timeout_s)
-        # Archive with watchdog tag BEFORE unblocking the page.
-        self._retire_dialog(dialog_id, "watchdog")
-        await self._respond_quiet(dialog, accept=False, prompt_text=None)
+        await self._respond_quiet(dialog, accept_epoch=None, reason="watchdog")
 
     # ── Bookkeeping ──────────────────────────────────────────────────────────
 

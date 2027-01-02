@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
+from browser.session import local_session_for_endpoint, run_fenced
 from browser.supervisor import SUPERVISOR_REGISTRY
 from tools.registry import registry
 
@@ -71,20 +72,28 @@ def browser_dialog(
     task_id: Optional[str] = None,
 ) -> str:
     """Respond to a pending dialog on the active task's CDP supervisor."""
-    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default", touch=True)  # the tool is using it: not idle
-    if supervisor is None:
-        return json.dumps({
-            "success": False,
-            "error": (
-                "No CDP supervisor is attached to this task: no browser "
-                "session has been started yet. Call browser_exec or "
-                "/browser connect first."
-            ),
-        })
-    result = supervisor.respond_to_dialog(action=action, prompt_text=prompt_text, dialog_id=dialog_id)
-    if result.get("ok"):
-        return json.dumps({"success": True, "action": action, "dialog": result.get("dialog", {})})
-    return json.dumps({"success": False, "error": result.get("error", "unknown error")})
+    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default", touch=True)
+    info = local_session_for_endpoint(supervisor.cdp_url) if supervisor is not None else {}
+
+    def _run() -> dict[str, Any]:
+        if supervisor is None:
+            return {
+                "raw": json.dumps({
+                    "success": False,
+                    "error": (
+                        "No CDP supervisor is attached to this task: no browser "
+                        "session has been started yet. Call browser_exec or "
+                        "/browser connect first."
+                    ),
+                })
+            }
+        result = supervisor.respond_to_dialog(action=action, prompt_text=prompt_text, dialog_id=dialog_id)
+        if result.get("ok"):
+            return {"raw": json.dumps({"success": True, "action": action, "dialog": result.get("dialog", {})})}
+        return {"raw": json.dumps({"success": False, "error": result.get("error", "unknown error")})}
+
+    res = run_fenced(info, _run)
+    return res["raw"] if "raw" in res else json.dumps(res)
 
 
 def _browser_dialog_check() -> bool:

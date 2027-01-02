@@ -162,3 +162,39 @@ def test_no_bridge_task_or_socket_outlives_the_bridge():
     with tempfile.TemporaryDirectory() as home:
         leftover = asyncio.run(_run(home))
     assert leftover == set(), [t.get_coro() for t in leftover]
+
+
+@pytest.mark.asyncio
+async def test_local_tab_takeover_stops_buffered_desktop_pixels(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from browser.screen import lease as browser
+    from tests.waiting import async_wait_until
+
+    home = str(tmp_path)
+    ws = _OpenWs()
+    ws.close = AsyncMock()
+    ws.send_bytes = AsyncMock()
+    reader, writer = asyncio.StreamReader(), Mock(wait_closed=AsyncMock())
+    opened = asyncio.Event()
+
+    async def open_rfb(_home):
+        opened.set()
+        return reader, writer, None
+
+    monkeypatch.setattr(display, "_open_rfb", open_rfb)
+    task = asyncio.create_task(display._bridge(ws, {"hermes_home": home, "viewer_id": "desktop"}))
+    try:
+        await asyncio.wait_for(opened.wait(), 3)
+        browser.acquire("remote", profile_key=home, shared_display=False)
+        reader.feed_data(b"public")
+        await async_wait_until(lambda: ws.send_bytes.await_count == 1)
+        browser.release("remote", profile_key=home)
+        browser.acquire("local", profile_key=home)
+        reader.feed_data(b"private")
+        browser.release("local", profile_key=home)
+        await asyncio.wait_for(task, 3)
+        ws.send_bytes.assert_awaited_once_with(b"public")
+        ws.close.assert_any_await(code=4000, reason="control-taken")
+    finally:
+        ws.finish.set()
+        await asyncio.gather(task, return_exceptions=True)

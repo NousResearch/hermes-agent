@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import IO, Callable, Dict, Optional
 
 from agent.deadline import poll_until
+from browser.screen import lease as screen_lease
 from hermes_constants import get_hermes_home
 from bots.desktop import lease as _bd_lease, placement
 
@@ -494,6 +495,8 @@ def _idle_due(launcher: Optional[tuple[int, float]]) -> Optional[float]:
     if idle is None or idle < limit:
         return None
     abandoned_after = max(limit * HUMAN_LEASE_ABANDONED_WINDOWS, HUMAN_LEASE_ABANDONED_MIN_S)
+    if screen_lease.desktop_observation_epoch() is None:
+        return None
     if _bd_lease.get().holder == _bd_lease.HUMAN and idle < abandoned_after:
         return None
     return idle

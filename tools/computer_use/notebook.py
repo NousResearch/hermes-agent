@@ -19,7 +19,7 @@ class Dialog:
 
 @dataclass
 class Notebook:
-    owner: tuple[str, int | None] | None = None
+    owner: tuple[str, tuple[int, int] | None] | None = None
     state: dict[str, Any] = field(default_factory=dict)
     target: dict[str, int] | None = None
     elements: list[dict[str, Any]] = field(default_factory=list)
@@ -56,7 +56,7 @@ class Notebook:
         self.state = {}
         self.owner = None
 
-    def scope(self, session: str, epoch: int | None) -> None:
+    def scope(self, session: str, epoch: tuple[int, int] | None) -> None:
         if not session or self.owner != (session, epoch):
             self.close()
             self.owner = (session, epoch)

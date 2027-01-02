@@ -52,13 +52,9 @@ _CLONE_CONFIG_FILES = ["config.yaml", ".env", "SOUL.md"]
 # identity, as important as SOUL.md for continuity. The saved revoked skills list guards the copied skills.
 _CLONE_SUBDIR_FILES = ["memories/MEMORY.md", "memories/USER.md", "cache/revoked-skills.json"]
 
-# Runtime files stripped after --clone-all. A post-copy step rather than an ignore filter
-# because they are created dynamically and may be absent at copy time.
+# A clone must never adopt the source's live desktop, lease or Chromium process.
 _CLONE_ALL_STRIP: list[str] = [
     "gateway.pid", "gateway_state.json", "processes.json",
-    # Bot Desktop runtime identity: pid + create_time of the SOURCE's launcher, its DISPLAY/XAUTHORITY and
-    # lease. Copied verbatim, `screen stop` on the clone would kill the source's X server. Browser user data
-    # stays, but Chromium's process markers must not let the clone attach to the source's live browser.
     "bot-desktop/launcher.pid", "bot-desktop/env", "bot-desktop/rfb.sock",
     "bot-desktop/lease.json", "bot-desktop/lease.lock",
     "bot-desktop/browser-profile/DevToolsActivePort",
@@ -134,8 +130,7 @@ def _non_exportable_entries(directory: str, contents: list) -> set:
     return ignored
 
 def _clone_all_copytree_ignore(source_dir: Path):
-    """copytree ignore for --clone-all: history artifacts for any source, infrastructure
-    only when the source is the default profile (see the two exclude sets above)."""
+    """Exclude runtime state and history for every profile, infrastructure only for the default."""
     source_resolved = source_dir.resolve()
     root_exclude = set(_CLONE_ALL_HISTORY_EXCLUDE_ROOT)
     if source_resolved == _get_default_hermes_home().resolve():
@@ -150,6 +145,10 @@ def _clone_all_copytree_ignore(source_dir: Path):
             at_root = False
         ignored = _non_exportable_entries(directory, names) | provider_plugin_snapshot_dir(directory, names, source_dir)
         ignored |= plugin_working_copies(directory, names, source_dir)
+        # Exclude browser runtime files before copying. Unlinking through a linked cache could hit the source.
+        if Path(directory) == source_dir / "cache" / "browser":
+            ignored.update({"viewers", "chromium-records", "control-lease.lock"})
+            ignored.update(n for n in names if n.startswith("control-lease.json"))
         if at_root:
             ignored.update(root_exclude & set(names))
             ignored.update(n for n in names if _GATEWAY_CONNECTION_STORE_RE.fullmatch(n.casefold()) or is_proxy_token_path((n,)))

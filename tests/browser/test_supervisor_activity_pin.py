@@ -181,7 +181,7 @@ def test_preview_ignores_a_saved_tab_that_is_no_longer_open(monkeypatch):
         sup.set_driven_target("T-own")
         clock.now = 1_130.0
         lifecycle.cleanup_inactive_sessions()
-        assert SUPERVISOR_REGISTRY._idle_tabs["task"][2:] == ("T-own", "T-own")
+        assert SUPERVISOR_REGISTRY._idle_tabs["task"][2:4] == ("T-own", "T-own")
 
         # Browser and T-own are still open: the saved tab really is this task's page.
         assert executors._preview_is_default_vault_target(agent, "task") is False
@@ -238,7 +238,7 @@ def test_timed_out_idle_probe_preserves_the_saved_tab(monkeypatch):
         sup.set_driven_target("T-own")
         clock.now = 1_130.0
         lifecycle.cleanup_inactive_sessions()
-        assert SUPERVISOR_REGISTRY._idle_tabs["task"][2:] == ("T-own", "T-own")
+        assert SUPERVISOR_REGISTRY._idle_tabs["task"][2:4] == ("T-own", "T-own")
 
         def _slow_probe(*args, **kwargs):
             raise TimeoutError("slow browser")
@@ -302,7 +302,7 @@ def test_text_turn_after_idle_does_not_forget_the_driven_tab(monkeypatch):
         clock.now = 1_130.0  # idle past the timeout: only the socket is retired
         lifecycle.cleanup_inactive_sessions()
         assert SUPERVISOR_REGISTRY.get("task") is None
-        assert SUPERVISOR_REGISTRY._idle_tabs["task"][2:] == ("T-own", "T-own")
+        assert SUPERVISOR_REGISTRY._idle_tabs["task"][2:4] == ("T-own", "T-own")
 
         # A text-only turn: nothing to reap, so the idle clock must not restart.
         assert lifecycle.defer_browser_cleanup("task", headed=False) is True
@@ -338,7 +338,7 @@ def test_idle_override_keeps_selection_without_holding_the_socket(monkeypatch):
 
     assert registry.retire_idle_tab("t") is True
     assert registry.get("t") is None  # the socket is gone, not the tab
-    assert registry._idle_tabs["t"] == ("/profile/home", sup.cdp_url, "T-own", "T-own")
+    assert registry._idle_tabs["t"] == ("/profile/home", sup.cdp_url, "T-own", "T-own", frozenset())
     assert registry.has_idle_tab("t") is True
 
     monkeypatch.setattr(CDPSupervisor, "start", lambda self, timeout=15.0: None)  # no endpoint needed
@@ -554,7 +554,7 @@ def test_http_discovery_timeout_preserves_the_idle_tab(monkeypatch):
     monkeypatch.setattr(supervisor_mod, "hermes_home_key", lambda: "/profile/home")
     monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {})
     monkeypatch.setattr(SUPERVISOR_REGISTRY, "_idle_tabs",
-                        {"task": ("/profile/home", saved, "T-own", "T-own")})
+                        {"task": ("/profile/home", saved, "T-own", "T-own", frozenset())})
     agent = SimpleNamespace(valid_tool_names=("drive_preview",))
 
     # Discovery times out: unknown is not gone, so the tab is kept and the fill stays off preview.

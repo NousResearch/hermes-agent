@@ -45,6 +45,7 @@ from agent.voice_turn_route import next_turn_view
 from agent.compaction.ui.display import project_compaction_message_for_display
 from session_rules.turns import describe_skill_invocation, stamp_message_uid
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
+from tui_gateway import methods_browser_screen as _methods_browser_screen
 from tui_gateway import git_probe, stream_segments, user_device_sidecar  # user_device_sidecar: for the method modules
 from tui_gateway.contracts import approval_answer as _approval_contract  # also read by methods_prompt
 from tui_gateway.checkpoints import (_load_checkpoints_enabled, _resolve_checkpoint_hash,
@@ -188,7 +189,7 @@ _DETAIL_MODES = frozenset({"hidden", "collapsed", "expanded"})
 # creation + a prompt.submit; onboarding.state = a bounded wait on the boot-time due answer (classic);
 # sessionless onboarding.state/set_run retire legacy setup metadata and read/write the installation's
 # guide progress.
-_LONG_HANDLERS = frozenset({
+_LONG_HANDLERS = _methods_browser_screen.BROWSER_SCREEN_METHODS | frozenset({
     "approval.pending", "approval.received", "approval.save_rule",
     "session.foreign.list", "session.foreign.preview", "session.foreign.import",
     "billing.state", "subscription.state", "subscription.preview", "subscription.change",
@@ -621,14 +622,14 @@ def unregister_live_transport(transport: Transport | None) -> None:
     with _live_transports_lock:
         _live_transports.discard(transport)
     _server_requests.forget(transport)
+    _methods_browser_screen.forget_browser_connection(transport)
 
 
-def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=frozenset()) -> None:
-    """Fan a session-less, surface-global event (``skin.changed``) to every connected client — background
-    emitters bottom out at stdio in ``write_json``'s ladder. No registered transports → ``_emit`` when stdout is the
-    stdio TUI's JSON-RPC channel, else dropped (nobody is listening; stdout is a log sink)."""
+def _broadcast_global_event(event: str, payload: dict | None = None, *,
+                            skip=frozenset(), allow: Callable[[Transport], bool] | None = None) -> None:
+    """Snapshot peers under lock, then check profile access without blocking registration."""
     with _live_transports_lock:
-        targets = [transport for transport in _live_transports if transport not in skip]
+        targets = [peer for peer in _live_transports if peer not in skip]
     if not targets and not skip:
         if _stdio_is_rpc_channel:
             _emit(event, "", payload)
@@ -638,7 +639,8 @@ def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=fro
     frame = _event_frame(event, "", payload)
     for transport in targets:
         try:
-            post_frame(transport, frame)
+            if allow is None or allow(transport):
+                post_frame(transport, frame)
         except Exception:  # disconnect teardown unregisters a dead peer
             logger.debug("global-event broadcast write failed type=%s", event, exc_info=True)
 
@@ -1991,7 +1993,7 @@ for _m in (
     _methods_profiles, _methods_images,
     _methods_bot_relay, _prompt_turn, _billing_view, _methods_projects, _methods_session_foreign,
     _methods_session_control, _methods_subagents, _methods_vault, _methods_free_tier, _methods_connectors,
-    _methods_connectors_account, _methods_hermes_mail, _methods_display, _methods_display_watch, _methods_onboarding,
+    _methods_connectors_account, _methods_hermes_mail, _methods_display, _methods_display_watch, _methods_browser_screen, _methods_onboarding,
     _methods_i18n, _methods_machine, _methods_shared_metrics, _methods_plugin_catalog, _methods_provider_auth):
     _m.register(sys.modules[__name__])
 del _m

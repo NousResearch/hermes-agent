@@ -289,6 +289,10 @@ const CLAUSE_END = /[，、,]+/u
 // phrase does not already say.
 const TRAILING_PARTICLES = /[呢啊吧呀]+$/u
 
+// One of those particles, wherever it lands: a phrase can end on one in the middle of the utterance
+// ("好的呀，谢谢！").
+const PARTICLE = /[呢啊吧呀]/u
+
 /** `normalize`, with that particle and the space it leaves dropped. */
 function normalizedPhrase(transcript: string): string {
   return normalize(transcript).replace(TRAILING_PARTICLES, '').trim()
@@ -451,7 +455,12 @@ function walkPhrases(phrases: readonly Phrase[], transcript: string): { hasStatu
         continue
       }
 
-      const next = end + phrase.length
+      let next = end + phrase.length
+
+      // A particle that ends this phrase belongs to it, not to the phrase after ("好吧，谢谢").
+      while (next < said.length && PARTICLE.test(said.charAt(next))) {
+        next += 1
+      }
 
       reached[next] = true
       asked[next] = asked[next] === true || asked[end] === true || status

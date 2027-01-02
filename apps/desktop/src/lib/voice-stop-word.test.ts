@@ -255,6 +255,14 @@ describe('isVoiceStatusQuestion', () => {
     }
   })
 
+  it('matches a chained reaction, particle and question (HADESK-1410)', () => {
+    const said = '好的，还要多久呢？谢谢！'
+
+    expect(isVoiceStatusQuestion(said)).toBe(true)
+    expect(isVoiceRequestWords(said)).toBe(false)
+    expect(withoutStatusQuestions(said)).toBe('')
+  })
+
   it('matches a status question said after a reaction or stray punctuation (HADESK-1410)', () => {
     for (const said of [
       "Thanks. How's it going?",
@@ -360,7 +368,10 @@ describe('isVoiceRequestWords', () => {
       '承知いたしました',
       'わかりましたよ',
       '好的呀',
-      '知道了啊'
+      '知道了啊',
+      '好吧，谢谢',
+      '好吧，知道了',
+      '好的呀，谢谢！'
     ]) {
       expect(isVoiceRequestWords(said)).toBe(false)
     }

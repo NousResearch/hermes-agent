@@ -1,24 +1,25 @@
 name: session-attention
 repo: https://github.com/rafalborecki/hermes-session-attention
-sha: 6fb113504ebabefb79a30ff0126ef6e9c9818f30
+sha: 89f9bd992fdc57799e0547b6f62b0fd741899815
 subdir: ""
-description: "Native Needs You, Running, Waiting and Today with counted, project-grouped conversations."
+description: "Native attention views with concise AI summaries, bilingual controls and view-scoped agent filters."
 maintainer: rafalborecki
 tier: community
 category: desktop
 title: Session Attention
-version: "0.2.0"
+version: "0.3.0"
 requires_hermes: ">=1.1.3"
 readme: true
 platforms: [linux]
 onboarding: false
 default: false
 screenshots:
-  - https://raw.githubusercontent.com/rafalborecki/hermes-session-attention/6fb113504ebabefb79a30ff0126ef6e9c9818f30/docs/preview.png
+  - https://raw.githubusercontent.com/rafalborecki/hermes-session-attention/89f9bd992fdc57799e0547b6f62b0fd741899815/docs/preview.png
 known_issues:
   - "Linux/WSL backend and Windows Desktop UI tested; native Windows Python backend and macOS not claimed."
   - "Windows Desktop and WSL/remote backend are separate deployment targets with independent enablement."
-  - "Action/settings labels currently include Polish; view names and documentation are English."
+  - "English/Polish UI; other interface languages fall back to English."
+  - "On-demand summaries use the owning profile's configured model; normal model usage charges may apply."
   - "Generic releases contain no write enrollment; explicitly approve full owner routes locally."
 capabilities:
   provides_tools: []

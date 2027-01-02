@@ -97,6 +97,7 @@ export class LocalAgent {
   private record: AgentRecord | null
   private state: LocalAgentState
   private job: null | Promise<void> = null
+  private preparingUpdate = false
   private cancel: AbortController | null = null
   private offer: null | { at: number; existing: null | string; release: AgentRelease | null } = null
   private looking: null | Promise<void> = null
@@ -320,6 +321,11 @@ export class LocalAgent {
   }
 
   async act(action: LocalAgentAction): Promise<LocalAgentState> {
+    // A second window must not hold local starts or queue a change behind an update about to quit.
+    if (this.preparingUpdate && (action === 'remove' || action === 'repair' || action === 'install')) {
+      return { ...this.state, error: 'busy', detail: 'An app update is in progress.' }
+    }
+
     const actions: Record<LocalAgentAction, () => Promise<void> | void> = {
       state: () => this.refresh(),
       install: () => this.install(false),
@@ -685,7 +691,7 @@ export class LocalAgent {
   async prepareUpdate(version: string, onProgress: (percent: number) => void): Promise<void> {
     const tag = canaryTagForVersion(version)
 
-    if (this.job) {
+    if (this.job || this.preparingUpdate) {
       throw new Error('Hermes is being installed or removed on this computer. Try the update again afterwards.')
     }
 
@@ -693,7 +699,12 @@ export class LocalAgent {
       return
     }
 
-    await this.exclusive(() => this.stage(tag, version, onProgress))
+    this.preparingUpdate = true
+    try {
+      await this.exclusive(() => this.stage(tag, version, onProgress))
+    } finally {
+      this.preparingUpdate = false
+    }
   }
 
   private async stage(

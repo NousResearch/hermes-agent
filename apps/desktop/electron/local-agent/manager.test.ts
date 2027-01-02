@@ -274,6 +274,35 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect(await run.agent.payload()).not.toBeNull()
   })
 
+  test.each(['remove', 'repair'] as const)('reports busy immediately for %s during an app update', async action => {
+    publish(OLD)
+    publish(NEW)
+    const { agent, host, install } = launch()
+    await install()
+    let release: () => void
+    serve = (body, from, res) => {
+      res.write(body.subarray(from, from + 1000))
+      release = () => whole(body, from + 1000, res)
+    }
+    const progress = vi.fn()
+    const update = agent.prepareUpdate(releaseTagVersion(NEW)!, progress)
+    await vi.waitFor(() => expect(progress).toHaveBeenCalled(), { timeout: 15_000 })
+    const response = vi.fn()
+    const request = agent.act(action).then(response)
+
+    try {
+      expect(await agent.act('state')).toMatchObject({ status: 'ready', error: null })
+      expect(response).toHaveBeenCalledWith(expect.objectContaining({ status: 'ready', error: 'busy' }))
+      expect(host.hold).not.toHaveBeenCalled()
+    } finally {
+      serve = whole
+      release!()
+      await Promise.all([update, request])
+    }
+    expect(host.lifecycle).not.toHaveBeenCalled()
+    expect((await agent.act('remove')).status).toBe('available')
+  })
+
   test('an update fetches its agent first and moves to it at the next launch', async () => {
     publish(OLD)
     publish(NEW)

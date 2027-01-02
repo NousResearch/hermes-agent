@@ -1,0 +1,30 @@
+name: aiapi-network
+repo: https://github.com/wagent-sh/hermes-provider-aiapi-network
+sha: "6b5e0815a6d5ba33dfbe2350310a908b99014b86"
+title: AI API (aiapi.network)
+description: >-
+  AI API (aiapi.network) as a Hermes model provider (`--provider aiapi-network`, or AI API
+  (aiapi.network) in `hermes model`), a hosted API that serves models from several labs through an
+  OpenAI-compatible endpoint, with prepaid credit and optional monthly limits on each key or
+  sub-key. The picker lists the text models the key may use that can call tools, and Hermes gets
+  each model's context length. Disclosure — prompts, the conversation, tool definitions and tool
+  results go with AI_API_KEY to https://api.aiapi.network/v1 through Hermes' own client, and from
+  there to independent AI providers (a company that passes requests on, and the companies that run
+  the models); the plugin, or Hermes itself, reads the model list at
+  https://api.aiapi.network/v1/models with the same key; the plugin reads OPENAI_CUSTOM_HEADERS
+  from the environment only to keep those headers' values out of requests to AI API; requests are
+  paid from prepaid credit under https://aiapi.network/terms and https://aiapi.network/privacy; no
+  telemetry, file access, commands, background processes or self-updates; submitted by the
+  operator, Wagent, LLC.
+maintainer: wagent-sh
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://aiapi.network/apps/hermes-agent
+version: "1.0.1"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - AI_API_KEY

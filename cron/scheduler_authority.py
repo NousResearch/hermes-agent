@@ -101,6 +101,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         if record['params'] != params:
             raise CronExecutionUnknown('cron admission identity conflict')
     attempted = journal.exists()
+    gated = False  # the firer's gates started: a monitor or pre-run script may have run
     owner = owner_for_home(get_hermes_home())
 
     def write_journal():
@@ -176,6 +177,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             delay = min(delay * 2, 2.0)
 
     async def remote():
+        nonlocal gated
         async with connect_gateway() as client:
             async def call(op, data):
                 return await client.rpc('cron.' + op, **data)
@@ -191,6 +193,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                 finally:
                     marker.unlink(missing_ok=True)
                 if probe.get('status') == 'missing' and probe.get('consumes_prepared') == nonce:
+                    gated = True
                     early = gate(await asyncio.to_thread(pregate))
                     if early is not None:
                         return tuple(early)
@@ -206,6 +209,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             if current is loop:
                 raise RuntimeError('cron synchronous execution must run off the owner event loop')
             if pregate is not None and not attempted and booked is None:
+                gated = True
                 early = gate(pregate())  # this process's own owner reads forwarded output
                 if early is not None:
                     return tuple(early)
@@ -215,6 +219,10 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
     except Exception as exc:
         if attempted:
             raise CronExecutionUnknown(f'Cron execution unverified; reconcile {journal}: {exc}') from exc
+        from cron.restart_noise import GATEWAY_UNAVAILABLE, is_restart_refusal, mark_not_admitted
+        if not gated and is_restart_refusal(exc):
+            # No submit was sent, no script ran and the gateway is away: restart noise, not a run.
+            mark_not_admitted(job, GATEWAY_UNAVAILABLE)
         error = f'{error_type_name(exc)}: {exc}'
         return False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error
 
@@ -293,7 +301,12 @@ def reconcile_pending(*, allow_connect=True):
                 # the same failed run the in-submit refusal books. Only ``unknown`` pauses.
                 current = get_job(params['job_id'])
                 error = 'Cron admission missing: the owner never admitted this fire'
-                state = {'status': 'terminal', 'job': current,
+                from cron.restart_noise import GATEWAY_UNAVAILABLE, NOT_ADMITTED
+                # ``prepared``: the firer's gates (monitor, pre-run script) already ran. A receipt: the
+                # owner did admit it once. Either way work may have happened, so the notice goes out.
+                untouched = record.get('prepared') is None and record.get('receipt') is None
+                flags: dict[str, Any] = {NOT_ADMITTED: GATEWAY_UNAVAILABLE} if untouched else {}
+                state = {'status': 'terminal', 'job': current, 'job_flags': flags,
                          'result': [False, f'# Cron Job: {params["job_id"]} (FAILED)\n\n{error}\n', '', error]}
             if state['status'] != 'terminal':
                 if state['status'] == 'unknown' and not record.get('pause_recorded'):

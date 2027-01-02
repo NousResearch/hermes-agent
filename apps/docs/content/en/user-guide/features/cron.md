@@ -733,7 +733,8 @@ not on every run. Each failure is recorded as a durable **incident**, keyed by
 the job plus a normalized signature of the error text (case, whitespace and
 measured durations such as `idle for 603s` are ignored), in the same per-agent
 ledger database as the execution history; the first failure of a signature is
-always delivered, and repeats are then withheld while the incident is `alerted`
+always delivered (except while a [gateway restart](#gateway-restarts-and-updates-a-grace-window-before-the-alert)
+holds it), and repeats are then withheld while the incident is `alerted`
 (the run is still recorded — `hermes cron runs` and the failure streak see it,
 only the ping is held back).
 
@@ -771,6 +772,40 @@ failure ping reached delivery; `alerted_at` is the latest one and starts the
 reminder cooldown) → `resolved` (the job ran OK afterwards; re-opens on a
 repeat) or `closed` (acknowledged; terminal for that signature). Stored error
 text is secret-redacted and truncated before it is written.
+
+### Gateway restarts and updates: a grace window before the alert
+
+A job that comes due while the gateway is restarting or updating fails without
+ever reaching its work, with an error such as `Gateway draining: update_paused`,
+`Gateway connection failed; no local fallback` or `Cron admission missing`.
+Every frequent job hits that window, so without a hold one restart would post
+one failure notice per job, each for a job that runs fine a few minutes later.
+
+The notice for such a failure is held only when the job is due again inside the
+grace window, counted from the first refusal. If that next run succeeds you hear
+nothing; if the job is still being refused when no further run fits in the
+window, it alerts. A job with no such retry alerts at once: a one-shot, the last
+run of a job with a repeat limit, a paused job, or a schedule whose next run is
+past the window (a daily job, for example).
+
+```yaml
+cron:
+  restart_failure_grace_minutes: 30   # 0 = alert on the first such failure
+```
+
+Only the notice is held: `hermes cron runs`, the failure streak and
+`hermes cron incidents` record the failure like any other. A worker that dies
+before taking its run (`Restart-safe cron worker dispatch failed`) is held only
+while some job has been refused by the gateway inside the window, because a
+worker can also die with no restart involved.
+
+What is held is decided by where the job failed, not by what the error says:
+only a job the gateway never admitted qualifies, and only while the gateway is
+absent, starting, draining or not accepting connections. An invalid gateway URL or
+a protocol mismatch alerts at once, and so does a job whose monitor or pre-run
+script had already run. A run that had started alerts
+at once, even if it ends with one of the same gateway errors or was interrupted
+by the shutdown: its work may be half done, and the notice is how you find out.
 
 ### Fleet health check: `hermes cron doctor`
 

@@ -63,6 +63,10 @@ class GatewayClientError(ValueError):
     pass
 
 
+class GatewayConnectError(GatewayClientError):
+    """The gateway's socket could not be opened, or the connection to it broke."""
+
+
 class GatewayControlInterrupted(GatewayClientError):
     """The control connection ended or timed out before a complete reply."""
 
@@ -470,4 +474,4 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
     except GatewayClientError:
         raise
     except (OSError, TimeoutError) as exc:
-        raise GatewayClientError("Gateway connection failed; no local fallback") from exc
+        raise GatewayConnectError("Gateway connection failed; no local fallback") from exc

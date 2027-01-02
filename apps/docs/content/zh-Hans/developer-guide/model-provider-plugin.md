@@ -233,7 +233,7 @@ class AcmeProfile(ProviderProfile):
 | `responses_trusts_completed_status` | `False`: a reasoning-only `completed` response continues | `True` |
 | `responses_native_compaction` | `False`: never send `context_management` | `True` |
 | `responses_profile_reasoning` | `True`: `reasoning` = `reasoning_payload()` + summary, no `include` | `False` |
-| `message_carrier_opaque` | Top-level assistant key of an opaque reasoning blob (latest streamed wins) | `""` |
+| `message_carrier_opaque` | Top-level assistant key of an opaque reasoning blob (first streamed wins) | `""` |
 | `message_carrier_text` | Top-level assistant key of readable reasoning text (streamed parts concatenate) | `""` |
 | `replays_tool_call_signatures` | Tool calls keep Gemini `extra_content` signatures | `False` |
 | `reasoning_payload()` | Verbatim `reasoning` object for a model (catalog-clamped) | `None` |

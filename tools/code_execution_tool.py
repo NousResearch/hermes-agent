@@ -33,8 +33,8 @@ from tools.results import POLICY_STOP_KEY
 from hermes_time import get_timezone_name
 from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
 from tools.code_execution_rpc import (
-    RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, in_flight_fields,
-    tool_errors_since,
+    MAX_RPC_REQUEST_BYTES, RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop,
+    in_flight_fields, tool_errors_since,
 )
 from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import clean_cut
@@ -910,7 +910,9 @@ def _schema_limits() -> str:
     if type(timeout) is int and timeout == DEFAULT_TIMEOUT:
         duration = "5-minute"
     maximum = f"max {calls} tool calls" if type(calls) is int and calls > 0 else "configured tool limit"
-    return f"Limits: {duration} timeout, {maximum} per call. "
+    limit_mib = MAX_RPC_REQUEST_BYTES // (1024 * 1024)
+    return (f"Limits: {duration} timeout, {maximum} per call. "
+            f"Tool call arguments are capped at {limit_mib} MiB: write large files in chunks. ")
 
 
 def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = None,

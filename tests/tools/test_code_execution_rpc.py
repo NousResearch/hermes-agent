@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from typing import Any, Callable, cast
 from unittest.mock import MagicMock, patch
@@ -428,6 +429,164 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
         self.assertIn("Available: terminal", responses[1].get("error", ""))
         self.assertEqual([name for name, _ in dispatched], ["terminal"])
 
+
+
+class TestRpcServerConnectionBounds(unittest.TestCase):
+    """The RPC loop bounds request lines, honors the idle contract, and stops promptly."""
+
+    _TOKEN = "secret-token"
+
+    @staticmethod
+    def _read_line(sock):
+        buf = b""
+        while b"\n" not in buf:
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise AssertionError("connection closed without a response")
+            buf += chunk
+        return json.loads(buf.split(b"\n", 1)[0].decode())
+
+    def _start_raw_server(self, rpc_token=None):
+        from tools.code_execution_rpc import _rpc_server_loop
+
+        server_connection, client_socket = socket.socketpair()
+        client_socket.settimeout(15)
+        server_sock = MagicMock(spec=socket.socket)
+        server_sock.accept.return_value = (server_connection, ("peer", 0))
+        stop_event = threading.Event()
+        dispatched = []
+
+        def dispatch(tool_name, tool_args):
+            dispatched.append(tool_name)
+            return json.dumps({"output": "served"})
+
+        thread = threading.Thread(
+            target=_rpc_server_loop,
+            args=(server_sock, "test-task", [], [0], 10, frozenset({"terminal"}), stop_event,
+                  rpc_token or self._TOKEN),
+            kwargs={"dispatch": dispatch}, daemon=True,
+        )
+        thread.start()
+
+        def close():
+            stop_event.set()
+            for end in (client_socket, server_connection):
+                try:
+                    end.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            client_socket.close()
+            thread.join(timeout=5)
+            server_connection.close()
+            self.assertFalse(thread.is_alive())
+
+        return client_socket, stop_event, thread, dispatched, close
+
+    def _valid_request(self):
+        return (json.dumps({"tool": "terminal", "args": {"command": "echo hi"},
+                             "token": self._TOKEN}) + "\n").encode()
+
+    def test_terminated_oversized_line_resyncs_and_connection_survives(self):
+        with patch("tools.code_execution_rpc.MAX_RPC_REQUEST_BYTES", 256):
+            cli, _, thread, dispatched, close = self._start_raw_server()
+            try:
+                cli.sendall(b"x" * 257 + b"\n")
+                resp = self._read_line(cli)
+                self.assertIn("too large", resp.get("error", ""))
+                self.assertIn("size limit", resp.get("error", ""))
+                self.assertEqual(dispatched, [])
+                cli.sendall(self._valid_request())
+                self._read_line(cli)
+                self.assertEqual(dispatched, ["terminal"])
+            finally:
+                close()
+            self.assertFalse(thread.is_alive())
+
+    def test_request_at_exact_cap_boundary(self):
+        """A line of exactly the cap is processed; one byte over gets the size error."""
+        with patch("tools.code_execution_rpc.MAX_RPC_REQUEST_BYTES", 128):
+            cli, _, thread, dispatched, close = self._start_raw_server()
+            try:
+                cli.sendall(b"x" * 128 + b"\n")
+                resp = self._read_line(cli)
+                self.assertIn("Invalid RPC request", resp.get("error", ""))
+                cli.sendall(b"x" * 129 + b"\n")
+                resp = self._read_line(cli)
+                self.assertIn("size limit", resp.get("error", ""))
+                self.assertEqual(dispatched, [])
+            finally:
+                close()
+            self.assertFalse(thread.is_alive())
+
+    def test_unterminated_oversized_request_is_answered_and_dropped(self):
+        with patch("tools.code_execution_rpc.MAX_RPC_REQUEST_BYTES", 4096), \
+             patch("tools.code_execution_rpc._RPC_DRAIN_S", 0.2):
+            cli, _, thread, dispatched, close = self._start_raw_server()
+            try:
+                cli.sendall(b"x" * 8192)
+                resp = self._read_line(cli)
+                self.assertIn("too large", resp.get("error", ""))
+                thread.join(timeout=10)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(cli.recv(65536), b"")
+                self.assertEqual(dispatched, [])
+            finally:
+                close()
+
+    def test_non_dict_request_rejected_and_connection_survives(self):
+        cli, _, thread, dispatched, close = self._start_raw_server()
+        try:
+            cli.sendall(b"[1]\n")
+            resp = self._read_line(cli)
+            self.assertIn("Invalid RPC request", resp.get("error", ""))
+            cli.sendall(self._valid_request())
+            self._read_line(cli)
+            self.assertEqual(dispatched, ["terminal"])
+        finally:
+            close()
+        self.assertFalse(thread.is_alive())
+
+    def test_stop_event_releases_held_connection(self):
+        """A connected peer that stops sending must not pin the server past teardown."""
+        cli, stop_event, thread, _, close = self._start_raw_server()
+        try:
+            cli.sendall(self._valid_request())
+            self._read_line(cli)
+            stop_event.set()
+            thread.join(timeout=10)
+            # Assert before cleanup: closing the client would unblock recv and mask a thread
+            # that ignored stop_event.
+            self.assertFalse(thread.is_alive())
+        finally:
+            close()
+
+    def test_silent_connection_reaped_at_idle_timeout(self):
+        """The idle deadline is armed once and only resets on received bytes: a silent peer is
+        reaped at the deadline, with no help from stop_event."""
+        with patch("tools.code_execution_rpc._RPC_IDLE_S", 3.0), \
+             patch("tools.code_execution_rpc._RPC_RECV_POLL_S", 0.1):
+            cli, _, thread, _, close = self._start_raw_server()
+            try:
+                thread.join(timeout=15)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(cli.recv(65536), b"")
+            finally:
+                close()
+
+    def test_idle_deadline_resets_on_received_bytes(self):
+        """Activity keeps the connection alive past the idle window."""
+        with patch("tools.code_execution_rpc._RPC_IDLE_S", 3.0), \
+             patch("tools.code_execution_rpc._RPC_RECV_POLL_S", 0.1):
+            cli, _, thread, dispatched, close = self._start_raw_server()
+            try:
+                for _ in range(6):
+                    cli.sendall(self._valid_request())
+                    self._read_line(cli)
+                    time.sleep(0.8)  # health: allow HX013 -- pacing requests inside the idle window is the behaviour under test
+                self.assertTrue(thread.is_alive())
+                self.assertEqual(dispatched, ["terminal"] * 6)
+            finally:
+                close()
 
 
 class TestScriptCallLogHidesSecrets(unittest.TestCase):

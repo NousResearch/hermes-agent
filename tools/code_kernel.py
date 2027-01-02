@@ -42,7 +42,9 @@ from agent.delegation_context import current_delegation_id, is_delegated_child_c
 from agent.redaction.cut import CONTEXT_CHARS, seal
 from hermes_cli._subprocess_compat import agent_job_prefix
 from hermes_constants import hermes_home_key
-from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since
+from tools.code_execution_rpc import (
+    MAX_KERNEL_FRAME_BYTES, RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since,
+)
 from tools.context import propagate_context_to_thread, script_stop_scope
 from tools.results import truncation_notice
 from tools.code_output_advice import saved_output_advice
@@ -199,11 +201,19 @@ class _LiveText(_CappedText):
 
 
 def _clip(text):
-    return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)
+    """Keep at most _CAPTURE_LIMIT UTF-8 bytes (not characters): the reply frame is bounded in
+    bytes, so a multibyte cell must not produce a frame many times the cap."""
+    data = text.encode("utf-8", "ignore")
+    if len(data) <= _CAPTURE_LIMIT:
+        return text, False
+    return data[:_CAPTURE_LIMIT].decode("utf-8", "ignore"), True
 
 
 def _after_clip(text):
-    return text[_CAPTURE_LIMIT:_CAPTURE_LIMIT + 8192]
+    data = text.encode("utf-8", "ignore")
+    if len(data) <= _CAPTURE_LIMIT:
+        return ""
+    return data[_CAPTURE_LIMIT:_CAPTURE_LIMIT + 8192 * 4].decode("utf-8", "ignore")[:8192]
 
 
 _MODULE_RECORDS = {}
@@ -285,7 +295,10 @@ def run_cell(request, execution_count):
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())
     if stderr_clipped:
-        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) + err.dropped - _CAPTURE_LIMIT)
+        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) + err.dropped - len(stderr_text))
+    # The reply must stay under the host's frame bound: exception text is unbounded otherwise
+    # and a legit reply would parse as a forged frame.
+    trace, _ = _clip(trace)
     return {
         "stale_modules": stale_modules,
         "id": request.get("id", ""), "status": status,
@@ -660,6 +673,7 @@ _KERNELS: dict[tuple, SessionKernel] = _REGISTRY.kernels
 # stable owner id, owner-teardown disposal, idle reaping, max-live bound.
 # See #88637.
 DEFAULT_MAX_SESSION_KERNELS = 4
+_MAX_FRAME_HEADER_BYTES = 64
 DEFAULT_KERNEL_IDLE_TIMEOUT = 1800
 _LOST_KEYS_LIMIT = 256
 
@@ -792,9 +806,15 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
     if sock is None:
         return
     while not kernel.stop_event.is_set():
-        _rpc_server_loop(sock, "", kernel.tool_call_log, kernel.tool_call_counter,
-                         max_tool_calls, sandbox_tools, kernel.stop_event, kernel.rpc_token,
-                         dispatch=_dispatch)
+        try:
+            _rpc_server_loop(sock, "", kernel.tool_call_log, kernel.tool_call_counter,
+                             max_tool_calls, sandbox_tools, kernel.stop_event, kernel.rpc_token,
+                             dispatch=_dispatch)
+        except Exception:
+            # This thread is the kernel's only RPC channel; never let one bad connection kill
+            # re-accept for the kernel's remaining lifetime.
+            if not kernel.stop_event.is_set():
+                logger.exception("kernel RPC serving pass failed; re-accepting")
 
 
 def _stdout_reader(kernel: SessionKernel) -> None:
@@ -832,12 +852,28 @@ def _stdout_reader(kernel: SessionKernel) -> None:
             rest = buf[index + len(marker):]
             newline = rest.find(b"\n")
             if newline < 0:
+                if len(rest) > _MAX_FRAME_HEADER_BYTES:
+                    # Marker plus a long newline-free tail is cell output, not a frame header;
+                    # resync so the header bytes cannot grow buf without bound either.
+                    raw(marker)
+                    buf = rest
+                    continue
                 buf = buf[index:]
                 break
+            if newline > _MAX_FRAME_HEADER_BYTES:
+                raw(marker)
+                buf = rest
+                continue
             try:
                 length = int(rest[:newline])
             except ValueError:
                 # Not a real frame header (user output containing the marker bytes): raw.
+                raw(marker)
+                buf = rest
+                continue
+            if length <= 0 or length > MAX_KERNEL_FRAME_BYTES:
+                # A cell can print marker bytes; a bogus length would make the reader buffer an
+                # unbounded body. Treat as output and resync.
                 raw(marker)
                 buf = rest
                 continue
@@ -851,7 +887,9 @@ def _stdout_reader(kernel: SessionKernel) -> None:
             try:
                 kernel.response_q.put(json.loads(body[:length].decode("utf-8", errors="replace")))
             except ValueError:
-                kernel.response_q.put({"status": "protocol-error"})
+                # A real frame is always valid JSON; an unparseable body is forged cell output.
+                # Emit it and resync so one forged frame cannot kill the kernel.
+                raw(body[:length])
             buf = body[length:]
 
 
@@ -1074,8 +1112,10 @@ def _background_reaper() -> None:
             logger.exception("kernel idle reaper pass failed; retrying next interval")
 
 
-def _await_cell(kernel: SessionKernel, timeout: int, is_interrupted) -> tuple[str, dict[str, Any]]:
-    """Wait for the cell's reply; returns (host status, payload)."""
+def _await_cell(kernel: SessionKernel, timeout: int, is_interrupted,
+                request_id: str = "") -> tuple[str, dict[str, Any]]:
+    """Wait for the cell's reply; returns (host status, payload). Reply frames carry the
+    request's id; anything else (stale or forged frames) is skipped."""
     deadline = time.monotonic() + timeout if timeout else None
     while True:
         if is_interrupted():
@@ -1088,6 +1128,8 @@ def _await_cell(kernel: SessionKernel, timeout: int, is_interrupted) -> tuple[st
             continue
         if payload.get("status") in ("kernel-eof", "protocol-error"):
             return "error", payload
+        if request_id and payload.get("id") != request_id:
+            continue
         return "success", payload
 
 
@@ -1380,13 +1422,18 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             kernel.cell_log_start = len(kernel.tool_call_log)
             kernel.raw.drain(), kernel.stderr.drain()  # raw output leaked between cells belongs to no cell
             kernel.stderr_ended.clear()
+            # Stale or forged frames from an earlier cell are not this cell's reply; drop them
+            # so they cannot mis-attribute results.
+            while not kernel.response_q.empty():
+                kernel.response_q.get_nowait()
             kernel.cell_authority = authority
             # Absolute, and never empty: a relative TERMINAL_CWD must not re-apply inside the kernel,
             # and with no usable rung the cell moves back to the staging dir the kernel launched in.
             cell_cwd = child_cwd or kernel.tmpdir  # already physical and absolute
-            kernel.proc.stdin.write((json.dumps({"id": uuid.uuid4().hex, "code": code, "cwd": cell_cwd}) + "\n").encode("utf-8"))
+            request_id = uuid.uuid4().hex
+            kernel.proc.stdin.write((json.dumps({"id": request_id, "code": code, "cwd": cell_cwd}) + "\n").encode("utf-8"))
             kernel.proc.stdin.flush()
-            status, payload = _await_cell(kernel, timeout, is_interrupted)
+            status, payload = _await_cell(kernel, timeout, is_interrupted, request_id)
             if status not in ("timeout", "interrupted"):
                 kernel.stderr_ended.wait(_STDERR_END_WAIT_S)
             result = _cell_result(

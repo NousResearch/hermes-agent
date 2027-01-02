@@ -1237,3 +1237,232 @@ class TestCellStdoutSpill(unittest.TestCase):
         self.assertIn("stdout_spill_path", result)  # host spill of the clipped head
         self.assertIn("Only the first part", result["warning"])
         self.assertIn(result["stdout_spill_path"], result["warning"])
+
+
+class TestStdoutReaderFrameBound(unittest.TestCase):
+    """A cell can print the frame sentinel; a forged length header must not make
+    _stdout_reader buffer an unbounded frame body."""
+
+    def _kernel_with_stream(self, data: bytes):
+        import io
+        import queue
+        from types import SimpleNamespace
+        from tools.code_kernel import _BoundedBuffer
+
+        return SimpleNamespace(
+            proc=SimpleNamespace(stdout=io.BufferedReader(io.BytesIO(data))),
+            sentinel="@@S@@",
+            response_q=queue.Queue(),
+            raw=_BoundedBuffer(),
+        )
+
+    def test_forged_huge_length_is_output_and_next_frame_parses(self):
+        from tools.code_kernel import _stdout_reader
+        from tools.code_execution_rpc import MAX_KERNEL_FRAME_BYTES
+
+        payload = json.dumps({"status": "ok"}).encode()
+        real_frame = b"\n@@S@@ " + str(len(payload)).encode() + b"\n" + payload
+        data = (b"\n@@S@@ " + str(MAX_KERNEL_FRAME_BYTES + 1).encode() + b"\n" + real_frame)
+        kernel = self._kernel_with_stream(data)
+        _stdout_reader(kernel)
+
+        self.assertEqual(kernel.response_q.get_nowait(), {"status": "ok"})
+        self.assertEqual(kernel.response_q.get_nowait(), {"status": "kernel-eof"})
+        self.assertIn(str(MAX_KERNEL_FRAME_BYTES + 1), kernel.raw.drain())
+
+    def test_negative_length_is_output_and_next_frame_parses(self):
+        from tools.code_kernel import _stdout_reader
+
+        payload = json.dumps({"status": "ok"}).encode()
+        real_frame = b"\n@@S@@ " + str(len(payload)).encode() + b"\n" + payload
+        kernel = self._kernel_with_stream(b"\n@@S@@ -1\n" + real_frame)
+        _stdout_reader(kernel)
+
+        self.assertEqual(kernel.response_q.get_nowait(), {"status": "ok"})
+        self.assertEqual(kernel.response_q.get_nowait(), {"status": "kernel-eof"})
+        self.assertIn("-1", kernel.raw.drain())
+
+    def test_zero_length_is_output_and_next_frame_parses(self):
+        from tools.code_kernel import _stdout_reader
+
+        payload = json.dumps({"status": "ok"}).encode()
+        real_frame = b"\n@@S@@ " + str(len(payload)).encode() + b"\n" + payload
+        kernel = self._kernel_with_stream(b"\n@@S@@ 0\n" + real_frame)
+        _stdout_reader(kernel)
+
+        self.assertEqual(kernel.response_q.get_nowait(), {"status": "ok"})
+        self.assertEqual(kernel.response_q.get_nowait(), {"status": "kernel-eof"})
+        self.assertIn("0", kernel.raw.drain())
+
+    def test_garbage_frame_body_is_output_and_resyncs(self):
+        from tools.code_kernel import _stdout_reader
+
+        payload = json.dumps({"status": "ok"}).encode()
+        real_frame = b"\n@@S@@ " + str(len(payload)).encode() + b"\n" + payload
+        kernel = self._kernel_with_stream(b"\n@@S@@ 3\nxyz" + real_frame)
+        _stdout_reader(kernel)
+
+        self.assertEqual(kernel.response_q.get_nowait(), {"status": "ok"})
+        self.assertEqual(kernel.response_q.get_nowait(), {"status": "kernel-eof"})
+        self.assertIn("xyz", kernel.raw.drain())
+
+    def test_unterminated_oversized_header_is_bounded(self):
+        """Marker plus a long newline-free tail is output, not a pending header: the
+        bytes must reach raw output while the stream stays open and silent."""
+        import io
+        import queue
+        import threading
+        from types import SimpleNamespace
+        from tools.code_kernel import _BoundedBuffer, _stdout_reader
+        from tests.waiting import wait_until
+
+        release = threading.Event()
+
+        class _Drip(io.RawIOBase):
+            def __init__(self):
+                self._sent = False
+
+            def readable(self):
+                return True
+
+            def readinto(self, buf):
+                if not self._sent:
+                    self._sent = True
+                    data = b"\n@@S@@ " + b"9" * 200
+                    buf[:len(data)] = data
+                    return len(data)
+                release.wait(10)
+                return 0
+
+        kernel = SimpleNamespace(
+            proc=SimpleNamespace(stdout=io.BufferedReader(_Drip())),
+            sentinel="@@S@@", response_q=queue.Queue(), raw=_BoundedBuffer())
+        thread = threading.Thread(target=_stdout_reader, args=(kernel,), daemon=True)
+        thread.start()
+        try:
+            def raw_head():
+                with kernel.raw.lock:
+                    return bytes(kernel.raw.head)
+            wait_until(lambda: b"9" * 100 in raw_head(), timeout=5,
+                       what="oversized header emitted as raw output")
+        finally:
+            release.set()
+            thread.join(timeout=5)
+
+
+class TestAwaitCellCorrelation(unittest.TestCase):
+    """Reply frames carry the request's id; stale or forged frames sitting in the
+    queue must not be returned as the current cell's result."""
+
+    def test_stale_and_forged_frames_are_skipped(self):
+        import queue
+        from types import SimpleNamespace
+        from tools.code_kernel import _await_cell
+
+        kernel = SimpleNamespace(response_q=queue.Queue())
+        kernel.response_q.put({"id": "forged", "status": "ok", "stdout": "FORGED"})
+        kernel.response_q.put({"id": "req-1", "status": "ok", "stdout": "REAL"})
+        status, payload = _await_cell(kernel, timeout=5, is_interrupted=lambda: False,
+                                       request_id="req-1")
+        self.assertEqual(status, "success")
+        self.assertEqual(payload["stdout"], "REAL")
+
+    def test_host_signals_still_return_immediately(self):
+        import queue
+        from types import SimpleNamespace
+        from tools.code_kernel import _await_cell
+
+        kernel = SimpleNamespace(response_q=queue.Queue())
+        kernel.response_q.put({"status": "kernel-eof"})
+        status, payload = _await_cell(kernel, timeout=5, is_interrupted=lambda: False,
+                                       request_id="req-1")
+        self.assertEqual(status, "error")
+        self.assertEqual(payload["status"], "kernel-eof")
+
+
+class TestRpcBoundsE2E(unittest.TestCase):
+    """Real-kernel e2e for the RPC bounds: kernel cells use the socket RPC server
+    for tool calls and the framed stdout protocol for replies."""
+
+    def test_oversized_tool_request_is_rejected_and_kernel_survives(self):
+        with _kernel_config(timeout=30), \
+             patch("tools.code_execution_rpc.MAX_RPC_REQUEST_BYTES", 256 * 1024), \
+             patch("tools.calls.handle_function_call",
+                   side_effect=lambda name, args, **kw: json.dumps({"dispatched": name})):
+            code = (
+                "from hermes_tools import terminal\n"
+                "r = terminal('x' * 400000)\n"
+                "print('ERR:' + str(r.get('error', 'none'))[:120])\n"
+            )
+            out = _run(code)
+            self.assertEqual(out["status"], "success", out)
+            self.assertIn("size limit", out["output"])
+            ok = _run("from hermes_tools import terminal\n"
+                      "print(terminal('echo hi').get('dispatched'))")
+            self.assertEqual(ok["status"], "success", ok)
+            self.assertIn("terminal", ok["output"])
+            self.assertTrue(ok["kernel"]["reused"])
+
+    def test_forged_frame_header_is_output_and_kernel_survives(self):
+        """HERMES_KERNEL_SENTINEL sits in the kernel env, so cell code can forge
+        a frame header; the host must bound the claimed length. print() is
+        captured into the reply's stdout field, so the forge must write fd 1
+        directly to reach the frame channel."""
+        with _kernel_config(timeout=30):
+            code = (
+                "import os\n"
+                "s = os.environ['HERMES_KERNEL_SENTINEL']\n"
+                "os.write(1, ('\\n' + s + ' 99999999999\\n').encode())\n"
+                "print('AFTER')\n"
+            )
+            forged = _run(code)
+            self.assertEqual(forged["status"], "success", forged)
+            self.assertIn("99999999999", forged["output"])
+            self.assertIn("AFTER", forged["output"])
+            second = _run("print('STILL-ALIVE')")
+            self.assertEqual(second["status"], "success", second)
+            self.assertIn("STILL-ALIVE", second["output"])
+            self.assertTrue(second["kernel"]["reused"])
+
+    def test_forged_complete_frame_cannot_replace_the_result(self):
+        """A forged in-cap frame whose id does not match the live request is
+        skipped: the cell's real reply is what lands, and the forged payload
+        cannot bleed into the next cell either."""
+        with _kernel_config(timeout=30):
+            code = (
+                "import os\n"
+                "s = os.environ['HERMES_KERNEL_SENTINEL']\n"
+                "body = b'{\"id\": \"forged\", \"status\": \"ok\", \"stdout\": \"FORGED\"}'\n"
+                "os.write(1, b'\\n' + s.encode() + b' ' + str(len(body)).encode() + b'\\n' + body)\n"
+                "print('REAL')\n"
+            )
+            out = _run(code)
+            self.assertEqual(out["status"], "success", out)
+            self.assertIn("REAL", out["output"])
+            self.assertNotIn("FORGED", out["output"])
+            second = _run("print('STILL-ALIVE')")
+            self.assertEqual(second["status"], "success", second)
+            self.assertIn("STILL-ALIVE", second["output"])
+            self.assertNotIn("FORGED", second["output"])
+
+    def test_multibyte_reply_stays_under_the_frame_bound(self):
+        """Three clipped fields of 4-byte characters must not exceed the frame cap:
+        the runner clips by UTF-8 bytes, so the reply arrives instead of being
+        discarded and the cell does not burn its timeout."""
+        with _kernel_config(timeout=30):
+            code = (
+                "emoji = '😀'\n"
+                "print(emoji * 1_050_000)\n"
+                "import sys; sys.stderr.write(emoji * 1_050_000)\n"
+                "raise ValueError(emoji * 1_050_000)\n"
+            )
+            out = _run(code)
+            self.assertEqual(out["status"], "error", out)
+            self.assertIn("ValueError", out.get("error", ""))
+            # Each clipped field is bounded in UTF-8 bytes, not characters: the inline
+            # stdout stays at the 1,000,000-byte capture cap instead of 4,000,000.
+            self.assertLessEqual(out["stdout_bytes_total"], 1_000_000)
+            second = _run("print('STILL-ALIVE')")
+            self.assertEqual(second["status"], "success", second)
+            self.assertIn("STILL-ALIVE", second["output"])
+            self.assertTrue(second["kernel"]["reused"])

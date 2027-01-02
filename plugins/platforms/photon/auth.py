@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover - httpx is a hermes dependency
 
 from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+from hermes_cli.auth_store_read import read_store_text
 import contextlib
 
 logger = logging.getLogger(__name__)
@@ -61,8 +62,10 @@ def _load_auth() -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        with path.open("r", encoding="utf-8-sig") as fh:
-            return json.load(fh) or {}
+        # read_store_text rides out a transient Windows sharing hold (another process's
+        # os.replace swapping the store in, or a scanner lock): a bare open() gets a
+        # PermissionError there and this warning fired at gateway start.
+        return json.loads(read_store_text(path)) or {}
     except (OSError, json.JSONDecodeError) as e:
         logger.warning("photon: could not read %s: %s", path, e)
         return {}

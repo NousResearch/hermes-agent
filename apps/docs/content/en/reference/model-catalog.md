@@ -98,6 +98,10 @@ model_catalog:
 
 The overriding manifest only needs to populate the provider block(s) it cares about. Other providers continue to resolve against the master URL.
 
+### OpenRouter live free models
+
+The manifest lists OpenRouter ids in a curated order; the picker then filters that list against OpenRouter's live `/v1/models` catalog (tool support, free pricing). A live model that the curated list does not name is appended after it with the `free` badge when it is explicitly free (both `prompt` and `completion` prices present and zero) and advertises `tools` in `supported_parameters`. A row with a missing price field or no `tools` declaration is never appended: those defaults are only trusted for ids somebody curated. This applies to a custom OpenRouter curation URL as well: the custom list keeps its order and live free models follow it. When no curated id survives the live filter, the previously saved list is served unchanged instead.
+
 ### Hiding providers from the picker
 
 `excluded_providers` lets you hide specific providers from the `/model` picker even when valid credentials exist. Useful when credentials are present for legacy or testing providers that shouldn't appear in normal use (e.g. an old Copilot or OpenRouter token still cached in `auth.json` or discovered via the `gh` CLI).

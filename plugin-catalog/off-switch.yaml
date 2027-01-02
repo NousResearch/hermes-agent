@@ -1,0 +1,23 @@
+name: off-switch
+title: Off Switch
+repo: https://github.com/AINRA-organization/off-switch
+sha: 6eaab8cb0cb3bf047a092121b69d4621494a076e
+version: "0.2.0"
+description: "The owner's off switch for their own Hermes. When you switch it off, the next action of each agent that has the plugin is refused in the middle of its work (chats, sub-agents, board workers, timer jobs), and new turns are refused before they ask a model. The switch is a small file that you sign, on this computer or at an https address of yours. With such an address, a phone can switch off several computers. An off that a user types on a computer stays there until that user types hermes off-switch on there. Until you have run hermes off-switch init, everything is refused. A command that is already running goes on, and a refused agent may ask the model again until its turn ends. Disclosure: keeps an Ed25519 key, the switch and what it has seen in .off-switch in your user's home folder, outside HERMES_HOME, shared by all agents of the same user (the folder is 0700, the key is 0600 and is never sent). If you give it a web address, it fetches that one address at most every 30 seconds while an agent works (every 10 while it doesn't answer), and once at init, on --at, status and follow, and at an on that lifts the off of one computer, with no data about you, and follows no redirect; plain http only to the same computer. Writes the switch to the file you name, and an off to the old file when you move it; refuses a place where somebody else's switch lies, and a new place where another file lies. The commands off, status and follow, and an on that lifts the off of one computer, read which plugins are switched on in the config.yaml of each agent, and the version of this one. Refuses tool calls and turns when the switch can't be read for five minutes. No other network, no model calls, no shell commands, no lasting background process, no telemetry, no self-updater, no Python dependencies to install."
+maintainer: AINRA-organization
+tier: community
+category: automation
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/AINRA-organization/off-switch
+readme: true
+platforms: []
+known_issues:
+  - "Plugins load for each agent separately. An agent without this one doesn't stop. hermes off-switch status lists all agents and says which ones have it."
+  - "Tried on Linux only, and with a stand-in for the model."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

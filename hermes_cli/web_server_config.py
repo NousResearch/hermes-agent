@@ -257,6 +257,13 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
             "subagent_stop are never moved onto a timeout worker."
         ),
     },
+    "plugins.parallel_hook_callbacks": {
+        "type": "boolean",
+        "description": (
+            "Run independent native callbacks concurrently on eligible timeout-bounded hooks. "
+            "Off by default. Callbacks must not mutate shared payloads or depend on execution order."
+        ),
+    },
     "plugins.load_timeout_seconds": {
         "type": "number",
         "description": (

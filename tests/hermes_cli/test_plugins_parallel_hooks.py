@@ -2,7 +2,7 @@
 
 The fan-out must be invisible except for timing: results collected in registration order, each
 callback under its own bounded worker with its own isolation and failure report, and - for
-callbacks that read profile secrets - the caller's contextvars scope carried into the pool thread.
+callbacks that read profile secrets - the caller's contextvars scope carried into each worker.
 """
 
 import contextvars
@@ -86,7 +86,7 @@ def test_opt_in_accepts_in_registration_order_not_completion_order(monkeypatch):
 
 
 def test_opt_in_carries_the_calling_context_into_each_callback(monkeypatch):
-    """The pool thread starts with an empty context: the caller's scope must be copied per callback.
+    """Each worker needs its own copy of the caller's context.
 
     On the multiplexing gateway that scope is the profile's secret scope (agent.secret_scope); a hook
     that reads a secret without it raises UnscopedSecretError and, fail-closed, blocks every tool call.
@@ -221,6 +221,15 @@ def test_resolver_reads_the_plugins_option(config_home):
     from hermes_cli.plugins import _resolve_parallel_hook_callbacks
 
     assert _resolve_parallel_hook_callbacks() is True
+    mgr = PluginManager()
+    both = threading.Barrier(2, timeout=5)
+
+    def observer(**kw):
+        both.wait()
+        return "ok"
+
+    mgr._hooks["post_tool_call"] = [observer, lambda **kw: observer()]
+    assert _post_call(mgr) == ["ok", "ok"]
 
 
 def test_resolver_defaults_off_and_rejects_non_booleans(config_home):
@@ -303,3 +312,297 @@ def test_early_base_exception_does_not_wait_for_other_callbacks(monkeypatch):
     finally:
         release.set()
     assert time.monotonic() - started < 1.0
+
+
+@pytest.mark.parametrize("error", [ValueError, SystemExit])
+def test_failed_sdk_edit_is_isolated_with_parallelism_off(monkeypatch, caplog, error):
+    from hermes_cli.plugin_sdk.delivery import Delivery, SdkCallback, event_delivered
+    from hermes_sdk.hooks import tool
+
+    class BadEdit(dict):
+        def get(self, *args, **kwargs):
+            raise error("cannot accept edit")
+
+    def edit(event, session):
+        event_delivered()
+        return BadEdit(action="modify", args={})
+
+    mgr = _manager(monkeypatch, parallel=False)
+    editor = SdkCallback(edit, tool.edit_args)
+    delivery = Delivery("pre_tool_call", [editor, lambda **kw: "next"], {"tool_name": "terminal", "args": {}})
+    failed = []
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+        answers = mgr._run_hook_callbacks(delivery, failed)
+    # Delivery can also emit its final normalized arguments after the native answer.
+    assert answers[0]["action"] == "block" and "cannot accept edit" in answers[0]["message"]
+    assert answers[1] == "next" and failed == [editor]
+    assert delivery.payload["args"] == {}
+    assert "cannot accept edit" in caplog.text
+
+
+def test_parallel_option_is_registered_and_off_by_default(config_home):
+    from hermes_cli.config import DEFAULT_CONFIG, load_config_readonly
+    from hermes_cli.web_server_config import CONFIG_SCHEMA
+
+    assert DEFAULT_CONFIG["plugins"].get("parallel_hook_callbacks") is False
+    field = CONFIG_SCHEMA["plugins.parallel_hook_callbacks"]
+    assert field["type"] == "boolean" and "independent" in field["description"].lower()
+    assert load_config_readonly()["plugins"]["parallel_hook_callbacks"] is True
+
+
+def test_many_callbacks_share_a_bounded_window_without_scheduler_threads(monkeypatch):
+    mgr = _manager(monkeypatch, parallel=True)
+    started = []
+    start = threading.Thread.start
+    lock = threading.Lock()
+    active = peak = 0
+    group = threading.Barrier(4, timeout=5)
+
+    def track(thread):
+        if thread.name.startswith("hermes-hook-"):
+            started.append(thread)
+        return start(thread)
+
+    def callback(index):
+        def observe(**_kwargs):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(active, peak)
+            try:
+                group.wait()
+                return index
+            finally:
+                with lock:
+                    active -= 1
+
+        return observe
+
+    monkeypatch.setattr(threading.Thread, "start", track)
+    mgr._hooks["post_tool_call"] = [callback(i) for i in range(12)]
+    assert _post_call(mgr) == list(range(12))
+    assert len(started) == 12 and all(t.daemon for t in started)
+    assert peak == 4
+
+
+@pytest.mark.parametrize("error", [RuntimeError, OSError])
+def test_failed_parallel_start_releases_the_gate_and_keeps_siblings(monkeypatch, caplog, error):
+    mgr = _manager(monkeypatch, parallel=True)
+    start = threading.Thread.start
+    attempts = []
+
+    def fail_second(thread):
+        if thread.name.startswith("hermes-hook-"):
+            attempts.append(thread)
+            if len(attempts) == 2:
+                raise error("no more threads")
+        return start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", fail_second)
+    mgr._hooks["post_tool_call"] = [lambda **kw: 1, lambda **kw: 2, lambda **kw: 3]
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+        assert _post_call(mgr) == [1, 3]
+    assert "no more threads" in caplog.text
+    assert _post_call(mgr) == [1, 2, 3]
+    assert not mgr._hook_running_callbacks
+
+
+def test_opt_in_with_timeout_disabled_runs_inline(monkeypatch):
+    mgr = _manager(monkeypatch, parallel=True, timeout=0)
+    mgr._hooks["post_tool_call"] = [lambda **kw: threading.get_ident(), lambda **kw: threading.get_ident()]
+    assert _post_call(mgr) == [threading.get_ident()] * 2
+
+
+def test_mixed_sdk_and_native_delivery_stays_serial(monkeypatch):
+    from hermes_cli.plugin_sdk.delivery import Delivery, SdkCallback, event_delivered
+    from hermes_cli.plugins_dispatch import _parallel_hook_eligible
+    from hermes_sdk.hooks import tool
+
+    mgr = _manager(monkeypatch, parallel=True)
+    seen = []
+
+    def observe(event, session):
+        event_delivered()
+        seen.append((event.tool_name, session))
+
+    mgr._hooks["post_tool_call"] = [lambda **kw: seen.append("first"), SdkCallback(observe, tool.finished),
+                                    lambda **kw: seen.append("last")]
+    assert not _parallel_hook_eligible(Delivery("post_tool_call", mgr._hooks["post_tool_call"], {}), 5)
+    assert _post_call(mgr, session_id="demo") == []
+    assert seen == ["first", ("terminal", "demo"), "last"]
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_abandoned_worker_never_enters_callback(monkeypatch, caplog, interrupt):
+    """Give a worker its first CPU time only after timeout or interrupted collection."""
+    mgr = _manager(monkeypatch, parallel=True, timeout=2)
+    delayed = []
+    start = threading.Thread.start
+    calls = []
+
+    def first(**kw):
+        if interrupt:
+            raise KeyboardInterrupt
+        return "ok"
+
+    def late(**kw):
+        calls.append("late")
+
+    def defer(thread):
+        if thread.name == "hermes-hook-late":
+            delayed.append(thread)
+        else:
+            start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", defer)
+    mgr._hooks["post_tool_call"] = [first, late]
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt) as caught:
+            _post_call(mgr)
+        # The exception still owns its traceback: cleanup must not depend on GC.
+        assert caught.value is not None
+    else:
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            assert _post_call(mgr) == ["ok"]
+    worker, = delayed
+    start(worker)
+    worker.join(timeout=5)
+    assert not worker.is_alive() and not calls
+    if not interrupt:
+        assert "expired before" in caplog.text and "late" in caplog.text
+    assert not mgr._hook_running_callbacks and not mgr._hook_abandoned
+    assert not mgr._hook_timeout_suppressed_until
+
+
+def test_signature_preparation_cannot_outlive_launch_deadline(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from hermes_cli import plugins_dispatch as dispatch
+
+    mgr = _manager(monkeypatch, parallel=True)
+    clock = [100.0]
+    called = []
+
+    class SlowSignature:
+        @property
+        def __signature__(self):
+            clock[0] += 10.0
+
+        def __call__(self, **kw):
+            called.append(True)
+
+    monkeypatch.setattr(dispatch, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    mgr._hooks["post_tool_call"] = [SlowSignature(), lambda **kw: None]
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+        assert _post_call(mgr) == []
+    assert not called and "expired before" in caplog.text
+
+
+def test_collecting_later_does_not_extend_an_already_started_callback(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from hermes_cli import plugins_dispatch as dispatch
+
+    mgr = _manager(monkeypatch, parallel=True)
+    clock = [100.0]
+    entered = threading.Barrier(2, timeout=5)
+    first_blocked = threading.Event()
+    second_done = threading.Event()
+
+    def first(**kw):
+        entered.wait()
+        first_blocked.set()
+        assert second_done.wait(timeout=5)
+        return "first late"
+
+    def second(**kw):
+        entered.wait()
+        assert first_blocked.wait(timeout=5)
+        clock[0] += 10.0
+        second_done.set()
+        return "second late"
+
+    monkeypatch.setattr(dispatch, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    mgr._hooks["post_tool_call"] = [first, second]
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+        assert _post_call(mgr) == []
+    assert caplog.text.count("timed out after") == 2
+
+
+def test_interrupted_worker_start_does_not_leave_a_running_gate(monkeypatch):
+    mgr = _manager(monkeypatch, parallel=True)
+    start = threading.Thread.start
+
+    def interrupt(thread):
+        if thread.name == "hermes-hook-later":
+            raise KeyboardInterrupt
+        start(thread)
+
+    def later(**kw):
+        return 2
+
+    mgr._hooks["post_tool_call"] = [lambda **kw: 1, later]
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            _post_call(mgr)
+    # The first callback may still be unwinding. Only the failed admission is retried.
+    mgr._hooks["post_tool_call"] = [lambda **kw: 1, later]
+    assert _post_call(mgr) == [1, 2]
+
+
+def test_interruption_before_launch_preserves_parallel_capacity(monkeypatch):
+    """Cancel the second admission before it has a worker to return its slot."""
+    import time
+    from types import SimpleNamespace
+
+    from hermes_cli import plugins_dispatch as dispatch
+
+    mgr = _manager(monkeypatch, parallel=True)
+    caller = threading.current_thread()
+    admissions = 0
+
+    def interrupt_second():
+        nonlocal admissions
+        if threading.current_thread() is caller:
+            admissions += 1
+            if admissions == 2:
+                raise KeyboardInterrupt
+        return time.monotonic()
+
+    mgr._hooks["post_tool_call"] = [lambda: 1, lambda: 2]
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatch, "time", SimpleNamespace(monotonic=interrupt_second))
+        with pytest.raises(KeyboardInterrupt) as caught:
+            _post_call(mgr)
+
+    # Verify observable capacity, not a private semaphore counter. Keep the
+    # traceback alive: recovery must not depend on garbage collection.
+    rendezvous = threading.Barrier(4, timeout=3)
+    mgr._hooks["post_tool_call"] = [lambda: rendezvous.wait() for _ in range(4)]
+    assert sorted(_post_call(mgr)) == list(range(4))
+    assert caught.value is not None
+
+
+def test_interruption_registering_worker_does_not_leave_a_running_gate(monkeypatch):
+    """Cancel after the running token is visible but before the daemon can start."""
+    mgr = _manager(monkeypatch, parallel=True)
+
+    def later():
+        return 2
+
+    class InterruptOnce(dict):
+        armed = True
+
+        def __setitem__(self, key, value):
+            super().__setitem__(key, value)
+            if key[1] == id(later) and self.armed:
+                self.armed = False
+                raise KeyboardInterrupt
+
+    mgr._hook_running_callbacks = InterruptOnce()
+    mgr._hooks["post_tool_call"] = [lambda: 1, later]
+    with pytest.raises(KeyboardInterrupt):
+        _post_call(mgr)
+    mgr._hooks["post_tool_call"] = [lambda: 1, later]
+    assert _post_call(mgr) == [1, 2]

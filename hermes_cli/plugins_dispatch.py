@@ -20,6 +20,7 @@ import types
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
 
+from agent.memory_provider import spawn_context_thread
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 from hermes_cli.plugin_sdk.delivery import (
     Delivery,
@@ -221,7 +222,7 @@ class _QueuedPluginEvent:
 _HOOK_CALLBACK_TIMEOUT_SECS = 30.0
 _MAX_HOOK_CALLBACK_TIMEOUT_SECS = 600.0
 _SLOW_DELIVERY = "Hermes could not deliver the event in time"
-_HOOK_SKIPPED = object()  # returned by _run_hook_callback_bounded on skip/timeout
+_HOOK_SKIPPED = object()  # returned by a bounded call on skip/timeout
 
 
 def _hook_call_identity(kwargs: dict[str, Any], hook_name: str = "") -> Optional[str]:
@@ -267,21 +268,46 @@ def _hook_uses_callback_timeout(hook_name: str, timeout: float) -> bool:
         return False
     return hook_name in _HOOK_TIMEOUT_BOUNDED_HOOKS or hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
 
-# Native callbacks of one hook that may fan out when the operator turns on
-# ``plugins.parallel_hook_callbacks`` (off by default): one hook call then costs its slowest callback
-# instead of their sum - a plugin that spawns a child interpreter per callback costs 0.3-0.5 s each.
-# Only a Delivery that is a plain pass over native callbacks qualifies. Excluded, each for a reason
-# the serial loop relies on:
-# - a transform hook (transform_llm_output / transform_tool_result / transform_terminal_output),
-#   including a held transform_llm_output (its Delivery.field is cleared when held): the first
-#   usable answer is fed into the next callback's payload;
-# - a fail-closed policy hook (``_HOOK_TIMEOUT_FAIL_CLOSED_HOOKS``, currently ``pre_tool_call``):
-#   native callbacks share one mutable ``args`` dict they may edit in place, so a later callback
-#   must see an earlier one's edit (and SDK decide/edit phases judge the final args);
-# - any SDK subscriber: its edit/decide/observe phases consume earlier callbacks' answers, and
-#   Delivery runs them in a fixed staged order.
-# A bounded worker resolves its own timeout at ``timeout``; the grace only covers scheduling it.
-_PARALLEL_HOOK_RESULT_GRACE_S = 10.0
+
+# Allow three speculative workers across simultaneous emissions, in addition to each
+# caller's ordinary serial worker. Never wait for a permit (callbacks can emit hooks).
+# The worker, not the collector, owns its permit until it actually exits.
+_PARALLEL_HOOK_WIDTH = 4
+_PARALLEL_HOOK_LOCK = threading.Lock()
+_PARALLEL_HOOK_EXTRAS: set[_HookLaunch] = set()
+
+
+@dataclass(slots=True, eq=False)
+class _HookLaunch:
+    """The reservation itself identifies the owner, even if admission is interrupted."""
+
+    deadline: float = 0.0
+    started: bool = False
+    finished: Optional[float] = None
+    cancelled: bool = False
+
+    def reserve_extra(self) -> bool:
+        # Record the owner and consume capacity in one operation. An interrupt
+        # between a semaphore acquire and recording its owner would leak a slot.
+        with _PARALLEL_HOOK_LOCK:
+            if len(_PARALLEL_HOOK_EXTRAS) >= _PARALLEL_HOOK_WIDTH - 1:
+                return False
+            _PARALLEL_HOOK_EXTRAS.add(self)
+            return True
+
+    def release_extra(self) -> None:
+        # Startup cleanup and an already-created daemon can both reach this.
+        with _PARALLEL_HOOK_LOCK:
+            _PARALLEL_HOOK_EXTRAS.discard(self)
+
+
+@dataclass(slots=True)
+class _PendingHook:
+    callback: Callable
+    payload: dict[str, Any]
+    launch: _HookLaunch
+    collect: Optional[Callable[[], Any]] = None
+    error: Optional[BaseException] = None
 
 
 def _parallel_hook_eligible(delivery: Delivery, timeout: float) -> bool:
@@ -295,8 +321,9 @@ def _parallel_hook_eligible(delivery: Delivery, timeout: float) -> bool:
         return False
     if any(isinstance(cb, SdkCallback) for cb in delivery.callbacks):
         return False
+    # Two registrations of the same object share a running gate on this call.
     if len({id(cb) for cb in delivery.callbacks}) < len(delivery.callbacks):
-        return False  # one callback object registered twice: the bounded worker's running gate is keyed by it, so a concurrent second copy would read as "still running" and be skipped
+        return False
     from hermes_cli.plugins import _resolve_parallel_hook_callbacks
     return _resolve_parallel_hook_callbacks()
 
@@ -343,6 +370,9 @@ class PluginDispatchMixin:
     _hook_owners: dict[tuple[str, int], str]
     _hook_running_callbacks: dict[tuple, threading.Event]
     _hook_abandoned: dict[tuple, set]
+    _hook_timeout_lock: threading.Lock
+    _hook_timeout_suppressed_until: dict[tuple, float]
+    _hook_timeout_suppression_seconds: float
     _hook_slow_delivery: set[threading.Event]
 
     @staticmethod
@@ -363,15 +393,27 @@ class PluginDispatchMixin:
             if name in parameters and parameters[name].kind in keyword_kinds
         }
 
-    @classmethod
-    def _invoke_hook_callback(cls, callback: Callable, payload: dict[str, Any]) -> Any:
+    def _invoke_hook_callback(
+        self, callback: Callable, payload: dict[str, Any], launch: Optional[_HookLaunch] = None,
+    ) -> Any:
         """Invoke a hook while withholding additive fields from narrow legacy callbacks.
 
         An ``async def`` callback returns a coroutine; resolve it the way plugin slash commands
         are (loop-safe), otherwise the bare coroutine object is appended to the results and the
         plugin's body never runs (#12449).
         """
-        return resolve_plugin_command_result(callback(**cls._hook_callback_kwargs(callback, payload)))
+        if launch is not None and (launch.cancelled or time.monotonic() >= launch.deadline):
+            return _HOOK_SKIPPED
+        arguments = self._hook_callback_kwargs(callback, payload)
+        if launch is not None:
+            # Even signature inspection may block. Serialize final admission with expiry,
+            # never the callback itself, so a delayed worker cannot run an abandoned call.
+            with self._hook_timeout_lock:
+                if launch.cancelled or time.monotonic() >= launch.deadline:
+                    launch.cancelled = True
+                    return _HOOK_SKIPPED
+                launch.started = True
+        return resolve_plugin_command_result(callback(**arguments))
 
     def invoke_hook(self, hook_name: str, **kwargs: Any) -> list[Any]:
         """Call all callbacks for *hook_name*; return their non-``None`` results.
@@ -419,131 +461,89 @@ class PluginDispatchMixin:
             )
         return _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE
 
-    def _settle_hook_callback(
-        self, delivery: Delivery, cb: Callable, kwargs: dict[str, Any], fail_closed: bool,
-        failed: Optional[list], *, ret: Any = None, exc: Optional[BaseException] = None,
+    def _run_hook_callbacks(self, delivery: Delivery, failed: Optional[list] = None) -> list[Any]:
+        """Never read ahead on a staged delivery: accepting one answer can change the next call."""
+        from hermes_cli.plugins import _resolve_hook_callback_timeout
+        timeout = _resolve_hook_callback_timeout()
+        if _parallel_hook_eligible(delivery, timeout):
+            self._run_hook_callbacks_parallel(delivery, failed, timeout)
+        else:
+            bounded = timeout if _hook_uses_callback_timeout(delivery.name, timeout) else None
+            for cb, kwargs in delivery.calls():
+                self._deliver_hook_callback(delivery, cb, kwargs, failed, bounded)
+        return delivery.results
+
+    def _deliver_hook_callback(
+        self, delivery: Delivery, cb: Callable, kwargs: dict[str, Any], failed: Optional[list],
+        timeout: Optional[float], pending: Optional[_PendingHook] = None,
     ) -> None:
-        """Apply one callback outcome exactly as the serial loop does: accept, or report the failure
-        or skip (and, for a fail-closed policy hook, append its block directive). Shared by the serial
-        and parallel loops so policy bookkeeping cannot drift between them."""
+        """Accept on the caller thread: SDK edits can fail just like the callback itself."""
         hook_name = delivery.name
         results = delivery.results
-        if exc is not None:
+        fail_closed = _fails_closed(hook_name, cb)
+        try:
+            if timeout is None:
+                ret = self._invoke_hook_callback(cb, kwargs)
+            else:
+                if pending is not None and pending.error is not None:
+                    raise pending.error
+                collect = (pending.collect if pending is not None else
+                           self._start_hook_callback(hook_name, cb, kwargs, timeout))
+                ret = collect() if collect is not None else _HOOK_SKIPPED
+                if ret is _HOOK_SKIPPED:
+                    if failed is not None:
+                        failed.append(cb)
+                    if fail_closed:
+                        results.append({
+                            "action": "block",
+                            "message": self._pre_tool_call_timeout_block_message(hook_name, cb),
+                        })
+                    return
+            delivery.accept(cb, ret)
+        except (Exception, SystemExit) as exc:  # health: allow BLE001 -- isolate each plugin, including SDK edit processing
             self._report_hook_failure(hook_name, cb, kwargs, exc)
             delivery.refuse_uninspectable(cb, exc, self._tracked_hook_owner(hook_name, cb))
             if failed is not None:
                 failed.append(cb)
-            if fail_closed:  # a guard that raised made no decision: same veto as a timeout
+            if fail_closed:
                 results.append(_policy_error_block_directive(
                     hook_name, cb, exc, owner=self._tracked_hook_owner(hook_name, cb)))
-            return
-        if ret is _HOOK_SKIPPED:
-            if failed is not None:
-                failed.append(cb)
-            if fail_closed:  # policy hook: fail closed with a block directive
-                results.append({
-                    "action": "block",
-                    "message": self._pre_tool_call_timeout_block_message(hook_name, cb),
-                })
-            return
-        delivery.accept(cb, ret)
 
-    def _run_hook_callbacks(self, delivery: Delivery, failed: Optional[list] = None) -> list[Any]:
-        """Collect results in registration order and report raised or timed out callbacks."""
-        from hermes_cli.plugins import _resolve_hook_callback_timeout
-        hook_name = delivery.name
-        results = delivery.results
-        timeout = _resolve_hook_callback_timeout()
-        use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
-        if use_timeout and _parallel_hook_eligible(delivery, timeout):
-            return self._run_hook_callbacks_parallel(delivery, failed, timeout)
-        for cb, kwargs in delivery.calls():
-            fail_closed = _fails_closed(hook_name, cb)
-            try:
-                if use_timeout:
-                    ret = self._run_hook_callback_bounded(hook_name, cb, kwargs, timeout)
-                else:
-                    ret = self._invoke_hook_callback(cb, kwargs)
-            except (Exception, SystemExit) as exc:  # health: allow BLE001 -- moved from invoke_hook: plugin callbacks are untrusted; each failure is reported and isolated
-                self._settle_hook_callback(delivery, cb, kwargs, fail_closed, failed, exc=exc)
-            else:
-                self._settle_hook_callback(delivery, cb, kwargs, fail_closed, failed, ret=ret)
-        return results
+    def _run_hook_callbacks_parallel(self, delivery: Delivery, failed: Optional[list], timeout: float) -> None:
+        """Start bounded workers directly; drain a full window before admitting more."""
+        pending: list[_PendingHook] = []
 
-    def _parallel_hook_scheduler(
-        self, slot: dict[str, Any], done: threading.Event,
-        hook_name: str, cb: Callable, kwargs: dict[str, Any], timeout: float,
-    ) -> None:
-        """One daemon scheduler thread per callback: run the callback's existing bounded worker in the
-        caller-copied context and record its return or exception for the collector. Daemon, never
-        joined: a callback still running when the caller leaves (early exit, interpreter shutdown)
-        is abandoned exactly like the serial loop's bounded worker (#6622)."""
+        def drain() -> None:
+            for call in pending:
+                self._deliver_hook_callback(delivery, call.callback, call.payload, failed, timeout, call)
+            pending.clear()
+
         try:
-            slot["value"] = self._run_hook_callback_bounded(hook_name, cb, kwargs, timeout)
-        except BaseException as exc:  # health: allow BLE001 -- handed to the collector, which applies the serial loop's Exception/SystemExit isolation
-            slot["exc"] = exc
-        finally:
-            done.set()
-
-    def _run_hook_callbacks_parallel(
-        self, delivery: Delivery, failed: Optional[list], timeout: float
-    ) -> list[Any]:
-        """``_run_hook_callbacks`` for an eligible hook (see ``_parallel_hook_eligible``): every
-        callback's bounded worker is started on its own daemon scheduler thread and the answers are
-        accepted in registration order.
-
-        For a plain pass ``Delivery.accept`` only appends a non-None answer, so accepting in
-        registration order - not completion order - builds the same results list the serial loop
-        builds, and a consumer's first-valid-wins / discovery-order join keeps its behaviour. No
-        callback is added or dropped: the serial loop runs every callback regardless of an earlier
-        answer, so parallel side effects interleaving differently is the only change; callbacks of an
-        opted-in hook must be independent (read the payload, rely on no other callback's effect).
-        Each callback keeps its own gate, timeout, suppression, failure report and fail-closed
-        directive through :meth:`_settle_hook_callback` and ``_run_hook_callback_bounded``.
-
-        No pool and no join: pool threads are non-daemon (interpreter exit joins them, and leaving a
-        ``with`` block early joins a hung callback), which is the #6622 hang the serial path avoids
-        by abandoning a daemon worker. One copied contextvars context per callback: a fresh thread
-        starts with an empty context, and the caller's context carries the profile scope
-        (agent.secret_scope on the multiplexing gateway) that a secret-reading hook needs; this is
-        the same copy the serial path's bounded worker makes.
-        """
-        hook_name = delivery.name
-        entries = list(delivery.calls())
-        pending: list[tuple[Callable, dict[str, Any], threading.Event, dict[str, Any]]] = []
-        for cb, kwargs in entries:
-            done = threading.Event()
-            slot: dict[str, Any] = {}
-            pending.append((cb, kwargs, done, slot))
-            thread = threading.Thread(
-                target=contextvars.copy_context().run,
-                args=(self._parallel_hook_scheduler, slot, done, hook_name, cb, kwargs, timeout),
-                name=f"hermes-hook-fan-{len(pending)}", daemon=True)
-            try:
-                thread.start()
-            except RuntimeError as exc:  # OS thread exhaustion: run it inline, like the serial path
-                logger.debug(
-                    "Hook '%s' callback %s scheduler thread failed to start (%s); running it inline",
-                    hook_name, _hook_callback_name(cb), exc)
+            for cb, kwargs in delivery.calls():
+                launch = _HookLaunch()
+                call = _PendingHook(cb, kwargs, launch)
                 try:
-                    slot["value"] = self._run_hook_callback_bounded(hook_name, cb, kwargs, timeout)
-                except BaseException as inner:  # health: allow BLE001 -- handed to the collector below
-                    slot["exc"] = inner
-                done.set()
-        for cb, kwargs, done, slot in pending:
-            fail_closed = _fails_closed(hook_name, cb)
-            if not done.wait(timeout=timeout + _PARALLEL_HOOK_RESULT_GRACE_S):
-                self._settle_hook_callback(delivery, cb, kwargs, fail_closed, failed, ret=_HOOK_SKIPPED)
-                continue
-            if "exc" in slot:
-                exc = slot["exc"]
-                if not isinstance(exc, (Exception, SystemExit)):
-                    raise exc  # KeyboardInterrupt etc.: propagate as the serial loop does
-                self._settle_hook_callback(delivery, cb, kwargs, fail_closed, failed, exc=exc)
-            else:
-                self._settle_hook_callback(
-                    delivery, cb, kwargs, fail_closed, failed, ret=slot.get("value"))
-        return delivery.results
+                    if pending and (len(pending) == _PARALLEL_HOOK_WIDTH or not launch.reserve_extra()):
+                        drain()
+                    launch.deadline = time.monotonic() + timeout
+                    pending.append(call)
+                    try:
+                        call.collect = self._start_hook_callback(delivery.name, cb, kwargs, timeout, launch)
+                    except (Exception, SystemExit) as exc:  # health: allow BLE001 -- settle errors in registration order
+                        call.error = exc
+                finally:
+                    if call.collect is None:
+                        with self._hook_timeout_lock:
+                            if not launch.started:
+                                launch.cancelled = True
+                                launch.release_extra()
+            drain()
+        finally:
+            if pending:  # interrupted collection: do not join siblings or let deferred bodies start
+                with self._hook_timeout_lock:
+                    for call in pending:
+                        if not call.launch.started:
+                            call.launch.cancelled = True
 
     def _report_hook_failure(
         self, hook_name: str, cb: Callable, kwargs: dict[str, Any], exc: BaseException, *, surface: str = "Hook"
@@ -573,14 +573,40 @@ class PluginDispatchMixin:
             surface, hook_name, callback_name, plugin_part, exc, surface.lower(),
             ", ".join(sorted(kwargs)) or "no fields")
 
-    def _run_hook_callback_bounded(
-        self, hook_name: str, cb: Callable, kwargs: dict[str, Any], timeout: float
-    ) -> Any:
-        """Run one callback on a daemon worker with a wall-clock cap; ``_HOOK_SKIPPED`` when
-        suppressed, still running for this call id, over the abandoned-worker cap, timed out
-        (worker abandoned, never joined), or the worker could not be started. Exceptions
-        propagate. An SDK callback's time starts when the plugin has its event: a slow delivery raises
-        ``UninspectableEvent`` and starts no back-off."""
+    def _release_hook_worker(
+        self, gate_key: tuple, token: threading.Event, launch: Optional[_HookLaunch], *, startup_failed: bool = False,
+    ) -> None:
+        """Release only our own gate, including on failure to start the worker."""
+        finished = time.monotonic() if launch is not None else None
+        with self._hook_timeout_lock:
+            if launch is not None:
+                if startup_failed and launch.started:
+                    return  # the body is already running and owns cleanup
+                if startup_failed:
+                    launch.cancelled = True
+                else:
+                    launch.finished = finished
+                launch.release_extra()
+            self._hook_slow_delivery.discard(token)
+            if self._hook_running_callbacks.get(gate_key) is not token:
+                return
+            self._hook_running_callbacks.pop(gate_key, None)
+            suppression_key = gate_key[:2]
+            abandoned = self._hook_abandoned.get(suppression_key)
+            if abandoned is not None:
+                abandoned.discard(gate_key)
+                if not abandoned:
+                    self._hook_abandoned.pop(suppression_key, None)
+
+    def _start_hook_callback(
+        self, hook_name: str, cb: Callable, kwargs: dict[str, Any], timeout: float,
+        launch: Optional[_HookLaunch] = None,
+    ) -> Optional[Callable[[], Any]]:
+        """Start the bounded daemon and return its collector, or None for a skipped callback.
+
+        Only an eligible native fan-out has concurrent deadlines. The serial SDK path
+        still grants the plugin its full timeout once delivery of the event finishes.
+        """
         callback_name = _hook_callback_name(cb)
         owner_label = self._hook_owner_label(hook_name, cb)
         # Suppression is a fact about the CALLBACK — a hung one must keep its back-off —
@@ -592,91 +618,106 @@ class PluginDispatchMixin:
         else:
             gate_key = (*suppression_key, _hook_call_identity(kwargs, hook_name))
             token.set()
-        with self._hook_timeout_lock:
-            suppressed_until = self._hook_timeout_suppressed_until.get(suppression_key)
-            self._refuse_behind_slow_delivery(suppression_key, gate_key, suppressed_until)
-            if (gate_key in self._hook_running_callbacks
-                    or (suppressed_until is not None and suppressed_until > time.monotonic())):
-                logger.warning(
-                    "Hook '%s' callback %s (plugin '%s') skipped after previous "
-                    "timeout or while still running", hook_name, callback_name, owner_label)
-                return _HOOK_SKIPPED
-            # Workers abandoned on timeout still hold threads. Once the suppression window has
-            # passed, a fresh call id may start a new worker (a hung guard must not fail every
-            # later tool call closed until restart, #105223), but only up to a small cap per
-            # callback — expiring the bookkeeping while the hung worker lives must not leak a
-            # thread per call (#98382). At the cap the callback keeps being skipped (fail-closed
-            # for pre_tool_call) until one of its workers finishes and releases its slot.
-            abandoned = self._hook_abandoned.get(suppression_key)
-            if abandoned and len(abandoned) >= _HOOK_MAX_ABANDONED_WORKERS:
-                logger.warning(
-                    "Hook '%s' callback %s (plugin '%s') skipped: %d abandoned worker(s) still running — "
-                    "the plugin is hung; fix or disable it (retried when a worker finishes)",
-                    hook_name, callback_name, owner_label, len(abandoned))
-                return _HOOK_SKIPPED
-            if suppressed_until is not None:
-                self._hook_timeout_suppressed_until.pop(suppression_key, None)
-            self._hook_running_callbacks[gate_key] = token
 
-        context = contextvars.copy_context()
+        def _claim_gate() -> bool:
+            with self._hook_timeout_lock:
+                suppressed_until = self._hook_timeout_suppressed_until.get(suppression_key)
+                self._refuse_behind_slow_delivery(suppression_key, gate_key, suppressed_until)
+                if (gate_key in self._hook_running_callbacks
+                        or (suppressed_until is not None and suppressed_until > time.monotonic())):
+                    logger.warning(
+                        "Hook '%s' callback %s (plugin '%s') skipped after previous "
+                        "timeout or while still running", hook_name, callback_name, owner_label)
+                    return False
+                # Workers abandoned on timeout still hold threads. Once the suppression window has
+                # passed, a fresh call id may start a new worker (a hung guard must not fail every
+                # later tool call closed until restart, #105223), but only up to a small cap per
+                # callback — expiring the bookkeeping while the hung worker lives must not leak a
+                # thread per call (#98382). At the cap the callback keeps being skipped (fail-closed
+                # for pre_tool_call) until one of its workers finishes and releases its slot.
+                abandoned = self._hook_abandoned.get(suppression_key)
+                if abandoned and len(abandoned) >= _HOOK_MAX_ABANDONED_WORKERS:
+                    logger.warning(
+                        "Hook '%s' callback %s (plugin '%s') skipped: %d abandoned worker(s) still running — "
+                        "the plugin is hung; fix or disable it (retried when a worker finishes)",
+                        hook_name, callback_name, owner_label, len(abandoned))
+                    return False
+                if suppressed_until is not None:
+                    self._hook_timeout_suppressed_until.pop(suppression_key, None)
+                self._hook_running_callbacks[gate_key] = token
+                return True
+
         done = threading.Event()
         outcome: dict[str, Any] = {}
         failure: dict[str, BaseException] = {}
 
-        def _release_token() -> None:
-            with self._hook_timeout_lock:
-                self._hook_slow_delivery.discard(token)
-                if self._hook_running_callbacks.get(gate_key) is token:
-                    self._hook_running_callbacks.pop(gate_key, None)
-                    abandoned = self._hook_abandoned.get(suppression_key)
-                    if abandoned is not None:
-                        abandoned.discard(gate_key)
-                        if not abandoned:
-                            self._hook_abandoned.pop(suppression_key, None)
-
         def _runner() -> None:
             try:
-                context.run(on_event_delivered.set, token.set)
-                outcome["value"] = context.run(self._invoke_hook_callback, cb, kwargs)
-            except BaseException as exc:
+                on_event_delivered.set(token.set)
+                outcome["value"] = self._invoke_hook_callback(cb, kwargs, launch)
+            except BaseException as exc:  # health: allow BLE001 -- the collector re-raises this on the calling thread
                 failure["exc"] = exc
             finally:
-                _release_token()
+                self._release_hook_worker(gate_key, token, launch)
                 done.set()
                 token.set()
 
-        thread = threading.Thread(target=_runner, name=f"hermes-hook-{callback_name}"[:40], daemon=True)
+        def _collect() -> Any:
+            delivered = token.wait(timeout=max(timeout, _HOOK_CALLBACK_TIMEOUT_SECS))
+            if launch is None:
+                completed = delivered and done.wait(timeout=timeout)
+            else:
+                completed = self._wait_for_launch(launch, done)
+            if not completed:  # abandon, never join (#6622)
+                with self._hook_timeout_lock:
+                    if delivered and (launch is None or launch.started):
+                        self._hook_timeout_suppressed_until[suppression_key] = (
+                            time.monotonic() + self._hook_timeout_suppression_seconds)
+                    # The worker may have finished (and released its token) between the wait
+                    # expiring and this lock; recording it as abandoned then would block the
+                    # callback for that call id until reload with no thread behind it.
+                    if self._hook_running_callbacks.get(gate_key) is token:
+                        self._hook_abandoned.setdefault(suppression_key, set()).add(gate_key)
+                        if not delivered:
+                            self._hook_slow_delivery.add(token)
+                if not delivered:
+                    raise UninspectableEvent(_SLOW_DELIVERY)
+                if launch is not None and not launch.started:
+                    logger.warning(
+                        "Hook '%s' callback %s (plugin '%s') expired before invocation — skipping",
+                        hook_name, callback_name, owner_label)
+                    return _HOOK_SKIPPED
+                logger.warning(
+                    "Hook '%s' callback %s (plugin '%s') timed out after %gs — skipping",
+                    hook_name, callback_name, owner_label, timeout)
+                return _HOOK_SKIPPED
+            if "exc" in failure:
+                raise failure["exc"]
+            return outcome.get("value")
+
         try:
-            thread.start()
-        except RuntimeError as exc:
-            _release_token()  # the runner's finally never runs when OS thread creation fails
+            if not _claim_gate():
+                return None
+            spawn_context_thread(_runner, name=f"hermes-hook-{callback_name}"[:40], daemon=True).start()
+        except BaseException as exc:
+            self._release_hook_worker(gate_key, token, launch, startup_failed=True)
+            if not isinstance(exc, (RuntimeError, OSError)):
+                raise
             logger.warning(
                 "Hook '%s' callback %s (plugin '%s') worker failed to start: %s — skipping",
                 hook_name, callback_name, owner_label, exc)
-            return _HOOK_SKIPPED
-        delivered = token.wait(timeout=max(timeout, _HOOK_CALLBACK_TIMEOUT_SECS))
-        if not delivered or not done.wait(timeout=timeout):  # do not join — that would reintroduce the hang
-            with self._hook_timeout_lock:
-                # See #6622.
-                if delivered:
-                    self._hook_timeout_suppressed_until[suppression_key] = (
-                        time.monotonic() + self._hook_timeout_suppression_seconds)
-                # The worker may have finished (and released its token) between the wait
-                # expiring and this lock; recording it as abandoned then would block the
-                # callback for that call id until reload with no thread behind it.
-                if self._hook_running_callbacks.get(gate_key) is token:
-                    self._hook_abandoned.setdefault(suppression_key, set()).add(gate_key)
-                    if not delivered:
-                        self._hook_slow_delivery.add(token)
-            if not delivered:
-                raise UninspectableEvent(_SLOW_DELIVERY)
-            logger.warning(
-                "Hook '%s' callback %s (plugin '%s') timed out after %gs — skipping",
-                hook_name, callback_name, owner_label, timeout)
-            return _HOOK_SKIPPED
-        if "exc" in failure:
-            raise failure["exc"]
-        return outcome.get("value")
+            return None
+        return _collect
+
+    def _wait_for_launch(self, launch: _HookLaunch, done: threading.Event) -> bool:
+        """Registration-order collection must not extend a later worker's budget."""
+        done.wait(timeout=max(0.0, launch.deadline - time.monotonic()))
+        with self._hook_timeout_lock:
+            if launch.finished is not None and launch.finished < launch.deadline:
+                return True
+            if not launch.started:
+                launch.cancelled = True
+            return False
 
     def _refuse_behind_slow_delivery(
         self, suppression_key: tuple, gate_key: tuple, suppressed_until: Optional[float]

@@ -24,6 +24,10 @@ const status = {
   })),
   fetchedAt: Date.now(), mechanism: 'app-installer', preparedVersion: '26.1230.6.4714', supported: true, updateAvailable: true
 }
+// A source install on macOS or Linux, where the user may also stop the work.
+if (params.has('posix')) {
+  Object.assign(status, { mechanism: 'posix-handoff', preparedVersion: undefined })
+}
 // Packaged builds read their rows from the release page, which can answer after the dialog has painted.
 if (params.has('notes')) {
   Object.assign(status, { branch: undefined, channel: 'canary', commits: [], releaseTag: 'canary.20261230T064714Z-v1.1.2' })
@@ -33,7 +37,7 @@ window.hermesDesktop = {
   updates: {
     apply: async opts => {
       window.__applied.push(opts)
-      return opts?.confirmActiveWork ? { handedOff: true, ok: true } : { activeWork: work, error: 'active-work', ok: false }
+      return opts?.confirmActiveWork ? { handedOff: true, ok: true } : { activeWork: work, error: 'active-work', canStopActiveWork: params.has('posix'), ok: false }
     },
     check: async () => status
   }
@@ -230,4 +234,101 @@ for (const [shell, height] of [
     await expect.poll(applied).toEqual([{}, { confirmActiveWork: true }])
     await page.close()
   })
+}
+
+const STOP = 'Stop active work & update now'
+const CONFIRM = 'Stop & update now'
+
+/** The dialog of a source install that has just named its running work, and what it asked Electron for so far. */
+async function openStopChoice(shell: string, height: number) {
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height, width: 800 } })
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(`${url}?shell=${shell}&work=3&posix=1`)
+  await page.getByRole('button', { exact: true, name: 'Update now' }).click({ timeout: 60_000 })
+  const stop = page.getByRole('button', { exact: true, name: STOP })
+  await expect(stop).toBeAttached()
+
+  return {
+    applied: () => page.evaluate(() => (window as unknown as { __applied: unknown[] }).__applied),
+    confirm: page.getByRole('button', { exact: true, name: CONFIRM }),
+    errors,
+    page,
+    stop
+  }
+}
+
+for (const shell of ['portal', 'classic']) {
+  // scrollIntoView answers a promise in Chromium; handed to React as an effect's cleanup, it took the app down.
+  for (const leave of ['Back', 'Maybe later', 'Update when idle', 'Escape']) {
+    test(`${shell}: the confirm step closes cleanly on ${leave}`, async () => {
+      const { applied, confirm, errors, page, stop } = await openStopChoice(shell, 700)
+      await stop.click()
+      await expect.poll(() => reachable(page, 'button', CONFIRM), { timeout: 5000 }).toBe(true)
+
+      if (leave === 'Escape') {
+        await page.keyboard.press('Escape')
+      } else {
+        await page.getByRole('button', { exact: true, name: leave }).click()
+      }
+
+      await expect(confirm).toHaveCount(0)
+      await expect(page.getByRole('dialog')).toHaveCount(leave === 'Back' || leave === 'Update when idle' ? 1 : 0)
+      expect(errors).toEqual([])
+      expect(await applied()).toEqual(leave === 'Update when idle' ? [{}, { confirmActiveWork: true }] : [{}])
+      await page.close()
+    })
+  }
+
+  // The scroll puts the confirm button where the pointer already is.
+  for (const [name, clickCount, pause] of [
+    ['a double-click', 2, 100],
+    ['a slow double-click', 2, 700],
+    ['two quick single clicks', 1, 250]
+  ] as const) {
+    test(`${shell}: ${name} on the stop button does not confirm it`, async () => {
+      let landed = 0
+
+      for (const height of [480, 540, 600, 720, 860]) {
+        const { applied, confirm, page, stop } = await openStopChoice(shell, height)
+        await stop.scrollIntoViewIfNeeded()
+        const box = (await stop.boundingBox())!
+        const [x, y] = [box.x + box.width * 0.75, box.y + box.height / 2]
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        await page.mouse.up()
+        await expect(confirm).toBeAttached()
+        await page.waitForTimeout(pause)
+        landed += Number(await confirm.evaluate((el, at) => el.contains(document.elementFromPoint(at[0], at[1])), [x, y]))
+        await page.mouse.down({ clickCount })
+        await page.mouse.up({ clickCount })
+        expect(await applied()).toEqual([{}])
+        await page.close()
+      }
+
+      expect(landed, 'the second click reached the confirm button at least once').toBeGreaterThan(0)
+    })
+  }
+
+  for (const input of ['pointer', 'keyboard']) {
+    test(`${shell}: the confirm step takes a deliberate answer by ${input}`, async () => {
+      const { applied, confirm, errors, page, stop } = await openStopChoice(shell, 700)
+      await stop.focus()
+      await page.keyboard.press('Enter')
+      await expect(confirm).toBeAttached()
+
+      if (input === 'keyboard') {
+        await confirm.focus()
+        await page.keyboard.press('Enter')
+      } else {
+        await page.waitForTimeout(600)
+        await confirm.click()
+      }
+
+      await expect.poll(applied).toEqual([{}, { confirmActiveWork: true, stopActiveWork: true }])
+      await expect(confirm).toHaveCount(0)
+      expect(errors).toEqual([])
+      await page.close()
+    })
+  }
 }

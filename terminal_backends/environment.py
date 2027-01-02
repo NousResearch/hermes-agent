@@ -94,6 +94,10 @@ def shell_state_scope(chain: tuple[str, ...]):
         _shell_state_chain.reset(token)
 
 
+# macOS has only shasum, a Perl script: in a locale the machine lacks it prints warnings before the digest.
+SHA256_OF_STDIN = "(if command -v sha256sum >/dev/null; then sha256sum; else LC_ALL=C shasum -a 256; fi)"
+
+
 class FileFetchError(RuntimeError):
     """A file could not be extracted from the backend filesystem."""
 

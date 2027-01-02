@@ -23,7 +23,7 @@ from pathlib import Path
 
 from pm import paths as pm_paths, user_facing
 from terminal_backends.config import _is_container_backend, translate_mounted_host_path
-from terminal_backends.environment import FileFetchError, env_uses_host_filesystem
+from terminal_backends.environment import SHA256_OF_STDIN, FileFetchError, env_uses_host_filesystem
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
 from tools import results as _results
 from tools.user_device.routes import current_machine_shell
@@ -1787,7 +1787,7 @@ class ShellFileOperations(FileOperations):
         error. ``verified`` is None when the hash could not be taken."""
         try:
             disk_sha = _native_io.sha256_of(self._native_path(path)) if self._native_read_enabled() else None
-            hash_result = None if disk_sha else self._exec(f"sha256sum {self._escape_shell_arg(path)} 2>/dev/null")
+            hash_result = None if disk_sha else self._exec(f"{SHA256_OF_STDIN} < {self._escape_shell_arg(path)} 2>/dev/null")
             if hash_result is not None and hash_result.exit_code == 0 and hash_result.stdout.strip():
                 disk_sha = hash_result.stdout.strip().split()[0]
             if disk_sha:

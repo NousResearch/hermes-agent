@@ -236,6 +236,7 @@ def _save_codex_tokens(
         previous_singleton_tokens = (
             state.get("tokens") if isinstance(state.get("tokens"), dict) else None)
         state.update(tokens=tokens, last_refresh=last_refresh, auth_mode="chatgpt")
+        state.pop("last_auth_error", None)  # it described the grant these tokens replace
         if label and str(label).strip():
             state["label"] = str(label).strip()
         target_store, target_path = auth_store, None

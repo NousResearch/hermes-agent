@@ -637,3 +637,44 @@ def test_read_only_pool_resolution_skips_a_revoked_row(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
 
     assert resolve_codex_runtime_credentials(read_only=True)["api_key"] == "healthy" + "-token"
+
+
+def _store_with_relogin_marker(tmp_path, monkeypatch, tokens: dict) -> Path:
+    """An auth store whose Codex singleton holds *tokens* next to an old terminal-refresh marker."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    auth_file = hermes_home / "auth.json"
+    auth_file.write_text(json.dumps({"version": 1, "providers": {"openai-codex": {
+        "tokens": tokens, "last_refresh": "2026-01-01T00:00:00Z", "auth_mode": "chatgpt",
+        "last_auth_error": {
+            "provider": "openai-codex", "code": "refresh_token_reused", "message": "old failure",
+            "relogin_required": True, "at": "2026-01-01T00:00:00+00:00"},
+    }}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    return auth_file
+
+
+def test_new_codex_login_clears_the_relogin_marker(tmp_path, monkeypatch):
+    """Regression for #175640: the marker describes the grant a new login replaces."""
+    auth_file = _store_with_relogin_marker(tmp_path, monkeypatch, {})
+
+    _save_codex_tokens({"access_token": "fresh-at", "refresh_token": "fresh-rt"})
+
+    state = json.loads(auth_file.read_text(encoding="utf-8"))["providers"]["openai-codex"]
+    assert state["tokens"]["access_token"] == "fresh-at"
+    assert "last_auth_error" not in state
+
+
+@pytest.mark.parametrize(("signed_in", "status"), [(True, "healthy"), (False, "stale")])
+def test_codex_health_honors_the_relogin_marker_only_without_tokens(tmp_path, monkeypatch, signed_in, status):
+    """Regression for #175640: stores that already pair live tokens with an old marker are signed
+    in; a quarantined store (marker, no tokens) still asks for a new login."""
+    from hermes_cli.provider_auth_health import evaluate_provider_auth_health
+    live = {"access_token": _expired_codex_jwt(exp=4102444800), "refresh_token": "live-rt"}
+    _store_with_relogin_marker(tmp_path, monkeypatch, live if signed_in else {})
+
+    health = evaluate_provider_auth_health("openai-codex", attempt_refresh=False)
+
+    assert health.status.value == status
+    assert ("old failure" in health.detail) is not signed_in

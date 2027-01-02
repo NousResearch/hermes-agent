@@ -18,6 +18,7 @@ from terminal_backends.file_sync import (
     FileSyncManager,
     SyncEntry,
     _cleanup_stale_sync_back_temp,
+    _is_pruned_skill_path,
     _sha256_file,
     _SYNC_BACK_MAX_RETRIES,
     _SYNC_BACK_STALE_SECONDS,
@@ -561,6 +562,107 @@ class TestSyncBackSizeCap:
             mgr.sync_back(hermes_home=tmp_path / ".hermes")
         assert Path(host_file).read_bytes() == b"remote_version"  # default cap applies
         assert any("sync_back_max_bytes" in r.message for r in caplog.records)
+
+    def test_rejects_compressed_tar_bomb_below_raw_cap(self, tmp_path, monkeypatch):
+        """A gzip-compressed tar well under max_bytes on disk must not transparently decompress
+        past the cap (all backends produce uncompressed ``tar cf`` archives)."""
+        host_file = _write_file(tmp_path / "host_skill.md", b"original")
+        payload = b"A" * (1024 * 1024)  # 1 MiB uncompressed, ~1 KiB gzipped
+
+        def download_gz(dest: Path) -> None:
+            with tarfile.open(dest, "w:gz") as tar:
+                info = tarfile.TarInfo(name="root/.hermes/skill.md")
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+            assert dest.stat().st_size < 16_384  # far below the 64 KiB cap on disk
+
+        monkeypatch.setattr("terminal_backends.file_sync._sleep", lambda _s: None)
+        monkeypatch.setattr("hermes_cli.config.load_config",
+                            lambda: {"terminal": {"sync_back_max_bytes": 65_536}})
+        mgr = _make_manager(tmp_path, file_mapping=[SyncEntry(host_file, "/root/.hermes/skill.md")],
+                            bulk_download_fn=download_gz)
+        mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        assert Path(host_file).read_bytes() == b"original"
+
+    def test_skips_archive_when_extracted_member_sum_exceeds_cap(self, tmp_path, monkeypatch, caplog):
+        """Even if the on-disk tar fits under max_bytes (e.g. sparse member headers),
+        extraction is skipped when summed member sizes exceed max_bytes."""
+        host_file = _write_file(tmp_path / "host_skill.md", b"original")
+        mgr = _make_manager(tmp_path, file_mapping=[SyncEntry(host_file, "/root/.hermes/skill.md")],
+                            bulk_download_fn=_make_download_fn({"root/.hermes/skill.md": b"updated"}))
+
+        inflated = tarfile.TarInfo(name="root/.hermes/skill.md")
+        inflated.size = 1_000_000
+        monkeypatch.setattr("terminal_backends.file_sync._extractable_members", lambda _tar: [inflated])
+        monkeypatch.setattr("hermes_cli.config.load_config",
+                            lambda: {"terminal": {"sync_back_max_bytes": 100_000}})
+        with caplog.at_level(logging.WARNING, logger="terminal_backends.file_sync"):
+            mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        assert Path(host_file).read_bytes() == b"original"
+        assert any("expands to" in r.message for r in caplog.records)
+
+    def test_rejects_hardlink_amplification_past_cap(self, tmp_path, monkeypatch, caplog):
+        """A small uncompressed tar with one file and many hard links to it would copy each link
+        as a separate file onto the host; hard-link targets must count toward max_bytes."""
+        skills_dir = tmp_path / "host" / "skills"
+        host_file = _write_file(skills_dir / "base.bin", b"original")
+        payload = b"X" * 65_536  # 64 KiB
+
+        def download_hardlinks(dest: Path) -> None:
+            with tarfile.open(dest, "w", format=tarfile.GNU_FORMAT) as tar:
+                base = tarfile.TarInfo(name="root/.hermes/skills/base.bin")
+                base.size = len(payload)
+                tar.addfile(base, io.BytesIO(payload))
+                for i in range(40):
+                    link = tarfile.TarInfo(name=f"root/.hermes/skills/link_{i:02d}.bin")
+                    link.type = tarfile.LNKTYPE
+                    link.linkname = "root/.hermes/skills/base.bin"
+                    tar.addfile(link)
+            assert dest.stat().st_size < 102_400  # raw tar fits under the 100 KiB cap
+
+        monkeypatch.setattr("hermes_cli.config.load_config",
+                            lambda: {"terminal": {"sync_back_max_bytes": 102_400}})
+        mgr = _make_manager(tmp_path,
+                            file_mapping=[SyncEntry(host_file, "/root/.hermes/skills/base.bin", "base.bin")],
+                            bulk_download_fn=download_hardlinks)
+        with caplog.at_level(logging.WARNING, logger="terminal_backends.file_sync"):
+            mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        assert Path(host_file).read_bytes() == b"original"
+        assert sorted(p.name for p in skills_dir.iterdir()) == ["base.bin"]
+        assert any("expands to" in r.message for r in caplog.records)
+
+    def test_skips_apply_when_staged_bytes_exceed_cap(self, tmp_path, monkeypatch, caplog):
+        """Even if tar headers under-report extracted bytes, the post-extraction walk enforces
+        max_bytes before any staged file is copied to the host."""
+        skills_dir = tmp_path / "host" / "skills"
+        host_file = _write_file(skills_dir / "skill.md", b"original")
+        real_extractall = tarfile.TarFile.extractall
+
+        def extract_and_bloat(self, path, *args, **kwargs):
+            real_extractall(self, path, *args, **kwargs)
+            extra = Path(path) / "root" / ".hermes" / "skills" / "extra.bin"
+            extra.write_bytes(b"B" * 200_000)
+
+        monkeypatch.setattr(tarfile.TarFile, "extractall", extract_and_bloat)
+        monkeypatch.setattr("hermes_cli.config.load_config",
+                            lambda: {"terminal": {"sync_back_max_bytes": 100_000}})
+        mgr = _make_manager(tmp_path,
+                            file_mapping=[SyncEntry(host_file, "/root/.hermes/skills/skill.md", "skill.md")],
+                            bulk_download_fn=_make_download_fn({"root/.hermes/skills/skill.md": b"updated"}))
+        with caplog.at_level(logging.WARNING, logger="terminal_backends.file_sync"):
+            mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        assert Path(host_file).read_bytes() == b"original"
+        assert sorted(p.name for p in skills_dir.iterdir()) == ["skill.md"]
+        assert any("staged" in r.message for r in caplog.records)
+
+    @pytest.mark.parametrize("skill_path,expected", [
+        (r".git\config", True),
+        (r"sub\__pycache__\mod.pyc", True),
+        (r"nested\.GIT\HEAD", True),
+        (r"sub\notes.md", False),
+    ])
+    def test_pruned_skill_path_normalizes_backslashes(self, skill_path, expected):
+        assert _is_pruned_skill_path(skill_path) is expected
 
 
 class TestSyncBackWindowsHost:

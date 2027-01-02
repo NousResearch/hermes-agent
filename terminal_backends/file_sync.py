@@ -168,6 +168,23 @@ def _extractable_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
     return members
 
 
+def _extracted_bytes(members: list[tarfile.TarInfo]) -> int:
+    """Total regular-file bytes *members* would materialize on the host.
+
+    Hard links carry ``size == 0`` in tar headers, but ``_apply_staged_file`` copies each
+    link onto the host as a separate file, so each kept hard link counts its target's size.
+    """
+    regular_sizes: dict[str, int] = {}
+    total = 0
+    for member in members:
+        if member.isfile():
+            regular_sizes[member.name] = member.size
+            total += member.size
+        elif member.islnk():
+            total += regular_sizes.get(member.linkname, 0)
+    return total
+
+
 def iter_sync_files(container_base: str = "/root/.hermes") -> list[SyncEntry]:
     """Enumerate every file to sync to a remote. Credential paths are
     remapped from the hardcoded /root/.hermes to *container_base* (remote home may differ)."""
@@ -192,7 +209,10 @@ def _is_pruned_skill_path(skill_path: str | None) -> bool:
     would plant host state such as a skill's ``.git/config``. The last component counts (a regular
     ``.git`` file is a gitdir pointer) and names compare by Unicode casefold, so ``.GIT`` on a
     case-insensitive host is caught. Cache and attachment mappings (no *skill_path*) keep every name."""
-    return skill_path is not None and any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in skill_path.split("/"))
+    return skill_path is not None and any(
+        part.casefold() in _EXCLUDED_SKILL_NAMES
+        for part in skill_path.replace("\\", "/").split("/")
+    )
 
 
 def _resolve_host_path_str(host_path: str) -> str:
@@ -505,25 +525,46 @@ class FileSyncManager:
                 return
 
             with tempfile.TemporaryDirectory(prefix=_sync_back_temp_prefix()) as staging:
-                with tarfile.open(tar_path) as tar:
-                    tar.extractall(staging, members=_extractable_members(tar), filter="data")
+                # Plain uncompressed tar only (mode="r:"): all backends run ``tar cf``, so
+                # transparent gzip/bz2/xz decompression would let a small archive expand past max_bytes.
+                with tarfile.open(tar_path, mode="r:") as tar:
+                    members = _extractable_members(tar)
+                    extracted_size = _extracted_bytes(members)
+                    if extracted_size > max_bytes:
+                        logger.warning(
+                            "sync_back: remote tar expands to %d bytes (cap %d, override with terminal.%s) — skipping extraction",
+                            extracted_size, max_bytes, _SYNC_BACK_MAX_BYTES_KEY)
+                        return
+                    tar.extractall(staging, members=members, filter="data")
+
+                staged_files: list[tuple[str, str]] = []
+                staged_size = 0
+                for dirpath, _dirnames, filenames in os.walk(staging):
+                    for fname in filenames:
+                        staged_file = os.path.join(dirpath, fname)
+                        st = os.lstat(staged_file)
+                        # Hash and copy follow links: only a regular file's own bytes may reach the host.
+                        if not stat.S_ISREG(st.st_mode):
+                            logger.debug("sync_back: skipping %s (not a regular file)", staged_file)
+                            continue
+                        staged_size += st.st_size
+                        if staged_size > max_bytes:
+                            logger.warning(
+                                "sync_back: remote tar staged %d bytes (cap %d, override with terminal.%s) — skipping apply",
+                                staged_size, max_bytes, _SYNC_BACK_MAX_BYTES_KEY)
+                            return
+                        # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
+                        remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
+                        staged_files.append((staged_file, remote_path))
 
                 upload_only = self._upload_only_host_paths | _credential_host_paths()
                 # Directories holding a mapped, writable host file: the only places a write may land.
                 mapped_dirs = frozenset(Path(entry.host_path).parent for entry in file_mapping
                                         if not self._is_upload_only_host_path(entry.host_path, upload_only))
                 applied = 0
-                for dirpath, _dirnames, filenames in os.walk(staging):
-                    for fname in filenames:
-                        staged_file = os.path.join(dirpath, fname)
-                        # Hash and copy follow links: only a regular file's own bytes may reach the host.
-                        if not stat.S_ISREG(os.lstat(staged_file).st_mode):
-                            logger.debug("sync_back: skipping %s (not a regular file)", staged_file)
-                            continue
-                        # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
-                        remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
-                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only,
-                                                           mapped_dirs)
+                for staged_file, remote_path in staged_files:
+                    applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only,
+                                                       mapped_dirs)
 
                 if applied:
                     logger.info("sync_back: applied %d changed file(s)", applied)

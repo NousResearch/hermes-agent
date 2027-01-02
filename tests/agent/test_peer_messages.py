@@ -1,21 +1,28 @@
 """Another agent's message reaches a running agent under its own label, and never as the user's words."""
 
 import copy
+import sys
 import threading
+import time
 
 import pytest
 
 from agent.message_sanitization import close_interrupted_tool_sequence
-from agent.peer_messages import CLOSE, PeerMessage, append_pending, deliver_to_running, render, take_undelivered
+from agent.peer_messages import CLOSE, PeerMessage, append_pending, deliver_to_running, hold, render, take_undelivered
 from agent.prompt_builder import STEER_MARKER_OPEN
 from agent.tool_executor import _finalize_tool_batch
 from agent.turn_empty_response import _notification_turn_without_tool_round
 from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
 from hermes_cli.cli_agent_setup_mixin import _collect_resume_entries
+from session_rules.display_kinds import is_agent_message
 from session_rules.safe_continuation import ContinuationReason, evaluate_safe_continuation
 from session_rules.turns import steer_display_text, user_originated_turn_view
 from tests.agent import test_empty_response_recovery_persistence as _recovery
+from tests.agent.test_reply_line_before_silence import _register_todo
 from tests.agent.test_steer import _bare_agent
+from tests.fakes.providers.codex_app_server import FakeCodex
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_session
 from tools.results import DEFAULT_BUDGET
 
 real_loop = _recovery.real_loop
@@ -92,6 +99,54 @@ def test_a_message_to_an_agent_with_no_running_turn_is_refused_and_an_unread_one
     assert take_undelivered(agent) == [message] and take_undelivered(agent) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh wrapper for the fake codex binary")
+def test_codex_echo_of_an_agent_message_is_stored_as_its_notice_and_a_person_quoting_it_is_not(tmp_path):
+    """A scripted ``codex app-server`` process echoes each steer as a plain user message."""
+    from agent.codex_runtime import run_codex_app_server_turn
+    from agent.transports.codex_app_server_session import CodexAppServerSession
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
+
+    fake = FakeCodex(tmp_path, [{"steps": [{"kind": "steers", "count": 2}, {"kind": "message", "text": "done"}]},
+                                {"steps": [{"kind": "steers"}, {"kind": "message", "text": "done"}]}])
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "s1", "cli", model="codex")
+    agent = AIAgent(api_key="stub", base_url="https://stub.invalid", provider="openai", api_mode="codex_app_server",
+                    model="gpt-5.5", quiet_mode=True, skip_context_files=True, skip_memory=True,
+                    persistence=db, session_id="s1")
+    agent._codex_session = CodexAppServerSession(codex_bin=str(fake.bin), cwd=str(tmp_path))
+    message = PeerMessage("m1", "reader", "port is 8443")
+    messages = []
+
+    def run(*sends):
+        def turn():
+            agent._execution_thread_id = threading.get_ident()
+            messages.append({"role": "user", "content": "task"})
+            run_codex_app_server_turn(agent, user_message="task", original_user_message="task", messages=messages,
+                                      effective_task_id="t")
+        worker = threading.Thread(target=turn)
+        worker.start()
+        for send in sends:
+            deadline = time.monotonic() + 30
+            while not send() and time.monotonic() < deadline:  # refused until codex has a turn to put it in
+                time.sleep(0.02)
+        worker.join(60)
+        assert not worker.is_alive()
+
+    try:
+        run(lambda: deliver_to_running(agent, message), lambda: agent.redirect(render(message)))
+        run(lambda: agent.redirect(render(message)))
+        rows = [row for row in conversation(db, "s1") if row["content"] == render(message)]
+    finally:
+        agent._codex_session.close()
+        db.close()
+    assert [is_agent_message(row) for row in rows] == [True, False, False]
+    assert rows[0]["display_kind"] == "internal_notification"
+    assert rows[0]["display_metadata"]["display_text"] == "Message from reader"
+    assert rows[0]["display_metadata"]["agent_message"] == {"id": "m1", "sender": "reader"}
+    assert take_undelivered(agent) == []
+
+
 def test_a_codex_turn_without_a_session_refuses_the_message():
     agent = _running()
     agent.api_mode, agent._codex_session = "codex_app_server", None
@@ -133,3 +188,16 @@ def test_an_unread_message_stays_after_a_stop_but_never_enters_another_session(r
     deliver_to_running(agent, message)
     agent.reset_session_state()
     assert take_undelivered(agent) == []
+
+
+def test_an_empty_reply_to_an_agent_message_does_not_end_the_turn_on_an_older_answer(real_loop):
+    agent = real_loop.agent
+    _register_todo(agent)
+    hold(agent, PeerMessage("m1", "reader", "port is 8443"))  # lands after the todo round's result
+    result = real_loop.run([
+        _recovery._response("Old answer.", finish_reason="tool_calls", tool_calls=[
+            _recovery._call("todo_list", {"todos": []}, "call_todo")]),
+        _recovery._response(""),
+        _recovery._response("The port is 8443."),
+    ], "which port?")
+    assert result["final_response"] == "The port is 8443."

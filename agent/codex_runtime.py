@@ -824,6 +824,7 @@ def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]]) -> 
     if not turn.projected_messages:
         return False
     from agent.message_metadata import append_message
+    from agent.peer_messages import label_codex_echoes
     projected_messages = turn.projected_messages
     # Turn-start persistence owns the accepted input. Codex's leading user item
     # only echoes its coerced wire text; later/nonmatching events remain real.
@@ -832,6 +833,7 @@ def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]]) -> 
     if (submitted_user_text is not None and first.get("role") == "user"
             and first.get("content") == submitted_user_text):
         projected_messages = projected_messages[1:]
+    label_codex_echoes(agent, projected_messages)
     for projected_message in projected_messages:
         _redact_projected_assistant_row(projected_message)
         append_message(messages, projected_message)
@@ -926,6 +928,8 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         from agent.compaction.persistence.store import _checkpoint_blocked
         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
                                   "without a truthful pre-compaction transcript boundary")
+    from agent.peer_messages import start_codex_turn
+    start_codex_turn(agent)
     _ensure_codex_session(agent, messages)
     try:
         _start_codex_thread(agent, messages)

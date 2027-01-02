@@ -319,8 +319,8 @@ def recover_empty_response(
 
     # Prior turn had real content + ONLY housekeeping tools: model is done, reuse it.
     # With substantive tools it was mid-task narration and the empty reply is a choke;
-    # let the post-tool nudge handle it.
-    if (final := take_housekeeping_reply_line(agent)) is not None:
+    # let the post-tool nudge handle it. An answer older than another agent's message does not answer that one.
+    if not is_agent_message(messages[-1]) and (final := take_housekeeping_reply_line(agent)) is not None:
         _turn_exit_reason = "fallback_prior_turn_content"
         logger.info("Empty follow-up after tool calls — using prior turn content as final response")
         agent._emit_diagnostic_status("↻ Empty response after tool calls — using earlier content as final answer")

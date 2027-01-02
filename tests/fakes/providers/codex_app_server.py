@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import queue
 import signal
 import subprocess
 import sys
@@ -255,6 +256,7 @@ class FakeAppServer:
         self._pending_cv = threading.Condition()
         self._initialized = False
         self._interrupted: set[str] = set()
+        self._steers: queue.Queue[list] = queue.Queue()
         self._turn_thread: Optional[threading.Thread] = None
         self.record({"event": "spawn", "argv": argv, "ppid": os.getppid()})
 
@@ -419,6 +421,7 @@ class FakeAppServer:
 
     def _turn_steer(self, rid: Any, params: dict) -> None:
         self.send({"id": rid, "result": {"turnId": params["expectedTurnId"]}})
+        self._steers.put(params["input"])
 
     def _compact_start(self, rid: Any, params: dict) -> None:
         self.send({"id": rid, "result": {}})
@@ -575,6 +578,12 @@ def _step_progress(ctx: _TurnCtx, step: dict) -> None:
     ctx.completed({"type": "agentMessage", "id": item_id, "text": step.get("text", text)})
 
 
+def _step_steers(ctx: _TurnCtx, step: dict) -> None:
+    """Wait for ``count`` ``turn/steer`` inputs; codex takes each into the turn as its own userMessage item."""
+    for _ in range(step.get("count", 1)):
+        ctx.item({"type": "userMessage", "id": ctx.new_id(), "content": ctx.server._steers.get(timeout=60)})
+
+
 def _step_permissions(ctx: _TurnCtx, step: dict) -> None:
     ctx.server.server_request("item/permissions/requestApproval", ctx.scope(
         itemId=ctx.new_id(), startedAtMs=_now_ms(), cwd=os.getcwd(), reason=step.get("reason"),
@@ -601,7 +610,7 @@ STEPS: dict[str, Callable[[_TurnCtx, dict], None]] = {
     "reasoning": _step_reasoning, "command": _step_command, "message": _step_message, "usage": _step_usage,
     "message_partial": _step_message_partial,
     "compaction": _step_compaction, "error_note": _step_error_note, "fail": _step_fail, "crash": _step_crash,
-    "progress": _step_progress, "permissions": _step_permissions, "grandchild": _step_grandchild,
+    "progress": _step_progress, "permissions": _step_permissions, "steers": _step_steers, "grandchild": _step_grandchild,
 }
 
 

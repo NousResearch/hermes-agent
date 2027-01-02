@@ -20,6 +20,7 @@ from session_rules.display_kinds import (
 logger = logging.getLogger(__name__)
 
 _PENDING = "_pending_peer_messages"
+_SENT_TO_CODEX = "_codex_sent_peer_messages"
 # Providers get adjacent user rows as one text: without an end, the user's next message would read as the agent's.
 CLOSE = "[/AGENT MESSAGE]"
 # A sender may relay text from a page or file it read. So a body may not open a frame Hermes itself speaks in:
@@ -98,13 +99,34 @@ def deliver_to_running(agent: Any, message: PeerMessage) -> bool:
         if not (native := _ic_codex_method(agent, "request_steer")):
             return False
         from agent.transports.codex_app_server import CodexAppServerTransportError
+        sent = vars(agent).setdefault(_SENT_TO_CODEX, [])
+        sent.append(message)  # before the call: Codex may echo it before it acknowledges it
         try:
-            return bool(native(render(message)))
+            if native(render(message)):
+                return True
+            sent.remove(message)
+            return False
         except (TimeoutError, CodexAppServerTransportError):  # sent, acknowledgement lost: never send it twice
             logger.debug("Agent message %s sent to Codex without an acknowledgement", message.id, exc_info=True)
             return True
     hold(agent, message)
     return True
+
+
+def start_codex_turn(agent: Any) -> None:
+    """Forget what an earlier turn sent to Codex, so :func:`label_codex_echoes` knows only this turn's messages."""
+    vars(agent).pop(_SENT_TO_CODEX, None)
+
+
+def label_codex_echoes(agent: Any, rows: list[dict[str, Any]]) -> None:
+    """Codex echoes what it was sent as a plain user message. Store the echo of an agent message as the notice it
+    is. Each message sent this turn labels one echo of its exact text; label text a person typed stays theirs."""
+    sent = vars(agent).get(_SENT_TO_CODEX) or []
+    for row in rows if sent else ():
+        if row.get("role") == "user" and (
+                message := next((m for m in sent if render(m) == row.get("content")), None)):
+            sent.remove(message)
+            row.update(_row(message))
 
 
 def append_pending(agent: Any, messages: list) -> int:

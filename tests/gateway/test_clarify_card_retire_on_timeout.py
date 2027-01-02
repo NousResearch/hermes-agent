@@ -203,3 +203,23 @@ def test_skip_hint_only_on_messaging_platforms(platform, hinted):
         runner._clarify_callback_sync(_ONE_QUESTION)
     assert adapter.asked[0].startswith("Pick one")
     assert ("skip" in adapter.asked[0]) is hinted, adapter.asked
+
+
+@pytest.mark.parametrize(("schema", "hinted"), [
+    ({"type": "boolean"}, False),
+    ({"type": "boolean", "default": False}, True),
+])
+def test_required_form_field_offers_skip_only_when_a_blank_answer_is_accepted(schema, hinted):
+    from gateway.config import Platform
+    from gateway.run_turn_runner import TurnRunner
+    from tools.mcp.elicitation import _question, parse_form
+
+    [form_field] = parse_form({"properties": {"allow": schema}, "required": ["allow"]})
+    asked: list[str] = []
+    runner = object.__new__(TurnRunner)
+    runner._ctx = SimpleNamespace(source=SimpleNamespace(platform=Platform.TELEGRAM))
+    runner._ask_clarify_question = lambda question, *a, **k: (asked.append(question) or "yes", True)
+
+    runner._clarify_callback_sync([{"qid": "q0", **_question(form_field, "", "")}])
+
+    assert ('Reply "skip"' in asked[0]) is hinted, asked

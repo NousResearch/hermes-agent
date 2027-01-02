@@ -212,8 +212,73 @@ def test_checkout_inside_a_guarded_root_is_not_hermes_state():
     guard = HomeIOGuard(lambda: [PROJECT_ROOT.parent])
     guard.check(PROJECT_ROOT / "tests" / "home_io_guard.py")
     guard.check(PROJECT_ROOT / ".venv" / "bin" / "python", metadata=True)
+    guard.check(PROJECT_ROOT.parent / "manifest.json")
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(PROJECT_ROOT.parent / "manifest.json", destructive=True)
     with pytest.raises(AssertionError, match="REAL hermes home"):
         guard.check(PROJECT_ROOT.parent / "config.yaml")
+
+
+def test_payload_manifest_probe_beside_checkout_in_guarded_root(tmp_path, monkeypatch):
+    """Regression for #181162: ``hermes_bootstrap`` probes ``<checkout-parent>/manifest.json``
+    via ``pm.environments._payload_manifest``. When the checkout sits inside the guarded home
+    (``$HERMES_HOME/hermes-agent``), read-only probes of that manifest are allowed while writes,
+    symlinks to guarded siblings, and other files under the home stay refused."""
+    from pm.environments import _payload_manifest
+    from tests.home_io_guard import HomeIOGuard
+
+    home = tmp_path / "home"
+    checkout = home / "hermes-agent"
+    checkout.mkdir(parents=True)
+    (home / "config.yaml").write_text("model: test\n", encoding="utf-8")
+
+    guard = HomeIOGuard(lambda: [home], checkout_root=checkout)
+    with monkeypatch.context() as patcher:
+        guard.install(patcher)
+        assert _payload_manifest(checkout) is None
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            (home / "manifest.json").write_text("{}", encoding="utf-8")
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            (home / "config.yaml").read_text(encoding="utf-8")
+
+    # A symlinked manifest pointing to a real home file must still be refused.
+    try:
+        (home / "manifest.json").symlink_to(home / "config.yaml")
+    except OSError:
+        pass
+    else:
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            guard.check(home / "manifest.json")
+
+
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute-gitdir", "relative-gitdir"])
+def test_linked_worktree_gitdir_probe_in_guarded_root(tmp_path, monkeypatch, relative):
+    """Regression for #181162: in a linked worktree under a guarded home, ``hermes_bootstrap``
+    stats ``<git-dir>/hermes-update-pull`` via ``restore_interrupted_pull``. Read-only probes of
+    that worktree's git dir are allowed while writes and reads outside it stay refused."""
+    from hermes_cli._early_recovery import restore_interrupted_pull
+    from tests.home_io_guard import HomeIOGuard
+
+    home = tmp_path / "home"
+    main_git = home / "hermes-agent" / ".git"
+    wt_git = main_git / "worktrees" / "wt"
+    wt_git.mkdir(parents=True)
+    (main_git / "config").write_text("[core]\n", encoding="utf-8")
+    wt = home / "wt"
+    wt.mkdir()
+    gitdir_value = os.path.relpath(wt_git, wt) if relative else str(wt_git)
+    (wt / ".git").write_text(f"gitdir: {gitdir_value}\n", encoding="utf-8")
+
+    guard = HomeIOGuard(lambda: [home], checkout_root=wt)
+    with monkeypatch.context() as patcher:
+        guard.install(patcher)
+        assert restore_interrupted_pull(wt) is False
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            (wt_git / "hermes-update-pull").write_text("stale\n", encoding="utf-8")
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            (wt_git / "new-dir").mkdir()
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            (main_git / "config").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("kind", ["environments", "test-environment"])

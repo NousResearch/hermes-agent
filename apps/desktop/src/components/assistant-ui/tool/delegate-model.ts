@@ -51,6 +51,17 @@ const missedSteerNote = (entry: Record<string, unknown>): string => {
   return steer.trim() ? `[steer did not land — the subagent finished before it could be delivered: ${steer}]` : ''
 }
 
+// agent/completion_notices/rendering.py::_frame_subagent_text, as in lib/chat-messages/internal-notification.ts.
+const SUBAGENT_FRAME_RE = /<subagent_result>\n[^\n]*\n\n([\s\S]*?)\n<\/subagent_result>/g
+
+// A batch too large for its parent comes back as one `digest` text, and its rows keep no report or error of their
+// own (agent/completion_notices/digest.py). One entry per line: an activity entry is one paragraph.
+const digestLines = (record: Record<string, unknown>): string[] =>
+  field(record, 'digest')
+    .replace(SUBAGENT_FRAME_RE, '$1')
+    .split('\n')
+    .filter(line => line.trim())
+
 /** The goals a `delegate_task` call dispatched, in task order. */
 export function delegateGoals(args: unknown): string[] {
   const record = parseMaybeObject(args)
@@ -147,6 +158,7 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
   const delegationId = field(record, 'delegation_id') || undefined
   const handled = handleEntries(record)
   const callError = result === undefined ? '' : refusedCallError(record)
+  const digest = digestLines(record)
 
   return titles.map((goal, index) => {
     const id = `${toolCallId}:${index}`
@@ -161,9 +173,10 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
     // note — the completion notice's order, so the note never reads as the failure's reason.
     const summary = entry ? field(entry, 'summary') || field(entry, 'error') : ''
     const missed = entry ? missedSteerNote(entry) : ''
+    const own = [summary, missed].filter(Boolean)
 
     return {
-      activity: [summary, missed].filter(Boolean),
+      activity: own.length === 0 && finished[index] ? digest : own,
       delegationId,
       durationSeconds: entry ? (numberValue(entry.duration_seconds) ?? undefined) : undefined,
       goal,

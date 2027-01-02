@@ -166,12 +166,20 @@ _PASS_WORD = re.compile(r"pass|success|\bok\b", re.IGNORECASE)
 _WARNINGS_ONLY = re.compile(r"\b0 errors?\b.*\bwarnings?\b")
 _GOOD = re.compile(r"\b[1-9]\d* passed\b|^OK\b|^ok\b|All checks passed|no issues found|\b0 errors?\b|test result: ok")
 _NOTHING_RAN = re.compile(r"no tests? (?:ran|run|found|collected)|collected 0 items", re.IGNORECASE)
+# A failure stated anywhere in an output. Narrower than ``_BAD``, which reads one verdict line: a passing suite prints
+# test names, and "throws Error when empty" is one.
+_REPORTS_FAILURE = re.compile(
+    r"\b[1-9]\d* (?:\w+ )?(?:failed|failing|failures?|errors?)\b|\b(?:failures|errors)=[1-9]|# fail [1-9]|\bFAIL(?:ED|URE)?\b"
+    r"|^\s*(?:E   |ERROR\b|error(?:\[\w+\])?:|not ok\b|make(?:\[\d+\])?: \*\*\*|npm (?:ERR!|error)|panic:)"
+    r"|\berror TS\d+|: error:|would be reformatted|Traceback \(most recent call last\)", re.MULTILINE)
+_CD_FAILED = re.compile(r"(?:^|\s)cd: ", re.MULTILINE)
+_EXPANDED = re.compile(r"^~|[$`*?]|^-$")  # a folder only the shell can name
 
 
-def _harmless_exit(raw: str, row: dict[str, Any]) -> bool:
+def _harmless_exit(raw: str, row: dict[str, Any], output: str) -> bool:
     """A non-zero exit that is no failed check: a linter that found only warnings, or a search without a hit next to
     the check. Looking for passes and finding none is not harmless."""
-    if row["exit_code"] != 1 or _BAD.search(row["result"]):
+    if row["exit_code"] != 1 or _BAD.search(row["result"]) or _REPORTS_FAILURE.search(output):
         return False
     searches = [s.tokens for s in _split_shell_segments(raw) if s.tokens and os.path.basename(s.tokens[0]) in _SEARCHES]
     return bool(_WARNINGS_ONLY.search(row["result"])
@@ -188,40 +196,49 @@ class _FailedChecks:
         self.open: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
 
     def see(self, raw: str, args: dict[str, Any], result: dict[str, Any] | None, row: dict[str, Any] | None) -> None:
-        workdir, reported = str(args.get("workdir") or ""), str((result or {}).get("cwd") or "")
+        workdir, output = str(args.get("workdir") or ""), str((result or {}).get("output") or "")
+        reported = str((result or {}).get("cwd") or "")  # where the command ended, sent only when that is another folder
         segments = _split_shell_segments(raw.strip())
-        target = ""
+        target, steps = "", 0
         for segment in segments:
             if segment.tokens[0] != "cd" or len(segment.tokens) != 2:
                 break
-            target = os.path.join(target, segment.tokens[1])
-        folder = os.path.normpath(os.path.join(self.shell, workdir, target)) if workdir or target else self.shell
-        if target and reported and not os.path.isabs(folder):
+            target, steps = os.path.join(target, segment.tokens[1]), steps + 1
+        moved_on = any(s.tokens[0] in ("cd", "pushd", "popd") for s in segments[steps:])
+        base = os.path.normpath(os.path.join(self.shell, workdir)) if workdir else self.shell
+        only_cd = bool(steps) and steps == len(segments) and (result or {}).get("exit_code") not in (0, None)
+        stayed = not reported and not moved_on and (
+            only_cd or bool(_CD_FAILED.search(output)) or bool(_EXPANDED.search(target)))
+        if not target or stayed:
+            folder = base
+        elif reported and not moved_on:
             folder = reported
+        else:
+            folder = os.path.normpath(os.path.join(base, target)) if not _EXPANDED.search(target) else target
         if not workdir:  # a one-off workdir does not move the shell
-            if os.path.isabs(target) and not reported and not self.shell:
+            if os.path.isabs(target) and not reported and not stayed and not self.shell:
                 self.start = folder  # the terminal reports a folder only when it changed: the child began here
-            self.shell = reported or (folder if target else self.shell)
+            self.shell = reported or (self.shell if moved_on else folder)
         if row is not None:
-            self._settle(" ".join(raw.split()), folder, result, row)
+            self._settle(" ".join(raw.split()), folder, result, row, output)
 
-    def _settle(self, command: str, folder: str, result: dict[str, Any] | None, row: dict[str, Any]) -> None:
+    def _settle(self, command: str, folder: str, result: dict[str, Any] | None, row: dict[str, Any], output: str) -> None:
         command = _CD_STEPS.sub("", command) or command
         key = (_VIEW.sub("", command), folder)
         if row["passed"] is False:
-            if not _harmless_exit(command, row):
+            if not _harmless_exit(command, row, output):
                 self.open.pop(key, None)
                 self.open[key] = (command, {"command": _short(command), "exit_code": row["exit_code"], "result": row["result"]})
             elif key in self.open and self.open[key][0] == command:
                 del self.open[key]
             return
         earlier = self._same(key)
-        if earlier is None:
+        if earlier is None or (not row["passed"] and (
+                result is None or _REPORTS_FAILURE.search(output) or _NOTHING_RAN.search(output))):
             return
-        # A view like ``| tail`` hides the exit status: then the output has to say it passed, or, for the very same
-        # text, no longer say that it failed.
-        quiet = result is not None and self.open[earlier][0] == command and not _NOTHING_RAN.search(row["result"])
-        if row["passed"] or (result is not None and _GOOD.search(row["result"])) or quiet:
+        # A view like ``| tail`` or a second command hides the exit status: then the output has to say it passed, or,
+        # for the very same text, no longer say that it failed.
+        if row["passed"] or _GOOD.search(row["result"]) or self.open[earlier][0] == command:
             del self.open[earlier]
 
     def _same(self, key: tuple[str, str]) -> tuple[str, str] | None:

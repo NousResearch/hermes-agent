@@ -10,6 +10,7 @@ import acp
 from acp.schema import ToolCallLocation, ToolCallProgress, ToolCallStart, ToolKind
 
 from agent.display import build_tool_preview, diff_file_header_rows
+from agent.completion_notices.rendering import unframed
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from utils.text import strip_ansi
@@ -402,6 +403,8 @@ def _format_delegate_result(tool_name: str, data: Args, args: Args) -> Optional[
         return f"Delegation failed: {data.get('error')}" if data.get("error") else None
     total = data.get("total_duration_seconds")
     lines = [f"Delegation results: {_plural(len(results), 'task')}" + (f" in {total}s" if total is not None else "")]
+    if isinstance(digest := data.get("digest"), str) and digest.strip():  # a condensed batch: its rows carry no text
+        return _truncate_text("\n".join([*lines, "", unframed(digest)]), limit=8000)
     icon = {"completed": "✅", "failed": "✗", "error": "✗", "timeout": "⏱", "interrupted": "⚠"}
     for item in results:
         if not isinstance(item, dict):

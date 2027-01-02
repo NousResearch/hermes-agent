@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, Dict, List, Optional
 
-from agent.completion_notices.digest import joined_result
+from agent.completion_notices.digest import joined_result, uncondensed
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
 from agent.subagents.background import (
     ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, is_waiting, record_unit_child,
@@ -28,7 +28,9 @@ from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, _safe_progress, describe_subagent_failure,
     format_batch_tag,
 )
-from agent.subagents.registry import _capture_gateway_steer_authority, _forget_queued_subagent
+from agent.subagents.registry import (
+    _capture_gateway_steer_authority, _forget_queued_subagent, note_delegation_ids,
+)
 from agent.subagents.results import _finalize_child_results, delivery_char_budget
 from agent.subagents.slot_queue import QUEUE_FULL
 
@@ -592,6 +594,9 @@ def _dispatch_background(batch: _Batch) -> str:
         # cache/delegation/live/<id>/; several units suffix it (-1, -2, ...) and the call keeps the bare id.
         unit_id = batch.live_deleg_id if len(units) == 1 else (f"{batch.live_deleg_id}-{k + 1}" if batch.live_deleg_id else None)
         unit.unit_id = unit_id or _new_delegation_id()
+        for _, _, child in unit.children:  # the receipt names both; units[0]'s id is the call's when it has no own
+            note_delegation_ids(getattr(child, "_subagent_id", None),
+                                {unit.unit_id, batch.live_deleg_id or str(units[0].unit_id)})
 
     from agent.subagents.background import registered_batch
     # Call-wide goals: completion formatting indexes them by task_index.
@@ -644,7 +649,7 @@ def _run_inline_unit(batch: _Batch, unit: _Batch, call_task_indexes: Optional[li
     results = _execute_and_aggregate(unit)["results"]
     if record:
         _record_inline_unit(batch, unit, results, call_task_indexes, routing, started)
-    return results
+    return [uncondensed(result) for result in results]
 
 
 def _record_inline_unit(batch: _Batch, unit: _Batch, results: list, call_task_indexes: Optional[list[int]],
@@ -769,6 +774,8 @@ def _register_queued(batch: _Batch) -> None:
     returns (and list/stop, TUI included) reach a child whose run has not begun. Its run re-registers it as
     running; a child that never starts is dropped by ``_release_unstarted_child``."""
     for i, task, child in batch.children:
+        if task.get("group") is not None:  # one spelling from here on: units, records, receipt and control agree
+            task["group"] = str(task["group"]).strip() or None
         with _quiet("Could not register queued subagent %d", i):
             _register_child(child, batch.parent_agent, task["goal"], status="queued", task_index=i,
                             group=task.get("group"), **batch.owner_kwargs())

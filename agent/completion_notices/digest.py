@@ -22,9 +22,11 @@ ALWAYS_FITS_CHARS = 16_000  # a delivery this small is never worth condensing, h
 # (error text, child's own words) per level: the first level that fits the budget is used. Problems are never dropped.
 _LEVELS = ((1_500, 240), (600, 120), (300, 0))
 _GOAL_CHARS = 90
+_STALE_PATHS = 20
 # Ids, counts, times and paths with numbers in them, but not an HTTP status: 401 and 500 are different failures.
 _VOLATILE = re.compile(r"(?<![\w-])(?![1-5]\d\d(?![\w-]))[\w-]*\d[\w-]*")
 _DURATION = re.compile(r"\bin \d[\d.:msh ]*")
+_WAITING = "waiting to resume by itself"
 _CHECK_FAILED = "a check it ran failed and did not pass later"
 # What the file of a report says in words or in the report itself; every other recorded field goes in as it is.
 _SAID_ELSEWHERE = {"summary", "error", "checks", "task_index", "status", "summary_full_path", "summary_truncated"}
@@ -41,10 +43,15 @@ class Report:
     delegation_id: str = ""
     scope: str = ""
     path: str = ""
+    complete_at: str = ""  # the whole output, when ``path`` could only take the part at hand
 
     @property
     def name(self) -> str:
         return f"Task {self.number}" + (f" of {self.scope}" if self.scope else "")
+
+    @property
+    def file(self) -> str:
+        return self.path + (f" (start and end only; complete output: {self.complete_at})" if self.complete_at else "")
 
     @property
     def transcript(self) -> str:
@@ -95,7 +102,7 @@ def _unfinished(*statuses: str) -> Callable[[dict[str, Any]], bool]:
 
 # First match wins: (what the parent reads, test, detail). Everything here comes from facts the runtime recorded.
 _PROBLEMS: tuple[tuple[str, Callable[[dict[str, Any]], bool], Callable[[dict[str, Any]], str]], ...] = (
-    ("waiting to resume by itself", _unfinished("waiting_to_resume"), _error),
+    (_WAITING, _unfinished("waiting_to_resume"), _error),
     ("never started", lambda e: bool(e.get("not_started")), _error),
     ("stopped before it finished", _unfinished("interrupted", "cancelled"), _error),
     ("stopped making progress (timed out)", _unfinished("timeout", "stalled"), _error),
@@ -142,11 +149,27 @@ def _one_line(text: Any, limit: int) -> str:
     return line if len(line) <= limit else line[:limit].rstrip() + "…"
 
 
+def _worktree_note(entry: dict[str, Any]) -> str:
+    """Where an isolated child's work is when it is not in the parent's folder; "" when it left nothing behind."""
+    tree = entry.get("worktree")
+    if not isinstance(tree, dict):
+        return ""
+    if tree.get("pruned"):
+        return f"work on branch {tree.get('branch')}, archived as {tree['archive']}" if tree.get("archive") else ""
+    state = "; state unknown, inspect it" if tree.get("inspection_failed") else "; uncommitted changes" if tree.get("dirty") else ""
+    return f"worktree {tree.get('path')}, branch {tree.get('branch')}{state}"
+
+
 def _work_note(entry: dict[str, Any]) -> str:
-    """Files and checks of a finished child, in a few words; changed files without any check are flagged."""
+    """Files, checks and own worktree of a child, in a few words; changed files without any check are flagged."""
+    notes = [note for note in (*_check_notes(entry), _worktree_note(entry)) if note]
+    return f" [{', '.join(notes)}]" if notes else ""
+
+
+def _check_notes(entry: dict[str, Any]) -> list[str]:
     checks = entry.get("checks")
     if not isinstance(checks, dict):
-        return ""
+        return []
     files = checks.get("files_changed_total") or len(checks.get("files_changed") or [])
     runs = [r for r in checks.get("runs") or [] if isinstance(r, dict)]
     passed = sum(r.get("passed") is True for r in runs)
@@ -157,7 +180,17 @@ def _work_note(entry: dict[str, Any]) -> str:
         notes.append(f"{passed} of {len(runs)} check(s) passed")
     elif files:
         notes.append("⚠ no check recorded")
-    return f" [{', '.join(notes)}]" if notes else ""
+    # In a shared workspace every run is stale for one reason, which ``_notes`` says once for all of them.
+    stale = 0 if checks.get("sibling_edits") else sum(r.get("passed") is True and r.get("current") is False for r in runs)
+    return [*notes, *([f"{stale} passed check(s) STALE: files changed after"] if stale else [])]
+
+
+def _resume_line(entry: dict[str, Any]) -> list[str]:
+    auto = entry.get("auto_resume")
+    if not isinstance(auto, dict):
+        return []
+    from agent.subagents.auto_resume import waiting_text
+    return [f"    {waiting_text(auto)}; stop id: {entry.get('subagent_id')}"]
 
 
 def _problem_lines(problem: _Problem, error_chars: int, said_chars: int) -> list[str]:
@@ -169,12 +202,16 @@ def _problem_lines(problem: _Problem, error_chars: int, said_chars: int) -> list
         cut = len(problem.detail) > error_chars
         lines.append(f"  Error: {problem.detail[:error_chars]}"
                      + (f"… (complete in the {'file' if reports[0].path else 'transcript'} below)" if cut else ""))
-    if first.get("status") not in _DONE:
+    if problem.label == _WAITING:
+        lines.append("  Do not dispatch these again: each result, or one failure if it gives up, arrives here. To cancel one, "
+                     "call delegate_task(action='stop') with its stop id; the group or delegation id cancels all.")
+    elif first.get("status") not in _DONE:
         lines += [f"  {line}" for line in rendering._auto_resume_lines(first) or rendering._failure_recovery_lines(first)]
     said = []
     for r in reports:
         lines.append(f"  - {r.name}: {_one_line(r.goal, _GOAL_CHARS)}{_work_note(r.entry)}"
-                     + (f" | full: {r.path}" if r.path else "") + r.transcript)
+                     + (f" | full: {r.file}" if r.path else "") + r.transcript)
+        lines += _resume_line(r.entry)
         if problem.label != _CHECK_FAILED and (checks := _failed_check_detail(r.entry)):
             lines.append(f"    failed check: {_one_line(checks, error_chars)}")
         words = _one_line(_own_output(r.entry), said_chars * 2) if said_chars else ""
@@ -191,7 +228,7 @@ def _finished_lines(finished: list[Report], said_chars: int) -> list[str]:
         seconds = r.entry.get("duration_seconds")
         said = f" — {_one_line(r.entry.get('summary'), said_chars)}" if said_chars else ""
         rows.append(f"✓ {r.name}" + (f" ({seconds}s)" if seconds is not None else "")
-                    + f": {_one_line(r.goal, _GOAL_CHARS)}{_work_note(r.entry)}{said} | full report: {r.path}")
+                    + f": {_one_line(r.goal, _GOAL_CHARS)}{_work_note(r.entry)}{said} | full report: {r.file}")
     return ["", f"FINISHED ({len(finished)}): the start of each report. Read the file before you rely on one.",
             _frame_subagent_text("\n".join(rows))]
 
@@ -203,6 +240,10 @@ def _notes(reports: list[Report]) -> list[str]:
         for line in (*rendering._missed_steer_lines(r.entry), *_process_accounting_lines(r.entry)):
             by_text.setdefault(line, []).append(r.name)
     lines = [f"- {', '.join(names)}: {text}" for text, names in by_text.items()]
+    if stale := sorted({str(path) for r in reports for path in r.entry.get("stale_paths") or ()}):
+        more = f" (+{len(stale) - _STALE_PATHS} more; each child's file lists its own)" if len(stale) > _STALE_PATHS else ""
+        lines.append("- Subagents changed files you had read. Read them again before you edit them: "
+                     + ", ".join(stale[:_STALE_PATHS]) + more)
     if any(isinstance(c := r.entry.get("checks"), dict) and c.get("sibling_edits") and c.get("runs") for r in reports):
         lines.append("- Several children worked in one workspace, so no check is known to hold for the files as all of "
                      "them left them. Run the checks once yourself.")
@@ -252,9 +293,13 @@ def _save(report: Report) -> bool:
     entry = report.entry
     full, error = entry.get("summary_full_path"), _error(entry) or _schema_detail(entry)
     if not full and not _own_output(entry) and len(error) <= _LEVELS[-1][0] and not (
-            entry.get("checks") or entry.get("worktree")):
+            entry.get("checks") or entry.get("worktree") or entry.get("stale_paths")):
         return True
-    output = (spilled_text(full) or f"(complete output: {full})") if full else entry.get("summary") or ""
+    output = (spilled_text(full) if full else None) or entry.get("summary") or ""
+    if full and output is entry.get("summary"):  # it lies where only the parent's tools reach it
+        report.complete_at = full
+    if full and not output:
+        return False
     head = f"Status: {entry.get('status')}\n{error}\n\n--- OUTPUT ---\n" if error else ""
     path = spill_full_report(output, entry.get("task_index", 0), head=head, tail=_record(entry),
                              structured="schema_valid" in entry, name=f"report-{report.delegation_id}-task-{report.number}")
@@ -296,8 +341,11 @@ def attach_digest(evt: dict[str, Any]) -> None:
         evt["digest"] = text
 
 
-def _without_failed_list(entry: dict[str, Any]) -> dict[str, Any]:
-    """``checks.failed`` is written for the digest; an uncondensed result carries the rows in ``checks.runs`` only."""
+def uncondensed(entry: dict[str, Any]) -> dict[str, Any]:
+    """*entry* without what is recorded for the digest alone: ``checks.failed`` (its rows are in ``checks.runs``) and
+    the stale paths a summary already ends with."""
+    if entry.get("summary") and entry.get("stale_paths"):
+        entry = {k: v for k, v in entry.items() if k != "stale_paths"}
     if not _failed_checks(entry):
         return entry
     return {**entry, "checks": {k: v for k, v in entry["checks"].items() if k != "failed"}}
@@ -307,7 +355,7 @@ def joined_result(combined: dict[str, Any], goals: list[str], budget: Optional[i
     """A joined call's tool result, condensed when it does not fit. ``results`` keeps one short row per task for the
     surfaces that read statuses from it."""
     results = combined.get("results") or []
-    whole = {**combined, "results": [_without_failed_list(r) for r in results]} if results else combined
+    whole = {**combined, "results": [uncondensed(r) for r in results]} if results else combined
     if budget is None or not too_large(len(json.dumps(whole, ensure_ascii=False)), budget, len(results)):
         return whole
     text = digest_text(_reports(results, goals, call_id), budget)

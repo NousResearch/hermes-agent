@@ -525,21 +525,32 @@ def _give_up(record: dict[str, Any], reason: str) -> bool:
     return True
 
 
-def waiting_entries(parent_agent: Any) -> list[dict[str, Any]]:
-    """``delegate_task(action='list')`` rows for this parent's children waiting on a promised automatic resume: not
-    one that will give up instead (deadline, attempts, expiry, auto_resume turned off), even before a tick says so."""
-    if not enabled():  # the next tick delivers each promised child's give-up: none is waiting
-        return []
+def owed_records(parent_agent: Any, *, claimed: bool = False) -> Optional[dict[str, dict[str, Any]]]:
+    """This parent's children still promised an automatic resume, by id; None when the store did not answer.
+    *claimed*: also those the scheduler has taken but not started, which a stop can still keep from running."""
     from agent.subagents.registry import _owns_subagent_record
     from agent.subagents.resumable import _db_path_for, _write as write
-    path = _db_path_for(parent_agent)
-    rows = (write(path, lambda ledger: ledger.list_waiting_subagents()) if path is not None else None) or ()
+
+    def read(ledger):
+        taken = [r for r in ledger.list_inflight_subagents()
+                 if r.state.value == "claimed" and r.document.get("auto_claim")] if claimed else []
+        return [*ledger.list_waiting_subagents(), *taken]
+    rows = write(_db_path_for(parent_agent), read, on_error=False)
+    if rows is False:
+        return None
+    return {row.subagent_id: dict(row.document) for row in rows or () if _owns_subagent_record(
+        {"ancestor_owner_session_ids": row.document.get("owners") or ()}, parent_agent)}
+
+
+def waiting_entries(parent_agent: Any, owed: Optional[dict[str, dict[str, Any]]] = None) -> list[dict[str, Any]]:
+    """``delegate_task(action='list')`` rows for this parent's children waiting on a promised automatic resume: not
+    one that will give up instead (deadline, attempts, expiry, auto_resume turned off), even before a tick says so.
+    *owed*: its ``owed_records`` when the caller already read them."""
+    if not enabled():  # the next tick delivers each promised child's give-up: none is waiting
+        return []
     out = []
-    for row in rows:
-        sid, r = row.subagent_id, dict(row.document)
+    for sid, r in ((owed_records(parent_agent) if owed is None else owed) or {}).items():
         if r.get("auto_off") or give_up_reason(r):
-            continue
-        if not _owns_subagent_record({"ancestor_owner_session_ids": r.get("owners") or ()}, parent_agent):
             continue
         auto = {"at": r.get("next_attempt_at") if r.get("resume_mode") == AUTO_AT else None,
                 "attempt": int(r.get("auto_attempts") or 0) + 1, "gives_up_at": _first_stopped_at(r) + _deadline_s()}

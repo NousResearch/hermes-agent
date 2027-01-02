@@ -178,6 +178,14 @@ def _frame_subagent_text(text: str) -> str:
             f"{body}\n</subagent_result>")
 
 
+_SUBAGENT_FRAME_RE = re.compile(r"<subagent_result>\n[^\n]*\n\n(.*?)\n</subagent_result>", re.DOTALL)
+
+
+def unframed(text: str) -> str:
+    """*text* as a person reads it: without the frames ``_frame_subagent_text`` puts around a child's words."""
+    return _SUBAGENT_FRAME_RE.sub(r"\1", text)
+
+
 # A stop the parent or user asked for is not a failure the parent has to recover from.
 _STOPPED = frozenset({"interrupted", "cancelled"})
 

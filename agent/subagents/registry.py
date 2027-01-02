@@ -78,6 +78,19 @@ def _stop_requested(agent: Any) -> bool:
     return getattr(agent, "_delegate_stop_requested", False) is True
 
 
+def delegation_ids(record: dict[str, Any]) -> set[str]:
+    """Every id its parent was given for a call or unit *record*'s child ran in (a resumed run adds one)."""
+    return {str(i) for i in (*(record.get("delegation_ids") or ()), record.get("delegation_id"), record.get("unit_id")) if i}
+
+
+def note_delegation_ids(subagent_id: Any, ids: set[str]) -> None:
+    """Ids chosen after the child registered: its unit's, or the call's own when no live transcript named one."""
+    with _active_subagents_lock:
+        record = _active_subagents.get(subagent_id) if isinstance(subagent_id, str) else None
+        if record is not None:
+            record["delegation_ids"] = delegation_ids(record) | ids
+
+
 def _register_subagent(record: dict[str, Any]) -> None:
     """Publish *record*. A ``running`` record whose child was already stopped by id raises
     :class:`StoppedBeforeStart` instead: the check and the write share the lock :func:`_request_stop` sets the
@@ -89,10 +102,11 @@ def _register_subagent(record: dict[str, Any]) -> None:
     with _active_subagents_lock:
         if record.get("status") == "running" and _stop_requested(record.get("agent")):
             raise StoppedBeforeStart(sid)
-        # The group is known when the call is dispatched: the run's own registration and a later continue keep it.
+        # Group and ids are known when the call is dispatched: the run's own registration and a later continue keep them.
         earlier = _active_subagents.get(sid) or _recent_subagents.get(sid) or {}
         if earlier.get("group"):
             record.setdefault("group", earlier["group"])
+        record["delegation_ids"] = delegation_ids(earlier) | delegation_ids(record)
         _active_subagents[sid] = record
 
 
@@ -120,7 +134,8 @@ def _unregister_subagent(subagent_id: str, *, agent: Any = None, stopping: bool 
         if not sid:
             return
         retained = {k: record.get(k) for k in (
-            "goal", "delegation_id", "owner_agent_session_id", "owner_profile_home", "group", "task_index")}
+            "goal", "delegation_id", "owner_agent_session_id", "owner_profile_home", "group", "task_index",
+            "delegation_ids")}
         owners = set()
         prev = _recent_subagents.get(sid)
         if prev is not None:
@@ -299,6 +314,7 @@ def _capture_gateway_steer_authority(owner_session_id: Optional[str]) -> tuple[A
 _PRIVATE_RECORD_KEYS = frozenset({
     "agent", "owner_session_id", "owner_transport", "owner_session_record", "accepting_steer",
     "goal_preview", "owner_profile_home", "start_claimed", "group",
+    "delegation_ids",
 })
 
 def snapshot_started_at(record: dict[str, Any]) -> Optional[float]:
@@ -373,7 +389,7 @@ def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
     tips = {parent_sid, _resolve_session_lineage(parent_sid, parent_agent)}
     return any(_resolve_session_lineage(owner_sid, parent_agent) in tips for owner_sid in owners)
 
-def _list_payload(parent_agent: Any) -> dict[str, Any]:
+def _list_payload(parent_agent: Any, owed: Optional[dict[str, dict[str, Any]]] = None) -> dict[str, Any]:
     with _active_subagents_lock:
         records = list(_active_subagents.values())
     show_paths = show_transcript_paths()
@@ -394,7 +410,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
         })
     from agent.subagents.auto_resume import waiting_entries
     live = {e["subagent_id"] for e in entries}
-    entries += [w for w in waiting_entries(parent_agent) if w["subagent_id"] not in live]
+    entries += [w for w in waiting_entries(parent_agent, owed) if w["subagent_id"] not in live]
     payload: dict[str, Any] = {"action": "list", "count": len(entries), "subagents": entries}
     if not entries:
         payload["note"] = (

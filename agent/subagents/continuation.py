@@ -265,6 +265,10 @@ def _start(
             children[0][2]._delegate_resume["output_schema"] = owed["output_schema"]
         children[0][2]._delegate_run_origin = run_origin  # a parent's own continue ends automatic resumes of it
         children[0][2]._delegate_continue_workspace = workspace
+        if record is not None:  # after a restart only its row knows them: its group and call still reach it
+            from agent.subagents.registry import delegation_ids
+            children[0][2]._delegate_known_as = {"delegation_ids": delegation_ids(record),
+                                                 **({"group": record["group"]} if record.get("group") else {})}
         if record is not None:  # a run that fails before it records itself hands the claim back
             hold_claim(children[0][2], parent_agent, sid, record)
         if run_origin == "auto":  # the last word is the parent's: a stop, /stop, /new or replacement since the claim

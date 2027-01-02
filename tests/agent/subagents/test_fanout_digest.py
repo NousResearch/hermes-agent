@@ -198,6 +198,25 @@ PRICING_RED = _ran("python3 -m unittest test_rounding", 1, "FAILED (failures=1)"
     ((_ran("grep -rn zzz src", 1, "", exit_code_meaning="No matches found (not an error)"),), None),
     ((_ran("pytest -q; grep -rn TODO src", 1, "3 passed in 0.2s"),), None),
     ((_ran("npx eslint --max-warnings 0 src", 1, "✖ 2 problems (0 errors, 2 warnings)"),), None),
+    # An exit status nobody can read clears nothing while the output still reports a failure, wherever it stands.
+    ((_ran("pytest a; pytest b", 1, "1 failed\n1 failed"), EDIT, _ran("pytest a; pytest b", 0, "1 failed\n1 passed")),
+     "`pytest a; pytest b`"),
+    ((_ran("npx jest", 1, "Tests: 1 failed, 2 passed"), EDIT,
+      _ran("npx jest | tail", 0, "Test Suites: 1 failed, 2 passed\nTests: 3 passed, 3 total")), "`npx jest`"),
+    ((_ran("pytest a; pytest b; grep -rn TODO src", 1, "1 failed\n1 failed"), EDIT,
+      _ran("pytest a; pytest b; grep -rn TODO src", 1, "1 failed\n1 passed")), "`pytest a; pytest b; grep -rn TODO src`"),
+    ((_ran("pytest a; pytest b", 1, "1 failed\n1 passed"), EDIT, _ran("pytest a; pytest b", 0, "1 passed\n2 passed")), None),
+    ((_ran("npx jest", 1, "Tests: 1 failed"), EDIT,
+      _ran("npx jest | tail", 0, "✓ throws Error when empty\nTest Suites: 1 passed\nTests: 3 passed, 3 total")), None),
+    # Only the shell knows these folders, so the one the terminal reported counts.
+    ((_ran("cd /w", 0, "", cwd="/w"), _ran("cd ~/x && pytest a", 1, "1 failed", cwd="/home/u/x"), EDIT,
+      _ran("pytest a", 0, "1 passed")), None),
+    ((_ran("cd /w", 0, "", cwd="/w"), _ran("cd $DIR && pytest a", 1, "1 failed", cwd="/srv/x"), EDIT,
+      _ran("cd $DIR && pytest a", 0, "1 passed")), None),
+    ((_ran("cd /w", 0, "", cwd="/w"), _ran("pytest a", 1, "1 failed"), _ran("cd nope", 1, "bash: cd: nope: No such file"),
+      EDIT, _ran("pytest a", 0, "1 passed")), None),
+    ((_ran("cd /w", 0, "", cwd="/w"), _ran("cd ~/x && pytest a", 1, "1 failed", cwd="/home/u/x"),
+      _ran("cd /w && pytest a", 0, "1 passed", cwd="/w")), "`pytest a` in /home/u/x"),
 ])
 def test_a_failed_check_is_named_until_the_same_check_passes(steps, listed):
     checks = _checks(EDIT, *steps)
@@ -217,3 +236,55 @@ def test_an_uncondensed_result_keeps_the_receipt_it_always_had():
     from agent.completion_notices.digest import joined_result
     entry = {"task_index": 0, "status": "completed", "summary": "done", "checks": _checks(PRICING_RED)}
     assert set(joined_result({"results": [entry]}, ["g"], 40_000, "d")["results"][0]["checks"]) == {"runs", "files_changed", "note"}
+
+
+def _wide(*first):
+    return [*({"task_index": i, **entry} for i, entry in enumerate(first)), *(_good(i) for i in range(len(first), 30))]
+
+
+def test_digest_says_where_the_work_is_and_what_to_read_again():
+    tree = {"path": "/wt/one", "branch": "hermes-subagent/one", "commits": 2, "dirty": True, "pruned": False}
+    gone = {**tree, "pruned": True, "archive": "refs/hermes/archive/two"}
+    done = {"status": "completed", "exit_reason": "completed", "summary": "done"}
+    stale = _checks(_ran("pytest a", 0, "1 passed"), EDIT)
+    text = format_process_notification(_event(_wide(
+        {**done, "worktree": tree, "checks": stale}, {**done, "worktree": gone},
+        {"status": "failed", "error": "boom", "stale_paths": ["/w/read.py"]},
+        {**done, "stale_paths": ["/w/read.py", "/w/also.py"]}), 40_000))
+    rows = {i: next(line for line in text.splitlines() if f"GOAL-{i}." in line) for i in (0, 1, 9)}
+    assert "worktree /wt/one, branch hermes-subagent/one; uncommitted changes" in rows[0] and "1 passed check(s) STALE" in rows[0]
+    assert "branch hermes-subagent/one, archived as refs/hermes/archive/two" in rows[1]
+    assert text.count("/w/read.py") == 1 and "/w/also.py, /w/read.py" in text.split("ALSO")[1]
+    assert "[" not in rows[9]  # an ordinary child's line has none of it
+
+
+def test_each_waiting_child_shows_its_own_time_and_stop_id():
+    def waiting(sid, at):
+        return {"status": "waiting_to_resume", "error": "HTTP 429: limit", "subagent_id": sid,
+                "auto_resume": {"at": at, "attempt": 1}}
+    text = format_process_notification(_event(_wide(waiting("sa-one", 1_800_000_000), waiting("sa-two", 1_800_007_200)), 40_000))
+    lines = [line for line in text.splitlines() if "stop id:" in line]
+    assert ["sa-one" in lines[0], "sa-two" in lines[1]] == [True, True]
+    assert lines[0].split("at ")[1][:5] != lines[1].split("at ")[1][:5]
+
+
+def test_a_report_that_cannot_be_read_back_keeps_the_text_at_hand():
+    """A per-session container holds the complete output: this process sees only the part the parent was sent."""
+    results = _wide({"status": "completed", "exit_reason": "completed", "summary": "HEAD and TAIL of the report",
+                     "summary_full_path": "/root/.hermes/cache/spillover/only-in-the-container.txt"})
+    row = next(line for line in format_process_notification(_event(results, 40_000)).splitlines() if "GOAL-0." in line)
+    assert "complete output: /root/.hermes/cache/spillover/only-in-the-container.txt" in row
+    saved = re.search(r"full report: (\S+\.txt) \(start and end only", row)[1]
+    assert Path(saved).read_text(encoding="utf-8-sig").startswith("HEAD and TAIL of the report")
+
+
+def test_acp_shows_the_digest_of_a_condensed_batch():
+    from acp_adapter.tools import _format_delegate_result
+    from agent.completion_notices.digest import joined_result
+    results = _mixed()
+    out = joined_result({"results": results, "total_duration_seconds": 9.0}, [f"GOAL-{i}." for i in range(len(results))],
+                        40_000, "deleg_a")
+    shown = _format_delegate_result("delegate_task", out, {})
+    assert shown.startswith("Delegation results: 41 tasks in 9.0s")
+    assert "died, 5 times with the same error" in shown and "HTTP 401: key revoked" in shown
+    assert "<subagent_result>" not in shown

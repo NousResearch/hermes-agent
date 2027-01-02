@@ -9,10 +9,11 @@ import json
 from collections import Counter
 from typing import Any, Optional
 
+from agent.subagents.auto_resume import owed_records
 from agent.subagents.progress import _quiet
 from agent.subagents.registry import (
     _active_subagents, _active_subagents_lock, _list_payload, _owns_subagent_record, _recent_subagents,
-    _stop_requested, control_child,
+    _stop_requested, control_child, delegation_ids,
 )
 from tools.registry import tool_error
 
@@ -20,11 +21,15 @@ _FULL_ROWS = 12  # up to here `list` gives every child in full; above, one line 
 _LINES = 15  # children named per state in the condensed list
 _SILENT_S = 120.0  # no model token, tool step or heartbeat for this long
 
+_UNREAD = ("The session store did not answer: children waiting to resume may be missing here and may still resume. "
+           "Stop it again.")
 _OUTCOME_NOTES = {
     "queued": "queued: each sees the message after its current tool calls; if it ends first, its result says so.",
     "interrupt_requested": "interrupt_requested: each stops at its next step and its partial result still arrives.",
     "will_not_start": "will_not_start: it had not started and never will.",
-    "will_not_resume": "will_not_resume: it was waiting to resume by itself and no longer will.",
+    "will_not_resume": "will_not_resume: it was waiting to resume by itself and no longer will; its worktree is no "
+                       "longer kept.",
+    "waiting_to_resume": "waiting_to_resume: NOT steered. It is stopped and resumes by itself; steer it once it runs.",
     "not_started_yet": "not_started_yet: NOT steered. Steer it once action='list' shows it running.",
     "too_late": "too_late: it was finishing and did not take this.",
     "already_finished": "already_finished: nothing to do; action='continue' gives a finished child a follow-up.",
@@ -33,35 +38,46 @@ _OUTCOME_NOTES = {
 
 
 def _matches(record: dict[str, Any], target: str) -> bool:
-    return target in (record.get("group"), record.get("delegation_id"))
+    return target == record.get("group") or target in delegation_ids(record)
 
 
-def _members(target: str, parent_agent: Any) -> list[tuple[str, dict[str, Any]]]:
-    """This conversation's children of *target* in task order: the live ones, and the finished ones of the same calls.
-    Empty when *target* names a single child or nothing is known under it."""
+def _members(target: str, parent_agent: Any, owed: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+    """This conversation's children of *target* in task order: the live ones, the ones in *owed* (waiting to resume:
+    only their stored rows know them after a restart), and the finished ones of the same calls. Empty when *target*
+    names a single child or nothing is known under it."""
     with _active_subagents_lock:
         if target in _active_subagents or target in _recent_subagents:
             return []
         live = {sid: r for sid, r in _active_subagents.items() if _matches(r, target)}
         finished = {sid: r for sid, r in _recent_subagents.items() if sid not in live and _matches(r, target)}
     live = {sid: r for sid, r in live.items() if _owns_subagent_record(r, parent_agent)}
-    calls = {r.get("delegation_id") for r in live.values()}
-    # A group name can be used again by a later call: with one of them live, the older call's children are not meant.
+    waiting = {sid: r for sid, r in owed.items() if _matches(r, target)}
+    calls = {i for r in live.values() for i in delegation_ids(r)}
+    # A group name can be used again by a later call: with one of them live, the older call's finished children are
+    # not meant. One that still resumes by itself always is.
     finished = {sid: r for sid, r in finished.items()
-                if (not live or r.get("delegation_id") in calls) and _owns_subagent_record(r, parent_agent)}
-    return sorted({**finished, **live}.items(), key=lambda m: (str(m[1].get("delegation_id")), m[1].get("task_index") or 0))
+                if (not live or calls & delegation_ids(r)) and _owns_subagent_record(r, parent_agent)}
+    return sorted({**finished, **waiting, **live}.items(), key=lambda m: (str(m[1].get("delegation_id")), m[1].get("task_index") or 0))
 
 
 def control_group(action: str, target: str, message: Optional[str], parent_agent: Any, *, by: str) -> Optional[str]:
     """Tool result for steering or stopping every child of *target*; None when *target* is not a group."""
-    members = _members(target, parent_agent)
+    # Read before the live map: a child the scheduler starts in between is then in one of the two.
+    owed = owed_records(parent_agent, claimed=True)
+    members = _members(target, parent_agent, owed or {})
     if not members:
         return None
-    children = [{"subagent_id": sid, "task_index": record.get("task_index"),
-                 "outcome": control_child(action, sid, message, parent_agent, by=by)[0]} for sid, record in members]
+
+    def outcome(sid: str) -> str:
+        done = control_child(action, sid, message, parent_agent, by=by)[0]
+        return "waiting_to_resume" if action == "steer" and done == "already_finished" and sid in (owed or {}) else done
+    children = [{"subagent_id": sid, "task_index": record.get("task_index"), "outcome": outcome(sid)}
+                for sid, record in members]
     counts = Counter(str(child["outcome"]) for child in children)
     return json.dumps({"action": action, "target": target, "count": len(children), "outcomes": dict(counts),
-                       "children": children, "note": " ".join(_OUTCOME_NOTES[o] for o in counts)}, ensure_ascii=False)
+                       "children": children, "note": " ".join([*(_OUTCOME_NOTES[o] for o in counts),
+                                                           *([_UNREAD] if owed is None and action == "stop" else [])])},
+                      ensure_ascii=False)
 
 
 # ── One-look status ─────────────────────────────────────────────────────────
@@ -101,10 +117,11 @@ def _line(row: dict[str, Any]) -> str:
 
 def list_status(parent_agent: Any, target: str = "") -> str:
     """action='list': every child in full while they are few, else counts and the children that need a look."""
-    payload = _list_payload(parent_agent)
+    owed = owed_records(parent_agent) or {}
+    payload = _list_payload(parent_agent, owed)
     with _active_subagents_lock:
         records = {row["subagent_id"]: _active_subagents.get(row["subagent_id"]) or {} for row in payload["subagents"]}
-        groups = {row["subagent_id"]: (records[row["subagent_id"]] or _recent_subagents.get(row["subagent_id"]) or {})
+        groups = {row["subagent_id"]: (records[row["subagent_id"]] or owed.get(row["subagent_id"]) or {})
                   for row in payload["subagents"]}
     rows = []
     for row in payload["subagents"]:

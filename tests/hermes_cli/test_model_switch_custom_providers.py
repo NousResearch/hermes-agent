@@ -1178,26 +1178,22 @@ def test_list_authenticated_providers_same_url_different_keys_disambiguated(monk
     monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
 
-    providers = list_authenticated_providers(
-        user_providers={},
-        custom_providers=[
-            {"name": "OpenAI — key A", "base_url": "https://api.openai.com/v1",
-             "api_key": "sk-AAA", "model": "gpt-5.4"},
-            {"name": "OpenAI — key B", "base_url": "https://api.openai.com/v1",
-             "api_key": "sk-BBB", "model": "gpt-4.6"},
-        ],
-        max_models=50,
-    )
-
+    endpoints = [
+        {"name": "OpenAI — key A", "base_url": "https://api.openai.com/v1",
+         "api_key": "sk-AAA", "model": "gpt-5.4"},
+        {"name": "OpenAI — key B", "base_url": "https://api.openai.com/v1",
+         "api_key": "sk-BBB", "model": "gpt-4.6"},
+    ]
+    providers = list_authenticated_providers(user_providers={}, custom_providers=endpoints, max_models=50)
     custom_groups = [p for p in providers if p.get("is_user_defined")]
     assert len(custom_groups) == 2
-    slugs = sorted(p["slug"] for p in custom_groups)
-    # First group keeps the base slug, second gets a numeric suffix
-    assert slugs == ["custom:openai", "custom:openai-2"]
-    # Each row has a distinct model
     models = {p["slug"]: p["models"] for p in custom_groups}
-    assert models["custom:openai"] == ["gpt-5.4"]
-    assert models["custom:openai-2"] == ["gpt-4.6"]
+    assert models == {"custom:openai": ["gpt-5.4"], "custom:openai-2": ["gpt-4.6"]}
+    for slug, endpoint in zip(sorted(models), endpoints):
+        resolved = resolve_provider_full(slug, user_providers={}, custom_providers=endpoints)
+        assert resolved is not None
+        assert resolved.name == endpoint["name"]
+        assert resolved.base_url == endpoint["base_url"]
 
 
 def test_list_authenticated_providers_same_url_different_key_env_and_api_mode_stay_separate(monkeypatch):

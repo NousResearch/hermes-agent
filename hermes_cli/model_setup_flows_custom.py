@@ -12,7 +12,7 @@ import os
 import urllib.parse
 
 from hermes_cli.cli_output import line_input
-from hermes_cli.providers import custom_provider_slug
+from hermes_cli.providers import custom_provider_credentials, custom_provider_slug
 from hermes_cli.model_setup_flows_common import (
     _HTTP, _ask, _commit_model_config, _load_config_model_section,
     _prune_replaced_custom_model_config_credentials, _radiolist, _say)
@@ -327,10 +327,10 @@ def _discover_named_custom_models(provider_info: dict, api_key: str, configured_
     # _save_discovered_models_to_config. A failed save is non-fatal.
     if live_models:
         with contextlib.suppress(Exception):
-            from hermes_cli.model_switch_providers import _entry_credentials, _save_discovered_models_to_config
+            from hermes_cli.model_switch_providers import _save_discovered_models_to_config
             _save_discovered_models_to_config(
                 base_url, live_models, api_mode=api_mode, headers=extra_headers or None,
-                credential_identity=_entry_credentials(provider_info, "key_env", "api_key_env")[2])
+                credential_identity=custom_provider_credentials(provider_info, "key_env", "api_key_env")[2])
     return models, native_catalog_empty
 
 

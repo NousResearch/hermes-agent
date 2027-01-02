@@ -13,9 +13,16 @@ import time
 import threading as _threading
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
-from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
+from agent.command_token_source import materialize_probe_api_key
 from hermes_cli.catalog_reach import watch_catalog_requests
-from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label
+from hermes_cli.providers import (
+    custom_provider_aliases,
+    custom_provider_credentials,
+    custom_provider_display_prefix,
+    custom_provider_groups,
+    custom_provider_slug,
+    get_label,
+)
 from utils import base_url_host_matches, same_base_url_origin
 
 # Log-record parity with the origin module.
@@ -53,7 +60,7 @@ def _save_discovered_models_to_config(
                 continue
             if headers is not None and _extra_headers_from_config(entry) != headers:
                 continue
-            if credential_identity is not None and _entry_credentials(entry, "key_env", "api_key_env")[2] != credential_identity:
+            if credential_identity is not None and custom_provider_credentials(entry, "key_env", "api_key_env")[2] != credential_identity:
                 continue
             if not _discovered_catalog_stale(entry, model_ids):
                 continue
@@ -701,16 +708,6 @@ def _entry_api_mode(entry: dict) -> str | None:
     return str(entry.get("api_mode") or entry.get("transport") or "").strip().lower() or None
 
 
-def _entry_credentials(entry: dict, *key_env_keys: str) -> tuple[Any, str, str]:
-    """Unminted credential, env fallback, and stable grouping identity."""
-    key_env = str(next((entry.get(k) for k in key_env_keys if entry.get(k)), "")).strip()
-    source = build_command_token_provider(entry.get("key_cmd", ""), entry.get("name") or "custom")
-    if source is not None:
-        return source, key_env, source.cache_identity
-    inline_api_key = str(entry.get("api_key", "") or "").strip()
-    return inline_api_key, key_env, inline_api_key or (f"env:{key_env}" if key_env else "")
-
-
 def _discover_flag(entry: dict):
     """``discover_models`` (default True); ``"false"/"no"/"0"`` strings mean False."""
     discover = entry.get("discover_models", True)
@@ -719,16 +716,11 @@ def _discover_flag(entry: dict):
     return discover
 
 
-def _display_prefix(name: str) -> str:
-    """Text before the per-model separator Hermes's own writer uses ("—" / " - ")."""
-    return next((name.split(sep)[0].strip() for sep in ("—", " - ") if sep in name), name)
-
-
 def _group_display_name(display_name: str) -> str:
     """Section-3 row label: strip the per-model suffix and trailing version tokens ("Palantir
     Claude 4.7 Opus" -> "Palantir Claude") — cut at the first token containing a digit, only when
     >= 2 words remain (avoids over-trimming)."""
-    grp_display = _display_prefix(display_name)
+    grp_display = custom_provider_display_prefix(display_name)
     toks = grp_display.split()
     cut_at = next((i for i, t in enumerate(toks) if any(c.isdigit() for c in t.strip(".,()"))), None)
     if cut_at is not None and cut_at >= 2:
@@ -1192,7 +1184,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
             continue
         display_name = coerce_provider_id(ep_cfg.get("name")) or ep_name
         api_url = _entry_base_url(ep_cfg, ("base_url", "api", "url"))
-        inline_api_key, key_env, cred_identity = _entry_credentials(ep_cfg, "key_env", "api_key_env")
+        inline_api_key, key_env, cred_identity = custom_provider_credentials(ep_cfg, "key_env", "api_key_env")
         headers = _extra_headers_from_config(ep_cfg)
         group_key = (_norm_url(api_url), cred_identity, _entry_api_mode(ep_cfg), tuple(sorted(headers.items())))
 
@@ -1309,51 +1301,20 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
     entries on one host become one "Ollama" row; distinct prefixes sharing a proxy URL keep
     their own rows."""
     from hermes_cli.model_switch import _scoped_key_env
-    from hermes_cli.config import coerce_provider_id
-    groups: dict[tuple, dict] = {}
-    for entry in custom_providers:
-        if not isinstance(entry, dict):
-            continue
-        raw_name = coerce_provider_id(entry.get("name"))
-        api_url = str(_entry_base_url(entry) or "").strip().rstrip("/")
-        if not raw_name or not api_url:
-            continue
-        inline_api_key, key_env, cred_identity = _entry_credentials(entry, "key_env")
-        api_key = inline_api_key or _scoped_key_env(key_env)
-        api_mode = _entry_api_mode(entry)
-        discover = _discover_flag(entry)
-        entry_extra_headers = _extra_headers_from_config(entry)
-        prefix = _display_prefix(raw_name)
-        provider_key = str(entry.get("provider_key") or "").strip()
-        group_key = (api_url, cred_identity, api_mode, tuple(sorted(entry_extra_headers.items())), prefix.lower())
-        display_name = prefix or raw_name
-        grp = groups.setdefault(group_key, {
-            "slug": custom_provider_slug(display_name, provider_key), "name": display_name,
-            "api_url": api_url, "api_key": "", "credential_identity": cred_identity, "models": [], "has_explicit_models": False,
-            "discover_models": True, "api_mode": api_mode, "extra_headers": entry_extra_headers,
-            "aliases": set()})
-        grp["api_key"] = grp["api_key"] or api_key  # first member with a key wins
-        grp["discover_models"] = grp["discover_models"] and discover  # one opt-out pins the whole row
-        grp["aliases"].update(custom_provider_aliases(raw_name, provider_key))
-        # ``model:`` is only the active selection; every configured model lives under ``models:``.
-        _absorb_entry_models(grp, entry, (entry.get("model") or "").strip())
-
-    section4_slugs: set = set()
+    groups = custom_provider_groups(custom_providers)
     current_url_group_count = sum(
-        1 for grp in groups.values()
+        1 for grp in groups
         if b.current_base_url_norm and _norm_url(grp["api_url"]) == b.current_base_url_norm)
-    for grp in groups.values():
-        api_url, api_key, slug = grp["api_url"], grp.get("api_key", ""), grp["slug"]
+    for grp in groups:
+        api_url, slug = grp["api_url"], grp["slug"]
         # Slug claimed by a built-in/overlay/providers: row -> skip (don't shadow).
-        if slug.lower() in b.seen_slugs and slug.lower() not in section4_slugs:
+        if slug in b.seen_slugs:
             continue
-        # Two custom endpoints with the same cleaned name: suffix a counter so both stay visible.
-        if slug.lower() in section4_slugs:
-            base_slug, n = slug, 2
-            while f"{base_slug}-{n}".lower() in b.seen_slugs:
-                n += 1
-            slug = f"{base_slug}-{n}"
-            grp["slug"] = slug
+        api_key = grp["api_key"] or _scoped_key_env(grp["key_env"])
+        grp.update(models=[], has_explicit_models=False, discover_models=True)
+        for entry in grp["entries"]:
+            grp["discover_models"] = grp["discover_models"] and _discover_flag(entry)
+            _absorb_entry_models(grp, entry, (entry.get("model") or "").strip())
         grp_url_norm = _norm_url(api_url)
         pair_key = (str(grp["name"]).strip().lower(), grp_url_norm)
         if pair_key[0] and pair_key[1] and pair_key in b.section3_pairs:
@@ -1384,7 +1345,6 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
         elif b.incomplete_catalogs is not None and api_url and grp.get("discover_models", True):
             b.incomplete_catalogs.add(slug)
         b.add_endpoint_row(slug, grp["name"], grp["api_url"], grp["models"], is_current, native_catalog_empty, asked=asked)
-        section4_slugs.add(slug.lower())
 
 
 def _build_curated_lists(current_provider: str, current_base_url: str, current_model: str,

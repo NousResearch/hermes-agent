@@ -6,6 +6,8 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.command_token_source import build_command_token_provider
+from hermes_cli.config_providers import coerce_provider_id, normalize_extra_headers
 from utils import base_url_host_matches, base_url_hostname
 
 logger = logging.getLogger(__name__)
@@ -553,6 +555,11 @@ def resolve_user_provider(name: str, user_config: dict[str, Any]) -> Optional[Pr
                       entry.get("transport", "openai_chat") or "openai_chat")
 
 
+def custom_provider_display_prefix(name: str) -> str:
+    """Text before the per-model separator Hermes uses for grouped endpoints."""
+    return next((name.split(sep)[0].strip() for sep in ("—", " - ") if sep in name), name)
+
+
 def custom_provider_slug(display_name: str, provider_key: str = "") -> str:
     """Stable ``custom:`` identity for a configured provider: keyed ``providers:`` entries use their
     config key (survives display-name changes); legacy ``custom_providers:`` entries have no key,
@@ -576,6 +583,59 @@ def custom_provider_aliases(display_name: str, provider_key: str = "") -> frozen
             if suffix:
                 aliases.update({suffix, f"custom:{normalized}"})
     return frozenset(aliases)
+
+
+def custom_provider_credentials(entry: dict, *key_env_keys: str) -> tuple[Any, str, str]:
+    """Unminted credential, env fallback, and stable grouping identity."""
+    key_env = str(next((entry.get(k) for k in key_env_keys if entry.get(k)), "")).strip()
+    source = build_command_token_provider(entry.get("key_cmd", ""), entry.get("name") or "custom")
+    if source is not None:
+        return source, key_env, source.cache_identity
+    inline_api_key = str(entry.get("api_key", "") or "").strip()
+    return inline_api_key, key_env, inline_api_key or (f"env:{key_env}" if key_env else "")
+
+
+def custom_provider_groups(custom_providers: list[dict[str, Any]]) -> list[dict]:
+    """Group picker rows and assign their slugs without probing or minting credentials."""
+    groups: dict[tuple, dict] = {}
+    for entry in custom_providers:
+        if not isinstance(entry, dict):
+            continue
+        name = coerce_provider_id(entry.get("name"))
+        url = str(entry.get("base_url") or entry.get("url") or entry.get("api") or "").strip()
+        api_url = url.rstrip("/")
+        if not name or not api_url:
+            continue
+        key = str(entry.get("provider_key") or "").strip()
+        prefix = custom_provider_display_prefix(name) or name
+        api_key, key_env, identity = custom_provider_credentials(entry, "key_env")
+        mode = str(entry.get("api_mode") or entry.get("transport") or "").strip().lower() or None
+        headers = normalize_extra_headers(entry.get("extra_headers"))
+        group_key = (api_url, identity, mode, tuple(sorted(headers.items())), prefix.lower())
+        provider = _user_pdef(custom_provider_slug(name, key), name, url, key_env)
+        group = groups.setdefault(group_key, {
+            "name": prefix, "slug": custom_provider_slug(prefix, key), "provider": provider,
+            "api_url": api_url, "api_key": api_key, "key_env": key_env, "credential_identity": identity,
+            "api_mode": mode, "extra_headers": headers, "aliases": set(), "entries": []})
+        group["entries"].append(entry)
+        group["aliases"].update(custom_provider_aliases(name, key))
+        if provider.id < group["provider"].id:
+            group["provider"] = provider
+            group["slug"] = custom_provider_slug(prefix, key)
+
+    # Reserve exact names (including literal numeric suffixes) before allocating display aliases.
+    # Assign by canonical identity so reordering config cannot redirect an existing pick.
+    reserved = {alias for group in groups.values() for alias in group["aliases"]}
+    used: set[str] = set()
+    for group in sorted(groups.values(), key=lambda g: g["provider"].id):
+        base = slug = group["slug"]
+        n = 2
+        while slug in used or (slug in reserved and slug not in group["aliases"]):
+            slug = f"{base}-{n}"
+            n += 1
+        group["slug"] = slug
+        used.add(slug)
+    return list(groups.values())
 
 
 def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str, Any]]]) -> Optional[ProviderDef]:
@@ -604,6 +664,10 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
             return pdef
     if requested == "custom" and first_valid:
         return first_valid
+    if requested.startswith("custom:"):
+        for group in custom_provider_groups(custom_providers):
+            if group["slug"] == requested:
+                return group["provider"]
     return None
 
 

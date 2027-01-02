@@ -6,6 +6,7 @@ Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO
 """
 import logging
 import time
+from typing import Any
 
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 from agent.message_sanitization import matches_reasoning_echo_family
@@ -84,6 +85,48 @@ def unset_reasoning_default(agent) -> dict | None:
     if getattr(agent, "_ollama_num_ctx", None) and not agent._ollama_supports_thinking_cached():
         return None
     return dict(default)
+
+
+def is_reasoning_disabled(api_kwargs: dict[str, Any] | None = None, agent: Any = None) -> bool:
+    """Return True when the request or agent explicitly disabled reasoning (e.g. effort == 'none')."""
+    if isinstance(api_kwargs, dict):
+        effort = api_kwargs.get("reasoning_effort")
+        if isinstance(effort, str) and effort.strip():
+            return effort.strip().lower() == "none"
+        extra_body = api_kwargs.get("extra_body")
+        if isinstance(extra_body, dict):
+            if extra_body.get("enable_thinking") is False:
+                return True
+            reasoning = extra_body.get("reasoning")
+            if isinstance(reasoning, dict):
+                if reasoning.get("enabled") is False:
+                    return True
+                r_effort = reasoning.get("effort")
+                if isinstance(r_effort, str) and r_effort.strip():
+                    return r_effort.strip().lower() == "none"
+                if reasoning.get("enabled") is True:
+                    return False
+            thinking = extra_body.get("thinking")
+            if isinstance(thinking, dict):
+                t_type = str(thinking.get("type") or "").strip().lower()
+                if t_type == "disabled":
+                    return True
+                if t_type == "enabled":
+                    return False
+    if agent is None or getattr(agent, "_reasoning_disable_rejected", False):
+        return False
+    agent_dict = getattr(agent, "__dict__", None)
+    if isinstance(agent_dict, dict) and "_wire_reasoning_config" in agent_dict:
+        rc = agent_dict["_wire_reasoning_config"]
+    else:
+        rc = getattr(agent, "reasoning_config", None)
+    if isinstance(rc, dict):
+        if rc.get("enabled") is False:
+            return True
+        c_effort = rc.get("effort")
+        if isinstance(c_effort, str) and c_effort.strip().lower() == "none":
+            return True
+    return False
 
 
 class ReasoningParamsMixin:

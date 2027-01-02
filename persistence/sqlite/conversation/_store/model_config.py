@@ -6,6 +6,7 @@ import json
 from typing import Any, Callable, Optional
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
+from persistence.sqlite.conversation._store.list_journal import journal_marker_patch
 
 
 def update_conversation_model_config_value(db, session_id: str, key: str,
@@ -23,7 +24,9 @@ def update_conversation_model_config_value(db, session_id: str, key: str,
         if row is None:
             return None
         config = _parse_model_config(row[0])
-        if (value := update(config.get(key))) is None:
+        value = update(config.get(key))
+        journal_marker_patch(conn, tip, config, {key: value})
+        if value is None:
             config.pop(key, None)
         else:
             config[key] = value

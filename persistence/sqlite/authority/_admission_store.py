@@ -23,6 +23,7 @@ from persistence.authority.admissions import (
 from persistence.core.errors import AuthorityRefusal
 
 from .._schema import _delete_meta, _meta_row
+from ..conversation._store.list_journal import journal_generation
 from ..conversation._store.turn_clock import sync_turn_clock
 from ._admission_owner import authorize_admission, close_discarded_turn
 from ._queue_hold import add_held, held_requests, inherit_hold, release_hold, resume_hold
@@ -241,6 +242,8 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
             raise AuthorityRefusal('queue_held')
         generation = session['runtime_generation'] + 1
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation, session_id))
+        if generation <= 2 and session['source'] == 'oneshot':
+            journal_generation(conn, session_id)
         # The transcript high-water mark at the claim (``messages.id`` is AUTOINCREMENT across every
         # session): a row above it on this conversation was written by this turn, so settlement can
         # tell this turn's own failed-turn boundary from an earlier turn's (#134889 GW-21), and a
@@ -324,6 +327,8 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
             conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,transcript_mark=NULL,"
                          "started_at=NULL WHERE admission_id=? AND status='started'", (member_epoch, member_id))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
+        if generation <= 2 and session['source'] == 'oneshot':
+            journal_generation(conn, row['target_session_id'], -1)
         _drop_wait(conn, admission_id, *(member['admission_id'] for member in others))
         sync_turn_clock(conn, row['target_session_id'])
         return _row(_admission(conn, admission_id))

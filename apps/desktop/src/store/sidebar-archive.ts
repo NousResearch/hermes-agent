@@ -109,7 +109,7 @@ async function fetchArchivedSessionsWithCoverage(): Promise<ArchivedSessionsPage
   let offset = 0
 
   for (let pageIndex = 1; ; pageIndex += 1) {
-    const page = await listAllProfileSessions(ARCHIVED_FETCH_PAGE_SIZE, 0, 'only', 'recent', 'all', {}, offset)
+    const page = await listAllProfileSessions(ARCHIVED_FETCH_PAGE_SIZE, 0, 'only', 'recent', 'all', { sync: 'sync' }, offset)
 
     noteCoverage(page, excludedConnections, excludedProfiles)
     const tally = ingestPage(page.sessions, seen, sessions)

@@ -72,6 +72,7 @@ import {
 } from '@/store/sidebar-snapshot'
 import { windowCloudMachineParked } from '@/store/window-machine-redial'
 
+import type { ListSyncMode } from '../../../../electron/session-list-sync-mark'
 import { refreshCronJobs as refreshCronJobsStore } from '../../cron/cron-actions'
 
 import { deepenAgent, forgetAgentDepth, refusesAgentRead, restoreAgentDepth, withAgentPages } from './agent-recents'
@@ -376,7 +377,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
         sources: allMessagingSessionSourceIds(),
         excludeSources: MESSAGING_EXCLUDED_SOURCES,
-        perConnection: true
+        perConnection: true,
+        sync: 'sync'
       })
     }
 
@@ -488,7 +490,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
           source: platform,
-          perConnection: true
+          perConnection: true,
+          sync: 'more'
         })
       }
 
@@ -583,7 +586,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
    *  profile (fetch via its logical route) so its Telegram threads land in
    *  the messaging slice instead of the ambient profile's (#126732). */
   const refreshSessions = useCallback(
-    async (shouldPublish: () => boolean = () => true) => {
+    async (shouldPublish: () => boolean = () => true, sync: ListSyncMode = 'sync') => {
       const sessionProfile = sidebarFetchProfile(profileScope)
       // Failure maps are keyed by the backend name too (a remote alias fetches as the alias).
       const retryProfiles = sidebarRetryProfiles(profileScope)
@@ -660,10 +663,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
             messagingSources: allMessagingSessionSourceIds(),
-            messagingExclude: MESSAGING_EXCLUDED_SOURCES
+            messagingExclude: MESSAGING_EXCLUDED_SOURCES,
+            sync
           })
 
-          return withAgentPages(answer, { owner, scope: sessionProfile })
+          return withAgentPages(answer, { owner, scope: sessionProfile, sync })
         }
 
         let activationEpoch = gatewayActivationEpoch()
@@ -933,7 +937,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       const growShared = () => {
         bumpSessionsLimit()
 
-        return refreshSessions()
+        return refreshSessions(undefined, 'more')
       }
 
       const own = agent && isOwnAgent(agent, getApiRequestConnection())
@@ -946,7 +950,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       const owner = getApiRequestConnection()
       const opened = $agentChatDepths.get()[agentSidebarKey(agent)]
       deepenAgent(agent, owner)
-      await refreshSessions()
+      await refreshSessions(undefined, 'more')
       const failure = agentChatPage($agentChatPages.get(), agent, owner)?.error
 
       if (failure && !own && refusesAgentRead(failure)) {
@@ -980,7 +984,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           unfilteredLimit.current ??= $sessionsLimit.get()
 
           if (raiseSessionsLimit(SIDEBAR_FILTERED_PAGE_SIZE)) {
-            void refreshSessions()
+            void refreshSessions(undefined, 'more')
           }
         } else if (unfilteredLimit.current !== null) {
           const restored = unfilteredLimit.current

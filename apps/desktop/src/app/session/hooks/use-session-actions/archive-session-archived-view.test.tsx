@@ -98,6 +98,9 @@ async function mountHarness(): Promise<Handle> {
   return handle!
 }
 
+/** The Archived view's first page, read through the window the transport holds for it. */
+const ARCHIVED_READ = [500, 0, 'only', 'recent', 'all', { sync: 'sync' }, 0]
+
 describe('archiveSession with the Archived view open', () => {
   beforeEach(() => {
     setSessions([liveSession()])
@@ -118,7 +121,7 @@ describe('archiveSession with the Archived view open', () => {
     await act(() => handle.archiveSession('live-1'))
 
     expect(vi.mocked(setSessionArchived)).toHaveBeenCalledWith('live-1', true, 'default')
-    expect(listArchived).toHaveBeenCalledWith(500, 0, 'only', 'recent', 'all', {}, 0)
+    expect(listArchived).toHaveBeenCalledWith(...ARCHIVED_READ)
   })
 
   it('reads nothing when the Archived view is closed', async () => {
@@ -126,6 +129,6 @@ describe('archiveSession with the Archived view open', () => {
 
     await act(() => handle.archiveSession('live-1'))
 
-    expect(listArchived).not.toHaveBeenCalledWith(500, 0, 'only', 'recent', 'all', {}, 0)
+    expect(listArchived).not.toHaveBeenCalledWith(...ARCHIVED_READ)
   })
 })

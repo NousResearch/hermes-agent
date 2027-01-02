@@ -1005,6 +1005,9 @@ def _heal_reset_rows_carrying_a_delegate_marker(holder: StoreHolder, cursor: sql
     except sqlite3.OperationalError as exc:
         logger.debug("reset-row delegate-marker heal skipped: %s", exc)
         return
+    from persistence.sqlite.conversation._store.list_journal import journal_listing_change
+    for session_id in ids:
+        journal_listing_change(cursor, session_id)
     _index_healed_rows_for_trigram(holder, cursor, ids)
     logger.warning("Healed %d chat session(s) hidden by a stray _delegate_from marker (#109073)", healed)
 

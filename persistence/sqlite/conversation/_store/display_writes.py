@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import _MERGE_DISPLAY_META
+from persistence.sqlite.conversation._store.list_journal import journaled_message
 from persistence.sqlite.conversation._store.messages import _encode_display_metadata
 from persistence.sqlite.conversation._store.messages_sql import _scrub_surrogates
 
@@ -34,6 +35,8 @@ def merge_message_display_metadata(holder: StoreHolder, session_id: str, row_id:
         params.append(_encode_display_metadata(display_metadata))
     if not sets:
         return 0
-    return holder._write_rowcount(
-        f"UPDATE messages SET {', '.join(sets)} WHERE id = ? AND session_id = ? AND active = 1",
-        (*params, row_id, session_id))
+    def _do(conn) -> int:
+        with journaled_message(conn, session_id, row_id):
+            return conn.execute(f"UPDATE messages SET {', '.join(sets)} WHERE id = ? AND session_id = ? AND active = 1",
+                                (*params, row_id, session_id)).rowcount
+    return holder._execute_write(_do)

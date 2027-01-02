@@ -15,13 +15,12 @@ from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
-from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND
 from persistence.conversation.search import SenderScope
 from persistence.conversation.sessions import path_text, repo_root_text, LOCAL_CHAT_PREFIX
 from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
-    _sql_last_message_at, _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
+    _sql_last_message_at, _sql_refused_shown, _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql, _NOT_A_BARE_ONESHOT_SQL,
 )
 from persistence.sqlite.conversation._store.compression import (
@@ -33,6 +32,7 @@ from persistence.sqlite.conversation._store.messages import _bump_conversation_g
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
 from persistence.sqlite.conversation._store.turn_clock import clear_activity, restore_turn_clock, stamp_activity
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
+from persistence.sqlite.conversation._store.list_journal import LISTING_MARKERS, journal_listing_change, journal_marker_patch, journal_surviving_parents
 
 
 logger = logging.getLogger("hermes_state")
@@ -123,8 +123,7 @@ def _voice_chat_sql(model_config: str) -> str:
 # chat clears the ordinary one-message floor with none (a higher floor still needs its messages), and so
 # does one whose only message is shown but kept from the model (refused, or stopped before its turn began).
 _LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_chat_sql('s.model_config')})
-    OR (? <= 1 AND s.message_count = 0 AND EXISTS (SELECT 1 FROM messages kept WHERE kept.session_id = s.id
-        AND kept.compacted = 1 AND kept.display_kind = '{CONTENT_REFUSED_DISPLAY_KIND}'))
+    OR (? <= 1 AND s.message_count = 0 AND {_sql_refused_shown()})
     OR (s.end_reason = 'compression' AND EXISTS (
     WITH RECURSIVE _lin(id) AS (
         SELECT s.id
@@ -540,7 +539,7 @@ def reopen_session(holder: StoreHolder, session_id: str) -> None:
     reopened and re-ended later still owns reset children from its earlier boundaries."""
     def _do(conn):
         _retire_undrained_queue_rows_conn(conn, session_id)
-        conn.execute(
+        for row in conn.execute(
             "UPDATE sessions AS child SET model_config = json_set("
             "COALESCE(child.model_config, '{}'), '$._reset_from', child.parent_session_id) "
             f"WHERE child.parent_session_id = ? AND {_sql_json_extract('child.model_config', '$._reset_from')} IS NULL "
@@ -548,9 +547,10 @@ def reopen_session(holder: StoreHolder, session_id: str) -> None:
             f"AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL "
             "AND COALESCE(child.source, '') != 'tool' "
             "AND child.started_at >= (SELECT p.started_at FROM sessions p WHERE p.id = child.parent_session_id) "
-            f"AND {_legacy_reset_child_sql('child', _session_ids_placeholders(_RESET_END_REASONS))}",
+            f"AND {_legacy_reset_child_sql('child', _session_ids_placeholders(_RESET_END_REASONS))} RETURNING id",
             (session_id, *_RESET_END_REASONS),
-        )
+        ).fetchall():
+            journal_listing_change(conn, row[0])
         conn.execute(
             "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (session_id,),
         )
@@ -702,10 +702,14 @@ def update_session_meta(
 ) -> None:
     """Update model_config and (COALESCE) optionally model."""
     holder.flush_token_counts()  # barrier against queued token deltas — see update_session_model
-    holder._write_sql(
-        "UPDATE sessions SET model_config = ?, model = COALESCE(?, model) WHERE id = ?",
-        (model_config_json, model, session_id),
-    )
+    def _do(conn):
+        row = conn.execute("SELECT model_config FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if row is not None:
+            after = _parse_model_config(model_config_json)
+            journal_marker_patch(conn, session_id, _parse_model_config(row[0]), {k: after.get(k) for k in LISTING_MARKERS})
+        conn.execute("UPDATE sessions SET model_config = ?, model = COALESCE(?, model) WHERE id = ?",
+                     (model_config_json, model, session_id))
+    holder._execute_write(_do)
 
 
 def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Optional[str]) -> None:
@@ -790,6 +794,7 @@ def _merge_model_config_json(
             raise ValueError(f"Session not found: {session_id}")
         return _MODEL_CONFIG_ROW_MISSING
     config = _parse_model_config(row[0])
+    journal_marker_patch(conn, session_id, config, patch)
     for key, value in patch.items():
         if value is None:
             config.pop(key, None)
@@ -1815,6 +1820,7 @@ def discard_unadmitted_session(holder: StoreHolder, session_id: str, *, media_ro
             "SELECT 1 FROM session_admissions WHERE target_session_id=? UNION ALL "
             "SELECT 1 FROM worker_executions WHERE session_id=? LIMIT 1", (session_id, session_id)).fetchone():
             return None
+        journal_surviving_parents(conn, [session_id])
         conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
         cur = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         return (session_id,) if cur.rowcount > 0 else ()

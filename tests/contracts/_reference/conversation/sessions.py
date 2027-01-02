@@ -48,7 +48,7 @@ from ..backend import InMemoryBackend, register_repository
 from ..housekeeping.maintenance import newest_imported_timestamp
 from .transcript_store import _messages_namespace, advance_conversation_generation, newest_transcript_timestamp
 from .sessions_delete import SessionDeleteMixin
-from .sessions_listing import SessionListingMixin
+from .sessions_pages import SessionPagesMixin
 from .sessions_titles_config import MARKER_BY_KIND as _MARKER_BY_KIND
 from .sessions_titles_config import SessionTitlesConfigMixin, sync_lineage_markers, tool_pin_text
 from .sessions_titles_config import ascii_lower as _ascii_lower
@@ -210,7 +210,7 @@ def _cooldown_columns(cooldown: Any) -> dict[str, Any]:
     return {"compression_failure_cooldown_until": cooldown.until, "compression_failure_error": cooldown.error}
 
 
-class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, SessionListingMixin):
+class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, SessionPagesMixin):
     """See module docstring; semantics follow persistence/conversation/sessions.py exactly."""
 
     def __init__(self, backend: InMemoryBackend) -> None:

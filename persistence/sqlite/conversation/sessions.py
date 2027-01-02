@@ -20,6 +20,7 @@ from persistence.conversation.sessions import (
     PickerRoot, PickerSegment, RecentBrowseQuery, RecentBrowseTimeout,
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
     SessionCountQuery, SessionCwdUsage, SessionEdge, SessionExists, SessionFacetEntry, SessionLifecycleStatus,
+    SessionChangeMark, SessionListChanges, SessionListKey, SessionListPage, check_paged_query,
     SessionLineageKind, SessionListEntry, SessionListRow, SessionOrder, SessionQuery, SessionRecencyEntry,
     SessionRecord, SessionTitleRef, SessionWindow, SkillScaffoldedSession, TitleConflict, TitleSource, is_corrupt_model_config,
 )
@@ -31,7 +32,7 @@ from .._holder import StoreHolder
 from .._schema import TITLE_SOURCE_USER
 from .._schema_ddl import _RESET_CHILD_SQL, _sql_json_extract
 from .._state.common import _shape_preview
-from ._store import stored_reads
+from ._store import session_pages, stored_reads
 from ._store.compression import _compression_tip_on, reopen_if_explicitly_closed
 from ._store.core import is_kanban_owned_session, retag_kanban_worker_sessions
 from ._store.gateway import list_gateway_sessions
@@ -284,6 +285,11 @@ def _list_entry(holder: StoreHolder, row: Mapping[str, Any], *, compact: bool = 
         compact=compact,
         first_branch_message=row.get("first_branch_message") or None,
     )
+
+
+def _keyed(holder: StoreHolder, rows, compact: bool) -> tuple[tuple[SessionListEntry, ...], tuple[SessionListKey, ...]]:
+    return (tuple(_list_entry(holder, row, compact=compact) for _, row in rows),
+            tuple(SessionListKey(*key) for key, _ in rows))
 
 
 def _recency_entry(row: Mapping[str, Any]) -> SessionRecencyEntry:
@@ -952,6 +958,40 @@ class SQLiteSessionRepository:
                 include_preview=include_preview, exclude_oneshot_runs=query.exclude_oneshot_runs,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
+
+    def list_sessions_page(
+        self, query: SessionQuery, *, limit: Optional[int], after: Optional[SessionListKey] = None,
+        inclusive: bool = False, count: bool = False, compact_rows: bool = False,
+    ) -> SessionListPage:
+        check_paged_query(query)
+        if limit is not None and limit < 1:
+            raise ValueError(f"list_sessions_page needs limit >= 1, got {limit}")
+        holder = self._store.holder()
+        with refusals(holder):
+            rows, pins, more, total = session_pages.list_page(
+                holder, query, limit, after, count, compact_rows, inclusive)
+        entries, keys = _keyed(holder, rows, compact_rows)
+        pinned, pinned_keys = _keyed(holder, pins, compact_rows)
+        return SessionListPage(entries, keys, more, pinned, pinned_keys, total)
+
+    def session_change_mark(self) -> Optional[SessionChangeMark]:
+        holder = self._store.holder()
+        with refusals(holder):
+            return session_pages.change_mark(holder)
+
+    def session_list_changes(
+        self, query: SessionQuery, since: SessionChangeMark, *, limit: int, compact_rows: bool = False,
+    ) -> Optional[SessionListChanges]:
+        check_paged_query(query)
+        if limit < 1:
+            raise ValueError(f"session_list_changes needs limit >= 1, got {limit}")
+        holder = self._store.holder()
+        with refusals(holder):
+            found = session_pages.list_changes(holder, query, since, limit, compact_rows)
+        if found is None:
+            return None
+        rows, removed, mark, more = found
+        return SessionListChanges(*_keyed(holder, rows, compact_rows), _ids(removed), mark, more)
 
     def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
         from persistence.sqlite.conversation._store.sessions import session_previews_batch

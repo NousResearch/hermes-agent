@@ -7,6 +7,7 @@ import json
 from persistence.authority.runtime import parse_mutation
 from persistence.core.errors import AuthorityRefusal
 
+from ..conversation._store.list_journal import journal_generation
 from ._runtime import _epoch, _json, _sqlite_payload_json, _sqlite_text, replay_mutation_receipt
 
 DEFERRED_PICK_PREFIX = 'gateway.deferred_pick.v1.'
@@ -46,6 +47,7 @@ def _commit_policy(holder, conn, session_id, prepared):
     saved['policy'] = prepared['policy']
     conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_sqlite_payload_json(saved), POLICY_PREFIX + session_id))
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
+    journal_generation(conn, session_id)
     generation = conn.execute('SELECT runtime_generation FROM sessions WHERE id=?', (session_id,)).fetchone()[0]
     return snapshot, generation
 

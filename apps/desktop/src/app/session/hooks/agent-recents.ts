@@ -1,4 +1,4 @@
-import type { SidebarSessionSlice, SidebarSessionsResponse } from '@/api/sessions'
+import type { SessionSourceFilter, SidebarSessionSlice, SidebarSessionsResponse } from '@/api/sessions'
 import { listAllProfileSessions, type SessionInfo } from '@/hermes'
 import { allMessagingSessionSourceIds, AUTOMATION_SESSION_SOURCE_IDS, isMessagingSource } from '@/lib/session-source'
 import {
@@ -131,11 +131,12 @@ interface AgentRead {
   depth: number
   pageKey: string
   profile: string
+  sync?: SessionSourceFilter['sync']
 }
 
 /** One agent's newest `depth` chats, local and messaging alike, plus the older pins the backend
  *  always adds. */
-async function readAgent({ connectionId, depth, profile }: AgentRead) {
+async function readAgent({ connectionId, depth, profile, sync }: AgentRead) {
   const localOnly = $sidebarEffectiveHideMessaging.get()
   const excludeSources = [...AUTOMATION_SESSION_SOURCE_IDS, ...(localOnly ? allMessagingSessionSourceIds() : [])]
 
@@ -152,7 +153,7 @@ async function readAgent({ connectionId, depth, profile }: AgentRead) {
       'exclude',
       'recent',
       profile,
-      { connectionId, excludeSources, perConnection: true },
+      { connectionId, excludeSources, perConnection: true, sync },
       read
     )
 
@@ -192,7 +193,7 @@ function pendingReads(pages: AgentPages, errors: ScanErrors, uncovered: readonly
 
     return !reachable || failed || (page?.recents === false && page.messaging === false)
       ? []
-      : [{ connectionId, depth, pageKey: at, profile }]
+      : [{ connectionId, depth, pageKey: at, profile, sync: request.sync }]
   })
 }
 
@@ -215,6 +216,7 @@ export interface AgentPagesRequest {
   owner: null | string
   /** The profile the list was read for, or `'all'`. */
   scope: string
+  sync?: SessionSourceFilter['sync']
 }
 
 /**
@@ -223,9 +225,9 @@ export interface AgentPagesRequest {
  *
  * One page is shared by every agent, so busy agents push a quiet one's chats out of it, and past the
  * backend's ceiling a larger page cannot bring them back (#169998). An agent the user paged is
- * therefore read on its own, as deep as they opened it, on the machine it lives on. It is read again
- * with every refresh instead of carried over, so a chat archived, restored or unpinned anywhere needs
- * no bookkeeping here.
+ * therefore read on its own, as deep as they opened it, on the machine it lives on. It is asked for again
+ * with every refresh; the transport answers from the window it holds for that machine and reads only what
+ * changed and the next page (`electron/session-list-sync`), so no bookkeeping is needed here.
  */
 export async function withAgentPages(
   answer: SidebarSessionsResponse,

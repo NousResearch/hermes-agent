@@ -69,7 +69,7 @@ class Chats:
             "gateway": {"multiplex_profiles": False, "chat_messages": True},
             "model": {"provider": "custom", "default": "m", "base_url": self.url},
             "delegation": {"gateway_mode": "background"},
-            "auxiliary": {"title_generation": {"enabled": False}}, "platform_toolsets": {"cli": []}}))
+            "auxiliary": {"title_generation": {"enabled": False}}, "platform_toolsets": {"cli": []}}), encoding="utf-8")
         self.env = child_env()
         self.env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(self.home), PYTHONPATH=str(self.root),
                         OPENAI_API_KEY="loopback-only", OPENAI_BASE_URL=self.url)
@@ -115,8 +115,8 @@ class Chats:
         """No chat has a turn queued or running, and no message waits to start one."""
         def idle():
             busy = self.sql("SELECT 1 FROM session_admissions WHERE status != 'terminal'")
-            return not busy and not any(json.loads(p.read_text())["status"] != "queued" or json.loads(p.read_text())["wake"]
-                                        for p in (self.home / "runtime").glob("chat_messages/*/*.json"))
+            waiting = [json.loads(p.read_text(encoding="utf-8-sig")) for p in (self.home / "runtime").glob("chat_messages/*/*.json")]
+            return not busy and not any(r["status"] != "queued" or r["wake"] for r in waiting)
         await async_wait_until(idle, timeout=60, interval=.1, what="both chats to be idle")
 
     def close(self):

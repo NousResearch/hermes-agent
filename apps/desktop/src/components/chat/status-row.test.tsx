@@ -57,3 +57,25 @@ it('keeps dismiss and nested controls independent from row activation', () => {
   fireEvent.keyDown(row, { key: ' ' })
   expect(activate).toHaveBeenCalledTimes(2)
 })
+
+it('does not activate when the user drags to select a status title', () => {
+  const activate = vi.fn()
+  const { container } = render(<StatusRow onActivate={activate}>Task title</StatusRow>)
+  const row = container.querySelector<HTMLElement>('[data-slot="status-row"]')!
+  const contents = row.querySelector<HTMLElement>('[data-selectable-text="true"]')!
+  const range = document.createRange()
+  range.selectNodeContents(contents)
+  const selection = window.getSelection()!
+  selection.removeAllRanges()
+  selection.addRange(range)
+  try {
+    fireEvent.mouseDown(contents, { button: 0, clientX: 2, clientY: 2 })
+    fireEvent.click(contents, { detail: 1, clientX: 30, clientY: 2 })
+    expect(activate).not.toHaveBeenCalled()
+    fireEvent.mouseDown(contents, { button: 0, clientX: 2, clientY: 2 })
+    fireEvent.click(contents, { detail: 1, clientX: 2, clientY: 2 })
+    expect(activate).toHaveBeenCalledOnce()
+  } finally {
+    selection.removeAllRanges()
+  }
+})

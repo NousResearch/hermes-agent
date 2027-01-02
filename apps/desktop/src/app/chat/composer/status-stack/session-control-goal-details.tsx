@@ -22,7 +22,7 @@ export const GoalDetailsDialog = memo(function GoalDetailsDialog({ goal, onClose
         <DialogHeader>
           <DialogTitle>{ctrl.goalDetailsTitle}</DialogTitle>
         </DialogHeader>
-        <div className="space-y-3 py-2 text-xs">
+        <div className="space-y-3 py-2 text-xs" data-selectable-text="true">
           <div>
             <div className="font-semibold text-muted-foreground/75 uppercase tracking-wider text-[0.68rem]">
               {ctrl.objectiveLabel}

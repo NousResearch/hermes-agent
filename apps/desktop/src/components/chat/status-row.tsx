@@ -1,6 +1,6 @@
 import './status-stack.css'
 
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref } from 'react'
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref, useRef } from 'react'
 
 import { cn } from '@/lib/utils'
 
@@ -46,6 +46,24 @@ export function StatusRow({
   trailing,
   trailingVisible = false
 }: StatusRowProps) {
+  const pointerStart = useRef<{ x: number; y: number } | null>(null)
+
+  function activateClick(event: MouseEvent<HTMLDivElement>) {
+    const start = pointerStart.current
+    pointerStart.current = null
+    const selection = event.currentTarget.ownerDocument.getSelection()
+
+    // Suppress only the click ending a selection drag; subsequent ordinary
+    // clicks and keyboard activation should still work.
+    if (event.detail > 0 && start &&
+      (event.clientX - start.x) ** 2 + (event.clientY - start.y) ** 2 > 16 &&
+      selection && !selection.isCollapsed && selection.rangeCount > 0 &&
+      selection.getRangeAt(0).intersectsNode(event.currentTarget)) {
+      return
+    }
+    onActivate?.(event)
+  }
+
   return (
     <div
       aria-expanded={expanded}
@@ -57,7 +75,10 @@ export function StatusRow({
       )}
       data-slot="status-row"
       data-status-icon={leading !== undefined ? '' : undefined}
-      onClick={onActivate}
+      onClick={onActivate ? activateClick : undefined}
+      onMouseDown={onActivate ? event => {
+        pointerStart.current = event.button === 0 ? { x: event.clientX, y: event.clientY } : null
+      } : undefined}
       onContextMenu={onContextMenu}
       onKeyDown={
         onActivate
@@ -82,7 +103,7 @@ export function StatusRow({
       {leading !== undefined && (
         <span className="status-row-icon flex size-3.5 shrink-0 items-center justify-center">{leading}</span>
       )}
-      <div className="status-row-content flex min-w-0 flex-1 items-center gap-2">{children}</div>
+      <div className="status-row-content flex min-w-0 flex-1 items-center gap-2" data-selectable-text="true">{children}</div>
       {trailing && (
         <div
           className={cn(

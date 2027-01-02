@@ -33,6 +33,7 @@ import {
 } from '@/components/assistant-ui/thread/user-reply-header'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { CopyButton } from '@/components/ui/copy-button'
 import { Tip } from '@/components/ui/tooltip'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
@@ -317,9 +318,10 @@ interface UserBubbleActionsProps {
   touch: boolean
 }
 
-/** Bottom-right cluster: when it was sent, then Stop or Restore. Its fill
+/** Bottom-right cluster: when it was sent, Copy, Reply, then Stop or Restore. Its fill
  *  masks the last line's tail while shown. Touch has no hover, so Stop/Restore
- *  stay visible there and a cluster with neither is not rendered. */
+ *  stay visible there and a cluster with neither is not rendered; Copy is
+ *  desktop-only because touch keeps the platform's long-press copy. */
 const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   fullText,
   messageId,
@@ -332,6 +334,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   touch
 }) => {
   const copy = useI18n().t.assistant.thread
+  const showCopy = !touch && fullText.length > 0
 
   if (touch && !showStop && !showRestore && !onReply) {
     return null
@@ -347,7 +350,19 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
       )}
       data-slot="aui_user-bubble-tail"
     >
-      {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && !onReply && 'pr-0.5')} />}
+      {!touch && <MessageHoverTime className={cn(!showCopy && !showStop && !showRestore && !onReply && 'pr-0.5')} />}
+      {showCopy && (
+        // `inline`, not `icon`: the redesign restyles every Button, and these neighbours are plain buttons.
+        <CopyButton
+          appearance="inline"
+          className={cn('pointer-events-auto size-6 p-0', USER_ACTION_ICON_BUTTON_CLASS)}
+          label={copy.copy}
+          preventDefault
+          showLabel={false}
+          stopPropagation
+          text={fullText}
+        />
+      )}
       {onReply ? <UserReplyActionButton label={copy.reply} onReply={onReply} touch={touch} /> : null}
       {showStop ? (
         <button

@@ -356,9 +356,9 @@ DEFAULT_CONTEXT_LENGTHS = {
     "grok-3": 131072, "grok-2": 131072, "grok": 131072,
     # Kimi — K3 is 1 Mi (matches the endpoint-scoped override); older Kimi 256K.
     "kimi-k3": 1_048_576, "kimi": 262144,
-    # Upstage Solar — /v1/models returns no context_length. Later generations and new lineups
-    # default to 512K (Upstage /v1/solar/models max_model_len, 2026-09).
-    "solar-open2": 262144, "solar-pro3": 131072, "solar-pro2": 65536, "solar-mini": 32768, "solar-": 524288,
+    # Upstage — /v1/models returns no context_length. Solar defaults to 512K (/v1/solar/models, 2026-09).
+    # Syn Pro (``syn-pro-251021``, Upstage × Karakuri, 31B) is a separate 64K model absent from models.dev.
+    "solar-open2": 262144, "solar-pro3": 131072, "solar-pro2": 65536, "solar-mini": 32768, "solar-": 524288, "syn-pro": 65536,
     # Tencent Hunyuan (262144 = 256 × 1024, aligned with OpenRouter live metadata); Amazon Ergo (Nous + OpenRouter /models)
     "hy4-preview": 1_048_576, "hy3-preview": 262144, "hy3": 262144, "ergo-1": 1_048_576,
     # "Ox Alpha" stealth model (OpenCode Zen / OpenRouter slugs); "Union Alpha" stealth model
@@ -547,18 +547,18 @@ def _server_root(base_url: str) -> str:
     return server_url.removesuffix("/v1")
 
 
-# Families whose generation digit is part of the name (``solar-mini`` vs ``solar-mini4``): their keys
-# match only on an id boundary, after folding aggregator slugs (``solar-pro-3``) into the native form.
-_BOUNDARY_MATCHED_KEY_PREFIXES = ("solar-",)
+# Families whose generation digit is part of the name (``solar-mini`` vs ``solar-mini4``) match on an
+# id boundary after folding aggregator slugs (``solar-pro-3``); standalone keys anchor bare ids too.
+_BOUNDARY_MATCHED_KEY_PREFIXES, _BOUNDARY_MATCHED_KEYS = ("solar-",), frozenset({"syn-pro"})
 _HYPHENATED_GENERATION_RE = re.compile(
     rf"((?:{'|'.join(map(re.escape, _BOUNDARY_MATCHED_KEY_PREFIXES))})[a-z]+)-(\d{{1,2}})(?=[-:.@]|$)")
 
 
 def _catalog_key_matches(key: str, model_lower: str) -> bool:
-    """Substring match with version separators normalised on both sides, so a relay slug like
-    ``z-ai-glm-5-3`` still hits the ``glm-5.3`` entry instead of the ``glm`` catch-all (#97398).
-    Boundary-matched families: a key must be followed by ``-:.@`` or the end, and a key ending in
-    ``-`` is the family default for bare names (``org/`` allowed) continuing with a lineup letter."""
+    """Substring match (normalised separators: ``z-ai-glm-5-3`` -> ``glm-5.3``, #97398); boundary families require
+    trailing ``-:.@``/end (``-`` defaults: bare ``org/`` + letter), standalone keys: bare ``org/`` + ``-:.@``/end."""
+    if key in _BOUNDARY_MATCHED_KEYS:
+        return re.match(re.escape(key) + r"(?:[-:.@]|$)", model_lower.rsplit("/", 1)[-1]) is not None
     if key.startswith(_BOUNDARY_MATCHED_KEY_PREFIXES):
         model_lower = _HYPHENATED_GENERATION_RE.sub(r"\1\2", model_lower)
         if key.endswith("-"):

@@ -114,6 +114,7 @@ Examples:
     hermes model                  Select default model
     hermes fallback [list]        Show fallback provider chain
     hermes fallback add           Add a fallback provider (same picker as `hermes model`)
+    hermes fallback move FROM TO  Reorder fallback providers by displayed position
     hermes fallback remove        Remove a fallback provider from the chain
     hermes fallback check [--live]  Check each fallback entry can be used (exit 1 if not)
     hermes config                 View configuration

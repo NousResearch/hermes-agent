@@ -104,6 +104,41 @@ def test_breaker_trips_on_third_consecutive_denial(breaker_session):
     assert BREAKER_MARKER in third["message"]
 
 
+@pytest.fixture
+def denying_transport(breaker_session, monkeypatch):
+    """A selected approval transport whose every answer is an explicit deny."""
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+    manager = PluginManager()
+    manifest = PluginManifest(name="fixture-approval", version="1.0.0", description="fixture",
+                              source="user", key="fixture-approval")
+    PluginContext(manifest, manager).register_approval_transport(
+        "phone", lambda request: request.respond("deny"))
+    monkeypatch.setattr(approval_prompt, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(approval_context, "_get_approval_transport_config", lambda: ("phone", None))
+
+
+def test_transport_denials_do_not_trip_the_breaker(denying_transport, monkeypatch):
+    """No guardian reviewed these, so they count no more than a CLI or gateway deny (#177167)."""
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+
+    _denied_terminal("dangerous one")
+    A.check_execute_code_guard("print('two')", "local")
+    _denied_terminal("dangerous three")
+    fourth = _denied_terminal("dangerous four")
+
+    assert fourth["approved"] is False
+    assert "selected approval transport" in fourth["message"]
+    assert BREAKER_MARKER not in fourth["message"]
+
+
+def test_guardian_denial_confirmed_by_transport_counts_once(denying_transport):
+    """The guardian's DENY counts; the owner's deny of the same command adds nothing (#177167)."""
+    messages = [_denied_terminal(f"dangerous {n}")["message"] for n in range(3)]
+
+    assert [BREAKER_MARKER in message for message in messages] == [False, False, True]
+
+
 # ---------------------------------------------------------------------------
 # (b) An approval resets the tally
 # ---------------------------------------------------------------------------

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
 from agent.compaction._tail_limits import (
@@ -137,30 +138,53 @@ def _users_anchored_cut(messages: Sequence[Row], cut: int, head_end: int, n_user
     return cut if nth >= cut else max(nth, head_end + 1)
 
 
+def _reply_anchor_cuts(messages: Sequence[Row], cut: int, head_end: int, is_summary: IsSummary) -> list[int]:
+    """Aligned ``new_cut`` of each reply-turn anchor before *cut*, earliest anchor first."""
+    # Circular at module level: transcript_anchors -> model_metadata -> error_classifier -> policy -> here.
+    from agent.compaction.transcript_anchors import _reply_turn_start_candidates
+
+    last_asst = find_last_assistant_idx(messages, head_end, is_summary=is_summary)
+    if last_asst < 0:
+        return []
+    anchors = _reply_turn_start_candidates(
+        list(messages), last_asst, is_summary, lower_bound=head_end, is_real_user=is_real_user_turn,
+    )
+    cuts: list[int] = []
+    for anchor in anchors:
+        if anchor >= cut:
+            break
+        cuts.append(max(align_boundary_backward(messages, anchor), head_end + 1))
+    return cuts
+
+
 def _assistant_anchored_cut(
     messages: Sequence[Row], cut: int, head_end: int, price: Pricer, *,
     allow_split_turn: bool, soft_ceiling: int, is_summary: IsSummary,
 ) -> int:
     """Keep the latest visible assistant reply in the tail (#29824), unless (under *allow_split_turn*) the reply
     turn's tool-call span is over the soft ceiling: the next later visible row of the reply is tried (#131412)."""
-    # Circular at module level: transcript_anchors -> model_metadata -> error_classifier -> policy -> here.
-    from agent.compaction.transcript_anchors import _reply_turn_start_candidates
-
-    last_asst = find_last_assistant_idx(messages, head_end, is_summary=is_summary)
-    if last_asst < 0:
-        return cut
-    for anchor in _reply_turn_start_candidates(
-        list(messages), last_asst, is_summary, lower_bound=head_end, is_real_user=is_real_user_turn,
-    ):
-        if anchor >= cut:
-            return cut
-        new_cut = max(align_boundary_backward(messages, anchor), head_end + 1)
-        if not (
-            new_cut < cut and allow_split_turn
-            and any(messages[i].get("tool_calls") for i in range(new_cut, cut))
-            and sum(map(price, range(new_cut, cut))) > soft_ceiling
-        ):
-            return new_cut
+    cuts = _reply_anchor_cuts(messages, cut, head_end, is_summary)
+    # Every candidate's span is [new_cut, cut), so one prefix-sum pass answers both "holds a tool call?" and
+    # "over the ceiling?" for all of them. Summing each span afresh priced a single long tool-heavy reply once
+    # per candidate (#181213); starting the pass at head_end + 1 also priced the whole head ahead of a short
+    # reply, so it starts at the earliest candidate instead (PR #181397 review). The prefixes are built only
+    # when a candidate reaches the check, and rows are priced only when some span holds a tool call, as before.
+    base = min(cuts, default=cut)
+    tool_prefix: list[int] | None = None
+    price_prefix: list[int] | None = None
+    for new_cut in cuts:
+        if new_cut < cut and allow_split_turn:
+            if tool_prefix is None:
+                tool_prefix = list(accumulate(
+                    (1 if messages[i].get("tool_calls") else 0 for i in range(base, cut)), initial=0,
+                ))
+            first = new_cut - base
+            if tool_prefix[-1] > tool_prefix[first]:
+                if price_prefix is None:
+                    price_prefix = list(accumulate((price(i) for i in range(base, cut)), initial=0))
+                if price_prefix[-1] - price_prefix[first] > soft_ceiling:
+                    continue
+        return new_cut
     return cut
 
 

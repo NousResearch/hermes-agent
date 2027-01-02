@@ -8,6 +8,7 @@ import {
   isExpectedTransition,
   markExpectedTransition
 } from './crash-forensics'
+import { createDesktopLogBuffer } from './desktop-log-buffer'
 
 const harness = () => {
   const listeners = new Map<string, (value: unknown) => void>()
@@ -123,5 +124,30 @@ describe('installCrashForensics', () => {
       '[main] helper process gone: type=GPU reason=crashed exitCode=-1073741819',
       '[main] helper process gone: type=Utility reason=killed exitCode=15 name=Network Service'
     ])
+  })
+
+  it('puts the line on disk at once when the log buffer is nearly full', () => {
+    const app = new EventEmitter()
+    const disk: string[] = []
+
+    const buffer = createDesktopLogBuffer({
+      appendFile: () => new Promise(() => undefined),
+      appendFileSync: (_path, chunk) => disk.push(chunk),
+      directory: '',
+      flushMs: 60_000,
+      maxChars: 100,
+      mkdir: async () => undefined,
+      mkdirSync: () => undefined,
+      path: '',
+      rotate: async () => undefined,
+      rotateSync: () => undefined
+    })
+
+    installCrashForensics({ app, flush: buffer.flushSync, log: buffer.push, target: { on: () => undefined } })
+    buffer.push('x'.repeat(60))
+    app.emit('child-process-gone', {}, { exitCode: 9, reason: 'killed', type: 'GPU' })
+    buffer.cancel()
+
+    expect(disk.join('')).toContain('helper process gone: type=GPU')
   })
 })

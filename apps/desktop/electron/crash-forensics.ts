@@ -101,6 +101,8 @@ export function installCrashForensics({ app, flush, log, target = process }: Cra
       return
     }
 
+    // First empty the log buffer: a nearly full one hands a new line to the delayed writer.
+    flush()
     log(`[main] helper process gone: type=${type} reason=${reason} exitCode=${exitCode}${name ? ` name=${name}` : ''}`)
     flush()
   })

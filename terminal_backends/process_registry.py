@@ -893,8 +893,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
     def _reader_loop(self, session: ProcessSession):
         """Background thread: read stdout from a local Popen process.
-        ``buffer.read1(4096)`` not ``TextIOWrapper.read(4096)``: on pipes the latter
-        blocks until EOF, landing "live" output in one burst at exit. Orphaned-pipe
+        ``buffer.read1`` takes up to 64 KiB of available output per tail copy. ``TextIOWrapper.read``
+        can wait for a full read or EOF, delaying live output. Orphaned-pipe
         guard: a backgrounded grandchild (``node server.js &``) inherits our pipe's write
         end so EOF never arrives while it lives, which would park this thread and never
         fire ``notify_on_complete``; on POSIX we wait on an ``fd_wait`` selector (no FD_SETSIZE
@@ -924,10 +924,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             raw_read = getattr(getattr(stdout, "buffer", None), "read1", None)
 
             def _read_once():
-                """One 4 KiB read: decoded text ('' for a partial multibyte tail), None at EOF."""
+                """One read: decoded text ('' for a partial multibyte tail), None at EOF."""
                 if raw_read is None:  # mocked/alternate streams without a raw buffer: less "live"
                     return stdout.read(4096) or None
-                raw = raw_read(4096)
+                raw = raw_read(65536)
                 return decoder.decode(raw) if raw else None
             # select() needs a real OS fd; mocked streams (tests, adapters) may lack
             # fileno() and use the blocking read instead.

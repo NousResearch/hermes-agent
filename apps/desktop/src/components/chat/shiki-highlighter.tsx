@@ -10,7 +10,7 @@ import { ExpandableBlock } from '@/components/chat/expandable-block'
 // The cache scope lives in shiki-config (dependency-free) so this module
 // computes the same cache key as the lazy chunk without importing the
 // highlighter.
-import { highlightScope, SHIKI_THEME } from '@/components/chat/shiki-config'
+import { exceedsHighlightBudget, highlightScope, SHIKI_THEME } from '@/components/chat/shiki-config'
 import { highlightCache, highlightCacheKey } from '@/components/chat/shiki-highlight-cache'
 import { CopyButton } from '@/components/ui/copy-button'
 import { SEEN_ROOT_SELECTOR, useSeenOnce } from '@/hooks/use-seen-once'
@@ -24,7 +24,7 @@ import { cn } from '@/lib/utils'
 import type { CachedShikiBlockProps } from './shiki-block'
 import { ShikiChunkBoundary } from './shiki-chunk-boundary'
 import { PlainShiki } from './shiki-plain'
-export { SHIKI_THEME } from '@/components/chat/shiki-config'
+export { exceedsHighlightBudget, SHIKI_THEME } from '@/components/chat/shiki-config'
 
 /**
  * Streamdown's code adapter renders header + body as inline siblings, so we
@@ -54,8 +54,6 @@ interface HermesSyntaxHighlighterProps extends SyntaxHighlighterProps {
   streaming?: boolean
 }
 
-const MAX_HIGHLIGHT_CHARS = 150_000
-const MAX_HIGHLIGHT_LINES = 3_000
 const CHUNK_LINES = 200
 const EST_LINE_PX = 16
 
@@ -93,14 +91,25 @@ const ShikiBlock = lazy(importShikiBlock)
  *  A chunk that fails to LOAD (as opposed to render) is caught locally: the
  *  fence degrades to the same plain block the Suspense fallback shows, the
  *  warn in ShikiChunkBoundary keeps desktop.log diagnosable, and the rest of
- *  the message keeps rendering through Streamdown (#95995). */
-export const LazyShiki: FC<CachedShikiBlockProps> = ({ language, code, theme }) => (
-  <ShikiChunkBoundary fallback={<PlainShiki code={code} />}>
-    <Suspense fallback={<PlainShiki code={code} />}>
-      <ShikiBlock code={code} language={language} theme={theme} />
-    </Suspense>
-  </ShikiChunkBoundary>
-)
+ *  the message keeps rendering through Streamdown (#95995).
+ *
+ *  Code over the highlight budget stays plain: a file preview can hand over
+ *  one generated line that would become hundreds of thousands of spans. */
+export const LazyShiki: FC<CachedShikiBlockProps> = ({ language, code, theme }) => {
+  const plain = <PlainShiki code={code} />
+
+  if (exceedsHighlightBudget(code)) {
+    return plain
+  }
+
+  return (
+    <ShikiChunkBoundary fallback={plain}>
+      <Suspense fallback={plain}>
+        <ShikiBlock code={code} language={language} theme={theme} />
+      </Suspense>
+    </ShikiChunkBoundary>
+  )
+}
 
 /**
  * A fence this far outside the viewport still counts as about to be read, so
@@ -147,25 +156,6 @@ export const ViewportShiki: FC<CachedShikiBlockProps> = ({ language, code, theme
   }
 
   return <LazyShiki code={code} language={language} theme={theme} />
-}
-
-export function exceedsHighlightBudget(code: string): boolean {
-  if (code.length > MAX_HIGHLIGHT_CHARS) {
-    return true
-  }
-
-  let lines = 1
-  let idx = code.indexOf('\n')
-
-  while (idx !== -1) {
-    if ((lines += 1) > MAX_HIGHLIGHT_LINES) {
-      return true
-    }
-
-    idx = code.indexOf('\n', idx + 1)
-  }
-
-  return false
 }
 
 interface CodeChunk {

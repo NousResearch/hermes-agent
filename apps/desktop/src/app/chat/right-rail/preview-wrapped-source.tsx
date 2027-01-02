@@ -4,7 +4,7 @@ import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo
 import { flushSync } from 'react-dom'
 
 import { chunkTextLines, type TextLineChunk } from '@/components/chat/fixed-row-window'
-import type { HighlightTheme } from '@/components/chat/shiki-config'
+import { exceedsHighlightBudget, type HighlightTheme } from '@/components/chat/shiki-config'
 import { registerFindVirtualSource } from '@/lib/find-virtual-source'
 
 import { usePreviewSelectAll } from './preview-select-all'
@@ -37,6 +37,10 @@ function useHighlight(code: string, language: string, theme: HighlightTheme): nu
   const [done, setDone] = useState<{ code: string; language: string; result: TokensResult }>()
 
   useEffect(() => {
+    if (exceedsHighlightBudget(code)) {
+      return
+    }
+
     let cancelled = false
 
     // Dynamic import keeps the highlighter off the cold-start path. Without it

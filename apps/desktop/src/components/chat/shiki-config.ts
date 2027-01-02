@@ -32,3 +32,26 @@ const SHIKI_HIGHLIGHT_SCOPE = 'hermes-highlights-v1'
 export function highlightScope(theme: HighlightTheme): string {
   return `${SHIKI_HIGHLIGHT_SCOPE}:${theme.dark}:${theme.light}`
 }
+
+const MAX_HIGHLIGHT_CHARS = 150_000
+const MAX_HIGHLIGHT_LINES = 3_000
+
+/** Code too large to color without blocking the window: callers render it plain. */
+export function exceedsHighlightBudget(code: string): boolean {
+  if (code.length > MAX_HIGHLIGHT_CHARS) {
+    return true
+  }
+
+  let lines = 1
+  let idx = code.indexOf('\n')
+
+  while (idx !== -1) {
+    if ((lines += 1) > MAX_HIGHLIGHT_LINES) {
+      return true
+    }
+
+    idx = code.indexOf('\n', idx + 1)
+  }
+
+  return false
+}

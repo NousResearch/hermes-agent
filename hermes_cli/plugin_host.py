@@ -315,15 +315,18 @@ class PluginHost:
             return
         time.sleep(0.5 * len(self._deaths))
         manager = self._manager
-        for key in keys:
-            loaded = manager._plugins.get(key)
-            if loaded is None or not loaded.enabled:
-                continue
-            manager.unload(key)
-            try:
-                manager._load_plugin(loaded.manifest)
-            except PluginHomeMoved as exc:  # unloaded above: it stays down rather than run under no profile name
-                logger.error("Not reloading plugin '%s' after its host exited: %s", key, exc)
+        # The dead host's callbacks stay in force until every plugin is back: a ``pre_tool_call`` guard among them
+        # fails and so blocks, where an empty table would let the call run unchecked.
+        with manager._discovery_lock, manager._callbacks_kept_during_sweep(force=True):
+            for key in keys:
+                loaded = manager._plugins.get(key)
+                if loaded is None or not loaded.enabled:
+                    continue
+                manager.unload(key)
+                try:
+                    manager._load_plugin(loaded.manifest)
+                except PluginHomeMoved as exc:  # unloaded above: it stays down rather than run under no profile name
+                    logger.error("Not reloading plugin '%s' after its host exited: %s", key, exc)
 
     def shutdown(self) -> None:
         self._stopping = True
@@ -630,13 +633,15 @@ class PluginHost:
               before_send: Optional[Callable[[], None]] = None) -> Any:
         """``returns`` is the type a core ABC declares for the result; the reply is rebuilt as it. ``before_send``
         runs once the queued releases are flushed, right before *method* is sent."""
+        # The channel is read first: a start sets the generation before the channel, so an old id never meets a new one.
         channel = self._channel
+        # Outside the try: ``_exit_reason`` would wait for, and describe, the healthy process that replaced it.
+        if generation is not None and generation != self._generation:
+            raise PluginHostUnavailable("this object belonged to a plugin host process that has exited")
         deadline = time.monotonic() + timeout if timeout is not None else None
         try:
             if channel is None:
                 raise PluginHostUnavailable("not started")
-            if generation is not None and generation != self._generation:
-                raise PluginHostUnavailable("this object belonged to a plugin host process that has exited")
             self._flush_releases(channel, timeout)
             if before_send is not None:
                 before_send()

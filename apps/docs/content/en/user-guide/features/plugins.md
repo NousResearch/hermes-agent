@@ -1023,6 +1023,9 @@ What changes in `host` mode:
   agent gets its own host, started with only that agent's environment and secrets.
 - **Crashes stay contained.** A plugin that crashes or exits kills its host, not Hermes; the call in
   flight returns a tool error and Hermes restarts the host and reloads its plugins (bounded retries).
+  Until that reload ends, a `pre_tool_call` hook from the dead host blocks tool calls, and a tool or
+  model call wrapped by its SDK execution middleware (`@plugin.middleware`) fails. One wrapped through
+  `ctx.register_middleware` runs without the wrapper.
 - **A reload replaces an open sandbox.** Installing, updating or toggling any plugin reloads them all. A
   command already running in a plugin's terminal sandbox finishes there; the chat's next command opens a
   new one, so variables it exported are gone. Without the plugin, commands are refused, never run unsandboxed.

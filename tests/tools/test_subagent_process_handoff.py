@@ -15,6 +15,9 @@ import pytest
 
 from agent.subagents.child_run import _ChildRun
 from agent.subagents.spawn import _register_subagent, _unregister_subagent
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_session
+from tests.waiting import wait_until
 from tools.process_manage_tool import _handle_process
 from terminal_backends.process_registry import ProcessRegistry, process_registry
 from agent.completion_notices.rendering import _process_accounting_lines, format_process_notification
@@ -134,3 +137,39 @@ def test_handoff_refuses_exited_foreign_or_non_child_callers(clean_queue):
     finally:
         process_registry.kill_all(source="test")
         _unregister_subagent(sid)
+
+
+def test_handoff_masks_the_command_and_purpose_everywhere_the_parent_reads_them(clean_queue):
+    """``handoff`` returns early in the handler, and keeps the command and the child's ``data`` sentence for the
+    parent: the result, the child's result entry and the completion notice all mask secrets."""
+    sid, secret = "sa-0-handoff04", "ghp_" + "Ab3dE6gH9jK2mN5pQ8sT" * 2
+    command = f"sleep 5 # {secret} " + "x" * 1000  # still running at handoff on a busy runner
+    db = open_persistence(profile_scope())  # the ownership check reads session lineage, as in any real run
+    child = _Child(parent := _Parent())
+    seed_session(db, parent.session_id, "cli")
+    _register(sid, child)
+    try:
+        session = process_registry.spawn_local(command, task_id=sid, owner_task_id=sid)
+        session.notify_on_complete = True
+        out = json.loads(_handle_process(
+            {"action": "handoff", "session_id": session.id, "data": f"watcher using {secret}"}, task_id=sid))
+        assert out["status"] == "handed_off" and parent._current_task_id == session.owner_task_id
+        echoed = out["command"]
+        assert secret not in echoed and len(echoed) < len(command) / 2
+        # The caller no longer owns the process, so the marker must not send it to ``log``.
+        refused = json.loads(_handle_process({"action": "log", "session_id": session.id}, task_id=sid))
+        assert refused["status"] == "not_found" and echoed.endswith(" more chars]")
+
+        entry = {}
+        _ChildRun.account_background_processes(SimpleNamespace(child=child, child_task_id=sid), entry)
+        handed_line = _process_accounting_lines(entry)[0]
+        assert "watcher using" in handed_line and secret not in handed_line
+
+        assert wait_until(lambda: not process_registry.completion_queue.empty(), timeout=60)
+        [notice] = [text for e, text in process_registry.drain_notifications(owns_event=lambda e: True)
+                    if e.get("session_id") == session.id]
+        assert "watcher using" in notice and secret not in notice
+    finally:
+        _unregister_subagent(sid)
+        process_registry.kill_all(source="test")
+        db.close()

@@ -3,7 +3,9 @@ terminal(background=true) processes held by the process registry."""
 
 import json
 
+from agent.redaction.cut import clean_cut
 from terminal_backends.process_registry import _not_found, _redact_process_result, process_registry
+from terminal_backends.process_registry_results import secret_hider
 from terminal_backends.process_registry_wait import process_deadline_floor
 from tools.registry import registry, tool_error
 
@@ -83,6 +85,21 @@ _SESSION_ACTIONS = {
 }
 
 
+def _bound_command_echo(action: str, result: dict) -> dict:
+    """Shorten the launch command a status result repeats: the caller sent it, and every copy stays
+    in history. ``log`` keeps it whole, for a caller that no longer has the launch call in context;
+    after ``handoff`` the caller no longer owns the process, so its marker does not point there.
+    Runs on the redacted result, so the output hook and redaction still see the full command."""
+    command = result.get("command")
+    if action != "log" and isinstance(command, str):
+        head = command[:clean_cut(command, 200, secret_hider(None), keep="head")]
+        hint = "" if action == "handoff" else "; action='log' shows the full command"
+        marked = f"{head}... [{len(command) - len(head)} more chars{hint}]"
+        if len(marked) < len(command):
+            result["command"] = marked
+    return result
+
+
 def _handle_process(args, **kw):
     action = args.get("action", "")
     # Coerce to string — some models send session_id as an integer
@@ -93,7 +110,8 @@ def _handle_process(args, **kw):
         if not session_id:
             return tool_error("session_id is required for handoff")
         from tools.process_registry_handoff import handoff_process
-        return json.dumps(handoff_process(session_id, args, kw.get("task_id")), ensure_ascii=False)
+        result = _redact_process_result(handoff_process(session_id, args, kw.get("task_id")))
+        return json.dumps(_bound_command_echo(action, result), ensure_ascii=False)
     if action in _SESSION_ACTIONS:
         if not session_id:
             return tool_error(f"session_id is required for {action}")
@@ -104,7 +122,9 @@ def _handle_process(args, **kw):
         handler, redact = _SESSION_ACTIONS[action]
         from tools.process_registry_wait_policy import apply_wait_poll_policy
         result = apply_wait_poll_policy(action, session_id, handler(session_id, args), kw.get("task_id"))
-        return json.dumps(_redact_process_result(result) if redact else result, ensure_ascii=False)
+        if redact:
+            result = _bound_command_echo(action, _redact_process_result(result))
+        return json.dumps(result, ensure_ascii=False)
     return tool_error(f"Unknown process action: {action}. Use: list, poll, log, wait, kill, write, submit, close, handoff")
 
 

@@ -20,6 +20,7 @@ from hermes_cli.web_routers.save_gate import SAVE_GATE
 from agent.secret_scope import refresh_installed_secret_scope
 from hermes_constants import get_hermes_home
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
+from hermes_cli.config_version_stamp import settle_form_stt, shown_config
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
     _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
@@ -97,7 +98,7 @@ async def get_config(profile: Optional[str] = None, include_defaults: bool = Tru
             # ``${VAR}`` values match the config; what the secret sources supplied is kept, not pulled again.
             refresh_installed_secret_scope(get_hermes_home())
             # Opt in to saved values so clients can distinguish user choices from defaults.
-            config = load_config() if include_defaults else read_raw_config()
+            config = shown_config(load_config()) if include_defaults else read_raw_config()
         return _normalize_config_for_web(config)
 
     config = await config_scoped_to_thread(profile, _read)
@@ -258,6 +259,8 @@ async def update_config(
                 merged = _normalize_root_model_keys(_deep_merge(_without_paths(existing, body.unset), incoming))
                 _drop_carried_route_state(_normalize_root_model_keys(existing), merged)
                 _drop_gateway_flag_under_new_pick(existing, incoming, merged)
+                if not preserve_language:  # a language save echoes the raw record it read
+                    settle_form_stt(merged, incoming, existing)
                 # Compare normalized approvals.mode across the in-memory
                 # documents, not config blocks and not cache re-reads: the page
                 # PUTs the defaulted GET record while disk holds sparse YAML (a
@@ -1492,7 +1495,8 @@ async def remove_env_var(body: EnvVarDelete, profile: Optional[str] = None):
 
         def _remove():
             with SAVE_GATE.save():  # .env, then the config.yaml copies of the value
-                return remove_provider_env_credential(body.key)
+                # 404 below means "not in .env": a process-only credential must survive that answer.
+                return remove_provider_env_credential(body.key, only_if_stored=True)
 
         result = await scoped_to_thread(body.profile or profile, _remove)
         if not result.get("found"):

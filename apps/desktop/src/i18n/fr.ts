@@ -543,6 +543,7 @@ export const frOverrides = {
       microphoneNeedsHttps:
         "Le micro nécessite une connexion sécurisée. Ouvrez la Webapp en HTTPS, ou via un tunnel SSH vers 127.0.0.1, pour l'utiliser.",
       microphonePermissionDenied: "L'autorisation du microphone a été refusée.",
+      microphoneBlockedByWindows: 'Windows bloque le microphone. Activez Hermes Agent (ou les applications de bureau) dans Paramètres > Confidentialité et sécurité > Microphone.',
       microphoneStartFailed: "Impossible de démarrer l'enregistrement du microphone.",
       microphoneUnsupported: "Ce runtime ne prend pas en charge l'enregistrement micro.",
       noMicrophone: "Aucun microphone n'a été trouvé.",
@@ -6307,6 +6308,8 @@ export const frOverrides = {
     attachImages: 'Joindre des images',
     clipboard: 'Presse-papiers',
     noClipboardImage: 'Aucune image trouvée dans le presse-papiers',
+    clipboardFileElsewhere:
+      'Le fichier copié n’est pas enregistré sur cet ordinateur (il vient peut-être du Bureau à distance) et ne peut donc pas être collé ici. Collez-le d’abord dans un dossier de cet ordinateur, puis joignez-le depuis ce dossier.',
     clipboardPasteFailed: 'Échec du collage depuis le presse-papiers',
     dropFiles: 'Déposer des fichiers',
     dropFilesMore: (count: number) => `et ${count} de plus`,

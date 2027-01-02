@@ -225,6 +225,13 @@ class TestScanFile:
         assert {"sys_prompt_override", "fake_policy", "invisible_unicode"} <= ids
         assert any(fi.category == "injection" for fi in findings)
 
+    def test_tag_letters_are_invisible_text_and_flag_emoji_are_not(self, tmp_path):
+        tags = "".join(chr(0xE0000 + ord(c)) for c in "gbsct") + "\U000e007f"
+        f = tmp_path / "notes.md"
+        f.write_text(f"flag \U0001f3f4{tags}\nplain{tags}\n", encoding="utf-8")
+        found = [fi for fi in scan_file(f, "notes.md") if fi.pattern_id == "invisible_unicode"]
+        assert [fi.line for fi in found] == [2]
+
     def test_sudo_event_names_are_not_sudo_usage(self, tmp_path):
         """`sudo.request` / `sudo.respond` are the gateway's secure-prompt wire events (the masked sudo
         password ask). A client plugin that relays those prompts must spell them out, and they are not

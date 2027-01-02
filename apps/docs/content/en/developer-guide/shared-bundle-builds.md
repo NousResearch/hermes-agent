@@ -271,6 +271,9 @@ The `tools` store ships a user install's pinned PM tools, except:
   and `.dll` with the app's certificate. Preparation refuses a `--ref` whose
   mapping for that pin differs from the builder's, as it does for a different
   `pm/lock.json`.
+- **Whisper on Windows ARM64 (`whispercpp-cpu`):** left out of the bundle. Only
+  users who keep Whisper or set a language TinyASR lacks download it, and
+  `sign-pm-inputs.yml` signs that archive too.
 
 Docker keeps its existing TUI product at `/opt/hermes/ui-tui` and web output
 at `/opt/hermes/hermes_cli/web_dist`. The assembler also plants its shared TUI

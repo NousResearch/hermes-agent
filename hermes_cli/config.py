@@ -44,7 +44,7 @@ from hermes_constants import (
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
 from utils.files import read_regular_text
-from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, parse_setting_text
+from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, is_plugin_text, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
     _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_ref_scan_text, env_snapshot_current,
@@ -63,7 +63,7 @@ from hermes_cli.config_read_errors import (
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
     _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
 from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into, copy_config, private_default_read
-from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
+from hermes_cli.profile_env import invalidate_env_file_cache, is_process_home, load_env_file
 from home_retirement import per_home
 
 logger = logging.getLogger(__name__)
@@ -2239,10 +2239,10 @@ def _env_line_defines_key(line: str, key: str, *, is_windows: Optional[bool] = N
 
 def _publish_env_value(key: str, value: Optional[str]) -> None:
     """Publish a just-persisted ``.env`` change to the live process (and hand the key to ``.env``).
-    Under a multiplexed gateway a routed profile's write must not land in the SHARED
-    ``os.environ`` where every profile sees it; the installed scope mapping is updated instead so
-    same-turn reads see the change. All other callers keep the legacy ``os.environ`` publish.
-    The file write already honors the profile-home override; this mirror must too (#77490, #88441).
+    The installed scope mapping is always updated (the launch profile's body runs under one even
+    single-profile). A routed profile's write never lands in the SHARED ``os.environ`` — except the launch
+    profile's own ``.env`` edit, which also publishes there and to the frozen launch env. The file write
+    honors the profile-home override; so must this (#77490, #88441, #181656).
     """
     try:
         from agent.secret_scope import current_secret_scope, serves_routed_profile
@@ -2250,11 +2250,11 @@ def _publish_env_value(key: str, value: Optional[str]) -> None:
         scope, routed = current_secret_scope(), serves_routed_profile()
     except Exception:
         scope, routed = None, False
-    # The launch profile's own body runs under a scope snapshot even single-profile (the TUI /
-    # dashboard launch scope), so a same-request read after the write must see it there too; a
-    # routed profile's value never reaches the shared process env.
     targets = [scope] if isinstance(scope, dict) else []
-    if not routed and not is_launch_only_env_key(key) and (scope is None or isinstance(scope, dict)):
+    if routed and not is_launch_only_env_key(key) and is_process_home(get_hermes_home()):
+        from tui_gateway.launch_profile_policy import apply_launch_env_edit
+        value = apply_launch_env_edit(key, value)
+    elif not routed and not is_launch_only_env_key(key) and (scope is None or isinstance(scope, dict)):
         from hermes_cli.env_loader import disown_launch_value
         disown_launch_value(key)  # .env owns it now, so /reload drops it once the line goes (#69738)
         targets.append(os.environ)
@@ -2660,8 +2660,8 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
     literal there is parsed for the section guard to gate instead of riding into model.default
     as a bogus id (#131435). ``${VAR}`` references share the parsing (:func:`parse_setting_text`)."""
     default = _default_value_for_key(key)
-    if isinstance(default, str) and _legacy_boolean_word(key, value) is None and not (
-            key == "model" and _looks_structured_value(value)):
+    if is_plugin_text(_split_key_path(key)) or (isinstance(default, str) and _legacy_boolean_word(key, value) is None
+                                                and not (key == "model" and _looks_structured_value(value))):
         return value
     try:
         return parse_setting_text(value, default)

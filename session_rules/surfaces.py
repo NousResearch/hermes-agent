@@ -14,6 +14,9 @@ SURFACES = {'cli': 'cli', 'tui': 'tui', 'gui': 'desktop', 'acp': 'acp', 'tool': 
 # Every other creation label is rewritten to ``source='local'`` on peer refresh.
 _KEEP_STORED_LABEL = frozenset({'tool', 'oneshot'})
 STORED_AS_LOCAL = frozenset(SURFACES) - _KEEP_STORED_LABEL
+# The surfaces a person starts a chat on at this machine: a chat created there is filed as its own after ``/handoff``
+# or ``/resume`` moves it to a messaging chat (its ``source`` then names that chat's app).
+HOME_SURFACES = ('desktop', 'tui', 'cli')
 # Routing labels and the accounting placeholder: never a creating surface.
 _NOT_A_SURFACE = frozenset({None, '', 'local', 'unknown'})
 

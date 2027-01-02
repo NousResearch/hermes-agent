@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 import contextlib
 
 from hermes_cli.kanban_constants import task_path_segment
-from hermes_cli.worktree_ops import release_lsp_clients
+from hermes_cli.worktree_ops import release_lsp_clients, seed_first_commit
 from utils.git import run_git
 
 if TYPE_CHECKING:
@@ -883,6 +883,9 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
     if _git_branch_exists(repo_root, branch_name):
         args = ["worktree", "add", str(target), branch_name]
     else:
+        if seed_first_commit(repo_root):
+            _kb._log.warning("%s had no commits: added an empty first one; its files are not committed, so the "
+                             "worktree starts without them", repo_root)
         args = ["worktree", "add", "-b", branch_name, str(target), "HEAD"]
     result = _git(repo_root, *args, timeout=60)
     if result.returncode != 0:

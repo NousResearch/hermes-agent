@@ -180,6 +180,8 @@ _HERMES_BEHAVIORAL_VARS = frozenset({
     # tree; tests must discover the checkout's plugins/ (get_bundled_plugins_dir), not a
     # different release's.
     "HERMES_BUNDLED_PLUGINS",
+    "HERMES_BUNDLED_AGENT_CATALOG",
+    "HERMES_BUNDLED_PLUGIN_CATALOG",
     "HERMES_DEV",
     "HERMES_CONTAINER",
     "HERMES_EPHEMERAL_SYSTEM_PROMPT",

@@ -553,11 +553,12 @@ from cron.scheduler_liveness import (
     ExecutionProgressStamper, _inactivity_watchdog_loop, raise_inactivity_timeout)
 from cron.scheduler_bookkeeping import (
     _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
+from cron.constants import is_recurring
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
-from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, refused_turn_error
+from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, useless_turn_error
 
 # Response marker that suppresses delivery (output is still saved locally for audit).
 SILENT_MARKER = "[SILENT]"
@@ -2003,7 +2004,7 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
     max_iteration_summary = is_max_iteration_handoff(result)
     if result.get("failed") is True or (result.get("completed") is False and not max_iteration_summary):
         raise _ur.failed_turn_error(result, final_response_text)
-    if (err := refused_turn_error(result, result.get("final_response") or "")):
+    if (err := useless_turn_error(result, result.get("final_response") or "")):
         raise RuntimeError(err)
     if max_iteration_summary:
         logger.warning(
@@ -2452,6 +2453,8 @@ def run_job(
         _session_db = _open_cron_session_db(job)
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
+        # Display only: the run's chat and its preview show what the person wrote, not the frame around it.
+        agent._job_prompt = str(job.get("prompt") or "").strip()
         if owner_execution is not None:
             from cron.session_events import wire_cron_session_events
             wire_cron_session_events(agent, owner_execution, _cfg)
@@ -4054,7 +4057,11 @@ def _process_due_job(job: dict, adapters, loop, verbose: bool) -> bool:
     """Run one due job via the shared ``run_one_job`` body."""
     # Claim only when the worker actually starts, so a queued lease can't expire first.
     try:
-        claimed = claim_job_for_fire(job["id"], return_job=True)
+        # Naming the due slot refuses a reminder the user moved while it waited for a worker. A recurring
+        # job was already advanced past its slot, so its claim names none.
+        slot = job.get("_scheduled_instant")
+        due = {"occurrence": slot} if slot and not is_recurring(job) else {}
+        claimed = claim_job_for_fire(job["id"], return_job=True, **due)
     except OSError as exc:
         store_health.note_unwritable(exc, f"skipped job '{job.get('name') or job['id']}'", "claim", [job])
         settle_unstarted_execution(
@@ -4214,7 +4221,7 @@ from cron.scheduler_script import (
 )
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,
-    _RESPONSE_TERMINATOR, _block_and_pause_job, _build_job_prompt, _guard_job_credential_exfil,
+    _RESPONSE_TERMINATOR, _block_and_pause_job, _blocked_result, _build_job_prompt, _guard_job_credential_exfil,
     NO_RESPONSE_PLACEHOLDER, _job_doc_header, _parse_wake_gate,
 )
 from cron.scheduler_preflight import (

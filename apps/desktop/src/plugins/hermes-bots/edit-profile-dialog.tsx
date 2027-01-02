@@ -28,7 +28,7 @@ import { $botMeta, botSelectionKey, ROSTER_KEY, saveBotMeta } from './data'
 import { AGENT_DIALOG_CLASS, labeled } from './dialog-parts'
 import { editedLook, type EditProfileLook } from './edit-profile-look'
 import { useBots } from './i18n'
-import { displayName } from './labels'
+import { displayName, heldOrRowTitle } from './labels'
 import { AdvancedProfileConfig, applyAdvancedConfig, emptyAdvancedState, newerSoul } from './profile-config'
 import { botRosterMeta, requestForBot } from './routing'
 import type { AvatarAppearance, RosterRow } from './types'
@@ -73,7 +73,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
   const [imagePicked, setImagePicked] = useState(false)
   // A thin row from another connection carries its backend's title on the
   // row itself; there may be no local record for it.
-  const openingTitle = meta?.title || bot?.title || ''
+  const openingTitle = bot ? heldOrRowTitle(bot, meta) : ''
 
   const opening: EditProfileLook = {
     shape: appearance.shape,

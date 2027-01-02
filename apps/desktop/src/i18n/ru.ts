@@ -223,6 +223,7 @@ export const ruOverrides = {
       microphoneNeedsHttps:
         'Микрофону нужно защищённое соединение. Откройте Webapp по HTTPS или через SSH-туннель к 127.0.0.1, чтобы им пользоваться.',
       microphonePermissionDenied: 'Доступ к микрофону запрещён.',
+      microphoneBlockedByWindows: 'Windows блокирует микрофон. Включите Hermes Agent (или классические приложения) в Параметры > Конфиденциальность и защита > Микрофон.',
       microphoneStartFailed: 'Не удалось начать запись с микрофона.',
       microphoneUnsupported: 'Это окружение не поддерживает запись с микрофона.',
       noMicrophone: 'Микрофон не найден.',
@@ -4675,6 +4676,8 @@ export const ruOverrides = {
     attachImages: 'Прикрепить изображения',
     clipboard: 'Буфер обмена',
     noClipboardImage: 'Изображение в буфере обмена не найдено',
+    clipboardFileElsewhere:
+      'Скопированный файл не сохранён на этом компьютере (возможно, он скопирован через удалённый рабочий стол), поэтому вставить его сюда нельзя. Сначала вставьте его в папку на этом компьютере, затем прикрепите оттуда.',
     clipboardPasteFailed: 'Вставка из буфера обмена не удалась',
     dropFiles: 'Перетащите файлы',
     dropFilesMore: (count: number) => `и ещё ${count}`,

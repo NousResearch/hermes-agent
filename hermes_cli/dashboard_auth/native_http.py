@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import HTTPException
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 HEADER = 'x-hermes-gateway-ticket'
@@ -68,6 +69,7 @@ async def _check_profile_scope(request, profile_id):
                                    '/api/fs/rename'))
     for value in request.query_params.getlist('profile'):
         _own_profile(value, profile_id, current=current)
+    body = None
     content_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
     if not content_type or content_type == 'application/json' or (
             content_type.startswith('application/') and content_type.endswith('+json')):
@@ -99,9 +101,19 @@ async def _check_profile_scope(request, profile_id):
             for value in values:
                 # These routes interpret absent/all differently from /api/config.
                 _own_profile(value, profile_id, current=False)
-        elif collection == 'active' and request.method == 'GET':
-            return  # Discovery of sticky defaults does not switch this daemon.
-        elif collection in {'active', 'import', 'sessions/locate'}:  # locate reads every profile's store
+        elif collection in {'catalog/setup', 'catalog/update'}:
+            # Unlike Add, these are owner reads/writes on the exact installed copy.
+            # Only GET without a name may browse public declarations before Add.
+            names = request.query_params.getlist('name')
+            if request.method == 'POST':
+                if not isinstance(body, dict) or not body.get('name'):
+                    raise PermissionError('profile_scope_mismatch')
+                names.append(body['name'])
+            for name in names:
+                await run_in_threadpool(_own_profile, name, profile_id, current=False)
+        elif collection in {'active', 'catalog'} and request.method == 'GET':
+            return  # Discovery, like the profile list; no profile changes or session access.
+        elif collection in {'active', 'catalog', 'import', 'sessions/locate'}:  # locate reads every profile's store
             raise PermissionError('profile_scope_mismatch')
         else:
             _own_profile(suffix.split('/', 1)[0], profile_id, current=False)
@@ -116,7 +128,9 @@ async def _check_profile_scope(request, profile_id):
 # ``active``/``import``/``sessions``/…: valid profile names (PROFILE_ID_RE, not reserved).
 # Desktop mirror: apps/desktop/electron/profile-routes.ts.
 PROFILE_COLLECTION_ROUTES = {
-    'active': frozenset({'GET', 'POST'}), 'import': frozenset({'POST'}),
+    'active': frozenset({'GET', 'POST'}), 'catalog': frozenset({'GET', 'POST'}),
+    'catalog/setup': frozenset({'GET', 'POST'}), 'catalog/update': frozenset({'POST'}),
+    'import': frozenset({'POST'}),
     'projects/tree': frozenset({'GET'}), 'sessions': frozenset({'GET'}),
     'sessions/locate': frozenset({'POST'}),  # Webapp only: no profile grant covers it, so not in the mirror
     'sessions/pull-requests': frozenset({'POST'}), 'sessions/sidebar': frozenset({'GET'}),
@@ -131,8 +145,8 @@ def profile_collection_route(path, method):
     return suffix if method.upper() in PROFILE_COLLECTION_ROUTES.get(suffix, ()) else None
 
 
-# What ``native-profile-create`` covers: an import only ever creates (an existing name is refused).
-PROFILE_CREATE_PATHS = frozenset({'/api/profiles', '/api/profiles/import'})
+# What ``native-profile-create`` covers: an import or a catalog Add only ever creates (an existing name is refused).
+PROFILE_CREATE_PATHS = frozenset({'/api/profiles', '/api/profiles/catalog', '/api/profiles/import'})
 
 
 def _registry_target(request):

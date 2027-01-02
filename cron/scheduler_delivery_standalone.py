@@ -52,7 +52,9 @@ def _standalone_send(
         return await asyncio.wait_for(_send_pinned_to_platform(
             t.platform, t.pconfig, t.chat_id, content, thread_id=t.thread_id,
             media_files=media_files, notify=t.notify_delivery, force_document=t.force_document,
-            job_id=job["id"]),
+            job_id=job["id"],
+            # As the live lane: the run's own session, so a channel keeping a transcript per delivery links it.
+            **({"session_id": t.run_session_id} if t.run_session_id else {})),
             timeout=send_timeout)
 
     def _warned(msg: str) -> tuple[None, str]:

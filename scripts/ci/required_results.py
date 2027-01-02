@@ -59,6 +59,7 @@ _UPDATE_CONSUMER_LANES = {
     "remote-backends": ("remote_backends",),
     "catalog-tests": ("catalog",),
     "plugin-catalog-ci": ("plugin_catalog",),
+    "agent-catalog-ci": ("agent_catalog",),
 }
 
 

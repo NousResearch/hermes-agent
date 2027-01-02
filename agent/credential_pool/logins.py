@@ -67,11 +67,11 @@ class ExternalLogins:
         return load_pool(self.provider)
 
     def logins(self) -> tuple[ExternalLogin, ...]:
-        """Every pooled login with its current state."""
+        """Every pooled login with its current state, without those saved by another plugin package."""
         pool = self._pool()
         current = pool.peek()
         now = time.time()
-        return tuple(_view(entry, current.id if current else None, now) for entry in pool.entries())
+        return tuple(_view(entry, current.id if current else None, now) for entry in pool.candidates())
 
     def find(self, login_id: str) -> ExternalLogin | None:
         """Return the login with this ID, or `None`."""

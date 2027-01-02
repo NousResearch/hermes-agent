@@ -546,6 +546,7 @@ export const esOverrides = {
       microphoneNeedsHttps:
         'El micrófono necesita una conexión segura. Abre la Webapp por HTTPS, o mediante un túnel SSH a 127.0.0.1, para usarlo.',
       microphonePermissionDenied: 'Se denegó el permiso del micrófono.',
+      microphoneBlockedByWindows: 'Windows bloquea el micrófono. Activa Hermes Agent (o las aplicaciones de escritorio) en Configuración > Privacidad y seguridad > Micrófono.',
       microphoneStartFailed: 'No se pudo iniciar la grabación del micrófono.',
       microphoneUnsupported: 'Este runtime no admite grabación de micrófono.',
       noMicrophone: 'No se encontró ningún micrófono.',
@@ -6282,6 +6283,8 @@ export const esOverrides = {
     attachImages: 'Adjuntar imágenes',
     clipboard: 'Portapapeles',
     noClipboardImage: 'No se encontró ninguna imagen en el portapapeles',
+    clipboardFileElsewhere:
+      'El archivo copiado no está guardado en este equipo (puede venir de Escritorio remoto), así que no se puede pegar aquí. Pégalo primero en una carpeta de este equipo y adjúntalo desde ahí.',
     clipboardPasteFailed: 'No se pudo pegar desde el portapapeles',
     dropFiles: 'Soltar archivos',
     dropFilesMore: (count: number) => `y ${count} más`,

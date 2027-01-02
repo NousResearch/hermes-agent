@@ -65,6 +65,7 @@ import {
 } from './api-transport'
 import { installAppEntryNavigationGuard } from './app-entry-navigation'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
+import { createAppPrompts, isAskingIn } from './app-question'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
 import {
   appVersionInfo,
@@ -124,7 +125,7 @@ import {
 } from './bootstrap-platform'
 import { decideBootstrapRepair } from './bootstrap-repair-guard'
 import { bootstrapSnapshot } from './bootstrap-state'
-import { installBrowserNavGestures } from './browser-nav-gestures'
+import { forceReload, installBrowserNavGestures } from './browser-nav-gestures'
 import {
   BROWSER_WINDOW_HEIGHT,
   BROWSER_WINDOW_MIN_HEIGHT,
@@ -307,6 +308,7 @@ import {
   performFindAfterIndexingStarted,
   stopFind
 } from './find-in-page'
+import { createFirstPaintRecovery } from './first-paint-recovery'
 import { createFirstRunSetupGate, type LocalSetupKind, reachesEveryWindow } from './first-run-setup-gate'
 import { registerFsIpc } from './fs-ipc'
 import { directoryExists, fileExists, isGitCheckout, pathKind, resolveVersionRoot } from './fs-probes'
@@ -500,7 +502,7 @@ import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
-import { allPreviewGuests, guardBrowserWindowClose } from './preview-guest-unsaved'
+import { allPreviewGuests, guardBrowserWindowClose, guardDockedPages } from './preview-guest-unsaved'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
@@ -690,7 +692,7 @@ import {
 } from './translucency'
 import { tryReadUiPreferences, uiPreferencesPath, uiPreferencesRoot } from './ui-preferences'
 import { registerMachineUiPreferences } from './ui-preferences-ipc'
-import { confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, revealUnsavedWindow } from './unsaved-edits-guard'
+import { confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, onEditsKept, revealUnsavedWindow } from './unsaved-edits-guard'
 import {
   UPDATE_HANDOFF_DWELL_MS,
   UPDATE_WAIT_POLL_MS,
@@ -1936,9 +1938,8 @@ let backendOrphanReapPromise: Promise<unknown> | null = null
 // startup crash would otherwise loop forever (reload → crash → reload),
 // pinning CPU and spamming logs. Allow a few reloads per rolling window, then
 // stop and leave the dead window so the user can read the error / quit.
-const RENDERER_RELOAD_WINDOW_MS = 60_000
-const RENDERER_RELOAD_MAX = 3
 const rendererReloadTimesRef: { current: number[] } = { current: [] }
+const firstPaintRecovery = createFirstPaintRecovery({ isIntentionalTeardown: rendererTeardownInProgress, log: rememberLog })
 // Latched bootstrap failure: when the first-launch install fails, we hold
 // onto the error so subsequent startHermes() calls (e.g. the renderer's
 // ensureGatewayOpen retrying after the WS won't open) return the same error
@@ -4096,7 +4097,7 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
 const unsavedEditsWindow = () => revealUnsavedWindow(BrowserWindow.getAllWindows(), activeWorkByWebContents)
 
 const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =>
-  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), focusedAppWindow() ?? unsavedEditsWindow(), dialog, action)
+  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), focusedAppWindow() ?? unsavedEditsWindow(), appPrompts, action)
 
 // applyUpdates — hand off to the installer's --update flow, then exit.
 //
@@ -5635,7 +5636,7 @@ function sendBackendExit(payload) {
 
 // ⌘W to the window it was typed in (default: main, for the menu / deep link). See close-request-route.ts.
 function sendClosePreviewRequested(target: BrowserWindow | null = mainWindow) {
-  deliverCloseRequest(target, {
+  deliverCloseRequest(isAskingIn(target?.webContents) ? null : target, {
     // A closing (or superseded) HUD must not send a second ⌘W during its 1.5s close grace.
     closeHud: win => win === hudWindow && closeHudWindow(),
     isBrowserPopout: win => windowChrome.kindOf(win) === 'browser',
@@ -5651,7 +5652,7 @@ function sendClosePreviewRequested(target: BrowserWindow | null = mainWindow) {
 function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload', target = mainWindow) {
   // The user is inside the page itself — main is the only party that can see
   // that, so act here and never round-trip.
-  if (commandFocusedGuest(command, electronWebContents.getFocusedWebContents())) {
+  if (isAskingIn(target?.webContents) || commandFocusedGuest(command, electronWebContents.getFocusedWebContents())) {
     return
   }
 
@@ -5840,7 +5841,7 @@ function buildApplicationMenu() {
             // `before-input-event` handler below intercept ⌘W and route it to the
             // renderer's close-active-tab. Clicking the item still closes the tab
             // (or window) via the same request.
-            click: () => sendClosePreviewRequested(),
+            click: () => sendClosePreviewRequested(focusedAppWindow() ?? mainWindow),
             label: 'Close'
           }
         : { role: 'quit' }
@@ -5861,8 +5862,8 @@ function buildApplicationMenu() {
       // No accelerator: ⌘R is claimed in `installPreviewShortcut`, which works
       // on every platform (this menu exists only on macOS). Declaring it here
       // too would fire the item and the input hook for one keypress.
-      { click: () => sendPreviewNavCommand('reload'), label: 'Reload' },
-      { role: 'forceReload' },
+      { click: () => sendPreviewNavCommand('reload', focusedAppWindow() ?? mainWindow), label: 'Reload' },
+      { accelerator: 'Shift+CmdOrCtrl+R', click: () => forceReload(electronWebContents), label: 'Force Reload' },
       {
         label: 'Toggle Developer Tools',
         accelerator: process.platform === 'darwin' ? 'Alt+Cmd+I' : 'Ctrl+Shift+I',
@@ -5949,7 +5950,7 @@ function installDevToolsShortcut(window) {
     }
 
     event.preventDefault()
-    toggleDevTools(window)
+    if (!isAskingIn(window.webContents)) { toggleDevTools(window) }
   })
 }
 
@@ -10693,7 +10694,7 @@ function wireCommonWindowHandlers(win, { zoom = true, appMenu = zoom }: { appMen
   installContextMenuBridge(win)
   if (appMenu) { installDragAreaMenu(win) } // only where the page has a menu of its own to open instead
   const unsavedFiles = () => activeWorkByWebContents.get(win.webContents.id)?.unsavedFiles ?? []
-  installUnsavedEditsUnloadGuard(win, { allowUnload: () => SKIP_QUIT_CONFIRM || quitInProgress || isQuittingForHandoff, host: dialog, onStay: () => { appQuitting = false }, unsavedFiles })
+  installUnsavedEditsUnloadGuard(win, { allowUnload: () => SKIP_QUIT_CONFIRM || quitInProgress || isQuittingForHandoff, host: appPrompts, onStay: () => { appQuitting = false }, unsavedFiles })
   // Always deny, never open as a side effect: GHSA-9f4c-93c8-jc8g. Trusted
   // links arrive via `hermes:openExternal`, not here. See window-open-policy.ts.
   win.webContents.setWindowOpenHandler(createWindowOpenHandler(origin => rememberLog(`[window-open] denied: ${origin}`)))
@@ -10910,8 +10911,6 @@ function spawnSecondaryWindow({
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
-    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
-    reloadMax: RENDERER_RELOAD_MAX,
     recentReloadTimesRef: rendererReloadTimesRef,
     onRendererGone: reason => desktopMetrics.recordRendererGone(win.webContents.id, reason)
   })
@@ -10986,13 +10985,12 @@ function spawnBrowserWindow(tabId) {
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
-    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
-    reloadMax: RENDERER_RELOAD_MAX,
     recentReloadTimesRef: rendererReloadTimesRef
   })
 
   minimizeToTray.registerWindow(win)
   guardBrowserWindowClose(win, () => quitInProgress || quitHold.isSettled())
+  appPrompts.addWindow(win)
   win.on('closed', () => {
     notifyBrowserPopoutClosed(tabId)
     // Deferred: browserWindows' own self-delete 'closed' listener is attached
@@ -11104,8 +11102,6 @@ function createInstanceWindow(
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
-    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
-    reloadMax: RENDERER_RELOAD_MAX,
     recentReloadTimesRef: rendererReloadTimesRef
   })
 
@@ -12350,6 +12346,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   // policy this window used before it moved into the shared helper, so a
   // crashed peer renderer now logs and recovers exactly like the primary one.
   const mainContentsId = mainWindow.webContents.id
+  if (IS_WINDOWS) { firstPaintRecovery.watch(mainWindow) }
   installWindowRendererLifecycle(mainWindow, {
     kind: 'main',
     callbacks: {
@@ -12491,11 +12488,11 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
-    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
-    reloadMax: RENDERER_RELOAD_MAX,
     recentReloadTimesRef: rendererReloadTimesRef,
     reloadOnFailedLoad: true,
     onRendererGone: reason => {
+      if (firstPaintRecovery.takeOwnRestart()) { return }
+
       desktopMetrics.recordRendererGone(mainContentsId, reason)
 
       if (!isQuittingForHandoff && !backendShutdown.hasStarted()) {
@@ -14879,6 +14876,8 @@ const activeWorkCache = createActiveWorkCache()
 // last-window close guard below is installed centrally for all of them.
 const chatWindows = new Set<BrowserWindow>()
 
+const appPrompts = createAppPrompts({ dialog, ipc: ipcMain, isLeaving: () => quitInProgress })
+
 function hasOtherChatWindows(window: BrowserWindow): boolean {
   return [...chatWindows].some(candidate => candidate !== window && !candidate.isDestroyed())
 }
@@ -16411,9 +16410,8 @@ const quitHold = createQuitHold({
   mustGo: () => SKIP_QUIT_CONFIRM || isQuittingForHandoff,
   ownsBackend: quitStopsBackendWork,
   pages: () => (quitInProgress ? [] : allPreviewGuests()),
-  prompts: dialog,
+  prompts: appPrompts,
   quit: () => app.quit(),
-  // A tray quit with live work still needs the ordinary visible confirmation.
   restoreFromTray: () => {
     if (minimizeToTray.status().available) {
       minimizeToTray.restore()
@@ -16432,35 +16430,30 @@ const quitHold = createQuitHold({
   work: () => mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
 })
 
-// Intercept the close of the LAST chat window while the window and its
-// active-work report are still alive. On Windows/Linux the primary quit
-// gesture is the title-bar close button: closing the final window destroys
-// its webContents (clearing the active-work map) BEFORE window-all-closed
-// reactively calls app.quit() — by the time before-quit runs, quitHold
-// finds nothing and the app exits silently (#96139). Running the same guard
-// here, on the close event itself, catches it in time; "Quit Anyway" re-enters
-// before-quit with the latch set and falls through.
+// Closing the last chat window quits on Windows/Linux, and before-quit is too late to see its work (#96139).
 // Browser pages count only where this close ends the app: a popped-out Browser window keeps it running.
 const endsWithChatWindow = () => browserWindows.size === 0 && quitHold.hasPages()
 
 function registerChatWindow(window: BrowserWindow) {
   chatWindows.add(window)
+  appPrompts.addWindow(window)
   window.on('close', (event: Electron.Event) => {
-    // The tray's close-to-tray handler runs first (registered first) and
-    // absorbs the close into a hide — the work keeps running, so there is
-    // nothing to confirm.
+    // The tray's close-to-tray handler runs first (registered first) and absorbs
+    // the close into a hide — the work keeps running, so there is nothing to confirm.
     if (event.defaultPrevented) {
       return
     }
 
     const work = mergeActiveWork(activeWorkByWebContents.values())
 
-    if (!shouldGuardWindowClose({ ...work, unsavedPages: endsWithChatWindow() ? [''] : [] }, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window))) {
+    if (!shouldGuardWindowClose({ ...work, unsavedPages: endsWithChatWindow() ? [''] : [] }, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window), quitStopsBackendWork(), browserWindows.size > 0)) {
       return
     }
 
     quitHold.hold(event)
   })
+  guardDockedPages(window, () => quitInProgress || quitHold.isSettled(), appPrompts)
+  onEditsKept(window, quitHold.release)
   window.once('closed', () => {
     chatWindows.delete(window)
     quitIfNoSurfaceLeft()

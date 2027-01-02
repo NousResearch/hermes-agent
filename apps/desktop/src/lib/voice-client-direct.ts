@@ -1,6 +1,7 @@
 import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
 import { unlessNobodySpoke } from '@/lib/voice-speech-check'
+import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 
 /**
  * Client-direct voice: call the active profile's STT/TTS providers straight
@@ -349,7 +350,7 @@ export function isSttSilenceHallucination(
   }
 
   // A configured `voice.stop_phrases` entry, matched like the relay's `is_voice_stop_phrase`.
-  if (filter.keep?.includes(cleaned.replace(/^[.,!?;:\s"']+|[.,!?;:\s"']+$/g, ''))) {
+  if (filter.keep && isVoiceStopCommand(transcript, { mode: 'custom', phrases: filter.keep })) {
     return false
   }
 
@@ -371,14 +372,17 @@ export function isSttSilenceHallucination(
  *  can also transcode a rejected recording (speech/transcription/cloud.py). */
 export class DirectSttError extends Error {
   readonly reason: 'network' | 'timeout' | number
+  readonly modelGone: boolean
 
-  constructor(reason: 'network' | 'timeout' | number, message: string) {
+  constructor(reason: 'network' | 'timeout' | number, message: string, modelGone = false) {
     super(message)
     this.reason = reason
+    this.modelGone = modelGone
   }
 
   get canRelay(): boolean {
     return (
+      this.modelGone ||
       this.reason === 'network' ||
       this.reason === 'timeout' ||
       this.reason >= 500 ||
@@ -406,9 +410,18 @@ async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): P
     const body = await response.text()
 
     if (!response.ok) {
+      // OpenAI answers 404 for a model it has shut down. The gateway knows the
+      // replacement, so relay this take and re-read the config for the next one.
+      const modelGone = response.status === 404 && stt.provider === 'openai'
+
+      if (modelGone) {
+        clearVoiceClientConfigCache()
+      }
+
       throw new DirectSttError(
         response.status,
-        `${sttLabel(stt)} STT error (HTTP ${response.status}): ${providerErrorBody(body)}`
+        `${sttLabel(stt)} STT error (HTTP ${response.status}): ${providerErrorBody(body)}`,
+        modelGone
       )
     }
 

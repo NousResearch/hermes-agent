@@ -29,6 +29,7 @@ from agent.memory_provider import spawn_context_thread
 from hermes_constants import apply_secure_dir_policy, get_hermes_home, is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
 from hermes_platform.resolver import locate_command
+from speech.portaudio_device import resolve_device
 from speech.transcription import speech_check
 from speech.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
 
@@ -154,7 +155,11 @@ def _device_selector(key: str) -> int | str | None:
     raw = _voice_config().get(key)
     if isinstance(raw, bool) or raw is None:
         return None
-    return raw if isinstance(raw, int) else (str(raw).strip() or None)
+    selector = raw if isinstance(raw, int) else (str(raw).strip() or None)
+    if sys.platform == "win32" and isinstance(selector, str):
+        with suppress(ImportError, OSError):
+            return resolve_device(_import_audio()[0], selector, key.removesuffix("_device"))
+    return selector
 
 
 def _input_device() -> int | str | None:
@@ -183,7 +188,8 @@ def _describe_audio_devices() -> list[str]:
             name = sd.query_devices(selector, kind).get("name") or "?"
         except (ValueError, sd.PortAudioError) as e:  # stale name/index: say so before record time
             name = f"NOT FOUND ({e})"
-        source = f"voice.{kind}_device={selector!r}" if selector is not None else "system default"
+        configured = _voice_config().get(f"{kind}_device")
+        source = f"voice.{kind}_device={configured!r}" if selector is not None else "system default"
         lines.append(f"Audio {kind}: {name} [{source}]")
     for i, d in enumerate(devices):
         ins, outs = int(d.get("max_input_channels") or 0), int(d.get("max_output_channels") or 0)
@@ -618,6 +624,15 @@ def _park_live_session(wav_path: Optional[str], session: Any) -> None:
 def _take_live_session(wav_path: str) -> Any:
     with _LIVE_LOCK:
         return _LIVE_SESSIONS.pop(wav_path, None)
+
+
+def discard_recording(wav_path: Optional[str]) -> None:
+    """Drop a finished take that must not be transcribed: its live STT session and its file."""
+    if wav_path:
+        session = _take_live_session(wav_path)
+        if session is not None:
+            session.cancel()
+        _unlink_quietly(wav_path)
 
 
 class _RecorderBase:
@@ -1456,12 +1471,15 @@ def _vad_log(msg: str) -> None:
 
 
 def _capture_until_quiet(stream, np, block: int, pre_roll, *, endpoint_blocks: int, max_blocks: int,
-                         sample_rate: int) -> str:
+                         sample_rate: int, cancelled: Optional[Callable[[], bool]] = None) -> Optional[str]:
     """After a trip, read until *endpoint_blocks* of quiet (or *max_blocks*) and write
-    pre-roll + capture to a WAV. Playback was cut by the trigger, so silence endpointing works."""
+    pre-roll + capture to a WAV. Playback was cut by the trigger, so silence endpointing works.
+    ``None`` as soon as *cancelled*: nothing is written."""
     frames: list[Any] = list(pre_roll)
     quiet = 0
     for _ in range(max_blocks):
+        if cancelled is not None and cancelled():
+            return None
         data, _ = stream.read(block)
         frames.append(data.copy())
         quiet = quiet + 1 if _rms(np, data) < SILENCE_RMS_THRESHOLD else 0
@@ -1550,6 +1568,7 @@ def full_duplex_listen(
     on_trigger: Optional[Callable[[str], None]] = None, multiplier: Optional[float] = None,
     sustained_ms: int = 300, calibration_ms: int = 450, grace_ms: int = 500, pre_roll_ms: int = 1200,
     endpoint_silence_ms: int = 1250, max_utterance_ms: int = 30_000,
+    cancelled: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
     """Listen across an ENTIRE agent turn; return the captured interruption WAV path.
 
@@ -1560,7 +1579,8 @@ def full_duplex_listen(
     transients. Trip = >=80% of the last *sustained_ms* blocks above trigger (so
     intra-word dips don't reset). Then ``on_trigger(phase)`` fires and capture runs
     from the *pre_roll_ms* buffer until *endpoint_silence_ms* of quiet. ``None``
-    when *should_stop* ends the turn without speech.
+    when *should_stop* ends the turn without speech, or *cancelled* (voice mode
+    went off) drops a capture under way.
     """
     try:
         sd, np = _import_audio()
@@ -1591,7 +1611,8 @@ def full_duplex_listen(
                     except Exception as e:
                         logger.debug("full-duplex trigger callback failed: %s", e)
                 return _capture_until_quiet(stream, np, block, pre_roll, endpoint_blocks=endpoint_blocks,
-                                            max_blocks=max(1, max_utterance_ms // 30), sample_rate=capture_rate)
+                                            max_blocks=max(1, max_utterance_ms // 30), sample_rate=capture_rate,
+                                            cancelled=cancelled)
     except Exception as e:
         logger.debug("Full-duplex listener failed: %s", e)
     return None

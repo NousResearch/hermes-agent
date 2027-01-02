@@ -1,4 +1,5 @@
 """Agents on one login share its rate limit: they queue together, the user's chat first, and nobody else waits."""
+import contextlib
 import io
 import itertools
 import json
@@ -491,7 +492,7 @@ def test_a_cancelled_summary_stops_waiting_at_once():
     def summarize():
         with aux_interrupt_protection(cancel_event=cancelled):
             try:
-                with pacing.auxiliary_turn(_client("k"), "m"):
+                with pacing.auxiliary_turn(_client("k"), "m", "custom"):
                     outcome.append("sent")
             except AuxiliaryExplicitCancellation:
                 outcome.append("cancelled")
@@ -501,3 +502,96 @@ def test_a_cancelled_summary_stops_waiting_at_once():
     cancelled.set()
     thread.join(timeout=2)
     assert outcome == ["cancelled"] and not pacing._waiting
+
+
+def _openai(message, body, *, status=None, headers=None):
+    import httpx
+    import openai
+
+    request = httpx.Request("POST", "https://x/v1")
+    if status is None:  # an error event inside a stream
+        return openai.APIError(message, request=request, body=body)
+    # The SDK puts the whole body into the exception text.
+    return openai.RateLimitError(f"Error code: {status} - {{'error': {body}}}", response=httpx.Response(status, headers=headers, json={"error": body}, request=request), body=body)
+
+
+def _google(message, quota_id=None):
+    body = {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": message}
+    if quota_id:
+        body["details"] = [{"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                            "violations": [{"quotaId": quota_id, "quotaValue": "50"}]}]
+    return _openai(message, body, status=429)
+
+
+def _anthropic(status):
+    error = RuntimeError("Number of request tokens has exceeded your per-minute rate limit.")
+    error.status_code = status
+    error.body = {"type": "error", "error": {"type": "rate_limit_error", "message": str(error)}}
+    return error
+
+
+def _bedrock():
+    error = RuntimeError("An error occurred (ThrottlingException) when calling the Converse operation: Too many requests")
+    error.response = {"Error": {"Code": "ThrottlingException", "Message": "Too many requests"},
+                      "ResponseMetadata": {"HTTPStatusCode": 429}}
+    return error
+
+
+_EXHAUSTED = "Resource has been exhausted (e.g. check quota)."
+
+
+@pytest.mark.parametrize(("error", "provider", "wait"), [
+    pytest.param(lambda: _openai("slow down", {"message": "slow down"}, status=429), "openai", 0, id="openai-429"),
+    pytest.param(lambda: _openai("slow down", None, status=429, headers={"retry-after": "7"}), "openai", 7, id="retry-after"),
+    pytest.param(lambda: _openai("slow down", None, status=429, headers={"retry-after": "7200"}), "openai", None, id="retry-after-hours"),
+    pytest.param(lambda: _google(_EXHAUSTED), "gemini", 0, id="gemini"),
+    pytest.param(lambda: _google(_EXHAUSTED, "GenerateRequestsPerMinutePerProjectPerModel"), "gemini", 0, id="gemini-per-minute"),
+    pytest.param(lambda: _google(_EXHAUSTED, "GenerateRequestsPerDayPerProjectPerModel"), "gemini", None, id="gemini-per-day"),
+    pytest.param(lambda: _google("Quota exceeded for quota metric 'Generate Content API requests per day'"), "gemini", None,
+                 id="gemini-per-day-without-details"),
+    pytest.param(lambda: _openai("Rate limit exceeded", {"code": "rate_limit_exceeded", "message": "Rate limit exceeded"}),
+                 "openai", 0, id="inside-a-stream"),
+    pytest.param(lambda: _openai("Resource exhausted", {"code": "resource_exhausted", "message": "Resource exhausted"}),
+                 "openai", 0, id="resource-exhausted-without-status"),
+    pytest.param(lambda: type("RateLimitError", (Exception,), {})("slow down"), "copilot", 0, id="class-name-only"),
+    pytest.param(lambda: _anthropic(429), "anthropic", 0, id="anthropic"),
+    pytest.param(lambda: _anthropic(200), "anthropic", 0, id="anthropic-inside-a-stream"),
+    pytest.param(_bedrock, "bedrock", 0, id="bedrock"),
+    pytest.param(lambda: _openai("Your account has reached its usage limit. Please try again later.", {
+        "message": "Your account has reached its usage limit. Please try again later.", "type": "rate_limit_error"}, status=429), "openai", None, id="spent-plan"),
+    pytest.param(lambda: _openai("You've hit your weekly limit. Please try again later.", {
+        "message": "You've hit your weekly limit. Please try again later."}, status=429), "openai", None, id="spent-week"),
+])
+def test_the_lane_and_the_classifier_agree_on_a_limit_for_the_rate(monkeypatch, error, provider, wait):
+    asked = []
+    monkeypatch.setattr("hermes_cli.plugins.get_plugin_error_classification", lambda **kw: asked.append(kw))
+    agent, retry, failure = _agent(provider=provider), TurnRetryState(), error()
+    with pytest.raises(type(failure)), pacing.request_turn(agent, retry):
+        raise failure
+    assert retry.pacing_ticket.wait == (None if wait is None else pytest.approx(wait, abs=1))
+    assert not asked  # plugins classify a failed request once, for the agent
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_a_mixture_over_the_codex_wire_counts_on_its_real_login(refused):
+    from agent import auxiliary_client as aux
+    from agent.auxiliary_stream_recovery import _open
+
+    answer = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="hi"))])
+
+    def create(**_):
+        if refused:
+            raise _http_429(20)
+        return answer
+
+    client = object.__new__(aux.CodexAuxiliaryClient)
+    client.api_key, client.base_url = "k", "http://p/v1"
+    client.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+    lane = pacing._lane_for(client, "m")
+    first = _ticket(lane, 1)
+    pacing._enqueue(first)
+    _refuse(first)
+    outcome = pytest.raises(RuntimeError) if refused else contextlib.nullcontext()
+    with outcome:
+        assert _open(aux, client, {"model": "m"}, SimpleNamespace(request_provider="openai-codex"), "moa_aggregator") is answer
+    assert (lane.asked_until > 0, lane.streak > 0) == (refused, refused)

@@ -1217,9 +1217,9 @@ def classify_api_error(
     error: Exception, *, provider: str = "", model: str = "",
     approx_tokens: int = 0, context_length: int = 200000, num_messages: int = 0,
     base_url: str = "",
-    api_key: Any = None,
+    api_key: Any = None, ask_plugins: bool = True,
 ) -> ClassifiedError:
-    """Classify an API error into a structured recovery recommendation (see ``_STAGES``).
+    """Classify an API error into a structured recovery recommendation (see ``_STAGES``; ``ask_plugins`` runs the first).
 
     ``base_url`` (optional) is the route the call went to; the Nous welcome tier keys its
     dark-tier 403 on it because that refusal carries no distinguishing message.
@@ -1239,7 +1239,7 @@ def classify_api_error(
         approx_tokens, context_length, num_messages, str(base_url or ""),
         anonymous=is_anonymous_request(provider, api_key), rate_limit_error=rate_limit_error,
     )
-    stage, verdict = next(((s, v) for s in _STAGES if (v := s(c)) is not None), (None, _V_UNKNOWN))
+    stage, verdict = next(((s, v) for s in _STAGES[not ask_plugins:] if (v := s(c)) is not None), (None, _V_UNKNOWN))
     hooked = stage in (_plugin_verdict, _profile_verdict)
     if verdict["reason"] in _REPLAY_ONLY_REASONS and _header_forbids_retry(c.headers):
         # The header forbids replay, but a provider's hook still owns fallback and context.

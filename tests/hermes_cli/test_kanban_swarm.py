@@ -6,6 +6,7 @@ from hermes_cli.kanban_swarm import (
     SwarmWorkerSpec,
     create_swarm,
     latest_blackboard,
+    parse_worker_arg,
     post_blackboard_update,
 )
 
@@ -260,3 +261,70 @@ def test_swarm_verifier_and_synthesis_are_dependency_gated(tmp_path):
         assert synthesizer.status == "ready"
     finally:
         conn.close()
+
+
+
+def _plant_skill(name: str) -> None:
+    """Install a skill under the sandboxed home so ``skill_view`` can load it."""
+    from hermes_constants import get_hermes_home
+
+    dest = get_hermes_home() / "skills" / name
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Planted for the test.\n---\n# {name}\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.fixture
+def planted_skills():
+    """``research`` and ``writing`` are installed skills; ``implement`` is not."""
+    for name in ("research", "writing", "deep research"):
+        _plant_skill(name)
+
+
+@pytest.mark.parametrize(
+    "raw, title",
+    [
+        ("planner:Plan: compare two options", "Plan: compare two options"),
+        ("planner:Step 1: implement", "Step 1: implement"),
+        # Not an installed skill: the colon stays title text instead of a skill
+        # the worker would exit on.
+        ("planner:Plan:implement", "Plan:implement"),
+    ],
+)
+def test_worker_title_can_contain_colon(planted_skills, raw, title):
+    worker = parse_worker_arg(raw)
+
+    assert worker.profile == "planner"
+    assert worker.title == title
+    assert worker.body == title
+    assert worker.skills == []
+
+
+def test_worker_skill_suffix_remains_supported(planted_skills):
+    worker = parse_worker_arg("planner:Plan:research,writing")
+
+    assert worker.title == "Plan"
+    assert worker.skills == ["research", "writing"]
+
+    # Resolution, not whitespace, decides: an installed skill whose name has a
+    # space is a suffix too.
+    spaced = parse_worker_arg("planner:Use the spaced skill:deep research")
+    assert spaced.title == "Use the spaced skill"
+    assert spaced.skills == ["deep research"]
+
+
+def test_worker_colon_title_keeps_explicit_skill_suffix(planted_skills):
+    worker = parse_worker_arg("planner:Plan: compare two options:research,writing")
+
+    assert worker.title == "Plan: compare two options"
+    assert worker.skills == ["research", "writing"]
+
+
+def test_worker_without_a_title_is_refused(planted_skills):
+    with pytest.raises(ValueError, match="profile:title"):
+        parse_worker_arg("planner::research")
+
+    # A trailing colon is the old ``profile:title:`` shape, not an empty skill.
+    assert parse_worker_arg("planner:Plan:").title == "Plan"

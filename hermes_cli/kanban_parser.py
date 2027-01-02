@@ -220,7 +220,9 @@ _SPECS = [
     _cmd("swarm", [
         _arg("goal", help="Swarm goal / final outcome"),
         _arg("--worker", action="append", default=[], metavar="PROFILE:TITLE[:SKILL,SKILL]",
-             help="Parallel worker card (repeatable)"),
+             help="Parallel worker card (repeatable). The skill list is the text after the first "
+                  "colon followed only by installed skill names, so a title may contain ':' "
+                  "(e.g. planner:Step 1: implement)."),
         _arg("--verifier", required=True, help="Verifier profile"),
         _arg("--synthesizer", required=True, help="Synthesizer/writer profile"),
         _TENANT,

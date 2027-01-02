@@ -276,6 +276,33 @@ def test_a_failure_before_the_run_closed_still_tells_the_gateway_1(tmp_path, mon
     assert (tmp_path / ".update_exit_code").read_text(encoding="utf-8").strip() == "1"
 
 
+def test_completion_interrupt_does_not_finalize_an_open_parent_receipt_as_failed(tmp_path, monkeypatch):
+    from hermes_cli import update_completion
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    update_receipt.begin_update_receipt()
+    data = dict(update_receipt._current.get().data)
+
+    def interrupted(request):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(update_completion, "_complete_selected", interrupted)
+    request = {"receipt": data, "pm_receipt": None, "gateway_mode": False, "windows_resume": None}
+    result_path = tmp_path / "result.json"
+    try:
+        assert update_completion._finish(request, result_path) == 130
+    finally:
+        update_receipt._current.set(None)
+
+    answer = json.loads(result_path.read_text(encoding="utf-8"))
+    assert answer["exit_code"] == 130
+    assert answer["receipt"]["outcome"] == "interrupted"
+    latest = _latest(tmp_path)
+    assert latest["update_id"] == data["update_id"]
+    assert latest["outcome"] == "interrupted"
+    assert latest["exit_code"] == 130
+
+
 def test_completion_child_interrupted_after_verification_answers_its_success(tmp_path, monkeypatch):
     """Review regression 3, the selected completion child: verification finalized ``success`` and
     then an interrupt landed. Exit, result and gateway status follow the receipt (0), not 130/1."""

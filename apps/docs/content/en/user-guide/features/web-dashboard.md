@@ -642,7 +642,8 @@ forward. `--restore` also removes the drop-in.
 
 Nothing is changed (exit 3) while another old backend for this home is running, enabled or (on macOS)
 loaded, when the old unit's enablement could not be put back
-exactly (for example a `linked` unit), when a hand-started backend's start time cannot be read, when
+exactly (for example a `linked` unit or a [transient systemd user service](#moving-a-transient-systemd-user-service)),
+when a hand-started backend's start time cannot be read, when
 `config.yaml` or `.env` is a symbolic link (replace it with a copy first), when `backend_migration/` or
 `backend_migration.json` is a symbolic link (also for `--restore` and the rollback of an unfinished run: the
 backups would land outside the home; put a real folder or file in its place), when the gateway's unit or
@@ -762,6 +763,35 @@ prints no steps: fix what it names and run it again. After an update, `hermes up
 still serves this agent and points at the dry run; it changes nothing itself. A backend still running a Hermes
 older than v2026.7.30 has no `/api/health`, so the dry run stops and says to restart that backend with the updated
 hermes first, then run the dry run again.
+
+#### Moving a transient systemd user service [#moving-a-transient-systemd-user-service]
+
+If the dry run reports a `transient` dashboard unit (for example, one created by
+`systemd-run --user`), it stops with exit 3. Hermes needs a persistent unit file to restore the
+dashboard if the move fails. Convert the unit first so the normal migration can record a rollback.
+
+1. From the service user's login shell, record how to recreate the transient unit and pause any
+   launcher that recreates it. Run `systemctl --user cat hermes-dashboard.service` to inspect
+   the generated unit and its drop-ins. Substitute your unit name if it differs. Keep environment
+   values private.
+2. Save a regular unit file under `$XDG_CONFIG_HOME/systemd/user/` (usually
+   `~/.config/systemd/user/`) with the same unit name, preserving its command, working directory,
+   and environment. Keep drop-ins separate and preserve any existing unit file. If you normally
+   start the dashboard by hand, omit `[Install]` so the unit is `static` and you can start it on
+   demand. If you cannot create an equivalent unit or recreate the original launcher, stop here.
+3. Stop the transient unit and run `systemctl --user daemon-reload`. Check which file systemd loaded:
+
+   ```bash
+   systemctl --user show hermes-dashboard.service -p Transient -p FragmentPath -p UnitFileState
+   ```
+
+   Once `Transient=no` and `FragmentPath` points to the file you saved, start it with
+   `systemctl --user start hermes-dashboard.service`. Check the dashboard at its original address.
+   Rerun the dry run for the same agent before applying the move.
+
+If conversion fails before applying the move, stop the new unit, move its file aside, reload
+systemd, and run the original launcher again. After a successful move,
+`hermes gateway migrate --backends --restore` restores the persistent unit and its recorded state.
 
 #### What clients notice after the move [#after-the-move]
 

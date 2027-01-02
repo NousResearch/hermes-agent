@@ -56,6 +56,7 @@ class _IdentityKwargs(TypedDict, total=False):
     session_id: str
     turn_id: str
     conversation_id: str
+    detached: bool
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -458,11 +459,12 @@ class CellAuthority:
     """
 
     def __init__(self, task_id: str, session_id: str | None = None, turn_id: str | None = None,
-                 conversation_id: str | None = None):
+                 conversation_id: str | None = None, detached: bool = False):
         self.task_id = task_id
         self.session_id = session_id
         self.turn_id = turn_id
         self.conversation_id = conversation_id
+        self.detached = detached
         self.active = True
         self._run = propagate_context_to_thread(self._invoke)
 
@@ -485,6 +487,8 @@ class CellAuthority:
             identity["turn_id"] = self.turn_id
         if self.conversation_id is not None:
             identity["conversation_id"] = self.conversation_id
+        if self.detached:
+            identity["detached"] = True
         return dispatch_sandbox_call(tool_name, tool_args, self.task_id, **identity)
 
 
@@ -1322,7 +1326,7 @@ def execute_in_session_kernel(
     code: str, *, task_id: str, mode: str, child_python: str, child_cwd: str,
     sandbox_tools: frozenset, timeout: int, max_tool_calls: int, reset: bool, is_interrupted,
     session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
-    missing_cwd: str = "",
+    missing_cwd: str = "", detached: bool = False,
 ) -> str:
     """Run one cell in the (owner, profile, mode, python, tools) session kernel. The owner is the
     session key (``_resolve_owner``), not the per-turn task id, so state survives across turns. The
@@ -1344,7 +1348,7 @@ def execute_in_session_kernel(
                          sandbox_tools=sandbox_tools, timeout=timeout, max_tool_calls=max_tool_calls,
                          is_interrupted=is_interrupted, exec_start=exec_start, state_reset=state_reset,
                          session_id=session_id, turn_id=turn_id, conversation_id=conversation_id,
-                         missing_cwd=missing_cwd)
+                         missing_cwd=missing_cwd, detached=detached)
     finally:
         with _REGISTRY.lock:
             kernel.attached -= 1
@@ -1360,11 +1364,11 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
               child_cwd: str, sandbox_tools: frozenset, timeout: int, max_tool_calls: int,
               is_interrupted, exec_start: float, state_reset: bool,
               session_id: str | None = None, turn_id: str | None = None,
-              conversation_id: str | None = None, missing_cwd: str = "") -> str:
+              conversation_id: str | None = None, missing_cwd: str = "", detached: bool = False) -> str:
     reused, lost_why = True, ""
     # Captured on the calling thread BEFORE the cell runs (the snapshot a per-call RPC thread
     # would get) and installed on the kernel so RPC dispatches under THIS cell's identity.
-    authority = CellAuthority(task_id, session_id, turn_id, conversation_id)
+    authority = CellAuthority(task_id, session_id, turn_id, conversation_id, detached)
     with kernel.lock:
         try:
             if kernel.proc is None:

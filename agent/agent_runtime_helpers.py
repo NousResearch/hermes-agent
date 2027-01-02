@@ -1943,8 +1943,8 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     ran once in ``tool_executor._dispatch_authorized_once``, the only way in
     (``tool_executor._run_concurrent_call``); this resolves the route and executes it."""
     from agent.inline_tool_executors import (
-        InlineToolContext, apply_transform_tool_result, emit_terminal_post_tool_call, resolve_tool_executor,
-        tool_hook_ids,
+        InlineToolContext, apply_transform_tool_result, emit_terminal_post_tool_call, is_detached_fork,
+        resolve_tool_executor, tool_hook_ids,
     )
     if not isinstance(function_args, dict):
         function_args = {}
@@ -1962,7 +1962,7 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             tool_policy_checked=True,  # _dispatch_authorized_once enforced approvals.tools on these args
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),
             disabled_toolsets=getattr(agent, "disabled_toolsets", None),
-            tool_request_middleware_trace=middleware_trace,
+            tool_request_middleware_trace=middleware_trace, detached=is_detached_fork(agent),
         )
     tool_start_time = time.monotonic()
     result = executor(agent, function_args, InlineToolContext(

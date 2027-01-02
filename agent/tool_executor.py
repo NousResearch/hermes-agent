@@ -44,7 +44,7 @@ from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
 from agent.inline_tool_executors import (
-    InlineToolContext, ToolRoute, apply_transform_tool_result,
+    InlineToolContext, ToolRoute, apply_transform_tool_result, is_detached_fork,
     emit_on_tool_start, emit_terminal_post_tool_call, resolve_tool_executor, tool_hook_ids, tool_route,
 )
 from agent.interpreter_shutdown import interpreter_shutting_down
@@ -1759,7 +1759,7 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
                 tool_policy_checked=True,  # _dispatch_authorized_once enforced approvals.tools on these args
                 tool_request_middleware_trace=list(middleware_trace),
                 enabled_toolsets=getattr(agent, "enabled_toolsets", None),
-                disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+                disabled_toolsets=getattr(agent, "disabled_toolsets", None), detached=is_detached_fork(agent),
             )
 
     return _SequentialDispatch(

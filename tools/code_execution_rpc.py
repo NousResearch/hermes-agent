@@ -65,10 +65,10 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
     return result
 
 
-def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None):
+def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None, detached=False):
     def dispatch(tool_name, tool_args):
         return dispatch_sandbox_call(tool_name, tool_args, task_id, session_id=session_id,
-                                     turn_id=turn_id, conversation_id=conversation_id)
+                                     turn_id=turn_id, conversation_id=conversation_id, detached=detached)
     return dispatch
 
 
@@ -309,12 +309,12 @@ def _send_reply(env, path: str, tool_result: str) -> str:
 
 def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_call_counter: list,
                    max_tool_calls: int, allowed_tools: frozenset, stop_event: threading.Event,
-                   rpc_token: str, session_id=None, turn_id=None, conversation_id=None):
+                   rpc_token: str, session_id=None, turn_id=None, conversation_id=None, detached=False):
     """Poll the remote filesystem for request files and answer them. Background thread; each
     ``env.execute()`` is an independent process, so this is safe alongside the script-execution
     thread. Malformed or unauthorized requests are removed without a response. A stop of the script reaches
     the dispatched calls only: an interrupted bridge command would lose a reply or leave its request to run again."""
-    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id)
+    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id, detached)
     run = functools.partial(outside_script_stop, env.execute)
     poll_interval = 0.1
     quoted_rpc_dir = shlex.quote(rpc_dir)

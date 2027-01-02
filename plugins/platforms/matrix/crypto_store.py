@@ -6,12 +6,15 @@ import asyncio
 import logging
 import sqlite3
 import threading
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
 
+from hermes_cli.config import cfg_get, load_config_readonly
 from plugins.platforms.matrix import crypto_backend
 from plugins.platforms.matrix.crypto_migration import (
     backup_if_libolm_store, holds_libolm_account, libolm_store_problem, migrate_store_to_vodozemac)
+from sqlite_support import apply_wal_with_fallback
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +27,22 @@ def _opened_path(url: str) -> Path:
 
     opened = Path(URL(url).path.lstrip("/"))
     return opened if opened.drive else Path("/", opened)  # a drive only on Windows
+
+
+def _journal_init_commands(path: Path) -> list[str]:
+    """Apply Hermes' journal policy before mautrix opens its connection pool."""
+    try:
+        configured = cfg_get(load_config_readonly(), "database", "journal_mode")
+    except Exception:  # health: allow BLE001 -- unreadable config keeps mautrix's existing defaults
+        return []
+    if not isinstance(configured, str) or configured.strip().lower() != "delete":
+        return []
+    with closing(sqlite3.connect(path)) as conn:
+        mode = apply_wal_with_fallback(conn, db_label=path.name)
+    # A read-only pragma suppresses mautrix's implicit WAL setter without
+    # reapplying a mode change after the shared policy's safety checks.
+    # Existing WAL stores retain mautrix's synchronous=NORMAL as well.
+    return ["PRAGMA journal_mode"] + (["PRAGMA synchronous = NORMAL"] if mode == "wal" else [])
 
 
 async def _back_up(db_path: Path, account_id: str, pickle_keys: Sequence[str]) -> Path | None:
@@ -96,7 +115,9 @@ async def open_crypto_store(
         backup = await _back_up(stored_at, account_id, pickle_keys)
     db = None
     try:
-        db = Database.create(url, upgrade_table=PgCryptoStore.upgrade_table)
+        init_commands = await asyncio.to_thread(_journal_init_commands, stored_at)
+        db = Database.create(
+            url, upgrade_table=PgCryptoStore.upgrade_table, db_args={"init_commands": init_commands})
         await db.start()
         store = PgCryptoStore(account_id=account_id, pickle_key=pickle_key, db=db)
         await store.open()

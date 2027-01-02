@@ -1765,6 +1765,7 @@ class GatewayInboundMixin(
                     _msg_configured_model, _msg_model,
                     _msg_model_cfg.get("base_url"), _msg_base_url,
                     _msg_model_cfg.get("provider"), _msg_runtime.get("provider"),
+                    _msg_config_ctx, _msg_cfg,
                 ):
                     _msg_config_ctx = None
             except Exception:

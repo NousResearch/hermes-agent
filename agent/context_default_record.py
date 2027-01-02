@@ -123,3 +123,20 @@ def was_context_confirmed(context_length, model, base_url="") -> bool:
 def was_context_defaulted(context_length, model, base_url="") -> bool:
     """True when the last resolution of ``model`` on ``base_url`` in this profile defaulted to ``context_length``."""
     return _RECORDS.get(_key(model, base_url)) == context_length
+
+
+def known_context_length(model: str, base_url: str, provider: str, custom_providers: list | None) -> Optional[int]:
+    """The window the provider's catalog states for exactly this model, or None where it is not known for certain:
+    a default, a family match (an uncatalogued ``grok-*``), a guess, the user's own override, or a sign-in whose
+    account decides (ChatGPT, Nous: that catalog is only in the process that fetched it). Call it offline."""
+    from agent import model_metadata, models_dev
+    if (provider in {"openai-codex", "nous"} or models_dev._default_override_context(provider) is not None
+            or model_metadata._config_override_context_length(model, base_url, provider, custom_providers) is not None):
+        return None
+    window = model_metadata.get_model_context_length(
+        model, base_url=base_url, provider=provider, custom_providers=custom_providers)
+    if last_defaulted_context_length() is not None or last_context_unconfirmed():
+        return None
+    stated = (models_dev.lookup_models_dev_context(provider, model)
+              or model_metadata.DEFAULT_CONTEXT_LENGTHS.get(model.lower()))
+    return window if window == stated else None

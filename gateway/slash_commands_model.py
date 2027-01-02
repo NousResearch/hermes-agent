@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.i18n import t
@@ -348,9 +349,9 @@ class GatewayModelCommandsMixin:
         global_error: Optional[str] = None,
     ) -> str:
         """Confirmation text with full metadata (display form shortens opaque Palantir IDs)."""
+        from agent.agent_init import config_context_length_for_runtime
         from gateway.run import _load_gateway_config
-        from hermes_cli.model_switch import (
-            effective_context_pin, format_model_for_display, resolve_display_context_length_async)
+        from hermes_cli.model_switch import format_model_for_display, resolve_display_context_length_async
 
         lines = [
             t("gateway.model.switched", model=format_model_for_display(result.new_model)),
@@ -358,19 +359,10 @@ class GatewayModelCommandsMixin:
         ]
         # Provider-aware chain: Codex OAuth, Nous and profile live-catalog caps win over the raw models.dev entry.
         mi = result.model_info
-        model_cfg: dict = {}
-        config_ctx = None
-        with contextlib.suppress(Exception):  # fail-open on config read errors
-            model_cfg = _load_gateway_config().get("model", {})
-            if isinstance(model_cfg, dict) and model_cfg.get("context_length") is not None:
-                config_ctx = int(model_cfg["context_length"])
-        if not isinstance(model_cfg, dict):
-            model_cfg = {}
         base_url = result.base_url or ctx.current_base_url or ""
-        # The pin applies only while the route matches the config; the number and its label use the same answer.
-        config_ctx = effective_context_pin(
-            config_ctx, result.new_model, result.target_provider, base_url,
-            model_cfg.get("default") or model_cfg.get("model"), model_cfg.get("provider"), model_cfg.get("base_url"))
+        # The agent's own answer for the new route: the number and its label use it too.
+        config_ctx = await asyncio.to_thread(config_context_length_for_runtime, SimpleNamespace(
+            model=result.new_model, provider=result.target_provider, base_url=base_url), _load_gateway_config())
         ctx_len = await resolve_display_context_length_async(
             result.new_model, result.target_provider, base_url=base_url,
             api_key=switch_probe_key(result, ctx.current_api_key, ctx.current_base_url), model_info=mi,

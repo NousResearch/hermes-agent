@@ -220,13 +220,8 @@ def _merge_preflight_warning(result, agent, session: dict, cfg, custom_provs) ->
     """Fold the context-compression preflight warning into ``result`` (best-effort)."""
     try:
         from hermes_cli.context_switch_guard import merge_preflight_compression_warning
-        cfg_ctx = None
-        mc = cfg.get("model", {}) if isinstance(cfg, dict) else None
-        if isinstance(mc, dict) and mc.get("context_length") is not None:
-            cfg_ctx = int(mc["context_length"])
         merge_preflight_compression_warning(
-            result, agent=agent, messages=list(session.get("history", [])),
-            custom_providers=custom_provs, config_context_length=cfg_ctx)
+            result, agent=agent, messages=list(session.get("history", [])), custom_providers=custom_provs, config=cfg)
     except Exception as exc:
         logger.debug("preflight-compression switch warning failed: %s", exc)
 

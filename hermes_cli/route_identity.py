@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
+
+logger = logging.getLogger(__name__)
 
 
 # ``model.*`` keys bound to one endpoint: an inline credential and a credential pointer. A route
@@ -147,19 +150,63 @@ def configured_model_base_url(config: dict[str, Any]) -> str:
                                         get_compatible_custom_providers(config))
 
 
+def pin_holds_for_sibling(pin: Any, configured_model: str, active_model: str, base_url: Any, provider: Any,
+                          config: Any = None) -> bool:
+    """Whether the default model's ``model.context_length`` also limits *active_model* on the same route.
+
+    Only when both windows are known (``known_context_length``) and the same, and the pin does not exceed them:
+    another window is another model's business, and a pin above the catalog corrects that one model.
+    Nothing else the user configured may touch either window or the route: only the configured built-in
+    provider counts, without a custom entry for its endpoint or a window override for either model.
+    Offline, so a turn, its compaction and an idle meter agree.
+    *config* is the one the pin came from; ``None`` reads the active profile's."""
+    if not isinstance(pin, int) or pin <= 0 or not (configured_model and active_model):
+        return False
+    try:
+        from agent import model_metadata
+        from agent.context_default_record import known_context_length
+        from agent.model_metadata_http import offline
+        from hermes_cli.auth import resolve_provider
+        from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+        from hermes_cli.config_providers import _entries_for_route
+        from hermes_cli.model_switch_providers import expand_default_alias
+        url, name = str(base_url or ""), str(provider or "")
+        if model_metadata._is_custom_endpoint(url) and not model_metadata._is_known_provider_base_url(url):
+            return False
+        config = expand_default_alias(config if isinstance(config, dict) else load_config_readonly())
+        wanted = str(config["model"].get("provider") or "auto").strip().lower()
+        if "auto" in (wanted, name or "auto") or not resolve_provider(wanted) == resolve_provider(name) != "custom":
+            return False
+        custom = get_compatible_custom_providers(config)
+        if any(_entries_for_route(url, custom, config)):
+            return False
+        with offline(config):
+            windows = {known_context_length(model, url, resolve_provider(name), custom)
+                       for model in (configured_model, active_model)}
+        return len(windows) == 1 and None not in windows and pin <= windows.pop()
+    except Exception:  # fail closed, as should_clear_context_pin: an unreadable window drops the pin
+        logger.debug("context limit check for sibling model %s failed", active_model, exc_info=True)
+        return False
+
+
 def should_clear_context_pin(configured_model: Any, active_model: Any, configured_base_url: Any, active_base_url: Any,
-                             configured_provider: Any, active_provider: Any) -> bool:
+                             configured_provider: Any, active_provider: Any, pin: Any = None, config: Any = None) -> bool:
     """True when a configured ``model.context_length`` pin no longer matches its runtime route.
     Fail-closed: any error during route comparison returns ``True`` (drop the pin) so a stale window
-    never silently inflates the compression threshold."""
+    never silently inflates the compression threshold. With the *pin* itself (and the *config* it came
+    from) a sibling model it still limits keeps it (:func:`pin_holds_for_sibling`)."""
     from hermes_cli.model_normalize import same_served_model
-    if str(configured_model or "").strip() and not same_served_model(configured_model, active_model, active_base_url):
+    sibling = bool(str(configured_model or "").strip()) and not same_served_model(configured_model, active_model, active_base_url)
+    if sibling and pin is None:
         return True
     try:
         from agent.agent_init import _context_route_mismatch
-        return _context_route_mismatch(configured_base_url, active_base_url, configured_provider, active_provider)
+        if _context_route_mismatch(configured_base_url, active_base_url, configured_provider, active_provider):
+            return True
     except Exception:
         return True
+    return sibling and not pin_holds_for_sibling(
+        pin, str(configured_model), str(active_model or ""), active_base_url, active_provider, config)
 
 
 async def should_clear_context_pin_async(*args: Any) -> bool:

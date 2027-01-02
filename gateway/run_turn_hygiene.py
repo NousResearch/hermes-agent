@@ -308,7 +308,7 @@ class GatewayTurnHygieneMixin:
 
                     if await should_clear_context_pin_async(
                         configured_model, hs.model, configured_base_url, hs.base_url,
-                        configured_provider, hs.provider,
+                        configured_provider, hs.provider, hs.config_context_length, hs.data,
                     ):
                         hs.config_context_length = None
                 except Exception:

@@ -874,8 +874,9 @@ def test_switch_guard_merges_the_preflight_warning_into_the_existing_one(turns, 
 
     estimate = _estimate_tokens(agent, messages)
     merge_preflight_compression_warning(
-        result, agent=agent, messages=messages, config_context_length=new_ctx, configured_model="small-model",
-        configured_provider="openrouter", configured_base_url="https://example.com/v1")
+        result, agent=agent, messages=messages, config={"model": {
+            "default": "small-model", "provider": "openrouter", "base_url": "https://example.com/v1",
+            "context_length": new_ctx}})
     warned = result.warning_message != existing
     if not enabled or estimate is None:
         assert not warned

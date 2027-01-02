@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, List, Optional
 
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
@@ -102,11 +103,10 @@ def merge_preflight_compression_warning(
     agent: Any = None,
     messages: Optional[list[dict]] = None,
     custom_providers: list | None = None,
-    config_context_length: int | None = None,
-    configured_model: str | None = None,
-    configured_provider: str | None = None,
-    configured_base_url: str | None = None) -> None:
-    """If the next user message will likely preflight-compress, append a warning."""
+    config: dict | None = None) -> None:
+    """If the next user message will likely preflight-compress, append a warning. *config* holds the configured
+    context limit (None: the active profile's)."""
+    from agent.agent_init import config_context_length_for_runtime
     from agent.compaction.context_compressor import ContextCompressor
     from agent.compaction.host_views import agent_engine, compaction_config_of
     from agent.compaction.ui.display import context_snapshot
@@ -125,22 +125,18 @@ def merge_preflight_compression_warning(
     if custom_providers is None:
         custom_providers = getattr(agent, "_custom_providers", None)
 
-    def _or_agent(value, attr):
-        return value if value is not None else getattr(agent, attr, None)
-
+    base_url = result.base_url or getattr(agent, "base_url", "") or ""
     current = context_snapshot(agent, compressor=cc)
     old_ctx = current.context_window if current is not None else 0
     new_ctx = resolve_display_context_length(
         result.new_model,
         result.target_provider,
-        base_url=result.base_url or getattr(agent, "base_url", "") or "",
+        base_url=base_url,
         api_key=switch_probe_key(result, getattr(agent, "api_key", ""), getattr(agent, "base_url", "")),
         model_info=result.model_info,
         custom_providers=custom_providers,
-        config_context_length=config_context_length,
-        configured_model=_or_agent(configured_model, "model"),
-        configured_provider=_or_agent(configured_provider, "provider"),
-        configured_base_url=_or_agent(configured_base_url, "base_url"))
+        config_context_length=config_context_length_for_runtime(SimpleNamespace(
+            model=result.new_model, provider=result.target_provider, base_url=base_url), config))
     if not new_ctx:
         return
 
@@ -188,18 +184,10 @@ def enrich_model_switch_warnings_for_gateway(
     if agent is None:
         return
 
-    configured: dict = dict.fromkeys(
-        ("config_context_length", "configured_model", "configured_provider", "configured_base_url"))
+    config = None
     if load_gateway_config is not None:
         try:
-            cfg = load_gateway_config()
-            model_cfg = cfg.get("model", {}) if isinstance(cfg, dict) else {}
-            if isinstance(model_cfg, dict) and model_cfg.get("context_length") is not None:
-                configured.update(
-                    config_context_length=int(model_cfg["context_length"]),
-                    configured_model=model_cfg.get("default") or model_cfg.get("model"),
-                    configured_provider=model_cfg.get("provider"),
-                    configured_base_url=model_cfg.get("base_url"))
+            config = load_gateway_config()
         except Exception:
             pass
 
@@ -214,4 +202,4 @@ def enrich_model_switch_warnings_for_gateway(
             pass
 
     merge_preflight_compression_warning(
-        result, agent=agent, messages=messages, custom_providers=custom_providers, **configured)
+        result, agent=agent, messages=messages, custom_providers=custom_providers, config=config)

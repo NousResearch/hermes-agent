@@ -190,8 +190,7 @@ def _merge_preflight_warning(cli, result, custom_providers) -> None:
             agent=cli.agent,
             messages=list(cli.conversation_history or []),
             custom_providers=custom_providers if custom_providers is not None
-            else getattr(cli.agent, "_custom_providers", None),
-            config_context_length=getattr(cli.agent, "_config_context_length", None))
+            else getattr(cli.agent, "_custom_providers", None))
     except Exception as exc:
         logger.debug("preflight-compression switch warning failed: %s", exc)
 

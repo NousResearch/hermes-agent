@@ -1,20 +1,17 @@
 name: apple-doc-plugin
 title: Apple Developer Documentation Studio
 repo: https://github.com/AndrewMason7/apple-doc-plugin
-sha: 97e98169fe7d8e40654a639da4d490f6a28a34ed
-version: "1.1.0"
-description: "Offline-first Apple Developer Documentation suite for Hermes: 95,899 symbols across 30 Apple frameworks with sub-5ms SQLite FTS5 search, React/Web/Android-to-SwiftUI idiom RRF, automatic Swift compiler diagnostic grounding hook, @apple: context references, /apple-docs demo command, inline ::apple-doc cards, an interactive Hermes Desktop Studio docked beside your chat session, and an Apple Docs search tab in the web dashboard. Disclosure — reads its bundled data/apple-docs.db SQLite index in read-only mode; writes no files during normal Hermes operation (the one exception is the first optional Node-bridge start, which installs npm dependencies, including native install scripts, and builds inside the plugin folder — that step also reaches the npm registry); adds a short ::apple-doc directive guidance snippet to the system prompt, and intercepts failed swift/swiftc/xcodebuild terminal outputs via transform_terminal_output (offline, configurable via compiler_grounding); get_documentation and Desktop live symbol inspection fetch https://developer.apple.com/tutorials/data/documentation/<symbol>.json over HTTPS (2.5s timeout, 2 MiB cap, local SQLite fallback); spawns no subprocesses and needs no credentials by default (if prefer_node_bridge is enabled or dense vectors are hydrated, starts a local Node >=22 MCP subprocess; GEMINI_API_KEY is read strictly via Hermes secret_scope, and ambient Google Application Default Credentials are disabled under the bridge so no other tool's login can authenticate the plugin); no telemetry or self-updater."
+subdir: hermes
+sha: fdaf9d398d2c762d0be2bc6dce6a623a3d53def8
+version: "1.2.0"
+description: "Offline-first Apple Developer Documentation suite for Hermes: 118,255 iOS 27.4 symbols across 49 Apple frameworks with sub-5ms pure-Python SQLite FTS5 search, optional 768-d Gemini Embedding 2 vector RRF, React/Web/Android-to-SwiftUI idiom RRF, automatic Swift compiler diagnostic grounding hook, @apple: context references, /apple-docs slash & CLI commands, inline ::apple-doc cards, an interactive borderless Hermes Desktop dock beside your chat session, and an Apple Docs search tab in the web dashboard. Disclosure: ships zero binary SQLite files (only ~2.72 MiB of plain-text UTF-8 gzipped JSONL shards); plugin load performs zero disk I/O, and on first query verifies SHA-256 digests and PolicyService.check_read/check_write to atomically materialize apple-docs.db into Hermes's profile-scoped services.data_dir (never writing to the plugin install directory), then opens it strictly read-only; optional 768-d dense vector hydration streams and SHA-256-verifies apple-docs-vectors-768d.db.gz from GitHub Releases in 8 MiB Range chunks via services.http.request and embeds live queries via generativelanguage.googleapis.com when GEMINI_API_KEY or GOOGLE_API_KEY is configured in Hermes profile secrets; adds a bounded ::apple-doc directive guidance snippet to the system prompt and intercepts failed swift/swiftc/xcodebuild terminal outputs via transform_terminal_output (offline, configurable via compiler_grounding); get_documentation and Desktop live symbol inspection fetch https://developer.apple.com/tutorials/data/documentation/<symbol>.json over HTTPS via services.http.request (PolicyService.check_fetch, zero redirects, 2.5s timeout, 2 MiB cap, local SQLite fallback); spawns no subprocesses, requires no credentials, and collects no telemetry."
 maintainer: AndrewMason7
 tier: community
 category: tools
-requires_hermes: ">=0.22.5"
+requires_hermes: ">=1.1.0"
 docs_url: https://github.com/AndrewMason7/apple-doc-plugin#readme
 readme: true
-image: https://raw.githubusercontent.com/AndrewMason7/apple-doc-plugin/97e98169fe7d8e40654a639da4d490f6a28a34ed/assets/banner.svg
-screenshots:
-  - https://raw.githubusercontent.com/AndrewMason7/apple-doc-plugin/97e98169fe7d8e40654a639da4d490f6a28a34ed/assets/screenshots/studio-explorer.svg
-  - https://raw.githubusercontent.com/AndrewMason7/apple-doc-plugin/97e98169fe7d8e40654a639da4d490f6a28a34ed/assets/screenshots/idiom-and-compiler-lab.svg
-  - https://raw.githubusercontent.com/AndrewMason7/apple-doc-plugin/97e98169fe7d8e40654a639da4d490f6a28a34ed/assets/screenshots/inline-directive-cards.svg
+image: https://raw.githubusercontent.com/AndrewMason7/apple-doc-plugin/fdaf9d398d2c762d0be2bc6dce6a623a3d53def8/assets/banner.jpg
 platforms:
   - macos
   - linux

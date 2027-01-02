@@ -164,6 +164,32 @@ describe('browser upload routing', () => {
   })
 })
 
+it('lets a pasted image finish uploading after 30 seconds', async () => {
+  seedWebappSession('served-token')
+  expect(installBrowserDesktopBridge()).toBe(true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+  try {
+    const { promise: started, resolve: onStart } = Promise.withResolvers<string>()
+    const { promise: response, resolve: finish } = Promise.withResolvers<Response>()
+    vi.stubGlobal('fetch', (url: URL, init: RequestInit) => {
+      onStart(url.pathname)
+      return new Promise<Response>((resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+        void response.then(resolve)
+      })
+    })
+
+    const upload = window.hermesDesktop!.saveImageBuffer(png(8), '.png').catch((error: unknown) => error)
+    expect(await started).toBe('/api/chat/image-upload')
+    await vi.advanceTimersByTimeAsync(31_000)
+    finish(Response.json({ path: '/uploads/image.png' }))
+    expect(await upload).toBe('/uploads/image.png')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 describe('browser image paste size', () => {
   // A pasted or dropped image is staged on the host, and sending the message reads it back through
   // /api/fs/read-data-url, which stops at 16 MiB. An image over that limit is refused at the paste,

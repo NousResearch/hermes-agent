@@ -272,7 +272,10 @@ class MattermostAdapter(BasePlatformAdapter):
             return False
         from utils.url_safety import create_ssrf_safe_aiohttp_session
         options = {"timeout": aiohttp.ClientTimeout(total=30), "trust_env": gateway_trust_env()}
-        self._session = aiohttp.ClientSession(**options)
+        # Retire idle API connections promptly when Mattermost sits behind a proxy.
+        self._session = aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(keepalive_timeout=2.0), **options
+        )
         self._media_session = create_ssrf_safe_aiohttp_session(**options)
         self._closing = False
         me = await self._api_get("users/me")

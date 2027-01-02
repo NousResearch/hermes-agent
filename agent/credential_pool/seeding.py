@@ -305,6 +305,15 @@ def _seed_profile_singleton(seed: _Seeder) -> None:
     profile = get_provider_profile(seed.provider)
     if profile is None or not _profile_seeds_pool(seed.provider):
         return
+    config = _load_config_safe()
+    providers = config.get("providers") if isinstance(config, dict) else None
+    if isinstance(providers, dict):
+        from hermes_cli.config import is_provider_enabled
+
+        # ``seed.provider`` may be an alias: a disabled canonical block must stop it too.
+        for name in (seed.provider, profile.name):
+            if not is_provider_enabled(providers.get(name)):
+                return  # providers.<name>.enabled: false: no ambient token lookup or exchange
     from hermes_cli.auth import (
         is_provider_explicitly_configured,
         suppressed_credential_sources,

@@ -67,20 +67,24 @@ def _store_effective_cache(path_key: str, cache_sig: Optional[tuple[Any, ...]], 
         return
     # A recovered result is never cached under the corrupt file's signature: a later
     # ``fail_closed`` caller must still see the parse error, not a cache hit.
+    cache_key = _config._load_config_cache_key(path_key)
     if cache_sig is not None and not recovered:
-        _EFFECTIVE_CACHE[path_key] = (
+        _EFFECTIVE_CACHE[cache_key] = (
             *cache_sig, copy.deepcopy(effective), env_snapshot, root_is_mapping,
         )
     else:
-        _EFFECTIVE_CACHE.pop(path_key, None)
+        _EFFECTIVE_CACHE.pop(cache_key, None)
 
 
 def _effective_cache_hit(
     path_key: str, cache_sig: tuple[Any, ...],
 ) -> Optional[tuple[dict[str, Any], dict[str, Any], Optional[bool]]]:
     """``(effective, env_snapshot, root_is_mapping)`` cached for ``path_key`` while ``cache_sig``
-    and every referenced env value still match, else ``None``. Never mutate ``effective``."""
-    payload = versioned_cache_entry(_EFFECTIVE_CACHE, path_key, cache_sig)
+    and every referenced env value still match, else ``None``. Never mutate ``effective``.
+
+    Keyed by ``_config._load_config_cache_key(path_key)``: the cached dict is EXPANDED, so it
+    belongs to the secret scope that expanded it (#141857)."""
+    payload = versioned_cache_entry(_EFFECTIVE_CACHE, _config._load_config_cache_key(path_key), cache_sig)
     if payload is None or not env_snapshot_current(payload[1]):
         return None
     return payload[0], payload[1], payload[2]
@@ -94,7 +98,7 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool,
     Same publication contract as ``_load_config_impl``: entries are replaced as whole tuples, so a
     warm read never waits behind another profile's rebuild or a save (#142145). A strict read of a
     root not yet checked as a mapping returns ``None`` so the locked path re-checks it."""
-    if path_key not in _EFFECTIVE_CACHE or not (cache_sig := _config._load_config_cache_sig(config_path)[1]):
+    if _config._load_config_cache_key(path_key) not in _EFFECTIVE_CACHE or not (cache_sig := _config._load_config_cache_sig(config_path)[1]):
         return None
     if (hit := _effective_cache_hit(path_key, cache_sig)) is None:
         return None
@@ -180,7 +184,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
                 if loaded is not None and not isinstance(loaded, dict):
                     raise TypeError("config.yaml root is not a mapping")
                 if backup:
-                    _EFFECTIVE_CACHE[path_key] = (*cache_sig, effective, env_snapshot, True)
+                    _EFFECTIVE_CACHE[_config._load_config_cache_key(path_key)] = (*cache_sig, effective, env_snapshot, True)
             return copy.deepcopy(effective)
 
         raw: dict[str, Any] = {}

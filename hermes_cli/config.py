@@ -62,6 +62,7 @@ from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, EmptyConfigRead, FailedConfigRead,
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
     _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
+from hermes_cli.config_cache import load_config_cache_key as _load_config_cache_key
 from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into, copy_config, private_default_read
 from hermes_cli.profile_env import invalidate_env_file_cache, is_process_home, load_env_file
 from home_retirement import per_home
@@ -179,6 +180,10 @@ _CONFIG_LOCK = threading.RLock()
 # path -> last successfully loaded (expanded) config; served after a parse failure so a
 # mid-edit broken YAML never silently drops user overrides (e.g. approvals.deny rules).
 _LAST_EXPANDED_CONFIG_BY_PATH: dict[str, Any] = per_home({}, _CONFIG_LOCK)
+# KEYED by load_config_cache_key(): the key carries the secret scope (#141857), so a dict expanded
+# under one profile's scope — which still carries its resolved secrets — is never served to another
+# scope by the parse-failure fallback. save_config() reads/writes it under the current scope's key.
+# (Same dict name as before; it is cleared wholesale by callers and tests that reset the caches.)
 # path -> (user_mtime_ns, user_size, managed_mtime_ns, managed_size, merged, env_ref_snapshot).
 # load_config() returns a deepcopy of the cached value while the signature matches (skips
 # safe_load + merge + normalize + expand, ~13 ms). Writers use the config writer seam (fresh inode
@@ -1815,18 +1820,25 @@ def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> t
     return user_sig, (*(user_sig or (0, 0, 0, 0, "")), *managed_sig)
 
 
-def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: Exception) -> Optional[dict[str, Any]]:
+def _last_known_good_fallback(
+    config_path: Path, cache_key: str, cache_sig, exc: Exception,
+) -> Optional[dict[str, Any]]:
     """Warn about a parse failure and return the last-known-good config, or None (-> defaults).
     A parse failure must not silently replace the effective config with defaults — that drops
     EVERY user override, including security-critical ``approvals.deny`` rules, when a gateway
-    user mid-edits config.yaml into broken YAML. Keep serving the last good config until fixed."""
+    user mid-edits config.yaml into broken YAML. Keep serving the last good config until fixed.
+
+    The in-process fallback is per secret scope (*cache_key*): a dict expanded under one profile's
+    scope still carries its resolved secrets after ``${VAR}`` expansion, so another scope with no
+    good load of its own recovers from the byte-exact backup, re-expanded under ITS scope.
+    """
     # Falling through to DEFAULT_CONFIG here drops EVERY user override — including security-critical
     # ``approvals.deny`` rules, which are supposed to block commands even under yolo. Within a running
     # process we still have the last successfully loaded config — keep serving it until the file is fixed.
     # See #31188.
-    lkg = _LAST_EXPANDED_CONFIG_BY_PATH.get(path_key)
+    lkg = _LAST_EXPANDED_CONFIG_BY_PATH.get(cache_key)
     fallback = "last-known-good"
-    if path_key not in _LAST_EXPANDED_CONFIG_BY_PATH:  # an empty load's tombstone falls to defaults, not backups
+    if cache_key not in _LAST_EXPANDED_CONFIG_BY_PATH:  # an empty load's tombstone (or no load in this scope) falls to backups
         # Fresh process (CLI restart, `hermes config get`): nothing loaded yet in this process, so
         # fall back to the newest byte-exact copy the last successful parse left in backups/config/.
         # It holds the raw file (``${VAR}`` templates intact), so it goes through the same
@@ -1853,7 +1865,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
         # Cache under the failed file's signature (empty env snapshot: always valid) so repeated
         # loads don't re-parse the fallback; fixing the file changes the signature and reloads
         # normally, and a read error is re-probed on every hit (_load_config_cache_hit).
-        _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, lkg_copy, {})
+        _LOAD_CONFIG_CACHE[cache_key] = (*cache_sig, lkg_copy, {})
     return lkg_copy
 
 
@@ -1872,9 +1884,9 @@ def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], An
     return _deep_merge(expanded, expand_config_refs(managed_normalized)), managed_config
 
 
-def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, Any]]:
+def _load_config_cache_hit(cache_key: str, cache_sig: Any, probe_path: str) -> Optional[dict[str, Any]]:
     """Return a hit only while the file signature and referenced environment values match."""
-    payload = versioned_cache_entry(_LOAD_CONFIG_CACHE, path_key, cache_sig)
+    payload = versioned_cache_entry(_LOAD_CONFIG_CACHE, cache_key, cache_sig)
     if payload is None:
         return None
     hit = payload[0]
@@ -1882,7 +1894,7 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, 
         # A read error (EMFILE/EIO/sharing violation) can clear without touching the file's
         # signature: serve the fallback only while the file still cannot be read.
         try:
-            probe_config_readable(path_key)
+            probe_config_readable(probe_path)
         except OSError:
             return hit
         return None
@@ -1890,8 +1902,8 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, 
     return hit if env_snapshot_current(env_snapshot) else None
 
 
-def _usable_load_hit(path_key: str, cache_sig: Any, fail_closed: bool) -> Optional[dict[str, Any]]:
-    hit = _load_config_cache_hit(path_key, cache_sig)
+def _usable_load_hit(cache_key: str, cache_sig: Any, fail_closed: bool, probe_path: str) -> Optional[dict[str, Any]]:
+    hit = _load_config_cache_hit(cache_key, cache_sig, probe_path)
     return None if (hit is None or (fail_closed and isinstance(hit, FailedConfigRead))) else hit
 
 
@@ -1910,9 +1922,10 @@ def _load_config_impl(
     try:
         fast_path = config_path if explicit else get_config_path()
         fast_key = f"{fast_path}\0ignored" if ignored else str(fast_path)
-        if fast_key in _LOAD_CONFIG_CACHE:
+        fast_cache_key = _load_config_cache_key(fast_key)
+        if fast_cache_key in _LOAD_CONFIG_CACHE:
             _, fast_sig = _load_config_cache_sig(fast_path, ignore_user=ignored)
-            if (hit := _usable_load_hit(fast_key, fast_sig, fail_closed)) is not None:
+            if (hit := _usable_load_hit(fast_cache_key, fast_sig, fail_closed, fast_key)) is not None:
                 if not (private := private_default_read(hit, fast_sig)) or explicit:
                     return copy_config(hit) if want_deepcopy or private else hit
                 # The active home's no-file defaults: the locked path checks/creates the home and notes its policy.
@@ -1924,8 +1937,9 @@ def _load_config_impl(
             ensure_hermes_home()
         target_path = config_path if explicit else get_config_path()
         path_key = f"{target_path}\0ignored" if ignored else str(target_path)
+        cache_key = _load_config_cache_key(path_key)
         user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
-        if (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
+        if (hit := _usable_load_hit(cache_key, cache_sig, fail_closed, path_key)) is not None:
             if (private := private_default_read(hit, cache_sig)) and not explicit:
                 _note_policy("note_config_policy", (hit.get("security") or {}).get("redact_secrets"))
             return copy_config(hit) if want_deepcopy or private else hit
@@ -1936,19 +1950,19 @@ def _load_config_impl(
             except Exception as e:
                 if fail_closed:
                     raise
-                lkg = _last_known_good_fallback(target_path, path_key, cache_sig if backup else None, e)
+                lkg = _last_known_good_fallback(target_path, cache_key, cache_sig if backup else None, e)
                 if lkg is not None:
                     return copy.deepcopy(lkg) if want_deepcopy else lkg
                 fb = FailedConfigRead(
                     _merge_managed_overlay(expand_config_refs(_canonicalize_config(config)))[0], error=e, fallback="defaults")
                 if cache_sig is not None and backup:
-                    _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fb, {})
+                    _LOAD_CONFIG_CACHE[cache_key] = (*cache_sig, fb, {})
                 return copy.deepcopy(fb) if want_deepcopy else fb
         normalized = _canonicalize_config(config)
         expanded, managed_config = _merge_managed_overlay(expand_config_refs(normalized))
         has_user = bool(user_sig is not None and user_config)
         if backup:
-            _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None
+            _LAST_EXPANDED_CONFIG_BY_PATH[cache_key] = copy.deepcopy(expanded) if has_user else None
         expanded = expanded if (has_user or ignored) else EmptyConfigRead(expanded)
         if not explicit:
             _note_policy("note_config_policy", (expanded.get("security") or {}).get("redact_secrets"))
@@ -1957,7 +1971,7 @@ def _load_config_impl(
             env_snapshot = _env_ref_snapshot(normalized)
             if managed_config:
                 _env_ref_snapshot(managed_config, env_snapshot)
-            _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, cached_copy, env_snapshot)
+            _LOAD_CONFIG_CACHE[cache_key] = (*cache_sig, cached_copy, env_snapshot)
             return expanded if want_deepcopy or private_default_read(expanded, cache_sig) else cached_copy
         return expanded
 
@@ -2051,9 +2065,10 @@ def save_config(
             config = rebase_for_save(config, _raw_for_paths, merge_existing, edit_base)
             normalized = current_normalized = _canonicalize_config(config)
             canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
+            lkg_key = _load_config_cache_key(str(config_path))
             if _raw_for_paths:
                 normalized = _preserve_env_ref_templates(
-                    normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
+                    normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(lkg_key))
 
             if strip_defaults:
                 effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
@@ -2068,7 +2083,7 @@ def save_config(
             _mark_empty_read_saved(source_config)
             _secure_file(config_path)
             _RAW_CONFIG_CACHE.pop(str(config_path), None)
-            _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
+            _LAST_EXPANDED_CONFIG_BY_PATH[lkg_key] = copy.deepcopy(current_normalized)
     from hermes_cli.observability.shared_metrics_disabled import record_config_saved
     record_config_saved(_raw_for_paths, current_normalized)
 

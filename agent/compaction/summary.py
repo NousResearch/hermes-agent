@@ -907,8 +907,8 @@ class SummaryGenerationMixin:
     def _fallback_anchors(self, turns_to_summarize: list[Message]) -> dict[str, list[str]]:
         """Locally extractable anchors: user asks, actions, files, blockers, last dropped turns."""
         user_asks: list[str] = []
-        assistant_actions: list[str] = []
-        tool_actions: list[str] = []
+        # Apply the cap in transcript order so later replies cannot crowd out earlier tool results.
+        actions: list[str] = []
         relevant_files: list[str] = []
         blockers: list[str] = []
         dropped_turns: deque[str] = deque(maxlen=8)
@@ -927,15 +927,15 @@ class SummaryGenerationMixin:
             if row.human and text and not before:
                 user_asks.append(text)
             elif msg.get("role") == "assistant" and (called or text):
-                assistant_actions.append(f"Called tool(s): {called}" if called else text)
+                actions.append(f"Called tool(s): {called}" if called else text)
             elif msg.get("role") == "tool":
                 tool_name, raw_tool_args = call_for_result.get(position, ("unknown", ""))
-                tool_actions.append(fallback_tool_action(tool_name, _redact_compaction_text(raw_tool_args), msg, text))
+                actions.append(fallback_tool_action(tool_name, _redact_compaction_text(raw_tool_args), msg, text))
                 if _ERROR_WORD_RE.search(text):
                     blockers.append(text[:500])
         return {
             "user_asks": user_asks,
-            "completed": [f"{idx}. {item}" for idx, item in enumerate((assistant_actions + tool_actions)[:12], start=1)],
+            "completed": [f"{idx}. {item}" for idx, item in enumerate(actions[:12], start=1)],
             "relevant_files": relevant_files,
             "blockers": blockers,
             "last_dropped_turns": list(dropped_turns),

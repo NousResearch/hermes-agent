@@ -320,7 +320,7 @@ export function isContentPolicyRefusal(
  * Replace a live safety-refused turn with the SAME greyed display row stored
  * hydration builds (toChatMessages for a `content_refused` row): the user's own
  * prompt — plus any assistant/tool rows it produced — collapse into ONE
- * non-interactive `system` row that carries the user's text and the
+ * `system` row that carries the user's text and the
  * `contentRefused` marker. So an active chat shows the greyed block the instant
  * the refusal lands, not only after a reload. The live frame carries no notice
  * text, so the marker is left empty and the renderer fills the i18n fallback —

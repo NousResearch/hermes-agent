@@ -38,6 +38,17 @@ describe('content_refused hydration', () => {
     expect(message.contentRefused).toEqual({ notice })
   })
 
+  it('gives Copy and Edit what was typed, without the attachment lines, and keeps a turn that had only attachments', () => {
+    const [typed, attachmentOnly] = toChatMessages([
+      refusedRow('@image:/srv/a.png\nhello', { content_refused: { notice } }),
+      refusedRow('@image:/srv/b.png', { content_refused: { notice } })
+    ])
+
+    expect(chatMessageText(typed)).toBe('hello')
+    expect(chatMessageText(attachmentOnly)).toBe('')
+    expect(attachmentOnly.contentRefused).toEqual({ notice })
+  })
+
   it('still marks the row refused when an older backend sent no notice', () => {
     const [message] = toChatMessages([refusedRow('blocked text', { content_refused: {} })])
 

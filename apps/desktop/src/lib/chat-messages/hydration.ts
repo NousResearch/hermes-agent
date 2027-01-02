@@ -342,6 +342,10 @@ export function isNoticeRow(message: SessionMessage | undefined): boolean {
   return declared ? declared === 'notice' : isMachineNotice(message?.display_kind)
 }
 
+/** A prompt the safety filter refused shows as a notice, but its Copy and Edit give back what the user typed. */
+const typedByUser = (message: SessionMessage, displayRole: string) =>
+  displayRole === 'user' || message.display_kind === CONTENT_REFUSED_DISPLAY_KIND
+
 /** An undeclared user row in main's process-notice shape: rendered as main rendered it. */
 function legacyNoticeField(message: SessionMessage, content: unknown): Pick<ChatMessage, 'legacyProcessNotice'> {
   return message.role === 'user' &&
@@ -974,7 +978,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     // attachments row below the bubble instead. The leading `@file:` block
     // (attached files, large pastes) moves there too, for the same parity.
     const userRefs =
-      displayRole === 'user' && rawDisplayContent
+      typedByUser(message, displayRole) && rawDisplayContent
         ? userTurnAttachmentRefs(rawDisplayContent, {
             keepMediaLines: Boolean(legacyCronReport(rawDisplayContent, true))
           })

@@ -8,6 +8,7 @@ classified as secret-bearing (``_is_secret_file_arg``). Also home to the rendere
 
 import re
 
+from agent.redaction.around_values import is_masked
 from agent.redaction.gates import fold
 
 _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|auth)"
@@ -103,7 +104,7 @@ def redact_credential_store_lines(text: str, mask, should_redact) -> str:
     lines are left to the caller (``aws_credential_process_keys``)."""
     def _sub(m):
         value = m.group(2)
-        if value == "***" or value.startswith("«redacted"):
+        if value == "***" or is_masked(value):
             return m.group(0)
         return m.group(1) + mask(value)
 
@@ -116,7 +117,7 @@ def redact_credential_store_lines(text: str, mask, should_redact) -> str:
             secret = keyword == "password" or (prev == "password" and value not in _NETRC_KEYWORDS)
             # A bare ``=``/``:`` is an INI ``password = x`` line, left to the INI pass; ``:x`` is a password.
             bare = value.lstrip("=:")  # ``=«redacted-secret»``: the INI pass already masked ``password =x``
-            if secret and bare and bare != "***" and not bare.startswith("«redacted"):
+            if secret and bare and bare != "***" and not is_masked(bare):
                 out.append(line[pos:tok.start()] + mask(value))
                 pos = tok.end()
             keyword = None if keyword else value if value in _NETRC_KEYWORDS else None

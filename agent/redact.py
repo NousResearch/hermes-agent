@@ -25,6 +25,7 @@ from agent.redact_control_split import mask_control_split_tokens, mask_prefix_ma
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
+from agent.redaction.around_values import is_long_id, is_masked, mask_keys_around_values, without_placeholders
 from agent.redaction.as_read import as_read
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.file_reads import file_read_operands, prints_a_file
@@ -493,8 +494,9 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
     # An earlier pass already masked this value (``***`` or the ``«redacted:…»`` sentinel). Masking it
     # again only erases what the sentinel deliberately kept — the vendor label (``Digest ***`` →
     # ``***``, ``«redacted:ghp_…»`` → ``«redacted-secret»``). Same guard _redact_python_repr_fields uses.
-    if value == "***" or value.startswith("«redacted"):
+    if value == "***" or is_masked(value):
         return False
+    value = without_placeholders(value)
     # ``redact_secrets: true`` is configuration state, not a credential: masking a boolean/null
     # literal under a secret-named key corrupts the config view the agent copies back (#142574).
     if value.lower() in _CONFIG_LITERAL_VALUES:
@@ -760,12 +762,13 @@ _WEBHOOK_URL_RE = re.compile(
 
 # JWTs always start with "eyJ" (base64 "{"); 1-, 2- and 3-part forms.
 _JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){0,2}")
+_JWT_GROUP_RE = re.compile(f"({_JWT_RE.pattern})")
 
 # Links ``hermes webapp`` prints that sign a browser in as the user: the gateway's browser credential
 # after ``hermes-session=`` and the one-use ticket of a ``/webapp/launch`` link. Both values are
 # URL-safe base64 (43 characters); the 20-character floor leaves placeholders and code (``${token}``).
 _WEBAPP_LINK_CREDENTIAL_RE = re.compile(
-    r"((?<![A-Za-z0-9_-])hermes-session=|/webapp/launch#(?:[^\s#]*?&)?ticket=)[A-Za-z0-9_-]{20,}")
+    r"((?<![A-Za-z0-9_-])hermes-session=|/webapp/launch#(?:[^\s#]*?&)?ticket=)([A-Za-z0-9_-]{20,})")
 
 # E.164 phone numbers, 7-15 digits; the lookahead rejects hex strings / identifiers. A ``+`` glued
 # to a word or dot is a version suffix, not a phone: ``python-3.14.7+20260901-linux-x64`` (#142574).
@@ -897,7 +900,7 @@ def _mask_token(token: str) -> str:
     """Mask a log token — 18-char floor, preserves 6 prefix / 4 suffix; empty → ``***``."""
     if not token or SUBSTITUTION_MARK in token:
         return mask_around_substitutions(token)
-    return mask_secret(token, head=6, tail=4, floor=18)
+    return mask_secret(without_placeholders(token) or token, head=6, tail=4, floor=18)
 
 
 # Output of an earlier pass: masking it again would erase the kind it keeps visible. Only a
@@ -1095,7 +1098,7 @@ def _redact_python_repr_fields(text: str) -> str:
         # An upstream pass (MCP probe header scrub, _mask_token) already masked this
         # value; re-masking would erase the scheme word it deliberately kept
         # (``'Authorization': 'Digest ***'`` → ``'***'``).
-        if "***" in value or value.startswith("«redacted:"):
+        if "***" in value or value.startswith("«redacted:") and is_masked(value):
             return match.group(0)
         # Do not retain head/tail characters here: escaped repr atoms can cross
         # a slicing boundary and leave an unescaped quote behind. A full mask is
@@ -1526,6 +1529,10 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # Key blocks first: a body line holding a token prefix (``gAAAA``) would otherwise be masked into
     # ``gAAAAh...Y2Nj`` and end the partial-key run there, leaving the lines past it visible.
     text = _redact_private_key_blocks(text)
+    text = mask_keys_around_values(
+        text, _mask_token_nonreusable, ((_PREFIX_SUB_RE, _is_glued_identifier), (_JWT_GROUP_RE, None)),
+        ((_TELEGRAM_RE, lambda m, shown: len(shown) < 16 or not is_long_id(m["id"]) or _redact_telegram_token(m) == m[0]),
+         (_WEBHOOK_URL_RE, None), (_WEBAPP_LINK_CREDENTIAL_RE, lambda _, shown: len(shown) < 16)))
     # Control/zero-width chars can split a token body so _PREFIX_RE alone misses it.
     if _has_known_prefix_substring(text):
         _prefix_sub = _mask_token_nonreusable if file_read else _mask_token

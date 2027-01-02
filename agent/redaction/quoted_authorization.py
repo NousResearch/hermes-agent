@@ -13,6 +13,8 @@ import binascii
 import re
 from itertools import pairwise
 
+from agent.redaction.around_values import without_placeholders
+
 _NAME_RE = re.compile(r"(?<![\w-])(?:Proxy-)?Authorization(?![\w-])", re.IGNORECASE)
 _GAP = r"(?:\s|\\+[nrt])*+"  # whitespace, also as a pretty-printed dump inside a JSON string spells it
 _COLON_RE = re.compile(rf"{_GAP}:{_GAP}")
@@ -109,6 +111,7 @@ def _object_strings(text: str, start: int, depth: int, quote: str) -> "tuple[lis
 
 
 def _is_credential(word: str, is_opaque) -> bool:
+    word = without_placeholders(word)
     if "://" in word or word[:1] in "$<" or any(c in word for c in "(){}[]") or _PLAIN_WORDS_RE.fullmatch(word) or _IDENTIFIER_RE.fullmatch(word):
         return False
     return is_opaque(word)
@@ -134,7 +137,7 @@ def _masked(value: str, mask, is_reference, is_opaque) -> "str | None":
 
 
 def _is_marked(word: str) -> bool:
-    return "***" in word or "..." in word or "«redacted" in word
+    return "***" in word or "..." in word or "«redacted" in without_placeholders(word)
 
 
 def _parameter_value(word: str) -> str:

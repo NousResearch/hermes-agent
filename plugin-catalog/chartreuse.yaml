@@ -1,0 +1,17 @@
+name: chartreuse
+repo: https://github.com/n3n-labs/chartreuse
+sha: 9c5b1d0d4a335c5dbbda26195a7d8703a79d0ef3
+subdir: plugins/hermes
+version: "0.1.6"
+title: Chartreuse
+description: "Charts with motion and sound for your agent: picks the right one of 218 chart types for your data, installs its MIT source and renders it to MP4, GIF or PNG. Portable Agent Plugins v1 package (skill + stdio MCP server). Disclosure: the MCP server and every command in the skill run `npx -y chartreuse@0.1.6`, so they download that exact npm release and read chart pages from https://chartreuse.dev. The skill never runs install commands the CLI prints or writes files fetched from a URL; if npx can't run it stops, and it names any extra npm package for the user to decide on. Anonymous usage counts are off everywhere in this package: mcp.json and every CLI command in the skill set CHARTREUSE_TELEMETRY=0. Needs Node.js 18+."
+maintainer: n3n-labs
+tier: community
+category: tools
+docs_url: https://chartreuse.dev/docs/agents/
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

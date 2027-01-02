@@ -33,7 +33,7 @@ def _end_suppressed_cron_session(db, job: dict, job_id: str, job_name: str, cron
 
 
 def finish_cron_run(job, job_name, session_id, owner_execution, scope, session_db,
-                    agent, worker_future, defer_agent_teardown):
+                    agent, worker_future, defer_agent_teardown, *, failed: bool = False):
     """One cleanup decision: a live worker owns teardown, otherwise finalize this fire now."""
     from cron.scheduler import _finalize_cron_session, _teardown_cron_agent
     from cron.scheduler_detached_worker import defer_teardown_to_running_worker
@@ -41,14 +41,15 @@ def finish_cron_run(job, job_name, session_id, owner_execution, scope, session_d
     job_id = job["id"]
     workdir = scope.workdir if scope is not None else None
     deferred = defer_teardown_to_running_worker(
-        worker_future, session_db, agent, job_id, job_name, session_id, workdir=workdir)
+        worker_future, session_db, agent, job_id, job_name, session_id, workdir=workdir, failed=failed)
     try:
         if scope is not None:
             scope.exit()
     finally:
         if not deferred:
             if session_db is not None:
-                _finalize_cron_session(session_db, agent, job_id, job_name, session_id, workdir=workdir)
+                _finalize_cron_session(session_db, agent, job_id, job_name, session_id,
+                                       workdir=workdir, failed=failed)
             elif owner_execution is not None:
                 _end_suppressed_cron_session(owner_execution[0].persistence, job, job_id, job_name, session_id)
             if scope is not None:

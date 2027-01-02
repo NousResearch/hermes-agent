@@ -16,6 +16,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { disableGpuSwitchNeededForReason } from './linux-gpu-fallback'
 import type { RecoveryActions } from './renderer-load-error-page'
 import { buildDisableGpuRelaunchArgs } from './windows-stack-cookie-fallback'
 
@@ -130,6 +131,30 @@ interface FlagHost {
   commandLine: { appendSwitch: (name: string, value?: string) => void }
   disableHardwareAcceleration: () => void
   getPath: (name: 'userData') => string
+}
+
+/** Software rendering for a detected remote display (or HERMES_DESKTOP_DISABLE_GPU); must run before app `ready`. */
+export function applyRemoteDisplayRendering(app: Omit<FlagHost, 'getPath'>, reason: string | null): void {
+  if (!reason) {
+    return
+  }
+
+  app.disableHardwareAcceleration()
+  // Belt-and-suspenders for X11/VNC, where the Viz compositor can still glitch
+  // with only --disable-gpu: force compositing onto the CPU too.
+  app.commandLine.appendSwitch('disable-gpu-compositing')
+
+  // #97616: disableHardwareAcceleration() alone does NOT stop a GPU child
+  // from spawning (it then dies error_code=1002 on AMD/Mesa). For the explicit
+  // HERMES_DESKTOP_DISABLE_GPU override, fully spawn-block it. Remote-display
+  // detections keep their long-standing compositing-only behavior.
+  if (disableGpuSwitchNeededForReason(reason)) {
+    app.commandLine.appendSwitch('disable-gpu')
+  }
+
+  console.log(
+    `[hermes] remote display detected (${reason}); disabling GPU hardware acceleration to prevent flicker`
+  )
 }
 
 /** Apply the saved switches; must run before app `ready`. True when they turn the GPU off. */

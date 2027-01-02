@@ -1329,12 +1329,10 @@ class ShellFileOperations(FileOperations):
         variant = self._unicode_variant_match(path)
         if variant is not None:
             result = self.read_file(variant, offset=offset, limit=limit)
-            note = (
-                f"Note: '{path}' not found byte-for-byte; resolved to "
-                f"the unicode-equivalent file '{variant}' (invisible "
-                "encoding difference: NFC/NFD or special space/quote "
-                "characters).")
+            note = (f"Note: '{path}' not found byte-for-byte; resolved to the unicode-equivalent file '{variant}' "
+                    "(invisible encoding difference: NFC/NFD or special space/quote characters).")
             result.hint = f"{note} {result.hint}" if result.hint else note
+            result._variant_path = variant
             return result
         return self._suggest_similar_files(path)
 
@@ -1439,8 +1437,10 @@ class ShellFileOperations(FileOperations):
                 hint=past_eof_note(offset, total_lines))
         cut_lines: dict[int, str] = {}
         numbered, truncated_lines = self._numbered_page(read_output, offset, cut_lines)
+        width = _results.get_max_line_length()
+        clamped = [line for line in read_output.split('\n') if len(line) > width][:5] if truncated_lines else []
         return PageResult(
-            _cut_lines=cut_lines,
+            _cut_lines=cut_lines, _clamped_lines=clamped,
             content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=hint,
             truncated_lines=True if truncated_lines else None)

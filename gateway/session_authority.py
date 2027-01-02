@@ -808,23 +808,20 @@ class SessionAuthority:
 
     async def admit_native(self, event, *, after_prepare=None):
         """Await current connector policy, then commit before ACK or scheduling execution."""
-        from gateway.session_ingress_media import abandon_capture, capture_lease
+        from gateway.ingress_retry import admission_budget, retry_ingress
+        from gateway.session_ingress_media import with_captured_media
         cancel_turn_warmup(self.runner)
+        # Tried again inside the route's turn: a later input of the chat stays behind it and /stop fences it.
         async with self._route_turn(event) as fence:
-            with capture_lease(self) as scope:  # captured bytes are held until commit or refusal
-                try:
-                    return await self._admit_native(event, fence, after_prepare)
-                except BaseException:
-                    # Before the shielded write starts, no row can own these bytes. A cancelled copy
-                    # arranges its own completion cleanup in prepare_native; other failures clean here.
-                    if not scope.write_started:
-                        await abandon_capture(scope)
-                    raise
+            return await retry_ingress(
+                lambda: with_captured_media(self, lambda: self._admit_native(event, fence, after_prepare)),
+                'Admission of an inbound message', admission_budget(event))
 
     @contextlib.asynccontextmanager
     async def _route_turn(self, event):
         """Per-route FIFO: text cannot overtake off-loop photo capture; cancellation drops only its
         own slot. Unroutable events bypass the lock. Yield the messaging fence check or None."""
+        from gateway.ingress_retry import in_line
         ingress = messaging_admission.get()
         messaging_admission.set(None)  # not inherited by the drain this admission schedules
         try:
@@ -847,10 +844,11 @@ class SessionAuthority:
         def queued():  # its FIFO position is fixed behind the earlier input
             if isinstance(ingress, asyncio.Future) and not ingress.done():
                 ingress.set_result(None)
-        async with keyed_turn(self._route_turns, key, queued=queued):
-            if ingress is not None:
-                fence()
-            yield fence if ingress is not None else None
+        with in_line(self, key):
+            async with keyed_turn(self._route_turns, key, queued=queued):
+                if ingress is not None:
+                    fence()
+                yield fence if ingress is not None else None
 
     def route_epoch(self, route):
         """How many messaging /stop and /new fenced *route* (``fence_route``)."""

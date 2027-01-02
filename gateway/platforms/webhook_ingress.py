@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import asdict
 
+from gateway.ingress_retry import NotAFault
 from gateway.platforms.api_server_store import authority_store
 from persistence import AuthorityRefusal
 
@@ -124,8 +125,8 @@ def _coalesced_route_refusal(runner, profile, route_config, admission_source):
     return 'refused' if _prefix_not_served(runner, routed) else None
 
 
-class _NeedsLiveRouting(Exception):
-    """Leave native capture and its route lock before dispatching to the live turn."""
+class _NeedsLiveRouting(NotAFault):
+    """Leave native capture and its route lock before dispatching to the live turn, without a retry."""
 
 
 def _require_idle(runner, event):

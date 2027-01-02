@@ -65,7 +65,7 @@ logger = logging.getLogger(__name__)
 from gateway.platforms.base import (
     BasePlatformAdapter, CachedMedia, SendResult, cache_media_bytes_async,
 )
-from gateway.platforms.helpers import cancel_task, authorization_ready
+from gateway.platforms.helpers import authorization_ready, cancel_task, receive_with_retry
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 from plugins.platforms.buzz.buzz_cursors import _SEEN_CAP, BuzzCursorMixin
@@ -1334,7 +1334,17 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         """Handle a batch, trim, and persist only when the cursor moved (idle channels don't rewrite the file)."""
         before = self._cursor_mark(state)
         for event in events:
-            await self._handle_event(channel_id, state, event)
+            fresh = str(event.get("id") or "") not in state["seen"]
+
+            async def receive() -> None:
+                if fresh:  # a failed try marked it seen; one given up on stays seen, or a reconnect replays it
+                    state["seen"].pop(str(event.get("id") or ""), None)
+                await self._handle_event(channel_id, state, event)
+            try:
+                await receive_with_retry(receive, "Buzz: receiving a message")
+            except Exception:  # given up: the rest of the batch still runs, and the cursor passes this one
+                state["seen"][str(event.get("id") or "")] = None  # also if it failed before it was marked
+                logger.exception("Buzz: gave up on message %s in channel %s", event.get("id"), channel_id)
         self._trim_seen(state)
         if self._cursor_mark(state) != before:  # never past a busy input held uncommitted (serial reader)
             from gateway.session_ingress_burst import when_returned_inputs_durable

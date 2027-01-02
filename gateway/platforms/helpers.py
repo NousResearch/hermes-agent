@@ -130,6 +130,13 @@ async def cancel_task(task: Optional[asyncio.Task], timeout: Optional[float] = N
     return task.done()
 
 
+async def receive_with_retry(receive: Any, what: str) -> Any:
+    """Await ``receive()``, the handling of one inbound message by an adapter's reader, trying a passing
+    fault again a few times over seconds before its error is raised (``gateway.ingress_retry``)."""
+    from gateway.ingress_retry import RetryBudget, retry_ingress
+    return await retry_ingress(receive, what, RetryBudget())
+
+
 def tag_safe_display_name(value: Any) -> str:
     """A sender display name made safe to sit inside a gateway-built ``[name]`` / ``[name|id]`` tag.
 

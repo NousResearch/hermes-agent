@@ -39,6 +39,11 @@ def unbind(token) -> None:
     _bound.reset(token)
 
 
+def bound_rewrite() -> Optional[RetryRewrite]:
+    """The rewrite a /retry re-send in this context carries, taken or not."""
+    return _bound.get()
+
+
 def take(event, store) -> Optional[RetryRewrite]:
     """The bound rewrite for this native admission, once, and only for the re-send itself (the same
     source object on the same store). A drain task inheriting the context never takes it."""

@@ -36,7 +36,7 @@ busy_acceptance = ContextVar('busy_acceptance', default=None)
 # Set beside it by a caller that must also know when the row is durably committed (a busy burst's
 # commit task, which command barriers and /restart wait on): ``busy_acceptance`` may already resolve
 # once the input's FIFO position is fixed behind an earlier input of its chat still capturing.
-busy_commit = ContextVar('busy_commit', default=None)
+busy_commit: ContextVar[asyncio.Future | None] = ContextVar('busy_commit', default=None)
 # ``_validate_native`` clauses about the message's own content, safe to name to the sender's chat.
 _CONTENT_CLAUSES = frozenset({
     'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected', 'attachment_note',
@@ -720,7 +720,7 @@ async def _run_own_post_delivery(adapter, session_key, event):
             pop(session_key, generation=generation), _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS)
 
 
-async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
+async def dispatch_shared_busy(adapter, event, session_key, *, durable=False, may_pass=None):
     """Serial receive loops (IRC, Signal) await this before reading their next frame, so return
     once the follow-up is committed to the FIFO, or queued behind an earlier input of its chat still
     capturing (its position is then fixed; acceptance still waits for the commit); a tracked
@@ -729,7 +729,10 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
     task, which a command barrier (``/restart`` closing admission) waits on. Otherwise an input
     released before its commit is held until it commits or its handler ends, and a serial reader's
     next command waits for that too (``burst_gate``): a non-burst busy input (a second video, a voice
-    note, text outside queue mode) has no burst commit task to wait on."""
+    note, text outside queue mode) has no burst commit task to wait on. A serial reader is also released
+    once the admission waits out a retry (*may_pass*, ``ingress_retry.stop_may_pass``), so it can read the
+    /stop behind this input; the input is held the same way."""
+    from gateway.ingress_retry import stop_may_pass
     # No adapter task brackets this turn either: the executor opens its processing lifecycle once
     # the row starts executing, as for a producer's (``producer_turn``), and ``observe`` closes it
     # by its own send's result.
@@ -737,6 +740,9 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
     delivery_event = replace(event, source=replace_source(event.source))
     accepted = asyncio.get_running_loop().create_future()
     committed = asyncio.get_running_loop().create_future()
+    if may_pass is None and getattr(adapter, 'serial_receive_loop', False):
+        may_pass = asyncio.get_running_loop().create_future()
+    releases = {accepted} if durable or may_pass is None else {accepted, may_pass}
 
     async def observe():
         # Like the first message's lifecycle, this sender adopts the turn's crash marker and
@@ -757,7 +763,7 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
             _hand_back_delivery_choice(event, delivery_event)
             delivered = await deliver_response(adapter, delivery_event, session_key, response)
         except Exception as exc:
-            if not accepted.done():
+            if not any(release.done() for release in releases):
                 raise  # nothing was queued: the receive loop sees the failure as before
             logger.error('[%s] Queued busy follow-up failed: %s', adapter.name, exc, exc_info=True)
             await adapter._notify_turn_error(delivery_event, exc)
@@ -771,6 +777,7 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
             await _run_own_post_delivery(adapter, session_key, event)
 
     token, commit_token = busy_acceptance.set(accepted), busy_commit.set(committed)
+    pass_token = stop_may_pass.set(may_pass)
     try:
         # A different sender can flush a held burst. The observer delivers the held
         # input's reply outside the drain, so inherit that input's adapter scope.
@@ -780,26 +787,28 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
     finally:
         busy_acceptance.reset(token)
         busy_commit.reset(commit_token)
+        stop_may_pass.reset(pass_token)
     adapter._background_tasks.add(task)
     task.add_done_callback(adapter._background_tasks.discard)
     try:
-        await asyncio.wait({accepted, task}, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait({*releases, task}, return_when=asyncio.FIRST_COMPLETED)
         if durable and not task.done():
             await asyncio.wait({committed, task}, return_when=asyncio.FIRST_COMPLETED)
     except asyncio.CancelledError:
-        if not accepted.done():
+        if not any(release.done() for release in releases):
             task.cancel()  # cancelled before commit: the input was never ACKed
         raise
     if task.done():
         task.result()  # refused, consumed or answered inline before any durable acceptance
     elif not committed.done():
-        _hold_until_committed(adapter, committed, task)
+        _hold_until_committed(adapter, committed, task, may_pass)
 
 
-def _hold_until_committed(adapter, committed, task):
+def _hold_until_committed(adapter, committed, task, may_pass):
     """Released before its commit: the reader reads on, but this input is not durable yet. A serial
     reader's next command waits for its commit or its handler's end (``burst_gate``), so /restart never
-    closes admission, and /new never cancels the chat's rows, before it lands."""
+    closes admission, and /new never cancels the chat's rows, before it lands (*may_pass*: or is fenced)."""
+    from gateway.session_ingress_burst import hold_uncommitted
     settled = asyncio.get_running_loop().create_future()
 
     def settle(_):
@@ -807,6 +816,4 @@ def _hold_until_committed(adapter, committed, task):
             settled.set_result(None)
     committed.add_done_callback(settle)
     task.add_done_callback(settle)
-    held = adapter.__dict__.setdefault('_uncommitted_inputs', set())
-    held.add(settled)
-    settled.add_done_callback(held.discard)
+    hold_uncommitted(adapter, settled, may_pass)

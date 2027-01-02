@@ -44,13 +44,55 @@ def bedrock_model_routable_from_region(model_id: str, region_name: str) -> bool:
     return matched_geo == geo
 
 
+# Curated Mantle-compatible fallback IDs when live /v1/models discovery is unavailable.
+# Unlike native Converse, Mantle rejects geo/global inference-profile prefixes (us.*, global.*).
+_BEDROCK_MANTLE_FALLBACK_MODELS = (
+    "anthropic.claude-sonnet-5",
+    "anthropic.claude-opus-5",
+    "anthropic.claude-opus-4-8",
+    "anthropic.claude-sonnet-4-6",
+    "openai.gpt-6-astra",
+    "openai.gpt-6.1-sol",
+    "openai.gpt-6.1-terra",
+    "openai.gpt-6-sol",
+    "openai.gpt-6-luna",
+    "openai.gpt-5.6-sol",
+    "openai.gpt-5.6-terra",
+    "openai.gpt-5.6-luna",
+    "openai.gpt-5.5",
+    "openai.gpt-5.4",
+    "deepseek.v3.2",
+)
+
+
+def maybe_fetch_mantle_claude_models(
+    token: str, base_url: str | None, *, timeout: float = 5.0,
+) -> tuple[bool, list[str] | None]:
+    """``(True, sorted_claude_ids_or_None)`` when *base_url* is a Mantle Anthropic root, else ``(False, None)``."""
+    from agent.anthropic_endpoints import _bedrock_mantle_models_base_url, _is_bedrock_mantle_endpoint
+    if not _is_bedrock_mantle_endpoint(base_url):
+        return False, None
+    from agent.bedrock_adapter import bedrock_mantle_catalog_headers
+    from hermes_cli.models import fetch_api_models
+    mantle_models_base = _bedrock_mantle_models_base_url(base_url)
+    probed = fetch_api_models(
+        token, mantle_models_base, timeout=timeout,
+        headers=bedrock_mantle_catalog_headers(mantle_models_base) or None,
+    )
+    if not probed:
+        return True, None
+    claude_models = [m for m in dict.fromkeys(probed) if m.lower().startswith("anthropic.claude-")]
+    return True, sorted(claude_models, key=lambda m: ("opus" not in m, "sonnet" not in m, "haiku" not in m, m)) or None
+
+
 def _model_flow_bedrock_api_key(config, region, current_model=""):
-    """Bedrock API Key mode on the OpenAI-compatible bedrock-mantle endpoint — for developers
-    without an AWS account who received a Bedrock API Key from their AWS admin."""
+    """Bedrock API Key mode: Claude via Mantle Anthropic Messages, other models via Mantle /v1."""
+    from agent.bedrock_adapter import bedrock_mantle_catalog_headers
     from hermes_cli.auth import _resolve_api_key_provider_secret, ProviderConfig
     from hermes_cli.config import save_env_value
-    from hermes_cli.models import _PROVIDER_MODELS
+    from hermes_cli.models import fetch_api_models
     mantle_base_url = f"https://bedrock-mantle.{region}.api.aws/v1"
+    mantle_anthropic_base_url = f"https://bedrock-mantle.{region}.api.aws/anthropic"
 
     # Check env var and credential pool (keys added via `hermes auth`)
     bedrock_pconfig = ProviderConfig(id="bedrock", name="Bedrock", auth_type="api_key", api_key_env_vars=("AWS_BEARER_TOKEN_BEDROCK",))
@@ -72,12 +114,28 @@ def _model_flow_bedrock_api_key(config, region, current_model=""):
         print("  ✓ API key saved.")
     print()
 
-    # Static list — mantle doesn't need boto3 for discovery
-    model_list = _PROVIDER_MODELS.get("bedrock", [])
-    print(f"  Showing {len(model_list)} curated models")
+    # Discover Mantle's bare catalog IDs; fall back to Mantle-compatible IDs (never us.* profiles).
+    catalog_headers = bedrock_mantle_catalog_headers(mantle_base_url, config or None)
+    model_list = fetch_api_models(existing_key, mantle_base_url, headers=catalog_headers or None)
+    if not model_list:
+        model_list = list(_BEDROCK_MANTLE_FALLBACK_MODELS)
+        print(f"  Showing {len(model_list)} curated models")
     selected = _pick_model_or_prompt(
         model_list, "  Model ID: ", current_model=current_model, confirm_provider="custom",
         confirm_base_url=mantle_base_url, confirm_api_key=existing_key)
+    if selected and selected.lower().startswith("anthropic.claude-"):
+        def _finish_claude(cfg, model):
+            model["key_env"] = "AWS_BEARER_TOKEN_BEDROCK"
+            _ensure_dict_section(cfg, "bedrock")["region"] = region
+
+        if _finish_model(
+            selected, "anthropic",
+            f"  Default model set to: {selected} (via Bedrock API Key, {region})",
+            no_change="  No change.", base_url=mantle_anthropic_base_url,
+            api_mode="anthropic_messages", finish=_finish_claude,
+        ) is not None:
+            print(f"  Endpoint: {mantle_anthropic_base_url}")
+        return
 
     def _finish(cfg, _model):
         # The bearer token rides on a named provider entry: a bare ``provider: custom``

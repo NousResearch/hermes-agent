@@ -508,6 +508,9 @@ def _anthropic_base_url_override_ok(base_url: str) -> bool:
     ``https://api.anthropic.com`` so a stale non-Anthropic URL cannot hijack native Anthropic."""
     candidate = (base_url or "").strip()
     hostname = (base_url_hostname(candidate) or "").lower() if candidate else ""
+    from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+    if _is_bedrock_mantle_endpoint(candidate):
+        return True
     return bool(hostname) and (hostname == "api.anthropic.com" or hostname.endswith((".anthropic.com", ".claude.com", ".azure.com"))
                                or _detect_api_mode_for_url(candidate) == "anthropic_messages")
 
@@ -809,6 +812,9 @@ def _resolve_runtime_from_pool_entry(*, provider: str, entry: PooledCredential, 
                                                   _pool_entry_base_url(entry).rstrip("/"))
     declared, entry_key = _owned_url_credential(base_url, model_cfg, provider)
     base_url = _finalize_base_url(provider, api_mode, base_url)
+    from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+    if provider == "anthropic" and _is_bedrock_mantle_endpoint(base_url):
+        return _mantle_anthropic_runtime(base_url, requested_provider)
     if declared:  # the URL's owner supplies the key; the built-in's pool rows are another account's
         return _runtime(provider, api_mode, base_url, entry_key, source="config:providers", requested_provider=requested_provider)
     return _runtime(provider, api_mode, base_url, _pool_entry_api_key(entry), source=getattr(entry, "source", "pool"),
@@ -982,6 +988,9 @@ def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[s
 
 def _explicit_anthropic(requested_provider, model_cfg, api_key, base_url, target_model):
     base_url = base_url or _anthropic_cfg_base_url(model_cfg) or _ANTHROPIC_DEFAULT_BASE_URL
+    from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+    if _is_bedrock_mantle_endpoint(base_url):
+        return _mantle_anthropic_runtime(base_url, requested_provider)
     if base_url_host_matches(base_url, "azure.com"):  # every alias (claude, claude-code) lands here: never OAuth on Foundry
         if not (api_key := api_key or anthropic_foundry_key(model_cfg, base_url, target_model)):
             raise AuthError(_NO_AZURE_KEY)
@@ -1212,10 +1221,14 @@ def anthropic_foundry_key(model_cfg: Any, base_url: str, model: Optional[str] = 
 
 
 def anthropic_discovery_token(api_key: Optional[str], base_url: Optional[str]) -> Optional[str]:
-    """Key for an Anthropic ``/v1/models`` read: the caller's, else at an Azure Foundry host the
-    Foundry key (None when there is none: send nothing, #154242), else ``resolve_anthropic_token()``."""
+    """Key for an Anthropic ``/v1/models`` read: at Mantle only ``AWS_BEARER_TOKEN_BEDROCK``, at
+    Azure Foundry only the Foundry key (None when there is none: send nothing, #154242), else the
+    caller's key or ``resolve_anthropic_token()``."""
+    from agent.anthropic_credentials import resolve_anthropic_token
+    from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+    if _is_bedrock_mantle_endpoint(base_url):
+        return resolve_anthropic_token(base_url)
     if (key := str(api_key or "").strip()) or not base_url_host_matches(str(base_url or ""), "azure.com"):
-        from agent.anthropic_credentials import resolve_anthropic_token
         return key or resolve_anthropic_token() or ""
     return anthropic_foundry_key(_get_model_config(), str(base_url)) or None
 
@@ -1243,6 +1256,9 @@ def _anthropic_env_runtime(requested_provider: str, model_cfg: dict[str, Any], t
     """Native Anthropic (Messages API) from env/auth store; ``model.base_url`` honoured only when
     the configured provider is anthropic (else a Codex endpoint would leak into Anthropic requests)."""
     base_url = _anthropic_cfg_base_url(model_cfg) or _ANTHROPIC_DEFAULT_BASE_URL
+    from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+    if _is_bedrock_mantle_endpoint(base_url):
+        return _mantle_anthropic_runtime(base_url, requested_provider)
     declared, entry_key = _owned_url_credential(base_url, model_cfg, "anthropic")
     if declared:  # the URL's owner supplies the key; ANTHROPIC_API_KEY / Claude OAuth are another account's
         return _runtime("anthropic", "anthropic_messages", base_url, entry_key, source="config:providers",
@@ -1356,14 +1372,33 @@ def _resolve_vertex_runtime(requested_provider: str) -> dict[str, Any]:
     return _runtime("vertex", "chat_completions", base_url.rstrip("/"), token, source="vertex-oauth", requested_provider=requested_provider)
 
 
+def _mantle_anthropic_runtime(base_url: str, requested_provider: str) -> dict[str, Any]:
+    """Mantle bypasses native Anthropic credential pools and explicit native keys."""
+    from agent.anthropic_credentials import resolve_anthropic_token
+    token = resolve_anthropic_token(base_url)
+    if not token:
+        raise AuthError("No Bedrock API key found. Set AWS_BEARER_TOKEN_BEDROCK.",
+                        provider="anthropic", code="missing_api_key")
+    return _runtime("anthropic", "anthropic_messages", base_url.rstrip("/"), token,
+                    source="AWS_BEARER_TOKEN_BEDROCK", requested_provider=requested_provider)
+
+
 def _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_base_url, target_model) -> Optional[dict[str, Any]]:
     """Providers decided on the REQUESTED name alone, before custom / pool / generic paths."""
     if requested_provider == "moa":
         return _runtime("moa", "chat_completions", "moa://local", "moa-virtual-provider", source="moa-virtual-provider",
                         requested_provider=requested_provider)
-    # Azure Anthropic short-circuit: an explicit Azure endpoint with provider="anthropic" must
-    # bypass _resolve_named_custom_runtime (which would yield custom/chat_completions/no key).
+    # Azure Anthropic and Bedrock Mantle short-circuits: explicit or configured endpoints with
+    # provider="anthropic" bypass _resolve_named_custom_runtime and native Anthropic OAuth pools.
     eff_base = (explicit_base_url or "").strip()
+    from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+    model_cfg = _get_model_config()
+    mantle_base = eff_base or (_anthropic_cfg_base_url(model_cfg) if requested_provider in ("anthropic", "auto") else "")
+    if _is_bedrock_mantle_endpoint(mantle_base) and (
+        requested_provider == "anthropic"
+        or (requested_provider == "auto" and (bool(eff_base) or _cfg_provider(model_cfg) == "anthropic"))
+    ):
+        return _mantle_anthropic_runtime(mantle_base, requested_provider)
     if requested_provider == "anthropic" and base_url_host_matches(eff_base, "azure.com"):
         # No key is an error, not "": callers fill an empty native-anthropic key with the OAuth token.
         if not (key := (explicit_api_key or "").strip() or _azure_anthropic_env_key({})):

@@ -621,6 +621,13 @@ def build_anthropic_client(
     :func:`anthropic_route_is_oauth` for the same route; with ``requested_provider`` it names the
     custom entry whose ``extra_headers`` the client sends."""
     sdk = _require_sdk("the Anthropic provider")
+    from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+    is_mantle = _is_bedrock_mantle_endpoint(base_url)
+    if is_mantle:
+        from agent.anthropic_credentials import resolve_anthropic_token
+        api_key = resolve_anthropic_token(base_url)
+        if not api_key:
+            raise ValueError("No Bedrock API key found. Set AWS_BEARER_TOKEN_BEDROCK.")
     if callable(api_key) and not isinstance(api_key, str):
         return _build_anthropic_client_with_bearer_hook(
             api_key, base_url, timeout, drop_context_1m_beta=drop_context_1m_beta, provider=provider,
@@ -644,6 +651,10 @@ def build_anthropic_client(
         # get these from profile.default_headers, but this route never sees the profile.
         for k, v in _attribution_headers().items():
             headers.setdefault(k, v)
+    if is_mantle:
+        from agent.bedrock_adapter import resolve_bedrock_mantle_workspace_id
+        if workspace_id := resolve_bedrock_mantle_workspace_id():
+            headers["anthropic-workspace-id"] = workspace_id
     return _new_sdk_client(sdk, kwargs, headers, route=base_url, identity=(provider, requested_provider))
 
 

@@ -237,7 +237,13 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
 
     if provider in _DOT_TO_HYPHEN_PROVIDERS:
         bare = _strip_matching_provider_prefix(name, provider)
-        return bare if "/" in bare else _dots_to_hyphens(bare)
+        if "/" in bare or bare.lower().startswith((
+            "anthropic.", "us.anthropic.", "eu.anthropic.", "ap.anthropic.",
+            "apac.anthropic.", "jp.anthropic.", "ca.anthropic.", "sa.anthropic.",
+            "me.anthropic.", "af.anthropic.", "global.anthropic.",
+        )):
+            return bare
+        return _dots_to_hyphens(bare)
 
     # A profile that owns its id space (alias table, dash-to-dot repair) answers first; a wrong
     # notation otherwise hits HTTP 400 model_not_supported. See issue #6879.

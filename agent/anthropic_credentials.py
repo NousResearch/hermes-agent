@@ -1039,11 +1039,16 @@ def _available_anthropic_token(token: Optional[str], model: Optional[str]) -> Op
     return token
 
 
-def resolve_anthropic_token(*, model: Optional[str] = None) -> Optional[str]:
+def resolve_anthropic_token(base_url: Optional[str] = None, *, model: Optional[str] = None) -> Optional[str]:
     """Resolve an Anthropic token from all sources in priority order (see module docstring).
 
     With *model*, a token the credential pool has benched for that model resolves to ``None``
     instead of being handed straight back to the caller that just saw it rate-limited."""
+    from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+    if _is_bedrock_mantle_endpoint(base_url):
+        # Separate credential boundary: profile-scoped Bedrock bearer only, never native Anthropic credentials.
+        from agent.bedrock_adapter import resolve_bedrock_bearer_token
+        return resolve_bedrock_bearer_token() or None
     token = select_anthropic_fallback(lambda: _resolve_anthropic_pool_token(skip_borrowed=True),
                                       _resolve_claude_code_token_from_credentials)
     # A configured OAuth token can still win after trying the borrowed login. If
@@ -1066,7 +1071,35 @@ def native_anthropic_fallback_token(base_url: Any, *, model: Optional[str] = Non
     at an Azure Foundry host: it rejects Claude Code OAuth tokens and must get its Azure key (#154242)."""
     if base_url_host_matches(str(base_url or ""), "azure.com"):
         return ""
-    return resolve_anthropic_token(model=model) or ""
+    return resolve_anthropic_token(str(base_url or "") or None, model=model) or ""
+
+
+def resolve_effective_anthropic_key(
+    provider: Any,
+    base_url: Any,
+    api_key: Any = None,
+    *,
+    retained_key: Any = None,
+    previous_base_url: Any = None,
+    model: Optional[str] = None,
+) -> Any:
+    """Resolve the credential for an ``anthropic_messages`` client across init, switch, and fallback.
+
+    Bedrock Mantle enforces a strict credential boundary in both directions: Mantle endpoints
+    resolve ``AWS_BEARER_TOKEN_BEDROCK`` *before* accepting any supplied or retained key, and a
+    retained Mantle bearer is never carried onto a non-Mantle endpoint during a switch."""
+    from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+    target_url = str(base_url or "")
+    if _is_bedrock_mantle_endpoint(target_url):
+        return resolve_anthropic_token(target_url, model=model) or ""
+    if _is_bedrock_mantle_endpoint(str(previous_base_url or "")):
+        retained_key = None
+    return (
+        api_key
+        or retained_key
+        or (native_anthropic_fallback_token(base_url, model=model) if provider == "anthropic" else "")
+        or ""
+    )
 
 
 def run_oauth_setup_token() -> Optional[str]:

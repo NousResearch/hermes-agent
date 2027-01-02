@@ -120,6 +120,38 @@ def _is_nous_portal_endpoint(base_url: str | None) -> bool:
     return bool(override_host) and base_url_hostname(base_url or "") == override_host
 
 
+def _bedrock_mantle_https_parts(base_url: str | None) -> tuple[str | None, str]:
+    """``(region, trimmed_path)`` for HTTPS ``bedrock-mantle.<region>.api.aws`` URLs, else ``(None, "")``."""
+    try:
+        parsed = urlparse(_normalize_base_url_text(base_url))
+    except ValueError:
+        return None, ""
+    labels = (parsed.hostname or "").lower().split(".")
+    if parsed.scheme != "https" or len(labels) != 4 or labels[0] != "bedrock-mantle" or not labels[1] or labels[2:] != ["api", "aws"]:
+        return None, ""
+    return labels[1], (parsed.path or "").rstrip("/")
+
+
+def _is_bedrock_mantle_endpoint(base_url: str | None) -> bool:
+    """HTTPS Mantle Anthropic roots only; never match lookalike hosts or other APIs."""
+    region, path = _bedrock_mantle_https_parts(base_url)
+    return region is not None and path in {"", "/anthropic"}
+
+
+def _is_bedrock_mantle_models_endpoint(base_url: str | None) -> bool:
+    """HTTPS Mantle OpenAI-compatible catalog roots (``/v1`` or ``/openai/v1``) only."""
+    region, path = _bedrock_mantle_https_parts(base_url)
+    return region is not None and path in {"/v1", "/openai/v1"}
+
+
+def _bedrock_mantle_models_base_url(base_url: str | None) -> str | None:
+    """Canonical ``https://bedrock-mantle.<region>.api.aws/v1`` catalog root for a Mantle endpoint."""
+    region, path = _bedrock_mantle_https_parts(base_url)
+    if region is None or path not in {"", "/anthropic", "/v1", "/openai/v1"}:
+        return None
+    return f"https://bedrock-mantle.{region}.api.aws/v1"
+
+
 def keeps_model_dots(provider: str | None, base_url: str | None) -> bool:
     """True for anthropic-compatible endpoints that keep dots in model names (DashScope, MiniMax, Xiaomi
     MiMo, OpenCode Go/Zen, ZAI/Zhipu; Bedrock's dotted inference-profile IDs 400 on the hyphenated form).
@@ -146,19 +178,20 @@ def keeps_model_dots(provider: str | None, base_url: str | None) -> bool:
         # Vertex AI OpenAI-compat endpoint — Gemini model ids keep dots
         # (e.g. google/gemini-3.5-flash); the hyphenated form is wrong.
         or base_url_host_matches(base, "aiplatform.googleapis.com")
-        # AWS Bedrock runtime endpoints — defense-in-depth when
-        # ``provider`` is unset but ``base_url`` still names Bedrock.
+        # AWS Bedrock runtime and Mantle endpoints — defense-in-depth when
+        # ``provider`` is not ``bedrock`` (Mantle Claude uses ``provider: anthropic``).
         or host.startswith("bedrock-runtime.")
+        or _is_bedrock_mantle_endpoint(base_url)
     )
 
 
 def _requires_bearer_auth(base_url: str | None) -> bool:
     """Providers needing ``Authorization: Bearer`` instead of ``x-api-key``: MiniMax, Azure AI
-    Foundry, Palantir Foundry's LLM proxy, CommandCode, Nous Portal. Palantir/CommandCode use
-    hostname matching (not substring) so ``evil.com/palantirfoundry`` paths don't trigger it."""
+    Foundry, Palantir Foundry's LLM proxy, CommandCode, Nous Portal, Bedrock Mantle."""
     normalized = _normalized_lower(base_url)
     return (
         _is_nous_portal_endpoint(base_url)
+        or _is_bedrock_mantle_endpoint(base_url)
         or normalized.startswith(_MINIMAX_ANTHROPIC_PREFIXES)
         or "azure.com" in normalized
         or base_url_host_matches(normalized, "palantirfoundry.com")

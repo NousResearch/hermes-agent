@@ -564,6 +564,32 @@ def resolve_bedrock_runtime_region(config: Optional[dict[str, Any]] = None) -> s
     return cfg_region or resolve_bedrock_region()
 
 
+def resolve_bedrock_mantle_workspace_id(config: Optional[dict[str, Any]] = None) -> str:
+    """Validated ``bedrock.mantle_workspace_id`` from profile config.yaml (``""`` when unset)."""
+    if config is None:
+        with suppress(Exception):
+            from hermes_cli.config import load_config_readonly
+            config = load_config_readonly()
+    bedrock = (config or {}).get("bedrock")
+    workspace_id = str((bedrock if isinstance(bedrock, dict) else {}).get("mantle_workspace_id") or "").strip()
+    if workspace_id and not re.fullmatch(r"proj_[A-Za-z0-9]+", workspace_id):
+        raise ValueError(
+            "Invalid Bedrock Mantle workspace ID. Expected a project ID beginning with 'proj_'."
+        )
+    return workspace_id
+
+
+def bedrock_mantle_catalog_headers(
+    base_url: Optional[str], config: Optional[dict[str, Any]] = None,
+) -> dict[str, str]:
+    """``OpenAI-Project`` header for HTTPS Mantle catalog ``/v1[/models]`` endpoints only."""
+    from agent.anthropic_endpoints import _is_bedrock_mantle_models_endpoint
+    if not _is_bedrock_mantle_models_endpoint(base_url):
+        return {}
+    workspace_id = resolve_bedrock_mantle_workspace_id(config)
+    return {"OpenAI-Project": workspace_id} if workspace_id else {}
+
+
 def bedrock_region_from_runtime_url(base_url: str) -> str:
     """AWS region from a ``bedrock-runtime.<region>.amazonaws.com`` URL (default us-east-1)."""
     m = re.search(r"bedrock-runtime\.([a-z0-9-]+)\.", base_url or "")

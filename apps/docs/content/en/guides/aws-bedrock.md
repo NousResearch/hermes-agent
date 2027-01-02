@@ -25,6 +25,27 @@ All three routes share the same AWS credential chain and region resolution — n
 
 On the native Claude route, `AWS_BEARER_TOKEN_BEDROCK` takes precedence over IAM keys and `AWS_PROFILE`. In a multi-agent gateway, this selection uses the active agent's credentials. If that agent has no bearer, its configured IAM credentials are used even when the launch environment contains a bearer. Standalone runs retain the default AWS credential chain when no bearer is set. This applies to auxiliary Claude calls, including context compression and title generation.
 
+### Mantle Claude with a Bedrock API key
+
+The Bedrock API Key setup flow discovers models from the regional Mantle catalog (`https://bedrock-mantle.<region>.api.aws/v1/models`) and routes `anthropic.claude-*` catalog IDs through the Mantle Anthropic Messages endpoint (`https://bedrock-mantle.<region>.api.aws/anthropic`):
+
+```yaml
+model:
+  provider: anthropic
+  default: anthropic.claude-opus-4-8
+  base_url: https://bedrock-mantle.us-east-1.api.aws/anthropic
+  api_mode: anthropic_messages
+  key_env: AWS_BEARER_TOKEN_BEDROCK
+
+bedrock:
+  region: us-east-1
+  mantle_workspace_id: proj_YOURPROJECT  # optional
+```
+
+Use the exact bare model ID returned by your Mantle catalog (for example `anthropic.claude-sonnet-5` or `anthropic.claude-opus-4-8`, without `us.` or `global.` inference-profile prefixes). This route enforces a strict credential boundary: it authenticates exclusively with the active profile's `AWS_BEARER_TOKEN_BEDROCK` as a Bearer token and never falls back to native Anthropic API keys, OAuth pools, Claude Code credentials, or IAM signing. Non-Claude models selected in the API Key flow continue using the named `custom:bedrock-mantle` OpenAI-compatible provider. Auxiliary title and vision calls also preserve the dots in Mantle model IDs while native Anthropic endpoints retain their usual model-name normalization.
+
+To target a project-scoped Mantle workspace, set `bedrock.mantle_workspace_id` in `config.yaml` to a project ID matching `proj_<alphanumeric>`. Hermes scopes workspace headers by endpoint: catalog `/v1/models` requests send `OpenAI-Project`, while HTTPS Mantle Anthropic Messages requests send `anthropic-workspace-id`. Invalid workspace IDs fail closed before client construction.
+
 ## Prerequisites
 
 - **AWS credentials** — any source supported by the [boto3 credential chain](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html):

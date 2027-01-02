@@ -130,6 +130,42 @@ def cmd_remove(name: str, *, force: bool = False) -> None:
     console.print()
 
 
+def _declared_web_backends(manifests: list) -> set[str]:
+    """Read native provider IDs without importing plugin code."""
+    names: set[str] = set()
+    for manifest in manifests:
+        declared = _pc()._read_manifest(Path(manifest.path)).get("provides_web_providers") if manifest.path else None
+        if isinstance(declared, list):
+            names.update(name.strip().lower() for name in declared if isinstance(name, str) and name.strip())
+    return names
+
+
+def _removed_web_backends(before: set[str]) -> set[str]:
+    from hermes_cli.plugins_discovery import collect_directory_manifests
+
+    # Rescan metadata: another copy or another installed link may still supply the ID.
+    removed = before - _declared_web_backends(collect_directory_manifests())
+    if not removed:
+        return set()
+    from hermes_cli.plugins import get_plugin_manager, settled_plugin_registrations
+    from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
+
+    remaining = {NOUS_MANAGED_PROVIDER}
+    # Already loaded providers may omit the declaration. Do not load plugins for this check.
+    with settled_plugin_registrations():
+        manager = get_plugin_manager()
+        for key, registrations in manager._ownership_ledger.items():
+            loaded = manager._plugins.get(key)
+            if loaded is None or not loaded.enabled:
+                continue
+            manifest = loaded.manifest
+            if manifest.source != "entrypoint" and manifest.path and not (Path(manifest.path) / "__init__.py").is_file():
+                continue
+            remaining.update(reg.key.strip().lower() for reg in registrations
+                             if reg.active and reg.kind == "web_search_provider")
+    return removed - remaining
+
+
 def _marker_folder_names(path) -> set:
     """What a marker may call the plugin at *path* because of where it is installed: the folder's name, the
     link's when it is one, and the catalog entry it was installed as. Reads only."""
@@ -226,6 +262,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     from hermes_cli.plugins_discovery import collect_directory_manifests
     link = plugins_dir / name.strip("/")
     manifests = collect_directory_manifests()
+    web_backends = _declared_web_backends(manifests)
     entries = _pc()._discover_all_plugins(for_maintenance=True)
     root = plugins_dir.resolve()
     # As discovery spells it: *target* is resolved, but the home may be a link.
@@ -238,7 +275,8 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
         link.unlink()
         if link.name not in remaining:  # the tree the link pointed at stays installed with its own notice
             _clear_update_notice(link.name)
-        return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name} - remaining)}
+        return {"ok": True, "name": name, **_pc()._forget_plugin_config(
+            {link.name} - remaining, web_backends=_removed_web_backends(web_backends))}
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
     entry = next((e for e in rows if Path(str(e[4])) == installed), None) or next(
@@ -273,7 +311,8 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
     _clear_update_notice(target.name)
-    return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
+    return {"ok": True, "name": name, **_pc()._forget_plugin_config(
+        aliases, mcp_servers=owned_mcp_servers, web_backends=_removed_web_backends(web_backends))}
 
 
 def _forget_missing_plugin(name: str, *, force: bool = False) -> dict[str, Any] | None:

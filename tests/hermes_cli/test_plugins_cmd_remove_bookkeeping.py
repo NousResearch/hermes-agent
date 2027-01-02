@@ -6,6 +6,8 @@ Real removal core against a temp HERMES_HOME; the RPC path goes through ``tui_ga
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import hermes_yaml as yaml
 
@@ -96,3 +98,108 @@ def test_remove_of_a_symlink_inside_the_plugins_dir_unlinks_only_the_link(home):
     assert (victim / "plugin.yaml").exists()
     assert "victim" in (home / "plugins" / ".install-metadata.json").read_text(encoding="utf-8")
     assert _config(home)["plugins"]["enabled"] == ["victim"]
+
+
+def _write_web_plugin(root, rel, name, provider, *, declare=True):
+    extra = "kind: backend\n"
+    if declare:
+        extra += f"provides_web_providers: [{provider}]\n"
+    plugin = _write_plugin(root, rel, name, extra)
+    (plugin / "__init__.py").write_text(
+        "from agent.web_search_provider import WebSearchProvider\n\n"
+        "class LocalProvider(WebSearchProvider):\n"
+        f"    name = {provider!r}\n"
+        f"    display_name = {provider!r}\n"
+        "    def is_available(self):\n"
+        "        return True\n"
+        "    def search(self, query, limit=5):\n"
+        "        return {'success': True, 'source': self.name, 'data': {'web': []}}\n\n"
+        "def register(ctx):\n"
+        "    ctx.register_web_search_provider(LocalProvider())\n",
+        encoding="utf-8",
+    )
+    return plugin
+
+
+@pytest.mark.parametrize("layout", ["plugin", "category", "plugin-link", "category-link"])
+@pytest.mark.parametrize(
+    ("web", "expected"),
+    [
+        ({"backend": "exa", "search_backend": " Test-Web ", "extract_backend": "test-extract"},
+         {"backend": "exa"}),
+        ({"backend": "test-web", "search_backend": "exa", "extract_backend": "test-extract"},
+         {"search_backend": "exa"}),
+        ({"backend": "${TEST_WEB_BACKEND}", "extract_backend": "${TEST_WEB_BACKEND}"}, {}),
+    ],
+)
+def test_remove_clears_only_disappearing_web_selections(home, monkeypatch, layout, web, expected):
+    from tools.tool_backend_helpers import read_web_capability_selection
+
+    monkeypatch.setenv("TEST_WEB_BACKEND", "test-web")
+    monkeypatch.setenv("KEEP_VALUE", "kept")
+    plugins = home / "plugins"
+    linked = layout.endswith("-link")
+    rel = "__checkouts__/web-plugin" if linked else "web-plugin"
+    if layout.startswith("category"):
+        _write_plugin(plugins, f"{rel}/search", "search", "provides_web_providers: [test-web]\n")
+        _write_plugin(plugins, f"{rel}/extract", "extract", "provides_web_providers: [test-extract]\n")
+    else:
+        _write_plugin(plugins, rel, "web-plugin", "provides_web_providers: [test-web, test-extract]\n")
+    if linked:
+        (plugins / "web-plugin").symlink_to(plugins / rel, target_is_directory=True)
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "web": {**web, "keyless_fallback": False}, "other_setting": {"keep": "${KEEP_VALUE}"},
+    }), encoding="utf-8")
+
+    assert plugins_cmd.dashboard_remove_user_plugin("web-plugin")["ok"]
+
+    assert not (plugins / "web-plugin").exists()
+    assert (plugins / rel).exists() is linked
+    assert _config(home)["web"] == {**expected, "keyless_fallback": False}
+    assert _config(home)["other_setting"] == {"keep": "${KEEP_VALUE}"}
+    assert read_web_capability_selection("search") == expected.get("search_backend", expected.get("backend"))
+    assert read_web_capability_selection("extract") == expected.get("extract_backend", expected.get("backend"))
+
+
+@pytest.mark.parametrize("survivor", [None, "copy", "disabled", "link", "registered", "nous"])
+@pytest.mark.parametrize("pin", ["probe-web", "${TEST_WEB_BACKEND}"])
+def test_remove_routes_web_search_to_a_surviving_provider(home, monkeypatch, survivor, pin):
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from tools.web_tools import web_search_tool
+
+    plugins = home / "plugins"
+    provider = "nous" if survivor == "nous" else "probe-web"
+    monkeypatch.setenv("TEST_WEB_BACKEND", provider)
+    pin = provider if pin == "probe-web" else pin
+    target = _write_web_plugin(plugins, "probe", "probe", provider)
+    _write_web_plugin(plugins, "safe-other", "safe-other", "safe-web")
+    removed = "probe"
+    enabled = ["probe", "safe-other"]
+    plugin_config = {"enabled": enabled}
+    if survivor in {"copy", "disabled", "registered"}:
+        _write_web_plugin(plugins, "alternative", "alternative", provider, declare=survivor != "registered")
+        if survivor == "disabled":
+            plugin_config["disabled"] = ["alternative"]
+        else:
+            enabled.append("alternative")
+    elif survivor == "link":
+        removed = "alias"
+        (plugins / removed).symlink_to(target, target_is_directory=True)
+    web = {"backend": "safe-web", "search_backend": pin, "extract_backend": "${KEEP_BACKEND}",
+           "keyless_fallback": False}
+    monkeypatch.setenv("KEEP_BACKEND", "safe-web")
+    (home / "config.yaml").write_text(yaml.safe_dump({"plugins": plugin_config, "web": web}),
+                                      encoding="utf-8")
+    manager = get_plugin_manager()
+    try:
+        discover_plugins()
+        assert plugins_cmd.dashboard_remove_user_plugin(removed)["ok"]
+        expected = web if survivor else {key: value for key, value in web.items() if key != "search_backend"}
+        assert _config(home)["web"] == expected
+        if survivor == "disabled":
+            assert _config(home)["plugins"]["disabled"] == ["alternative"]
+        elif survivor != "nous":
+            expected_provider = provider if survivor else "safe-web"
+            assert json.loads(web_search_tool("after uninstall"))["source"] == expected_provider
+    finally:
+        manager.unload()

@@ -31,3 +31,25 @@ describe('--sticky-prompt-clip and --sticky-prompt-edge registration', () => {
     expect(REDESIGN).toContain('top: calc(var(--sticky-prompt-edge) * 1px)')
   })
 })
+
+// A sticky prompt is clamped to a few lines with a fade, and the clamp lifts
+// only in the edit composer. Without these rules the rest of a long prompt can
+// only be read by opening the editor.
+describe('sticky prompt clamp scrolling', () => {
+  it('scrolls the clamped prompt in place instead of hiding the overflow', () => {
+    const clampRule = /^\.sticky-human-clamp\s*\{([^}]*)\}/m.exec(STYLES)?.[1] ?? ''
+
+    expect(clampRule).toMatch(/max-height:/)
+    expect(clampRule).toMatch(/overflow-y:\s*auto/)
+    expect(clampRule).not.toMatch(/(^|[^-])overflow:\s*hidden/)
+  })
+
+  it('lifts the fade on hover, over the compact RTL fades that outrank a plain :hover', () => {
+    const hover = STYLES.indexOf(".sticky-human-clamp[data-clamped='true']:hover {")
+    const block = STYLES.slice(hover, STYLES.indexOf('}', hover))
+
+    expect(hover).toBeGreaterThan(-1)
+    expect(block).toMatch(/(^|\s)mask-image:\s*none !important/)
+    expect(block).toMatch(/-webkit-mask-image:\s*none !important/)
+  })
+})

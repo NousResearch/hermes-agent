@@ -88,6 +88,14 @@ def _set_session_voice_off(session_id) -> bool:
         return False
 
 
+def _release_microphone() -> None:
+    """Voice mode went off: close the input stream the recorder keeps open between takes, or the OS
+    lists this process as using the microphone until it exits."""
+    with contextlib.suppress(ImportError):
+        from hermes_cli.voice import release_microphone
+        release_microphone()
+
+
 def _stop_session_voice_capture(session_id) -> None:
     """End *session_id*'s live capture (not another session's) and drop its late text callbacks."""
     global _voice_capture_gen
@@ -98,6 +106,7 @@ def _stop_session_voice_capture(session_id) -> None:
     with contextlib.suppress(Exception):
         from hermes_cli.voice import stop_continuous
         stop_continuous()
+    _release_microphone()
     _resume_voice_wake()
 
 
@@ -140,6 +149,7 @@ def _end_voice_chat(*, stop_loop: bool, stop_tts: bool) -> None:
         with contextlib.suppress(Exception):
             from hermes_cli.voice import stop_continuous
             stop_continuous()
+    _release_microphone()
     if stop_tts:
         with contextlib.suppress(Exception):
             _tts_stream_stop(user_barge=False)
@@ -700,6 +710,7 @@ def _voice_toggle_mode(rid, params: dict) -> dict:
             pass
         except Exception as e:
             logger.warning("voice: stop_continuous failed during toggle off: %s", e)
+        _release_microphone()
         _set_voice_tts(False)  # TTS is toggled independently later
     return _ok(rid, _voice_status_payload(stop_hint=stop_hint))
 
@@ -751,7 +762,8 @@ def _vr_on_stop_phrase(t):
 
 
 def _vr_on_silent_limit():
-    _set_session_voice_off(_voice_capture_sid)
+    if not _set_session_voice_off(_voice_capture_sid):
+        _release_microphone()  # clients show voice off now, without sending voice.toggle
     _vr_transcript({"no_speech_limit": True})
 
 

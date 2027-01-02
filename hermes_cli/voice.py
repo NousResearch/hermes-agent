@@ -387,12 +387,24 @@ def start_continuous(
         _debug(f"start_continuous: rec.start raised {type(e).__name__}: {e}")
         _deactivate()
         raise
-    _safe_call(on_status, "listening")
+    _capture_opened(rec, on_status)
     return True
 
 
+def _capture_opened(rec: Any, on_status: Optional[Callable[[str], None]]) -> None:
+    """Report ``"listening"``, unless ``release_microphone`` dropped *rec* while its stream was still
+    opening: there was no stream to close yet, so close it now."""
+    with _continuous_lock:
+        released = _continuous_recorder is not rec
+    if released:
+        _safe_call(rec.shutdown, warn="failed to release the microphone: %s")
+    else:
+        _safe_call(on_status, "listening")
+
+
 def stop_continuous(force_transcribe: bool = False) -> None:
-    """Stop the active continuous loop and release the microphone.
+    """Stop the active continuous loop. The recorder keeps its input stream open for the next
+    take; ``release_microphone`` closes it.
 
     Idempotent. With ``force_transcribe`` the recorder stops synchronously, then
     transcription/cleanup runs on a background thread before reporting ``"idle"``; otherwise
@@ -432,6 +444,20 @@ def stop_continuous(force_transcribe: bool = False) -> None:
         # transcribe a half-captured turn.
         _safe_call(rec.cancel, warn="failed to cancel recorder: %s")
     _finish_stop(on_status)
+
+
+def release_microphone() -> None:
+    """Close the idle recorder's input stream, for when voice mode goes off (the classic CLI's
+    ``/voice off`` does the same). A live capture is left alone; the next one builds a new recorder.
+    """
+    global _continuous_recorder
+
+    with _continuous_lock:
+        if _continuous_active:
+            return
+        rec, _continuous_recorder = _continuous_recorder, None
+    if rec is not None:
+        _safe_call(rec.shutdown, warn="failed to release the microphone: %s")
 
 
 def _finish_forced_stop(wav_path: Optional[str], callbacks: tuple, track_no_speech: bool) -> None:
@@ -564,7 +590,7 @@ def _rearm_after_turn(rec: Any, on_status, no_speech: int) -> None:
         _debug(f"_continuous_on_silence: restart raised {type(e).__name__}: {e}")
         _deactivate(on_status)
         return
-    _safe_call(on_status, "listening")
+    _capture_opened(rec, on_status)
 
 
 # ── TTS API ──────────────────────────────────────────────────────────

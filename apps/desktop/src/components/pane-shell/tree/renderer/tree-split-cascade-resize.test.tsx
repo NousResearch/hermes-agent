@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { FILE_BROWSER_MAX_WIDTH } from '@/store/layout'
 import { $paneStates } from '@/store/panes'
 
 import { group, split, type SplitNode } from '../model'
@@ -94,6 +95,44 @@ function row(): SplitNode {
 }
 
 describe('TreeSplit cascading expansion', () => {
+  it('clamps a classic Files drag at half the viewport using the computed track limit', () => {
+    disposers.push(
+      registry.register({
+        area: 'panes',
+        data: { maxWidth: FILE_BROWSER_MAX_WIDTH, placement: 'right', width: '320px' },
+        id: 'files',
+        render: () => null,
+        title: 'Files'
+      })
+    )
+    const tree = split(
+      'row',
+      [group(['chat'], { id: 'chat-zone' }), group(['files'], { id: 'files-zone' })],
+      [3, 1],
+      'root-row'
+    )
+    $layoutTree.set(tree)
+    render(<TreeSplit node={tree} root rootRow />)
+
+    const container = document.querySelector<HTMLElement>('[data-tree-split="root-row"]')!
+    const [chat, files] = [...container.children] as HTMLElement[]
+    setWidth(container, 1280)
+    setWidth(chat, 960)
+    setWidth(files, 320)
+    setWidth(document.querySelector<HTMLElement>('[data-tree-group="files-zone"]')!, 320)
+
+    // jsdom leaves vw unresolved. Supply the pixel limit Chromium reports at 1280px.
+    expect(files.style.maxWidth).toBe('50vw')
+    files.style.maxWidth = '640px'
+
+    const sash = container.querySelector('[role="separator"]')!
+    fireEvent.pointerDown(sash, { button: 0, clientX: 960, pointerId: 1, pointerType: 'mouse' })
+    fireEvent.pointerMove(window, { clientX: 100, pointerId: 1, pointerType: 'mouse' })
+    fireEvent.pointerUp(window, { clientX: 100, pointerId: 1, pointerType: 'mouse' })
+
+    expect($paneStates.get().files?.widthOverride).toBe(640)
+  })
+
   it('grows Browser through Cron into Chat after Cron reaches its minimum', () => {
     const tree = split(
       'row',

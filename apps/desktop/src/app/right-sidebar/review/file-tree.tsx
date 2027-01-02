@@ -322,9 +322,9 @@ function ReviewDirRow({
           name={open ? 'folder-opened' : 'folder'}
           size="0.8rem"
         />
-        <span className="min-w-0 flex-1 truncate" title={node.name}>
-          {node.name}
-        </span>
+        <Tip label={displayPath(absolutePath(node.id))} placement="right-rail">
+          <span className="min-w-0 flex-1 truncate">{node.name}</span>
+        </Tip>
         {!open && <DiffCount added={node.added} className="text-[0.64rem] leading-4" removed={node.removed} />}
       </div>
       {!leaf && open && node.children && <ReviewNodeList animate={animate} depth={depth + 1} nodes={node.children} />}
@@ -436,21 +436,20 @@ function ReviewFileRow({ node, depth }: { node: ReviewTreeNode; depth: number })
           event.dataTransfer.setData('text/plain', dragPath)
         }}
         style={rowStyle(depth)}
-        title={displayPath(dragPath)}
       >
         <Codicon className={cn('shrink-0', glyph.tone)} name={glyph.icon} size="0.8rem" />
         {/* Dir collapses first (huge shrink); the name only ellipsizes once the
             dir is gone — either way neither runs into the diff count. */}
-        <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-          <span className="min-w-0 shrink truncate" title={node.name}>
-            {node.name}
+        <Tip label={displayPath(dragPath)} placement="right-rail">
+          <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+            <span className="min-w-0 shrink truncate">{node.name}</span>
+            {node.dir && (
+              <span className="min-w-0 shrink-[9999] truncate text-[0.68rem] text-(--ui-text-tertiary)">
+                {node.dir}
+              </span>
+            )}
           </span>
-          {node.dir && (
-            <span className="min-w-0 shrink-[9999] truncate text-[0.68rem] text-(--ui-text-tertiary)" title={node.dir}>
-              {node.dir}
-            </span>
-          )}
-        </span>
+        </Tip>
 
         {canMutate && (
           <span className="hidden shrink-0 items-center gap-0.5 group-hover/review-row:flex">

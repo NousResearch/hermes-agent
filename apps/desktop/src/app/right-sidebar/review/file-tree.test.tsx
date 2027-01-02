@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { $sidebarWorkspaceNodeOpen } from '@/store/layout'
-import { $reviewFiles, $reviewOpen } from '@/store/review'
+import { $reviewFiles, $reviewOpen, $reviewScopeCwd, $reviewTreeMode, refreshReview } from '@/store/review'
 
 import { ReviewFileTree } from './file-tree'
 
@@ -79,6 +79,21 @@ describe('ReviewFileTree', () => {
     $reviewFiles.set([])
     $sidebarWorkspaceNodeOpen.set({})
     $reviewOpen.set(false)
+    $reviewScopeCwd.set(null)
+    $reviewTreeMode.set('tree')
+  })
+
+  it.each(['panel.tsx', 'src/editor'])('shows the pinned repo path when hovering %s', async label => {
+    $reviewScopeCwd.set('/Users/dev/atlas')
+    $reviewTreeMode.set('list')
+    // Flush the scheduled repo refresh before seeding the list for the hover delay.
+    await refreshReview()
+    $reviewFiles.set([file('src/editor/panel.tsx')])
+
+    renderTree()
+
+    fireEvent.pointerMove(screen.getByText(label), { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toBe('~/atlas/src/editor/panel.tsx')
   })
 
   it('virtualizes heavy trees: only the visible window is mounted', () => {

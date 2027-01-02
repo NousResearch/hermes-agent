@@ -78,6 +78,7 @@ const CARRIED_BY_CHROME = new Set(['command-center', 'gateway-health', 'terminal
 
 /** The frame makes room for the open bar off this attribute (portal-status-bar.css). */
 const OPEN_ATTRIBUTE = 'data-portal-status-bar'
+const COLLAPSED_ATTRIBUTE = 'data-portal-status-bar-collapsed'
 
 /** Must match the phone breakpoint in portal-status-bar.css, which takes the whole bar off screen. */
 const BAR_HIDDEN_QUERY = '(max-width: 639.98px), (max-height: 30rem)'
@@ -190,6 +191,7 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
   const open = useStore($portalStatusBarOpen)
   const shown = portal && advanced
   const effectiveOpen = shown && open
+  const collapsed = shown && !open
   const copy = usePortalStatusBarCopy()
   const label = open ? copy.collapse : copy.open
 
@@ -199,9 +201,13 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
     const root = document.documentElement
 
     root.toggleAttribute(OPEN_ATTRIBUTE, effectiveOpen)
+    root.toggleAttribute(COLLAPSED_ATTRIBUTE, collapsed)
 
-    return () => root.removeAttribute(OPEN_ATTRIBUTE)
-  }, [effectiveOpen])
+    return () => {
+      root.removeAttribute(OPEN_ATTRIBUTE)
+      root.removeAttribute(COLLAPSED_ATTRIBUTE)
+    }
+  }, [collapsed, effectiveOpen])
 
   if (!shown) {
     return null

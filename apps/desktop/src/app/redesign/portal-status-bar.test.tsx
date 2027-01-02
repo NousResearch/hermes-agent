@@ -289,6 +289,7 @@ describe('Simple mode hides the redesign status bar', () => {
     expect(document.querySelector('[data-slot="portal-status-bar"]')).toBeNull()
     expect(document.querySelector('[data-slot="portal-status-bar-toggle"]')).toBeNull()
     expect(document.documentElement.hasAttribute('data-portal-status-bar')).toBe(false)
+    expect(document.documentElement.hasAttribute('data-portal-status-bar-collapsed')).toBe(false)
   })
 
   it('surfaces bar readouts inside PortalSystemStatus while Simple mode hides the bar', () => {
@@ -325,6 +326,24 @@ describe('reordering the redesign’s status bar', () => {
     setInterfaceMode('simple')
     setPortalStatusBarOpen(true)
     $shellChoice.set(null)
+  })
+
+  it('reserves space only for a mounted, collapsed toggle', () => {
+    const { unmount } = render(
+      <MemoryRouter>
+        <PortalStatusBar />
+      </MemoryRouter>
+    )
+    const collapsed = () => document.documentElement.hasAttribute('data-portal-status-bar-collapsed')
+
+    expect(collapsed()).toBe(false)
+    act(() => setPortalStatusBarOpen(false))
+    expect(collapsed()).toBe(true)
+    act(() => setPortalStatusBarOpen(true))
+    expect(collapsed()).toBe(false)
+    act(() => setPortalStatusBarOpen(false))
+    unmount()
+    expect(collapsed()).toBe(false)
   })
 
   const CHIPS = [

@@ -71,6 +71,18 @@
   :root[data-shell='portal'][data-portal-status-bar]:not([data-viewport-short], [data-virtual-keyboard='open']) {
     --portal-workspace-inset-bottom: var(--portal-status-bar-open-inset);
   }
+
+  /* The collapsed toggle floats inside the frame. Reserve its height above the corner
+     for docked composers only while the toggle is present and visible. */
+  :root[data-shell='portal'][data-portal-status-bar-collapsed]:not(
+      [data-viewport-short],
+      [data-virtual-keyboard='open']
+    )
+    body {
+    --portal-status-bar-clearance: calc(
+      var(--portal-status-bar-corner) + var(--portal-status-bar-height) + var(--portal-space-tight)
+    );
+  }
 }
 
 :root[data-shell='portal'] [data-slot='portal-status-bar-items'] {

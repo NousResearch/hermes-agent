@@ -38,6 +38,7 @@ from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
+from approval.detection.python_heredoc import hide_named_power_words
 from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines, with_plain_redirects
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
@@ -170,6 +171,7 @@ _CMDPOS = _COMMAND_START + _COMMAND_PREFIX
 # in the power rules. Only consume unambiguous flags before -l: in `sudo -p -l reboot`
 # the prompt is "-l". Keep the check local to this command start so later commands still match.
 _SUDO_LIST = r'sudo[ \t]++(?:(?:-n++|--non-interactive)[ \t]++)*+(?:-n*+l[ln]*+|--list)(?=[ \t])'
+_POWER_DESCRIPTION = "system shutdown/reboot"
 _POWER_CMDPOS = _COMMAND_START + rf'(?!{_SUDO_LIST})' + _COMMAND_PREFIX
 
 # Destructive-path matcher for the rm hardline rules: accept the path fully wrapped in a matching
@@ -232,7 +234,7 @@ HARDLINE_PATTERNS = [
     # Kill every process on the system — anchor the command-name token so `echo "kill -1 sends SIGHUP to
     # everything"` doesn't trip (#93392).
     (_CMDPOS + r'kill\s+(-[^\s]+\s+)*-1\b', "kill all processes"),
-    (_POWER_CMDPOS + r'(shutdown|reboot|halt|poweroff)\b(?!-|\.(?!exe\b))', "system shutdown/reboot"),
+    (_POWER_CMDPOS + r'(shutdown|reboot|halt|poweroff)\b(?!-|\.(?!exe\b))', _POWER_DESCRIPTION),
     (_POWER_CMDPOS + r'init\s+[06]\b', "init 0/6 (shutdown/reboot)"),
     (_POWER_CMDPOS + r'systemctl\s+(poweroff|reboot|halt|kexec)\b', "systemctl poweroff/reboot"),
     (_POWER_CMDPOS + r'telinit\s+[06]\b', "telinit 0/6 (shutdown/reboot)"),
@@ -414,6 +416,10 @@ def _scan_hardline(command: str) -> tuple[tuple, _parser_budget.DiskWipes]:
         fallback = _hardline_fallback(command, wipes)
         verdict, complete = ((True, fallback + _FALLBACK_MATCH_SUFFIX) if fallback else (False, None)), False
     found = tuple(dict.fromkeys((*tool_wipes(command), *wipes)))
+    if verdict == (True, _POWER_DESCRIPTION) and (data := hide_named_power_words(command)) is not None:
+        data_verdict, data_found = _scan_hardline(data)
+        if _parser_budget.recorded_scan(data):  # every other rule read the whole command
+            verdict, complete, found = data_verdict, True, data_found
     _parser_budget.record_scan(command, complete, found)
     return verdict, found
 

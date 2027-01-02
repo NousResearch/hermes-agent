@@ -341,14 +341,14 @@ def _short(text: str, n: int) -> str:
 class _ChildProgressRelay:
     """Callable relaying one child's events to the parent display. CLI: prints tree-view lines above the parent's
     delegation spinner. Gateway: batches tool names (``_BATCH_SIZE``) and relays to the parent's progress callback,
-    threading the identity kwargs (subagent_id, parent_id, depth, model, toolsets) into every event so the TUI can
-    rebuild the live spawn tree and route per-branch controls back by ``subagent_id``."""
+    threading the identity kwargs (subagent_id, parent_id, depth, model, route_label, toolsets) into every event so
+    the TUI can rebuild the live spawn tree and route per-branch controls back by ``subagent_id``."""
 
     _BATCH_SIZE = 5
 
     def __init__(
         self, task_index: int, goal: str, spinner: Any, parent_cb: Any, task_count: int,
-        subagent_id, parent_id, depth, model, toolsets, session_ref,
+        subagent_id, parent_id, depth, model, toolsets, session_ref, route_label=None,
     ) -> None:
         self.task_index, self.task_count, self.goal_label = task_index, task_count, (goal or "").strip()
         # session_ref is a SHARED dict filled in later by the caller — keep the identity.
@@ -356,6 +356,7 @@ class _ChildProgressRelay:
         self.subagent_id, self.parent_id, self.depth, self.model, self.toolsets = (
             subagent_id, parent_id, depth, model, toolsets
         )
+        self.route_label = route_label
         self.batch: list[str] = []
         self.parent_scope: Any = None  # owning parent agent; set by _build_child_progress_callback
         self.tool_count = 0  # per-subagent running counter
@@ -371,7 +372,7 @@ class _ChildProgressRelay:
 
     def _identity_kwargs(self) -> dict[str, Any]:
         kw: dict[str, Any] = {"task_index": self.task_index, "task_count": self.task_count, "goal": self.goal_label}
-        kw.update({k: getattr(self, k) for k in ("subagent_id", "parent_id", "depth", "model") if getattr(self, k) is not None})
+        kw.update({k: getattr(self, k) for k in ("subagent_id", "parent_id", "depth", "model", "route_label") if getattr(self, k) is not None})
         if self.toolsets is not None:
             kw["toolsets"] = list(self.toolsets)
         # child_session_id / delegation_id are filled into the shared ref once
@@ -475,6 +476,7 @@ def _build_child_progress_callback(
     task_index: int, goal: str, parent_agent, task_count: int = 1, *, subagent_id: Optional[str] = None,
     parent_id: Optional[str] = None, depth: Optional[int] = None, model: Optional[str] = None,
     toolsets: Optional[list[str]] = None, session_ref: Optional[dict[str, Any]] = None,
+    route_label: Optional[str] = None,
 ) -> Optional[callable]:
     """Relay for one child's events (see ``_ChildProgressRelay``), or None when the parent has neither a spinner nor a
     progress callback — the child then runs with no progress callback at all (zero behavior change)."""
@@ -487,6 +489,7 @@ def _build_child_progress_callback(
         session_ref["_parent_scope"] = parent_agent
     relay = _ChildProgressRelay(
         task_index, goal, spinner, parent_cb, task_count, subagent_id, parent_id, depth, model, toolsets, session_ref,
+        route_label=route_label,
     )
     relay.parent_scope = parent_agent
     return relay

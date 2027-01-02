@@ -256,6 +256,7 @@ def _build_child_agent(
     override_service_tier: Optional[str] = None,  # a route's checked speed tier (agent/subagents/tuning.py)
     route_instructions: Optional[str] = None,  # a route's standing instructions (system prompt addendum)
     route_toolsets: Optional[list[str]] = None,  # a route's toolset cap, used when no explicit toolsets are given
+    route_label: Optional[str] = None,  # a route's display label (a profile's name, or a model route's name)
     # action='continue' rebuilds a finished child under its own id and session (agent/subagents/continuation.py).
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
@@ -321,6 +322,7 @@ def _build_child_agent(
         task_index, goal, parent_agent, task_count, subagent_id=subagent_id, parent_id=parent_subagent_id,
         depth=max(0, child_depth - 1),  # 0 = first-level child for the UI
         model=model or getattr(parent_agent, "model", None), toolsets=child_toolsets, session_ref=child_session_ref,
+        route_label=route_label,
     )
     from agent.turn_context import hook_sender_id  # health: allow PLC0415 -- the turn loop reaches this module through its tools
     parent_sid = getattr(parent_agent, "session_id", None)
@@ -438,6 +440,7 @@ def _build_child_agent(
     if not leaves_profile(profile_home):
         share_preview_bridge(parent_agent, child)
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
+    child._delegate_route_label = route_label  # registry/roster projection: the route identity viewers display
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets), "sender_id": sender,
         "endpoint": endpoint_identity(rt["provider"], rt["base_url"]),  # a digest: the URL may carry a key
@@ -587,6 +590,7 @@ def _route_overrides(route: Any) -> dict[str, Any]:
         **_credential_overrides(route.creds, route.routing_cfg),
         "override_reasoning_effort": route.reasoning_effort, "profile_home": route.profile_home,
         "route_instructions": getattr(route, "instructions", None), "route_toolsets": getattr(route, "toolsets", None),
+        "route_label": getattr(route, "label", None),
     }
 
 

@@ -134,6 +134,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
     id: string
     line: string
     onActivate?: () => void
+    routeLabel?: string
     startedAt?: number
     status: 'queued' | 'running'
   }) => (
@@ -149,8 +150,18 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
       }
       onActivate={model.onActivate}
       trailing={
-        model.branch === undefined && model.startedAt === undefined ? undefined : (
+        model.branch === undefined && model.startedAt === undefined && model.routeLabel === undefined ? undefined : (
           <>
+            {model.routeLabel && (
+              <span
+                className="inline-flex max-w-28 shrink-0 items-center gap-1 text-[0.65rem] text-(--ui-text-tertiary)"
+                data-slot="composer-subagent-route"
+                title={model.routeLabel}
+              >
+                <Codicon className="shrink-0" name="organization" size="0.65rem" />
+                <span className="truncate">{model.routeLabel}</span>
+              </span>
+            )}
             {model.branch && (
               <span
                 className="max-w-32 shrink truncate text-[0.65rem] text-(--ui-text-tertiary)"
@@ -182,6 +193,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
       id: item.id,
       line: item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity),
       onActivate: () => setSelected(selected === item.id ? null : item.id),
+      routeLabel: item.routeLabel,
       // A waiting child has not started: no timer counting its queue wait.
       startedAt: item.status === 'queued' ? undefined : item.startedAt,
       status: item.status === 'queued' ? 'queued' : 'running'

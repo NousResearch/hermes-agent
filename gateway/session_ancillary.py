@@ -19,7 +19,7 @@ from terminal_backends.process_owner import profile_record, started_in_profile
 
 
 _SUBAGENT_FIELDS = (
-    'subagent_id', 'parent_id', 'depth', 'goal', 'delegation_id', 'task_index', 'model',
+    'subagent_id', 'parent_id', 'depth', 'goal', 'delegation_id', 'task_index', 'model', 'route_label',
     'started_at', 'status', 'tool_count', 'last_tool', 'accepting_steer',
 )
 _TAIL_BYTES = 16384

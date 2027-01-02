@@ -721,6 +721,8 @@ class SubagentSnapshot(Result):
     delegation_id: str | None = None
     task_index: int | None = None
     model: str | None = None
+    #: The child's route label (profile name or route option name) when the delegation backend set one; absent otherwise.
+    route_label: str | None = None
     started_at: float | None = None
     status: SubagentStatus | None = None
     tool_count: int | None = None

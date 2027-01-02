@@ -211,6 +211,53 @@ class TestBatchFlush:
         cb._flush()  # Should not crash
 
 
+class TestRouteLabelIdentity:
+    """A route's display label (profile name under profile_routes, route name under
+    model_map) rides every relayed event's identity kwargs, so viewers can show
+    which identity a child runs under. Unset labels stay out of the payload."""
+
+    def _parent_with_callback(self):
+        parent = MagicMock()
+        parent._delegate_spinner = None
+        parent_cb = MagicMock()
+        parent.tool_progress_callback = parent_cb
+        return parent, parent_cb
+
+    def test_route_label_relayed_when_set(self):
+        parent, parent_cb = self._parent_with_callback()
+        cb = _build_child_progress_callback(0, "test goal", parent, route_label="stackr")
+        cb("tool.started", "tool_0", "arg_0", {})
+        assert parent_cb.call_args.kwargs["route_label"] == "stackr"
+
+    def test_route_label_omitted_when_unset(self):
+        parent, parent_cb = self._parent_with_callback()
+        cb = _build_child_progress_callback(0, "test goal", parent)
+        cb("tool.started", "tool_0", "arg_0", {})
+        assert "route_label" not in parent_cb.call_args.kwargs
+
+    def test_viewer_payload_carries_route_label(self):
+        """The TUI/Desktop viewer whitelist passes route_label through to the payload."""
+        from tui_gateway.tool_progress import _subagent_payload
+
+        payload = _subagent_payload(
+            "subagent.tool",
+            "read_file",
+            "preview",
+            {"goal": "g", "task_count": 1, "task_index": 0, "route_label": "stackr"},
+            show_reasoning=True,
+        )
+        assert payload["route_label"] == "stackr"
+
+    def test_viewer_payload_omits_unset_route_label(self):
+        from tui_gateway.tool_progress import _subagent_payload
+
+        payload = _subagent_payload(
+            "subagent.tool", "read_file", "preview", {"goal": "g", "task_count": 1, "task_index": 0},
+            show_reasoning=True,
+        )
+        assert "route_label" not in payload
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
 

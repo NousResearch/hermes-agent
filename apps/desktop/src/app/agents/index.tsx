@@ -364,6 +364,7 @@ export function SubagentRow({ node, depth = 0, nowMs }: { node: SubagentNode; de
   const fileLines = [...node.filesWritten.map(p => `+ ${p}`), ...node.filesRead.map(p => `· ${p}`)]
 
   const subtitle = [
+    node.routeLabel,
     node.model,
     node.status === 'queued' ? t.agents.queued : fmtDuration(durationSeconds, t.agents),
     node.toolCount ? t.agents.toolsCount(node.toolCount) : '',

@@ -52522,6 +52522,18 @@
             "default": null,
             "title": "Model"
           },
+          "route_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Route Label"
+          },
           "tool_count": {
             "anyOf": [
               {
@@ -52986,6 +52998,18 @@
             ],
             "default": null,
             "title": "Model"
+          },
+          "route_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Route Label"
           },
           "started_at": {
             "anyOf": [

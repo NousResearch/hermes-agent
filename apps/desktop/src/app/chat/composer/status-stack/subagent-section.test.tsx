@@ -73,6 +73,21 @@ it('shows live work only from the composer session and keeps it hidden after col
   expect(screen.queryByText('Task 0')).toBeNull()
 })
 
+it('shows the route identity badge for a routed child and hides it when no route is set', () => {
+  upsertSubagent('owner', { subagent_id: 'child-routed', goal: 'Routed task', status: 'running', route_label: 'stackr' })
+  upsertSubagent('owner', { subagent_id: 'child-plain', goal: 'Plain task', status: 'running' })
+
+  const view = render(
+    <MemoryRouter>
+      <SubagentSection defaultCollapsed={false} sessionId="owner" />
+    </MemoryRouter>
+  )
+
+  const badges = view.container.querySelectorAll('[data-slot="composer-subagent-route"]')
+  expect(badges).toHaveLength(1)
+  expect(badges[0]?.textContent).toContain('stackr')
+})
+
 it('collapses a single worker and its selected detail using the caret, preserving the steering draft', () => {
   upsertSubagent('owner', { subagent_id: 'child', goal: 'Single task' })
 

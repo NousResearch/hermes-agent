@@ -23,6 +23,9 @@ export interface SubagentProgress {
    *  so concurrent/nested batches never merge into one group. */
   delegationId?: string
   model?: string
+  /** The child's route identity when one is set: a profile's name (profile_routes) or a
+   *  model route's name (model_map). Absent for unrouted/default-backend children. */
+  routeLabel?: string
   status: SubagentStatus
   taskCount: number
   taskIndex: number
@@ -56,7 +59,7 @@ export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
 /** How one pruned child ended: what its delegate card row needs, nothing more. */
 export type SettledSubagentOutcome = Pick<
   SubagentProgress,
-  'delegationId' | 'durationSeconds' | 'goal' | 'id' | 'model' | 'sessionId' | 'status' | 'taskIndex'
+  'delegationId' | 'durationSeconds' | 'goal' | 'id' | 'model' | 'routeLabel' | 'sessionId' | 'status' | 'taskIndex'
 > & { stream: SubagentStreamEntry[] }
 
 /**
@@ -126,6 +129,7 @@ const settledOutcome = (item: SubagentProgress): SettledSubagentOutcome => ({
   goal: item.goal,
   id: item.id,
   model: item.model,
+  routeLabel: item.routeLabel,
   sessionId: item.sessionId,
   status: item.status,
   stream: item.stream.slice(-1),
@@ -429,6 +433,7 @@ function toProgress(
     sessionId: str(payload.child_session_id) || prev?.sessionId,
     delegationId: str(payload.delegation_id) || runPrev?.delegationId,
     model: str(payload.model) || prev?.model,
+    routeLabel: str(payload.route_label) || prev?.routeLabel,
     status,
     taskCount: num(payload.task_count) ?? runPrev?.taskCount ?? 1,
     // An older roster with no index must not claim task zero before the goal fallback.

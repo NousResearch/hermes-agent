@@ -529,6 +529,7 @@ def _register_child(
         "task_index": task_index,
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
         "model": _str_or_none(getattr(child, "model", None)),
+        "route_label": _str_or_none(getattr(child, "_delegate_route_label", None)),
         "started_at": time.time(), "status": status, "tool_count": 0, "agent": child,
         "accepting_steer": status == "running",  # a queued child has no turn to deliver steering into yet
         # Owning conversation's durable session id (same lineage completion delivery routes by), sourced from the

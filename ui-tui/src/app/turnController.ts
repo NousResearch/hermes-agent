@@ -36,7 +36,7 @@ import type { Notice } from './interfaces.js'
 import { resetFlowOverlays } from './overlayStore.js'
 import { pushSnapshot } from './spawnHistoryStore.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
-import { archiveDoneTodos, getTurnState, patchTurnState, resetTurnState } from './turnStore.js'
+import { archiveDoneTodos, getTurnState, patchTurnState, resetTurnState, type TurnState } from './turnStore.js'
 import { getUiState, patchUiState } from './uiStore.js'
 
 function toolTrailLines(
@@ -65,6 +65,11 @@ function toolTrailLines(
 const INTERRUPT_COOLDOWN_MS = 1500
 const ACTIVITY_LIMIT = 8
 const TRAIL_LIMIT = 8
+export const REASONING_BUFFER_MAX_CHARS = 80_000
+export const REASONING_BUFFER_KEEP_CHARS = 60_000
+
+const capReasoningBuffer = (text: string): string =>
+  text.length > REASONING_BUFFER_MAX_CHARS ? text.slice(-REASONING_BUFFER_KEEP_CHARS) : text
 
 // Extracts the raw patch from a diff-only segment produced by
 // pushInlineDiffSegment. Used at message.complete to dedupe against final
@@ -352,15 +357,17 @@ class TurnController {
 
   endReasoningPhase() {
     this.reasoningStreamingTimer = clear(this.reasoningStreamingTimer)
+    const patch = this.flushReasoningPatch(false)
+    const { reasoningActive, reasoningStreaming } = getTurnState()
 
-    // Seal any open reasoning segment so its isLiveReasoning flag drops the
-    // moment the reasoning phase ends — the panel must stop tracking the
-    // turn's global reasoningActive, not stay "live" for the rest of the turn.
-    if (this.reasoningSegmentIndex !== null) {
-      this.syncReasoningSegment(false)
+    if (reasoningActive || reasoningStreaming) {
+      patch.reasoningActive = false
+      patch.reasoningStreaming = false
     }
 
-    patchTurnState({ reasoningActive: false, reasoningStreaming: false })
+    if (Object.keys(patch).length) {
+      patchTurnState(patch)
+    }
   }
 
   idle(opts: { keepTurnArchive?: boolean } = {}) {
@@ -374,6 +381,7 @@ class TurnController {
     if (!opts.keepTurnArchive) {
       this.pendingSegmentTools = []
       this.segmentMessages = []
+      this.reasoningSegmentIndex = null
     }
 
     patchTurnState({
@@ -496,11 +504,24 @@ class TurnController {
     })
   }
 
-  private syncReasoningSegment(live = true) {
+  private syncReasoningSegment(live = true): boolean {
     const thinking = this.activeReasoningText.trim()
 
     if (!thinking) {
-      return
+      return false
+    }
+
+    const existing = this.reasoningSegmentIndex !== null ? this.segmentMessages[this.reasoningSegmentIndex] : undefined
+    const isLive = live ? true : undefined
+    const toolTokens = this.toolTokenAcc || undefined
+
+    if (
+      existing &&
+      existing.thinking === thinking &&
+      existing.isLiveReasoning === isLive &&
+      existing.toolTokens === toolTokens
+    ) {
+      return false
     }
 
     const msg: Msg = {
@@ -509,22 +530,45 @@ class TurnController {
       text: '',
       thinking,
       thinkingTokens: estimateTokensRough(thinking),
-      toolTokens: this.toolTokenAcc || undefined,
+      toolTokens,
       ...(live ? { isLiveReasoning: true } : {})
     }
 
-    if (this.reasoningSegmentIndex === null) {
+    if (this.reasoningSegmentIndex === null || this.reasoningSegmentIndex >= this.segmentMessages.length) {
       this.reasoningSegmentIndex = this.segmentMessages.length
       this.segmentMessages = [...this.segmentMessages, msg]
     } else {
       this.segmentMessages = this.segmentMessages.map((item, i) => (i === this.reasoningSegmentIndex ? msg : item))
     }
 
-    patchTurnState({ streamSegments: this.segmentMessages })
+    return true
+  }
+
+  private flushReasoningPatch(live: boolean): Partial<TurnState> {
+    const hadPendingReasoning = this.reasoningTimer !== null
+    this.reasoningTimer = clear(this.reasoningTimer)
+    const segmentUpdated = this.syncReasoningSegment(live)
+    const patch: Partial<TurnState> = {}
+
+    if (hadPendingReasoning) {
+      patch.reasoning = this.reasoningText
+      patch.reasoningTokens = estimateTokensRough(this.reasoningText)
+    }
+
+    if (segmentUpdated) {
+      patch.streamSegments = this.segmentMessages
+    }
+
+    return patch
   }
 
   private closeReasoningSegment() {
-    this.syncReasoningSegment(false)
+    const patch = this.flushReasoningPatch(false)
+
+    if (Object.keys(patch).length) {
+      patchTurnState(patch)
+    }
+
     this.activeReasoningText = ''
     this.reasoningSegmentIndex = null
   }
@@ -542,11 +586,14 @@ class TurnController {
         : { reasoning: '', text: raw }
       : { reasoning: '', text: '' }
 
+    let extractedReasoning = false
+
     if (split.reasoning && !this.reasoningText.trim()) {
-      this.reasoningText = split.reasoning
-      this.activeReasoningText = split.reasoning
-      patchTurnState({ reasoning: this.reasoningText, reasoningTokens: estimateTokensRough(this.reasoningText) })
+      const capped = capReasoningBuffer(split.reasoning)
+      this.reasoningText = capped
+      this.activeReasoningText = capped
       this.syncReasoningSegment()
+      extractedReasoning = true
     }
 
     const msg: Msg = {
@@ -564,16 +611,30 @@ class TurnController {
 
     this.pendingSegmentTools = []
     this.bufRef = ''
-    patchTurnState({ streamPendingTools: [], streamSegments: this.segmentMessages, streaming: '' })
+    patchTurnState({
+      ...(extractedReasoning
+        ? { reasoning: this.reasoningText, reasoningTokens: estimateTokensRough(this.reasoningText) }
+        : {}),
+      streamPendingTools: [],
+      streamSegments: this.segmentMessages,
+      streaming: ''
+    })
   }
 
   pulseReasoningStreaming() {
     this.reasoningStreamingTimer = clear(this.reasoningStreamingTimer)
-    patchTurnState({ reasoningActive: true, reasoningStreaming: true })
+    const { reasoningActive, reasoningStreaming } = getTurnState()
+
+    if (!reasoningActive || !reasoningStreaming) {
+      patchTurnState({ reasoningActive: true, reasoningStreaming: true })
+    }
 
     this.reasoningStreamingTimer = setTimeout(() => {
       this.reasoningStreamingTimer = null
-      patchTurnState({ reasoningStreaming: false })
+
+      if (getTurnState().reasoningStreaming) {
+        patchTurnState({ reasoningStreaming: false })
+      }
     }, REASONING_PULSE_MS)
   }
 
@@ -897,6 +958,8 @@ class TurnController {
       return
     }
 
+    this.endReasoningPhase()
+
     // If the streaming buffer hasn't caught up to the authoritative interim
     // text (e.g. the backend didn't stream every token), sync it so the
     // sealed segment matches what the user should see.
@@ -923,10 +986,10 @@ class TurnController {
       return
     }
 
-    this.reasoningText = incoming
-    this.activeReasoningText = incoming
+    const capped = capReasoningBuffer(incoming)
+    this.reasoningText = capped
+    this.activeReasoningText = capped
     this.scheduleReasoning()
-    this.syncReasoningSegment()
     this.pulseReasoningStreaming()
   }
 
@@ -968,19 +1031,14 @@ class TurnController {
       return
     }
 
-    if (!this.activeReasoningText.trim() && this.pendingSegmentTools.length) {
+    if (this.pendingSegmentTools.length && !this.activeReasoningText.trim()) {
       this.flushStreamingSegment()
     }
 
-    this.reasoningText += text
-    this.activeReasoningText += text
-
-    if (this.reasoningText.length > 80_000) {
-      this.reasoningText = this.reasoningText.slice(-60_000)
-    }
+    this.reasoningText = capReasoningBuffer(this.reasoningText + text)
+    this.activeReasoningText = capReasoningBuffer(this.activeReasoningText + text)
 
     this.scheduleReasoning()
-    this.syncReasoningSegment()
     this.pulseReasoningStreaming()
   }
 
@@ -1122,9 +1180,12 @@ class TurnController {
 
     this.reasoningTimer = setTimeout(() => {
       this.reasoningTimer = null
+      const segmentUpdated = this.syncReasoningSegment(true)
+
       patchTurnState({
         reasoning: this.reasoningText,
-        reasoningTokens: estimateTokensRough(this.reasoningText)
+        reasoningTokens: estimateTokensRough(this.reasoningText),
+        ...(segmentUpdated ? { streamSegments: this.segmentMessages } : {})
       })
     }, STREAM_BATCH_MS)
   }

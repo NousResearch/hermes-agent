@@ -379,7 +379,11 @@ export function HermesConsoleModal({ open, onClose }: HermesConsoleModalProps) {
     term.focus();
 
     const isMac = /Mac/i.test(navigator.platform);
-    term.attachCustomKeyEventHandler((ev) => !typeMacOptionPunctuation(term, ev, isMac));
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== "keydown") return true;
+      if (ev.isComposing) return false;
+      return !typeMacOptionPunctuation(term, ev, isMac);
+    });
 
     const fitTerminal = () => {
       if (!host.isConnected || host.clientWidth <= 0 || host.clientHeight <= 0) {

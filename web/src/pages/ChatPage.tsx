@@ -657,6 +657,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== "keydown") return true;
 
+      // Leave the pre-edit accent to the browser until composition finishes.
+      if (ev.isComposing) return false;
       // Tab/Shift+Tab escape the terminal (WCAG 2.1.2; xterm keeps ONE key handler
       // per Terminal); Option-composed punctuation is typed, not sent as Meta.
       if (ev.key === "Tab" || typeMacOptionPunctuation(term, ev, isMac)) return false;

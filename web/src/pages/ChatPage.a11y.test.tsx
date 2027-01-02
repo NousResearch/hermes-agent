@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // module transform to that test's timeout, and a test that times out mid-import
 // resumes later and opens a second socket inside the next test.
 import ChatPage from "./ChatPage";
+import { Terminal } from "@xterm/xterm";
+import { HermesConsoleModal } from "@/components/HermesConsoleModal";
 
 /**
  * Behaviour tests for the chat composer's screen-reader accessibility
@@ -26,11 +28,7 @@ import ChatPage from "./ChatPage";
 
 // Built in vi.hoisted because ChatPage is imported statically: the mocked
 // modules below are constructed before this file's body runs.
-const { FakeFitAddon, FakeTerminal, FakeWebglAddon } = vi.hoisted(() => {
-  class FakeFitAddon {
-    fit() {}
-  }
-
+const { FakeTerminal, FakeWebglAddon } = vi.hoisted(() => {
   class FakeWebglAddon {
     onContextLoss() {
       return { dispose() {} };
@@ -109,7 +107,7 @@ const { FakeFitAddon, FakeTerminal, FakeWebglAddon } = vi.hoisted(() => {
     write() {}
   }
 
-  return { FakeFitAddon, FakeTerminal, FakeWebglAddon };
+  return { FakeTerminal, FakeWebglAddon };
 });
 
 const apiMocks = vi.hoisted(() => ({
@@ -121,11 +119,12 @@ vi.mock("@/lib/chatImagePaste", () => ({
   transferMayContainImage: () => false,
   uploadChatImage: vi.fn(),
 }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: FakeFitAddon }));
-vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: FakeWebglAddon }));
-vi.mock("@xterm/xterm", () => ({ Terminal: FakeTerminal }));
+vi.mock("@xterm/xterm", () => ({
+  Terminal: vi.fn(function (options: Record<string, unknown>) {
+    return new FakeTerminal(options);
+  }),
+}));
 vi.mock("@/components/ChatSidebar", () => ({
   ChatSidebar: () => null,
 }));
@@ -235,9 +234,11 @@ beforeEach(() => {
   vi.stubGlobal("cancelAnimationFrame", () => {});
   vi.stubGlobal("matchMedia", () => ({
     addEventListener() {},
+    addListener() {},
     matches: false,
     media: "",
     removeEventListener() {},
+    removeListener() {},
   }));
   vi.stubGlobal("crypto", {
     getRandomValues: (values: Uint8Array) => {
@@ -328,5 +329,73 @@ describe("ChatPage composer screen-reader accessibility (#36784)", () => {
     expect(handler({ key: "Tab", type: "keyup" })).toBe(true);
     // Ordinary typing still flows into the terminal untouched.
     expect(handler({ key: "a", type: "keydown" })).toBe(true);
+  });
+});
+
+describe("Firefox dead keys (#156070)", () => {
+  it.each(["chat", "console"])("forwards only committed dead-key text in %s", async (surface) => {
+    const { Terminal: Xterm } = await vi.importActual<typeof import("@xterm/xterm")>(
+      "@xterm/xterm",
+    );
+    vi.mocked(Terminal).mockImplementationOnce(function (options) {
+      return new Xterm(options);
+    });
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    try {
+      await render(
+        <MemoryRouter initialEntries={["/chat"]}>
+          {surface === "chat" ? <ChatPage isActive /> : <HermesConsoleModal open onClose={vi.fn()} />}
+        </MemoryRouter>,
+      );
+      await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0];
+      await act(async () => socket.onopen?.());
+      socket.send.mockClear();
+      const input = document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea");
+      if (!input) throw new Error("xterm did not create its input textarea");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+      // Firefox delivers the second keydown while the provisional accent is
+      // still in the textarea. xterm must wait for the committed character.
+      const compose = async (accent: string, key: string, committed: string) => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Dead" }));
+        input.dispatchEvent(new CompositionEvent("compositionstart"));
+        input.dispatchEvent(new CompositionEvent("compositionupdate", { data: accent }));
+        input.value += accent;
+        await vi.advanceTimersByTimeAsync(0);
+        input.dispatchEvent(new KeyboardEvent("keydown", {
+          key,
+          keyCode: key.toUpperCase().charCodeAt(0),
+          isComposing: true,
+          cancelable: true,
+        }));
+        input.dispatchEvent(new CompositionEvent("compositionupdate", { data: committed }));
+        input.value = input.value.slice(0, -1) + committed;
+        input.dispatchEvent(new CompositionEvent("compositionend", { data: committed }));
+        await vi.advanceTimersByTimeAsync(0);
+      };
+
+      await compose("¨", " ", '"');
+      await compose("¨", "e", "ë");
+      await compose("´", "e", "é");
+      await compose("´", "e", "é");
+      input.dispatchEvent(new KeyboardEvent("keypress", { key: "n", charCode: 110, which: 110 }));
+      // Include any delayed composition fallback in the observed output.
+      await vi.advanceTimersByTimeAsync(50);
+
+      if (surface === "console") {
+        await act(async () => {
+          input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13 }));
+        });
+        expect(socket.send).toHaveBeenCalledExactlyOnceWith(
+          JSON.stringify({ type: "input", line: '"ëéén' }),
+        );
+      } else {
+        expect(socket.send.mock.calls.map(([data]) => data).join("")).toBe('"ëéén');
+      }
+    } finally {
+      vi.useRealTimers();
+      canvas.mockRestore();
+    }
   });
 });

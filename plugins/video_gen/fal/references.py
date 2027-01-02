@@ -123,6 +123,8 @@ REFERENCE_SPECS: dict[str, RefSpec] = {
                             max_total=50, overrides={"seed": True, "resolutions": ("480p", "720p", "1080p", "4k")}),
     "seedance-2.6": RefSpec("bytedance/seedance-2.6/reference-to-video", _SEEDANCE_KEYS, {"image": 30, "video": 10, "audio": 10},
                             max_total=50, overrides={"seed": True, "resolutions": ("720p", "1080p", "4k")}),  # same published counts
+    "seedance-2.6-flash": RefSpec("bytedance/seedance-2.6/flash/reference-to-video", _SEEDANCE_KEYS, {"image": 10, "video": 5, "audio": 5},
+                                  overrides={"seed": True, "resolutions": ("720p", "1080p")}),
 }
 
 
@@ -166,7 +168,7 @@ def pending_reason(family_id: str, kind: str, *, managed: bool) -> Optional[str]
 
 
 # Reference-endpoint overrides restated under capabilities() names, so a caller can widen the tool surface for
-# reference jobs (Seedance 2.5 and 2.6 references take `seed`; their text/image endpoints do not).
+# reference jobs (Seedance 2.5, 2.6 and 2.6 Flash references take `seed`; their text/image endpoints do not).
 _OVERRIDE_CAPS = {"resolutions": ("resolutions", list), "seed": ("supports_seed", bool), "durations": ("durations", list)}
 
 

@@ -8,7 +8,7 @@ from agent.video_gen_provider import whole_number
 from . import creative
 
 
-_SEEDANCE = {"seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5", "seedance-2.6"}
+_SEEDANCE = {"seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5", "seedance-2.6", "seedance-2.6-flash"}
 
 
 def _choice(*values: str) -> dict[str, Any]:
@@ -21,7 +21,7 @@ def properties(family_id: str) -> dict[str, Any]:
         props.update(codec=_choice("auto", "H264", "H265"), return_last_frame={"type": "boolean"})
         if family_id != "seedance-2.0-mini":
             props["bitrate_mode"] = _choice("standard", "high")
-    if family_id in ("seedance-2.5", "seedance-2.6"):
+    if family_id in ("seedance-2.5", "seedance-2.6", "seedance-2.6-flash"):
         props.update(
             task={**_choice("auto", "reference", "editing", "extension"), "description": (
                 "References only. For swaps use editing with @Video1 and @Image1. Editing follows source length; "
@@ -42,7 +42,7 @@ def capabilities(family_id: str) -> dict[str, Any]:
     caps: dict[str, Any] = {"model_options": props} if props else {}
     if family_id == "flux-3":
         caps.update(description_notes=["For keyframes pair reference_image_urls with model_options.frame_indices."])
-    if family_id == "seedance-2.6":
+    if family_id in ("seedance-2.6", "seedance-2.6-flash"):
         caps.update(description_notes=["With image_url the clip takes the image's framing; aspect_ratio applies to text and reference jobs."])
     if family_id == "muse-video-2":
         caps.update(description_notes=[

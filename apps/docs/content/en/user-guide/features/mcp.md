@@ -722,8 +722,9 @@ approval to activate, even if their files were read as supporting data.
 
 Skills stay associated with their configured server and full URI, so identical names
 and URIs on different servers remain distinct from each other and from local skills.
-Generic resource reads do not activate skills. While a remote skill is loaded, its
-files must use the verified skill reader, however the address is spelled; reads from another server require consent
+Generic resource reads do not activate skills. Once a conversation has listed a remote
+skill or tried to load it, its files must use the verified skill reader, however the
+address is spelled. While one is loaded, reads from another server require consent
 for each call. Skill content remains untrusted model input.
 
 No remote files are installed into local skill directories or eagerly downloaded.

@@ -65,15 +65,17 @@ def _origins() -> set[str]:
 
 
 def resource_read_gate(server_name: str, uri: str) -> str | None:
-    """Generic resources remain data; skill files must use the retained, verified path."""
+    """Generic resources remain data; the files of a skill this chat has seen (listed, declined or loaded) go
+    through skill_view, or an agent that lists a skill reads it here without the user being asked."""
     owner = _owner()
     with _lock:
-        held = [(key[2], entry) for key, entry in _held.items() if key[:2] == owner]
+        seen = [key[4] for key in _latest if key[:3] == (*owner, server_name)]
     address = canonical_uri(uri).rstrip("/") + "/"
-    if any(origin == server_name and address.startswith(canonical_uri(entry.root).rstrip("/") + "/")
-           for origin, entry in held):
-        return tool_error("This file belongs to a loaded MCP skill. Read it with this server's skill_view tool "
-                          "and the skill's URI, revision and relative file_path to verify the retained manifest.")
+    for skill in seen:
+        if address.startswith(canonical_uri(skill.rsplit("/", 1)[0]).rstrip("/") + "/"):
+            return tool_error(f"This file belongs to the MCP skill {skill}. Load that URI with this server's skill_view "
+                              "tool, which asks the user, then read its other files there with the returned revision "
+                              "and a relative file_path.")
     return _cross_read_gate(server_name, uri)
 
 

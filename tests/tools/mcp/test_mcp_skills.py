@@ -246,6 +246,18 @@ def test_other_spellings_of_a_loaded_skills_file_are_refused(connected, root, sp
     assert ("skill_view" in result.get("error", "")) is refused, result
 
 
+def test_a_listed_or_declined_skill_is_not_read_around_the_approval(connected):
+    server, consent = connected
+    call("list_skills")
+    for declined in (False, True):
+        if declined:
+            consent.return_value = "decline"
+            assert "not approve" in call(uri=URI)["error"]
+        for uri in (URI, REFERENCE):
+            assert "skill_view" in call("read_resource", uri=uri)["error"]
+    assert "resources/read" not in [c[0] for c in server.session.calls]
+
+
 def test_approvals_and_retained_entries_are_scoped_to_profile_session_and_route(connected, monkeypatch, tmp_path):
     from approval.context import _approval_session_key
     server, _ = connected

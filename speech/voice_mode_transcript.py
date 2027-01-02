@@ -27,6 +27,11 @@ WHISPER_HALLUCINATIONS = {
     "продолжение следует", "sous-titres", "sous-titres réalisés par la communauté d'amara.org",
     "sottotitoli creati dalla comunità amara.org", "untertitel von stephanie geiges",
     "amara.org", "www.mooji.org", "ご視聴ありがとうございました",
+    # Korean hallucinations on silence
+    "안녕하세요", "감사합니다", "다음 영상에서 만나요", "시청해 주셔서 감사합니다",
+    "시청해주셔서 감사합니다", "구독과 좋아요", "구독과 좋아요 부탁드립니다",
+    "mbc 뉴스", "mbc 뉴스 이덕영입니다", "mbc 뉴스 김성현입니다", "kbs 뉴스", "sbs 뉴스",
+    "이 시각 세계였습니다", "말씀 좀 더 매일 작성합니다",
 }
 
 # Nothing but fillers ("Thank you. Thank you.", but one "Okay." is an answer), the sign-off chats received for silence ("All right,

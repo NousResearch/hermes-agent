@@ -1294,10 +1294,19 @@ def _redact_json_affixed_key_escaped(m: "re.Match[str]", mask) -> str:
     return f'{m.group(1)}: {m.group(2)}"{mask(m.group(4))}{m.group(2)}"'
 
 
+_URL_LINES_RE = re.compile(r"(^(?:.*://.*\n?)+)", re.MULTILINE)
+
+
+def _outside_url_lines(text: str, fn, command: bool) -> str:
+    """Apply ``fn`` to each run of lines without ``://``. A command is not split: its quotes can span lines."""
+    parts = [text] if command or "://" not in text else _URL_LINES_RE.split(text)
+    return "".join(part if "://" in part else fn(part) for part in parts)
+
+
 def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool = False,
                         command: bool = False) -> str:
     """ENV / config / JSON / YAML assignment passes (skipped for code files). Passes
-    that would match ``token=``/``key=`` URL params skip ``://`` text (web-URL query
+    that would match ``token=``/``key=`` URL params skip ``://`` lines, YAML all ``://`` text (web-URL query
     params are intentionally passed through, see redact_sensitive_text). ``command=True`` reads a
     shell command line: a space ends the value, so the word after an empty assignment is the program, not a secret (#179755).
 
@@ -1309,28 +1318,22 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
     if "=" in text and may_have_assignment_key(text):
         if folded.contains(text, COOKIE_LITERALS):
             text = redact_cookie_assignments(text, mask)
-        if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
-            text = redact_spaced_cfg_assignments(text, mask, command=command)  # stops at a quoted value's space
+        if _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+`` stops at a quoted value's space
+            text = _outside_url_lines(text, lambda t: redact_spaced_cfg_assignments(t, mask, command=command), command)
         text = env_sub(_ENV_ASSIGN_RE, text, mask, command=command)
-        if "://" not in text:  # lowercase names would match URL params
-            # Skip URLs — the query string may contain ``token=``/``key=`` params that are intentionally
-            # passed through (see note near the bottom of this function; _redact_strict_url_credentials
-            # handles the opt-in case). The uppercase regex above is all-caps-only, so it never matches URL
-            # params; the lowercase one would (issue #77484).
-            text = env_sub(_ENV_ASSIGN_LOWER_RE, text, mask, command=command)
-        # The keyword pre-gate is exact and matters: _CFG_DOTTED_RE backtracks
-        # quadratically on long unbroken [A-Za-z0-9_.\-] runs.
-        # Lowercase/dotted config keys (issue #16413). Skip URLs entirely — web-URL query params are
-        # intentionally passed through (see note near the bottom of this function); _DB_CONNSTR_RE still
-        # guards connection-string passwords. Extra gate: every _CFG_*_RE match requires a secret keyword in
-        # the key, so a text without any secret keyword cannot match — skipping is exact. This matters
-        # because _CFG_DOTTED_RE backtracks quadratically on long unbroken [A-Za-z0-9_.\-] runs (e.g.
-        # base64/hex blobs in compaction payloads); the linear keyword scan prevents that pathological path
-        # on secret-free text.
-        if "://" not in text and _CFG_SECRET_WORD_RE.search(text):
-            text = env_sub(_CFG_DOTTED_RE, text, mask, command=command)
-            text = env_sub(_CFG_ANCHORED_RE, text, mask, command=command)
-            text = redact_spaced_cfg_assignments(text, mask, command=command)
+        # The uppercase regex above never matches URL params; the lowercase ones would (issue #77484), and those
+        # are intentionally passed through (_redact_strict_url_credentials handles the opt-in case).
+        text = _outside_url_lines(text, lambda t: env_sub(_ENV_ASSIGN_LOWER_RE, t, mask, command=command), command)
+        # Lowercase/dotted config keys (issue #16413); _DB_CONNSTR_RE still guards connection-string passwords.
+        # The keyword pre-gate is exact (every _CFG_*_RE match requires it in the key) and matters: _CFG_DOTTED_RE
+        # backtracks quadratically on long unbroken [A-Za-z0-9_.\-] runs (base64/hex blobs in compaction payloads).
+        def _redact_cfg(part):
+            if not _CFG_SECRET_WORD_RE.search(part):
+                return part
+            part = env_sub(_CFG_DOTTED_RE, part, mask, command=command)
+            part = env_sub(_CFG_ANCHORED_RE, part, mask, command=command)
+            return redact_spaced_cfg_assignments(part, mask, command=command)
+        text = _outside_url_lines(text, _redact_cfg, command)
 
     # Every pass below masks a ``key: value`` field whose key names a credential.
     if ":" not in text or not folded.contains(text, FIELD_KEY_LITERALS + COOKIE_LITERALS):
@@ -1358,6 +1361,7 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
 
     # YAML after JSON; unwrap scalars before the shared assignment gate so
     # quoted programmatic env lookups retain the same exemption as bare ones.
+    # Judged on the whole text: the config export relies on a URL switching this pass off.
     if "://" not in text:
         def _redact_yaml(m):
             key, sep, value = m.groups()

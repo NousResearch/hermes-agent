@@ -9,7 +9,7 @@ variable reached the tool result and the session store verbatim.
 
 import pytest
 
-from agent.redact import redact_terminal_output
+from agent.redact import redact_sensitive_text, redact_terminal_output
 
 # Same shapes as the leaked values: a generated basic-auth password (24 mixed-case alphanumerics)
 # and a session secret (44-char standard base64 of 32 bytes). Made up.
@@ -172,3 +172,55 @@ def test_process_listings_without_environment_keep_source_preserving_policy(comm
     # ``ps -e`` selects every process; it prints no environment, so it keeps the code_file policy.
     text = "MAX_TOKENS = 100\nrun(APP_AUTH_MODE=password)\n"
     assert redact_terminal_output(text, command) == redact_terminal_output(text, "cat app.py")
+
+
+LOWER_LINE = f"TF_VAR_cloudflare_api_token={SECRET}"
+URL_LINE = "TF_VAR_api_base_url=https://api.example.com"
+
+
+@pytest.mark.parametrize("command", ["env", "printenv", "ps eww -o command= -p 34048 | tr ' ' '\\n'"])
+@pytest.mark.parametrize("line", [LOWER_LINE, f"app.db_password={SECRET}", f"api_key = {SECRET}"])
+@pytest.mark.parametrize("before, after", [("", ""), (f"{URL_LINE}\n", ""), ("", f"\n{URL_LINE}"),
+                                           (f"{URL_LINE}\n", f"\n{URL_LINE}\n")])
+def test_a_url_on_another_line_does_not_unmask_a_lowercase_name(command, line, before, after):
+    out = redact_terminal_output(f"{before}{line}{after}", command)
+    assert SECRET not in out
+    assert out == f"{before}{redact_terminal_output(line, command)}{after}"
+
+
+def test_an_uppercase_name_stays_masked_beside_a_url_line():
+    out = redact_terminal_output(f"{URL_LINE}\nCLOUDFLARE_API_TOKEN={SECRET}\n", "env")
+    # Fully hidden, as without the URL line: the case-insensitive pass masks the head...tail of the upper-case one.
+    assert out == f"{URL_LINE}\nCLOUDFLARE_API_TOKEN=***\n"
+
+
+def test_url_lines_keep_their_policy_beside_a_masked_assignment():
+    callback = "callback_url=https://app.example.com/cb?access_token=abc123xyz789abc123xyz&state=ok"
+    out = redact_terminal_output(
+        f"{callback}\n{LOWER_LINE}\ndatabase_url=postgresql://app:{PASSWORD}@db.example.com/app\n", "env")
+    assert out.startswith(f"{callback}\n")  # round-trip query params pass through
+    assert out.endswith("\ndatabase_url=postgresql://app:***@db.example.com/app\n")
+    assert SECRET not in out
+
+
+@pytest.mark.parametrize("prefix", ["", "export ", "5| "])
+def test_a_bare_password_key_is_masked_beside_a_url_line(prefix):
+    # No ``_`` before the keyword and no dot in the key: only the line-anchored config pass reads this one.
+    out = redact_terminal_output(f"{URL_LINE}\n{prefix}password={SECRET}\n", "env")
+    assert out == f"{URL_LINE}\n{prefix}password=h3N+qV...E0M=\n"
+
+
+def test_a_value_on_the_line_below_its_key_is_masked_beside_a_url_line():
+    assert redact_terminal_output(f"api_key=\n{SECRET}\n{URL_LINE}\n", "env") == f"api_key=***\n{URL_LINE}\n"
+
+
+def test_a_url_on_the_line_below_an_empty_key_is_not_its_value():
+    text = "api_key=\nhttps://api.example.com\n"
+    assert redact_terminal_output(text, "env") == text
+
+
+@pytest.mark.parametrize("name", ["TF_VAR_cloudflare_api_token", "password"])
+def test_a_secret_file_read_masks_a_lowercase_name_beside_a_url_line(name):
+    # The sentinel cannot be written back as a credential, unlike a head...tail mask (#35519).
+    out = redact_sensitive_text(f"{URL_LINE}\n{name}={SECRET}\n", file_read=True, secret_file=True)
+    assert out == f"{URL_LINE}\n{name}=«redacted-secret»\n"

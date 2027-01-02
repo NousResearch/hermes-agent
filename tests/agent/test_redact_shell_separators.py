@@ -150,6 +150,8 @@ def test_a_command_with_too_many_pieces_is_masked_whole(command, monkeypatch):
     # must not turn the program into an assignment value either.
     "env TERM=x API_KEY= rm -rf build", "echo $(date); API_KEY= rm -rf build",
     "echo `date` && API_KEY= rm -rf build",
+    # A URL line inside a quoted string does not cut the command: the quote after it closes that string.
+    "MSG='\nsee https://example.com\n'; api_key= rm -rf build",
 ])
 def test_an_empty_assignment_keeps_the_program_visible(command):
     assert redact_approval_display(command, force=True, is_command=True) == command

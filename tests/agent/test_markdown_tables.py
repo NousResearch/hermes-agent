@@ -220,3 +220,15 @@ def test_multiple_tables_in_one_text():
         assert all(o == offsets[0] for o in offsets), (
             "block did not align:\n" + "\n".join(block)
         )
+
+
+def test_vertical_fallback_preserves_long_identifier_without_inserted_spaces():
+    identifier = "1234567890" * 9
+    source = f"| Very long label! | B |\n|---|---|\n| {identifier} | y |"
+    lines = realign_markdown_tables(source, available_width=30).splitlines()
+    fragments = [lines[0].removeprefix("Very long label!: ")]
+    fragments.extend(line.removeprefix("  ") for line in lines[1:-1])
+    assert "".join(fragments) == identifier
+    assert lines[-1] == "B: y"
+    assert all(wcswidth(line) <= 30 for line in lines)
+    assert len(lines) == 5

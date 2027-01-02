@@ -1919,8 +1919,7 @@ def _dispatch_lane_task(
         # in-memory view) keeps diagnostics and the board state consistent: the task is now legitimately
         # owned by ``kanban.default_assignee``, not "unassigned but secretly routed".
         if not dry_run:
-            with _kb.write_txn(conn):
-                _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
+            _append_guard_event(conn, task_id, guard_reason)
         return False
 
     def _count_spawn(name: str) -> None:
@@ -2705,4 +2704,4 @@ from hermes_cli import kanban_db_workspace as _kbw
 # Sibling import is last too: ``kanban_db_respawn_guard`` defers its own
 # ``_kb`` import, so this binds even while ``kanban_db`` is mid-import, and it
 # keeps ``kanban_db_dispatch.check_respawn_guard`` patchable for tests.
-from hermes_cli.kanban_db_respawn_guard import _record_rate_limit_reset, check_respawn_guard
+from hermes_cli.kanban_db_respawn_guard import _append_guard_event, _record_rate_limit_reset, check_respawn_guard

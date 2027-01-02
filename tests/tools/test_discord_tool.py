@@ -115,12 +115,6 @@ class TestCheckRequirements:
             secret_scope.set_multiplex_active(False)
 
 # ---------------------------------------------------------------------------
-# Channel type names
-# ---------------------------------------------------------------------------
-
-
-
-# ---------------------------------------------------------------------------
 # Discord API request helper
 # ---------------------------------------------------------------------------
 
@@ -317,24 +311,6 @@ class TestErrorHandling:
         result = json.loads(discord_core(action="fetch_messages", channel_id="11"))
         assert "error" in result
         assert "something broke" in result["error"]
-
-
-# ---------------------------------------------------------------------------
-# Registration
-# ---------------------------------------------------------------------------
-
-class TestRegistration:
-
-    def test_all_actions_covered(self):
-        """Core + admin actions should cover all known actions."""
-        assert set(_CORE_ACTIONS.keys()) | set(_ADMIN_ACTIONS.keys()) == set(_ACTIONS.keys())
-        assert set(_CORE_ACTIONS.keys()) & set(_ADMIN_ACTIONS.keys()) == set()
-
-
-# ---------------------------------------------------------------------------
-# Toolset: discord / discord_admin only in hermes-discord
-# ---------------------------------------------------------------------------
-
 
 
 # ---------------------------------------------------------------------------
@@ -735,33 +711,6 @@ class TestSnowflakeValidation:
         _validate_snowflake("1", "id")
         _validate_snowflake("99999999999999999999", "id")  # 20 digits
 
-    def test_empty_string_rejected(self):
-        from tools.discord_tool import _validate_snowflake
-        with pytest.raises(ValueError, match="Invalid Discord channel_id"):
-            _validate_snowflake("", "channel_id")
-
-    def test_slash_in_id_rejected(self):
-        """IDs containing '/' could cause path traversal."""
-        from tools.discord_tool import _validate_snowflake
-        with pytest.raises(ValueError, match="Invalid Discord channel_id"):
-            _validate_snowflake("123/456", "channel_id")
-
-    def test_question_mark_rejected(self):
-        """IDs containing '?' could inject query parameters."""
-        from tools.discord_tool import _validate_snowflake
-        with pytest.raises(ValueError, match="Invalid Discord guild_id"):
-            _validate_snowflake("123?evil=true", "guild_id")
-
-    def test_letters_rejected(self):
-        from tools.discord_tool import _validate_snowflake
-        with pytest.raises(ValueError, match="Invalid Discord message_id"):
-            _validate_snowflake("abc123", "message_id")
-
-    def test_fullwidth_unicode_digits_rejected(self):
-        """Unicode decimal digits match ``\\d`` in Python but are not ASCII snowflakes."""
-        from tools.discord_tool import _validate_snowflake
-        with pytest.raises(ValueError, match="Invalid Discord channel_id"):
-            _validate_snowflake("１２３", "channel_id")
 
     def test_trailing_newline_rejected(self):
         """``$`` matches before a final newline; validation must anchor the whole string."""

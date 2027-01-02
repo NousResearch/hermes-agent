@@ -6,6 +6,7 @@ import zipfile
 import pytest
 
 from pm import Lockfile, Store, get_package, paths
+from tests.pm._fixtures import make_tar, served as served  # noqa: PLC0414 -- pytest fixture
 
 
 @pytest.mark.parametrize("target", ["darwin-arm64", "darwin-x64"])
@@ -56,3 +57,27 @@ def test_windows_cua_keeps_uiaccess_and_cursor_helpers(tmp_path):
     assert package.binary(staged, "win32-x64") == staged / "cua-driver.exe"
     for name, content in members.items():
         assert (staged / name).read_bytes() == content
+
+
+@pytest.mark.platforms("linux")
+def test_cua_install_replaces_stale_selection_and_repairs_cache(isolated_store, served, tmp_path, monkeypatch):
+    from pm import current_target, installed_package
+    from pm.install import ensure
+
+    root, url = served
+    monkeypatch.setattr(paths, "lockfile_path", lambda: tmp_path / "lock.json")
+    lock = Lockfile(paths.lockfile_path())
+    previous = None
+    for version in ("0.82.1", "0.88.1"):
+        script = f"#!/bin/sh\necho cua-driver {version}\n"
+        name, digest = make_tar(root, f"{version}.tar.gz", {"cua-driver": script})
+        lock.set_pin("cua-driver", version, {current_target(): {"url": f"{url}/{name}", "sha256": digest}})
+        lock.save()
+        assert installed_package("cua-driver") is None
+        assert installed_package("cua-driver", allow_outdated=True) == previous
+        ensure("cua-driver", explicit=True)
+        previous = installed_package("cua-driver")
+        assert previous.version == version and previous.binary.read_bytes() == script.encode()
+    previous.binary.write_bytes(b"damaged")
+    ensure("cua-driver", explicit=True)
+    assert installed_package("cua-driver").binary.read_bytes() == script.encode()

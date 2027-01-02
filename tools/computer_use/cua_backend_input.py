@@ -166,7 +166,7 @@ class _InputMixin:
         # Windows' double_click lists `modifier` alone, for parity, and drops it. One that lists `button` too is believed.
         ignored = {"modifier"} if tool == "double_click" and not supports(tool, "button") else set()
         for name, value in wanted.items():
-            if tool != "click" and (name in ignored or not supports(tool, name)):
+            if (tool != "click" or "count" in args) and (name in ignored or not supports(tool, name)):
                 return _refuse(tool, f"This driver's {tool} cannot use {name} {value!r}. No input was sent.")
         args.update(wanted)
         return None
@@ -314,13 +314,13 @@ class _InputMixin:
         refusal, args = self._target_args("click")
         if refusal is not None:
             return refusal
-        # Tool is chosen by click_count only; `button` goes through click's enum (the driver rejects unknown
-        # buttons). `right_click` / `middle_click` MCP tools are deprecated aliases and never invoked here.
-        # Choose tool by click_count only — single-vs-double — and pass the button through to `click`'s
-        # `button` enum (Surface 5 of NousResearch/hermes-agent#47072). cua-driver-rs gained an explicit
-        # `button: "left"|"right"|"middle"` arg on `click` in trycua/cua#1961 which rejects unknown buttons;
-        # before that, `middle` was silently mapped to a left-click via name-routing through `right_click`.
-        tool = "double_click" if click_count == 2 else "click"
+        # 0.82.1 advertises both forms. Preserve its dedicated gesture while it is listed.
+        tool = "click"
+        if click_count == 2:
+            if self._session._has_tool("double_click") or not self._session.supports_input_property("click", "count"):
+                tool = "double_click"
+            else:
+                args["count"] = 2
         if (refusal := self._gesture_args(tool, args, button, modifiers)) is not None:
             return refusal
         refusal = self._pointer_args(tool, args, (
@@ -339,10 +339,11 @@ class _InputMixin:
         if refusal is not None:
             return refusal
         window = {"kind": "window", **target}
-        if not (self._gesture_supported("move_cursor", "target", "x", "y")
-                and self._session.supports_input_value("move_cursor", "target", window)):
+        tool = "hover" if self._session._has_tool("hover") else "move_cursor"
+        if not (self._gesture_supported(tool, "target", "x", "y")
+                and self._session.supports_input_value(tool, "target", window)):
             return _refuse("move_cursor", "Window hover unavailable.", code="hover_unavailable")
-        result = self._action("move_cursor", {"target": window, "x": x, "y": y})
+        result = self._action(tool, {"target": window, "x": x, "y": y})
         if result.meta.get("hover_delivered") is False:
             result.ok = False
             result.code = result.code or "hover_unavailable"
@@ -355,6 +356,12 @@ class _InputMixin:
             return refusal
         if len(path) < 2:
             return _refuse("drag_path", "A held path requires at least two points.")
+        if self._gesture_supported("drag", *target, "path"):
+            if not self._session.supports_input_value("drag", "path", path):
+                return _refuse("drag_path", "Path outside the driver's limits. No input was sent.",
+                               code="drag_path_unsupported")
+            fence()
+            return self._action("drag", dict(target, path=path))
         if not (self._gesture_supported("mouse_button_down", *target, "x", "y")
                 and self._gesture_supported("mouse_drag", *target, "x", "y", "steps", "duration_ms")
                 and self._gesture_supported("mouse_button_up", *target)):
@@ -432,8 +439,10 @@ class _InputMixin:
         key_name, modifiers = _parse_key_combo(keys)
         if not key_name:
             return _refuse("key", f"Could not parse key from '{keys}'.")
-        if modifiers:  # hotkey requires at least one modifier + one key
-            return self._run_input_action("hotkey", {**args, "keys": modifiers + [key_name]}, delivery_mode, bring_to_front)
+        if modifiers:
+            if self._session._has_tool("hotkey") or not self._session.supports_input_property("press_key", "modifiers"):
+                return self._run_input_action("hotkey", {**args, "keys": modifiers + [key_name]}, delivery_mode, bring_to_front)
+            args["modifiers"] = modifiers
         return self._run_input_action("press_key", {**args, "key": key_name}, delivery_mode, bring_to_front)
 
     def set_value(self, value: str, element: Optional[int] = None) -> ActionResult:

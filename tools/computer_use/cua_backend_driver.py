@@ -9,7 +9,6 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,7 +20,7 @@ _CUA_DRIVER_CMD_ENV = "HERMES_CUA_DRIVER_CMD"
 _CUA_DRIVER_DEFAULT_CMD = "cua-driver"
 _CUA_DRIVER_ARGS = ["mcp"]  # stdio MCP; fallback when the driver has no `manifest` verb
 _CUA_DRIVER_RUNTIME_CONTRACT_MIN = (0, 20, 0)
-_CUA_DRIVER_RUNTIME_CONTRACT_ARGS = {  # key order feeds the "manifest is missing" text
+_CUA_DRIVER_RUNTIME_CONTRACT_ARGS = {  # key order feeds the missing flags diagnostic
     "mcp": {"--socket", "--grant"},
     "serve": {"--socket", "--permission-mode", "--capability-manifest", "--approve-capability-manifest", "--embedded"},
     "stop": {"--socket"},
@@ -99,34 +98,40 @@ def _mcp_args_with_overlay_flag(args: list[str], driver_cmd: str = _CUA_DRIVER_D
 
 @functools.lru_cache(maxsize=1)
 def _cua_driver_supports_no_overlay(driver_cmd: str) -> bool:
-    """True if ``<driver> --help`` mentions ``--no-overlay`` (probed once); older drivers reject unknown flags, which
+    """True if ``<driver> serve --help`` mentions ``--no-overlay`` (probed once); older drivers reject unknown flags, which
     would crash the MCP spawn."""
     try:
-        proc = _cb()._run_driver(driver_cmd, "--help", timeout=3.0)
+        proc = _cb()._run_driver(driver_cmd, "serve", "--help", timeout=3.0)
         return "--no-overlay" in (proc.stdout or "") + (proc.stderr or "")
     except Exception:
         return False
 
-def _resolve_mcp_invocation(driver_cmd: str, *, timeout: float = 6.0) -> tuple[str, list[str]]:
-    """``(command, args)`` that spawn cua-driver's stdio MCP server, asked of the driver itself via ``cua-driver
-    manifest`` (``mcp_invocation``) so a subcommand rename keeps working. Falls back to ``(driver_cmd, ["mcp"])``
-    on older drivers or any discovery failure — the wrapper must not refuse to start over a failed discovery hop.
-    ``--no-overlay`` appended when allowed.
+def _cli_flags(driver_cmd: str, timeout: float) -> dict[str, set[str]]:
+    """dump-docs splits switches and value-taking options, both without leading dashes."""
+    docs = _driver_json(driver_cmd, "dump-docs", "--type", "cli", timeout=timeout) or {}
+    if not isinstance(commands := docs.get("commands"), list):
+        return {}
+    return {
+        cmd["name"]: {"--" + arg["name"] for group in ("flags", "options")
+                      if isinstance(cmd.get(group), list) for arg in cmd[group]
+                      if isinstance(arg, dict) and isinstance(arg.get("name"), str)}
+        for cmd in commands if isinstance(cmd, dict) and isinstance(cmd.get("name"), str)
+    }
 
-    Surface 8 of NousResearch/hermes-agent#47072: instead of hardcoding ``["mcp"]`` we ask the driver itself
-    via ``cua-driver manifest`` (trycua/cua#1961). The manifest carries a stable ``mcp_invocation`` pointer
-    with both ``command`` and ``args``, so a future cua-driver that renames or relocates the subcommand
-    keeps working without a Hermes patch.
-    When ``computer_use.no_overlay`` is enabled (or auto-detected — macOS, headless/WSL2/X11 Linux),
-    ``--no-overlay`` is appended to suppress the cursor overlay rendering loop that can consume CPU
-    indefinitely when idle (#28152, #47032). Older drivers that don't recognise the flag will reject it;
-    callers should fall back to the no-overlay invocation on spawn failure.
-    """
+def _resolve_mcp_invocation(driver_cmd: str, *, timeout: float = 6.0) -> tuple[str, list[str]]:
+    """Honor the driver's manifest. Without one, request the full tool registry when advertised."""
     manifest = _driver_json(driver_cmd, "manifest", timeout=timeout) or {}
     invocation = manifest.get("mcp_invocation")
     args = _valid_mcp_args(invocation)
     command = invocation.get("command") if args is not None and isinstance(invocation, dict) else None
-    args = list(_CUA_DRIVER_ARGS) if args is None else args
+    if args is None:
+        args = list(_CUA_DRIVER_ARGS)
+        flags = _cli_flags(driver_cmd, timeout).get("mcp")
+        if flags is None:
+            proc = _cb()._run_driver(driver_cmd, "mcp", "--help", timeout=timeout, swallow=Exception)
+            flags = set((proc.stdout or proc.stderr or "").split()) if proc and not proc.returncode else set()
+        if "--legacy-mcp" in flags:
+            args.append("--legacy-mcp")
     # Translate a Windows ``C:\...`` command for WSL BEFORE the separator check (backslash is not a separator on
     # POSIX). A generic ``cua-driver`` name would lose the resolved user-local path under a GUI's thin PATH, so only
     # a concrete (path-bearing) command replaces the one we verified — and THAT binary is probed for `--no-overlay`,
@@ -136,26 +141,29 @@ def _resolve_mcp_invocation(driver_cmd: str, *, timeout: float = 6.0) -> tuple[s
     return command, _mcp_args_with_overlay_flag(args, driver_cmd=command)
 
 def _manifest_contract_reason(manifest: Optional[dict[str, Any]]) -> str:
-    """Why a parsed manifest fails the 0.20 contract, or ``""`` when it passes (version floor, MCP launch
-    command, then the ``"<verb> <flag>"`` entries the advertised subcommands lack)."""
+    """Validate the manifest's launch command before checking the shared CLI contract."""
     if manifest is None:
         return "driver manifest is missing or invalid"
-    match = _SEMVER_RE.fullmatch(str(manifest.get("binary_version") or "").strip())
-    if not match:
-        return "driver manifest does not report a semantic version"
-    if tuple(int(part) for part in match.groups()) < _CUA_DRIVER_RUNTIME_CONTRACT_MIN:
-        return "Hermes computer use requires cua-driver 0.20.0 or newer"
     if not _valid_mcp_args(manifest.get("mcp_invocation")):
         return "driver manifest does not provide an MCP launch command"
-    advertised: dict[str, set[str]] = {
+    advertised = {
         command["name"]: {arg["name"] for arg in command.get("args") or []
                           if isinstance(arg, dict) and isinstance(arg.get("name"), str)}
         for command in manifest.get("subcommands") or []
         if isinstance(command, dict) and isinstance(command.get("name"), str)
     }
+    return _contract_reason(str(manifest.get("binary_version") or "").strip(), advertised)
+
+def _contract_reason(version: str, advertised: dict[str, set[str]]) -> str:
+    match = _SEMVER_RE.fullmatch(version)
+    if not match:
+        return "driver does not report a semantic version"
+    if (tuple(map(int, match.groups())) < _CUA_DRIVER_RUNTIME_CONTRACT_MIN
+            and not re.fullmatch(r"0\.0\.0-local-[\w.-]+", version)):
+        return "Hermes computer use requires cua-driver 0.20.0 or newer"
     missing = [f"{command} {arg}" for command, required in _CUA_DRIVER_RUNTIME_CONTRACT_ARGS.items()
                for arg in sorted(required - advertised.get(command, set()))]
-    return "driver manifest is missing: " + ", ".join(missing) if missing else ""
+    return "driver is missing: " + ", ".join(missing) if missing else ""
 
 def cua_driver_runtime_contract_status(binary: Optional[str] = None) -> dict[str, Any]:
     """Report whether a local driver can host Hermes' 0.20 integration."""
@@ -163,16 +171,17 @@ def cua_driver_runtime_contract_status(binary: Optional[str] = None) -> dict[str
     version: Optional[str] = None
     reason = "cua-driver is not installed"
     if resolved:
-        try:
-            result = _cb()._run_driver(resolved, "manifest", timeout=15.0 if sys.platform == "win32" else 5.0)
-        except (OSError, subprocess.SubprocessError) as exc:
-            result, reason = None, f"manifest check failed: {exc}"
-        if result is not None and result.returncode != 0:
-            result, reason = None, (result.stderr or result.stdout or "manifest command failed").strip().splitlines()[-1][:200]
-        if result is not None:
-            manifest = _json_object(result.stdout or "")
+        timeout = 15.0 if sys.platform == "win32" else 5.0
+        manifest = _driver_json(resolved, "manifest", timeout=timeout)
+        if manifest is not None:
+            version = str(manifest.get("binary_version") or "").strip() or None
             reason = _manifest_contract_reason(manifest)
-            version = str(manifest.get("binary_version") or "").strip() or None if manifest is not None else None
+        else:
+            flags = _cli_flags(resolved, timeout)
+            proc = _cb()._run_driver(resolved, "--version", timeout=timeout, swallow=Exception)
+            if proc and not proc.returncode:
+                version = proc.stdout.strip().removeprefix("cua-driver ") or None
+            reason = _contract_reason(version or "", flags)
     return {"ready": not reason, "binary": resolved, "version": version, "reason": reason}
 
 def cua_driver_update_check(*, timeout: Optional[float] = None) -> Optional[dict[str, Any]]:

@@ -440,10 +440,11 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # session.start() (stubbed start() recurses).
         if self._session._started:
             max_dim = _computer_use_max_image_dimension()
-            if max_dim:  # smaller screenshots cost less over the daemon socket and per turn
+            if max_dim and self._session._has_tool("set_config"):
                 self._best_effort("set_config(max_image_dimension) failed",
                                   self.set_config, max_image_dimension=max_dim)
-            if _cua_no_overlay():  # belt-and-suspenders when --no-overlay is unsupported or ignored
+            # Only older drivers need the extra toggle. New ones reject it without a renderer.
+            if _cua_no_overlay() and self._session._has_tool("set_agent_cursor_enabled"):
                 self._best_effort("set_agent_cursor_enabled failed",
                                   self.set_agent_cursor_enabled, False, cursor_id=self._session_id)
 
@@ -633,8 +634,12 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def set_agent_cursor_enabled(self, enabled: bool, *, cursor_id: Optional[str] = None) -> ActionResult:
         """Toggle the agent cursor overlay's visibility for this run."""
-        return self._action("set_agent_cursor_enabled",
-                            {"enabled": bool(enabled), **({"cursor_id": cursor_id} if cursor_id else {})})
+        combined = self._session.supports_input_property("set_agent_cursor", "enabled")
+        tool = "set_agent_cursor" if combined else "set_agent_cursor_enabled"
+        args: dict[str, Any] = {"enabled": bool(enabled)}
+        if cursor_id and self._session.supports_input_property(tool, "cursor_id"):
+            args["cursor_id"] = cursor_id
+        return self._action(tool, args)
 
     def set_config(self, **config) -> ActionResult:
         """Set cua-driver config keys (e.g. ``max_image_dimension``); unknown keys pass through — cua-driver validates."""

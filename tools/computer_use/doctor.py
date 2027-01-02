@@ -17,6 +17,7 @@ from contextlib import contextmanager, suppress
 from typing import Any, Callable, Dict, Generator, Iterator, List, Optional, Sequence, Tuple, TypeGuard, Union
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from tools.computer_use.cua_backend_driver import _resolve_mcp_invocation
 from tools.computer_use.permissions import _child_env as _sanitized_cua_env
 from tools.computer_use.permissions import _ensure_pinned_daemon
 from tools.computer_use.permissions import stale_tcc_grant_hint
@@ -120,7 +121,8 @@ def _extract_health_report_from_result(result: Report) -> Report:
 def _open_mcp(binary: str) -> subprocess.Popen:
     """Spawn ``<binary> mcp``; pin UTF-8 — cua-driver emits emoji/arbitrary paths and Windows' cp1252 would raise."""
     _ensure_pinned_daemon(binary)  # macOS: `mcp` would otherwise launch /Applications/CuaDriver.app (#159687)
-    return subprocess.Popen([binary, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    command, args = _resolve_mcp_invocation(binary)
+    return subprocess.Popen([command, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=windows_hide_flags(),
                             env=_sanitized_cua_env())
 

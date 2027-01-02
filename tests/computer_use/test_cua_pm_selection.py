@@ -145,3 +145,32 @@ def test_runtime_cannot_bypass_pm_lazy_install_refusal(cua_home, monkeypatch):
     backend = CuaDriverBackend()
     with pytest.raises(InstallError, match="lazy installs are disabled"):
         backend.start()
+
+
+@pytest.mark.parametrize("source", ["manifest", "docs", "help", "absent", "malformed"])
+def test_backend_and_doctor_use_the_same_advertised_registry(source, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from tools.computer_use import cua_backend, cua_backend_driver, doctor
+
+    def probe(binary, *args, **kwargs):
+        manifest = {"mcp_invocation": {"args": ["mcp"]}}
+        docs = {"commands": [{"name": "mcp", "flags": [{"name": "legacy-mcp"}]}]}
+        if source == "malformed":
+            docs = {"commands": 42}
+        out = {("manifest",): json.dumps(manifest) if source == "manifest" else "",
+               ("dump-docs", "--type", "cli"): json.dumps(docs) if source in ("docs", "malformed") else "",
+               ("mcp", "--help"): "  --legacy-mcp  Full registry" if source == "help" else ""}[args]
+        return SimpleNamespace(returncode=int(not out), stdout=out, stderr="")
+
+    monkeypatch.setattr(cua_backend, "_run_driver", probe)
+    monkeypatch.setattr(cua_backend, "_cua_no_overlay", lambda: False)
+    monkeypatch.setattr(doctor, "_ensure_pinned_daemon", lambda binary: None)
+    spawn = Mock()
+    monkeypatch.setattr(doctor.subprocess, "Popen", spawn)
+    args = ["mcp", "--legacy-mcp"] if source in ("docs", "help") else ["mcp"]
+    assert cua_backend_driver._resolve_mcp_invocation("driver") == ("driver", args)
+    doctor._open_mcp("driver")
+    assert spawn.call_args.args[0] == ["driver", *args]

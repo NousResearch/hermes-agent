@@ -256,3 +256,39 @@ def test_version_summary(raw, expected):
     from hermes_cli.tools_config_cua import _cua_version_summary
 
     assert _cua_version_summary(raw) == expected
+
+
+@pytest.mark.parametrize("version,missing,ready", [
+    ("0.87.0", "", True),
+    ("0.0.0-local-86e317382b", "", True),
+    ("0.0.0", "", False),
+    ("0.19.9", "", False),
+    ("unknown", "", False),
+    ("0.87.0", "grant", False),
+    ("0.87.0", "embedded", False),
+    ("0.0.0-local-test", "approve-capability-manifest", False),
+    ("0.87.0", "socket", False),
+])
+def test_cli_contract_without_manifest(version, missing, ready, monkeypatch):
+    from tools.computer_use import cua_backend, cua_backend_driver
+
+    def names(*args):
+        return [{"name": arg} for arg in args if arg != missing]
+
+    docs = {"commands": [
+        {"name": "mcp", "flags": names("legacy-mcp"), "options": names("socket", "grant")},
+        {"name": "serve", "flags": names("embedded", "approve-capability-manifest"),
+         "options": names("socket", "permission-mode", "capability-manifest")},
+        {"name": "stop", "flags": [], "options": names("socket")},
+    ]}
+
+    def probe(binary, *args, **kwargs):
+        out = {("manifest",): "", ("dump-docs", "--type", "cli"): json.dumps(docs),
+               ("--version",): f"cua-driver {version}\n"}[args]
+        return SimpleNamespace(returncode=int(not out), stdout=out, stderr="")
+
+    monkeypatch.setattr(cua_backend, "_run_driver", probe)
+    status = cua_backend_driver.cua_driver_runtime_contract_status("driver")
+    assert status["ready"] is ready and status["version"] == version
+    if missing:
+        assert f"--{missing}" in status["reason"]

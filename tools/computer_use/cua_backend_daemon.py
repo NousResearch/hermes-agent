@@ -154,11 +154,12 @@ def connect_failure_reason(driver_cmd: Optional[str], start_failure: str) -> str
     return start_failure
 
 
-# A PRIVATE argv sentinel of cua-driver (platform-macos/src/tools/check_permissions.rs PERMISSIONS_HOST_REQUEST_ARG),
-# with the host's result-file rules (cli.rs run_permissions_host_request_if_requested). Identical in 0.52.0 and the
-# pinned 0.82.1; re-validate both on every pin bump (test_permission_host_sentinel_is_validated_for_the_pinned_driver).
+# A PRIVATE argv sentinel of cua-driver (cua-driver-core/src/engine/launch.rs PERMISSIONS_HOST_REQUEST_ARG),
+# with the host's result-file rules (cua-driver/src/cli/permissions.rs run_permissions_host_request_if_requested).
+# Identical from 0.52.0 through the pinned 0.88.1; re-validate both on every pin bump
+# (test_permission_host_sentinel_is_validated_for_the_pinned_driver).
 _PERMISSIONS_HOST_ARG = "__permissions-host-request"
-PERMISSIONS_HOST_VALIDATED_VERSIONS = ("0.52.0", "0.76.3", "0.82.1")
+PERMISSIONS_HOST_VALIDATED_VERSIONS = ("0.52.0", "0.76.3", "0.82.1", "0.88.0", "0.88.1")
 
 
 def _darwin_user_temp_dir() -> str:
@@ -171,7 +172,7 @@ def _darwin_user_temp_dir() -> str:
 def run_bundled_permission_host(app_path: str, *, probe_direct_capture: bool = False,
                                 timeout: float = 200.0) -> Optional[dict[str, Any]]:
     """Run the pinned bundle's own permission host, as ``cua-driver permissions grant`` does with its
-    hardcoded ``/Applications/CuaDriver.app`` (cli.rs ``launchservices_permission_host``, 0.52.0 through 0.82.1):
+    hardcoded ``/Applications/CuaDriver.app`` (cli/permissions.rs ``launchservices_permission_host``, 0.52.0 through 0.88.1):
     ``open -n -W -g <app> --args __permissions-host-request --result-file <file>``. LaunchServices starts the
     app as its own responsible process, so macOS attributes the prompt to ``com.trycua.driver``; the host asks
     for the next missing grant (Accessibility, then Screen Recording) and writes its status. The host accepts

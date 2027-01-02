@@ -154,3 +154,30 @@ def test_element_drag_never_presses_or_drops_on_another_control_or_an_open_menu(
     backend.capture(mode="ax", pid=41, window_id=12)
     result = backend.drag(from_element=0, to_element=1, **mode)
     assert (result.ok, result.code) == (False, "element_not_visible") and "No input was sent" in result.message and sent == []
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_combined_click_key_and_session_cursor(driver, legacy):
+    # Both generations declare count and modifiers, only the older one also lists dedicated tools.
+    schemas = {**_PINNED, "click": (*_PINNED["click"], "count"),
+               "press_key": (*_PINNED["press_key"], "modifiers")}
+    if not legacy:
+        del schemas["double_click"], schemas["hotkey"]
+    cursor = "set_agent_cursor_enabled" if legacy else "set_agent_cursor"
+    backend, sent = driver({**schemas, cursor: ("enabled", "session")})
+    assert backend.click(click_count=2, x=3, y=7).ok
+    assert backend.key("ctrl+shift+a").ok
+    assert backend.set_agent_cursor_enabled(False, cursor_id="example").ok
+    assert sent == [
+        ("double_click", {"x": 3, "y": 7}) if legacy else ("click", {"count": 2, "button": "left", "x": 3, "y": 7}),
+        ("hotkey", {"keys": ["ctrl", "shift", "a"]}) if legacy else ("press_key", {"key": "a", "modifiers": ["ctrl", "shift"]}),
+        (cursor, {"enabled": False}),
+    ]
+
+
+@pytest.mark.parametrize("missing,gesture", [("button", {"button": "right"}), ("modifier", {"modifiers": ["alt"]})])
+def test_counted_click_never_drops_a_gesture(driver, missing, gesture):
+    props = set(_PINNED["click"]) | {"count"}
+    backend, sent = driver({"click": props - {missing}})
+    assert not backend.click(click_count=2, x=3, y=7, **gesture).ok
+    assert sent == []

@@ -56,3 +56,28 @@ def test_preflight_release_and_fence_interruption():
         b.drag_path(points, fence)
     assert [name for name, _ in b.calls] == ["mouse_button_down", "mouse_drag", "mouse_button_up"]
     assert b.calls[-1][1] == {"pid": 37, "window_id": 29}
+
+
+def test_window_hover_and_one_fenced_drag_respect_live_path_limits():
+    b = Recorder()
+    session = b._session
+    session._capabilities.update(hover=set(), drag=set())
+    session._tool_schemas["hover"] = session._tool_schemas.pop("move_cursor")
+    session._tool_schemas["drag"] = {"properties": {
+        "pid": {}, "window_id": {}, "session": {},
+        "path": {"type": "array", "minItems": 2, "maxItems": 400, "items": {
+            "type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}}},
+    }}
+    path = [[i, 5] for i in range(400)]
+    assert b.move_cursor(1, 5).ok
+    assert b.drag_path(path, lambda: b.calls.append("fence")).ok
+    assert b.calls == [
+        ("hover", {"target": {"kind": "window", "pid": 37, "window_id": 29}, "x": 1, "y": 5}),
+        "fence", ("drag", {"pid": 37, "window_id": 29, "path": path}),
+    ]
+    b.calls.clear()
+    for bad in (path + [[1, 2]], [[1], [2, 3]]):
+        assert not b.drag_path(bad, lambda: pytest.fail("invalid gesture")).ok
+    session._tool_schemas["hover"]["properties"]["target"] = {"const": {"kind": "desktop"}}
+    assert not b.move_cursor(1, 5).ok
+    assert b.calls == []

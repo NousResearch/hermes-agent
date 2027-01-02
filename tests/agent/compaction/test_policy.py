@@ -53,6 +53,7 @@ def test_stated_window_overrides_config_and_route(window: int, stated: int):
         "max_model_len={n}",
         "prompt is 999999 > {n} maximum",
         "model supports up to {n} tokens",
+        "The input token count (999999) exceeds the maximum number of tokens allowed ({n}).",
     ]),
 )
 def test_stated_window_extracts_provider_limits(limit: int, template: str):
@@ -62,6 +63,7 @@ def test_stated_window_extracts_provider_limits(limit: int, template: str):
 def test_stated_window_ignores_output_only_limits():
     assert stated_window("exceeded output token limit of 8192") is None
     assert stated_window("output limit is 16384") is None
+    assert stated_window("exceeds the maximum number of output tokens allowed (8192)") is None
 
 
 @given(input_tokens=st.integers(min_value=0, max_value=1_000_000))

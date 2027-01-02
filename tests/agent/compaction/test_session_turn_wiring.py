@@ -35,6 +35,7 @@ _OVERFLOW_TEMPLATES = (
     "max_model_len={n}",
     "prompt is too long: 999999 tokens > {n} maximum",
     "The input exceeds the context window; the model supports up to {n} tokens",
+    "The input token count (999999) exceeds the maximum number of tokens allowed ({n}).",
     "context length of {n} exceeded",
     "request (999999 tokens) exceeds the available context size ({n} tokens), try increasing it",
     "input (999999 tokens) is larger than the max context size ({n} tokens). skipping",

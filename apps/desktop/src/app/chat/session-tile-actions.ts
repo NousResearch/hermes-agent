@@ -50,6 +50,7 @@ import type { GatewayRequester } from '../contrib/types'
 import { needsStaging, uploadComposerAttachment } from '../session/hooks/use-prompt-actions'
 import { isStaleTargetError } from '../session/hooks/use-prompt-actions'
 import {
+  appendLocalRow,
   applyBranchVisibility,
   applyReloadOptimistic,
   applyRewindOptimistic,
@@ -512,7 +513,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           ...(voiceAside && { voiceAside: true as const })
         }
 
-        return { ...state, messages: [...state.messages, message] }
+        return appendLocalRow(state, message)
       })
 
       const discardOptimisticMessage = () =>

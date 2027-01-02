@@ -1,5 +1,6 @@
 import { USER_STOP } from '@/api/pending-stops'
 import { measuredTurnSeconds } from '@/app/session/hooks/use-message-stream/turn-length'
+import { updateAboveWaitingSends } from '@/app/session/hooks/use-message-stream/waiting-sends'
 import type { ClientSessionState } from '@/app/types'
 import { type ChatMessage, isTurnPrompt } from '@/lib/chat-messages'
 import { clearClarifyRequest } from '@/store/clarify'
@@ -38,6 +39,10 @@ function withStoppedTurnLength(state: ClientSessionState, messages: ChatMessage[
  * the interrupt fails: the agent is still working, so the chat must not claim otherwise.
  */
 export function stoppedTurnState(state: ClientSessionState): ClientSessionState {
+  return updateAboveWaitingSends(state, stopTurn)
+}
+
+function stopTurn(state: ClientSessionState): ClientSessionState {
   return {
     ...state,
     messages: withStoppedTurnLength(state, finalizeStoppedMessages(state.messages, state.streamId)),

@@ -36,6 +36,8 @@ import type { ConfirmRequest } from '@/store/confirm'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import type { SessionMessage } from '@/types/hermes'
 
+import { updateAboveWaitingSends } from '../use-message-stream/waiting-sends'
+
 import { localResendPaths, resendableRefs } from './resend-refs'
 import { registerRecoveredRuntime } from './single-flight-resume'
 import { captureSubmissionDestination } from './submission-destination'
@@ -796,6 +798,11 @@ interface LiveStreamState {
   messages: ChatMessage[]
   pendingBranchGroup?: null | string
   streamId: null | string
+  waitingSendIds?: string[]
+}
+
+export function appendLocalRow<State extends LiveStreamState>(state: State, message: ChatMessage): State {
+  return updateAboveWaitingSends(state, above => ({ ...above, messages: [...above.messages, message] }))
 }
 
 /**
@@ -841,6 +848,14 @@ function sealKeepingRunningTools(messages: ChatMessage[], streamId: null | strin
 export function sealAcceptedCorrection<State extends LiveStreamState>(
   state: State,
   messageId: string | undefined
+): State {
+  return updateAboveWaitingSends(state, above => sealCorrection(above, messageId, keepRunningTools))
+}
+
+function sealCorrection<State extends LiveStreamState>(
+  state: State,
+  messageId: string | undefined,
+  keepRunningTools: boolean
 ): State {
   const index = state.messages.findIndex(candidate => candidate.id === messageId)
 

@@ -5,6 +5,7 @@ import type { ErrorSurface } from '@/lib/error-surface'
 import type { ClientSessionState } from '../../../types'
 
 import { bindStoppedTurnReceipt, extendInterruptedReply } from './interrupted-reply'
+import { refusedTurn, withinTurn } from './turn-floor'
 import { isContentPolicyRefusal, replaceTurnWithContentRefused } from './utils'
 
 interface TerminalCompletionArgs {
@@ -41,9 +42,11 @@ export function terminalCompletionState(
   if (state.interrupted) {
     return {
       ...state,
-      messages: bindStoppedTurnReceipt(
-        status === 'interrupted' ? extendInterruptedReply(state.messages, text, occurredAt) : state.messages,
-        persistedTurn
+      messages: withinTurn(state, turn =>
+        bindStoppedTurnReceipt(
+          status === 'interrupted' ? extendInterruptedReply(turn, text, occurredAt) : turn,
+          persistedTurn
+        )
       ),
       awaitingResponse: false,
       busy: false,
@@ -59,7 +62,7 @@ export function terminalCompletionState(
   if (isContentPolicyRefusal(failure, failureReason)) {
     return {
       ...state,
-      messages: replaceTurnWithContentRefused(state.messages, occurredAt),
+      messages: refusedTurn(state, turn => replaceTurnWithContentRefused(turn, occurredAt)),
       adoptedRunningTurn: false,
       deferredBatchPrompt: false,
       heartbeatSettledStreamId: null,

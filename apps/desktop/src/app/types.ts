@@ -5,6 +5,12 @@ import type { Tiered } from '@/store/interface-mode'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 import type { SessionMessage, UsageStats } from '@/types/hermes'
 
+export interface TurnFloor {
+  earlier: readonly string[]
+  id?: string
+  known: readonly string[]
+}
+
 export interface ContextSuggestion {
   text: string
   display: string
@@ -232,6 +238,7 @@ export interface ClientSessionState {
   /** Rows of messages this window sent that wait behind the live turn, which another client started
    *  first: that turn is drawn above them (use-message-stream/waiting-sends.ts). */
   waitingSendIds?: string[]
+  turnFloorMark?: null | TurnFloor
   failedTurnMessageId?: null | string
   /** A blocking clarify prompt is waiting on the user for this session. Drives
    *  the sidebar "needs input" indicator; cleared when the turn resumes/ends. */

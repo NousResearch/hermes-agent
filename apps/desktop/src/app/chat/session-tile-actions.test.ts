@@ -5,7 +5,7 @@ import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { USER_STOP } from '@/api/pending-stops'
-import { textPart } from '@/lib/chat-messages'
+import { chatMessageText, textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 
 import { MAIN_COMPOSER_SCOPE } from './composer/scope'
@@ -329,6 +329,33 @@ describe('useSessionTileActions reloadFromMessage failed-submit rollback (#95745
     clearAllSessionStates()
     requestGatewayMock.mockReset()
     vi.restoreAllMocks()
+  })
+
+  it('keeps a tile correction above a message that waits behind the turn', async () => {
+    publishSessionState(RUNTIME_SESSION_ID, {
+      ...createClientSessionState(STORED_SESSION_ID, [
+        { id: 'user-peer', parts: [textPart('Theirs')], role: 'user' },
+        { id: 'live', parts: [textPart('Draft')], pending: true, role: 'assistant' },
+        { id: 'user-mine', parts: [textPart('Mine')], role: 'user' }
+      ]),
+      busy: true,
+      streamId: 'live',
+      turnLive: true,
+      waitingSendIds: ['user-mine']
+    })
+    requestGatewayMock.mockImplementation(async method =>
+      method === 'session.redirect' ? { status: 'redirected' } : {}
+    )
+    const { result } = renderTileActions()
+
+    expect(await act(async () => result.current.steerPrompt('Correction'))).toBe(true)
+
+    expect($sessionStates.get()[RUNTIME_SESSION_ID].messages.map(message => chatMessageText(message))).toEqual([
+      'Theirs',
+      'Draft',
+      'Correction',
+      'Mine'
+    ])
   })
 
   it('re-hydrates the tile transcript and retries once when restore hits a stale durable target', async () => {

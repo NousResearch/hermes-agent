@@ -49,7 +49,8 @@ import { clearActiveSessionTodos } from '@/store/todos'
 
 import { continueStoppedReply } from '../interrupted-reply'
 import { segmentStamp } from '../segment-identity'
-import { sendsWaitingBehind } from '../waiting-sends'
+import { turnFloorOf } from '../turn-floor'
+import { awaitsLocalStart, sendsWaitingBehind } from '../waiting-sends'
 
 import { oweTurnEndReport } from './turn-end-report'
 import type { GatewayEventContext } from './types'
@@ -434,7 +435,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
 
   // Another client's turn that starts ahead of a message sent here is drawn above it.
   const before = sessionStateByRuntimeIdRef.current.get(sessionId)
-  const waitingSendIds = sentHere ? [] : sendsWaitingBehind(before, submissionId)
+  const waitingSendIds = sentHere ? [] : sendsWaitingBehind(before, submissionId, ctx.event, payload)
 
   if (waitingSendIds.length || before?.waitingSendIds?.length) {
     updateSessionState(sessionId, state => ({ ...state, waitingSendIds }))
@@ -498,7 +499,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     const startedMessages = markQueuedPromptStarted(state.messages)
     const alreadyHasPrompt =
       (state.adoptedRunningTurn && state.turnLive) ||
-      hasExistingTurnPrompt(startedMessages, submissionId, state.awaitingResponse && !state.turnLive)
+      hasExistingTurnPrompt(startedMessages, submissionId, awaitsLocalStart(state))
     const messages = startMessages(state.messages, ctx, messages =>
       appendPeerUserPrompt(messages, payload, alreadyHasPrompt, admissionId, turnId, ctx.occurredAt)
     )
@@ -514,6 +515,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
       // a prompt is on screen (`hasMissingReceiptUserRow` alone would skip it).
       deferredBatchPrompt: payload?.user_prompt_deferred === true && payload?.user_prompt_batch === true,
       turnAnchorId: messages.at(-1)?.id ?? null,
+      turnFloorMark: turnFloorOf(state, messages, submissionId, alreadyHasPrompt),
       turnAnchorAdmissionId: admissionId,
       failedTurnMessageId: null,
       busy: true,

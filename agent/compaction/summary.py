@@ -91,6 +91,7 @@ from agent.redact import redact_sensitive_text
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
+from session_rules.tool_result_pairing import ToolPosition, tool_result_positions
 from session_rules.turns import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     HISTORICAL_TASK_HEADING,
@@ -98,8 +99,6 @@ from session_rules.turns import (
     _HISTORICAL_TASK_SECTION_RE,
     _MERGED_PRIOR_CONTEXT_HEADER,
     _SUMMARY_END_MARKER,
-    tool_call_id_variants,
-    tool_result_id_variants,
 )
 
 Message = dict[str, Any]
@@ -776,23 +775,14 @@ def _tool_call_name(tc: Any) -> str:
     return str(_tc_get(_tc_get(tc, "function", None) or {}, "name", "") or "")
 
 
-def render_tool_call_for_summary(tc: Any, render_args: Callable[[Any], str], index: Optional[int] = None) -> str:
-    """``  #N name(args)`` line for the summarizer; object-shaped calls render as ``name(...)``."""
-    prefix = f"  #{index} " if index is not None else "  "
-    if not isinstance(tc, dict):
-        return f"{prefix}{_tool_call_name(tc) or '?'}(...)"
-    fn = tc.get("function", {})
-    return f"{prefix}{fn.get('name', '?')}({render_args(fn.get('arguments', ''))})"
-
-
 def format_tool_result_for_summary(
-    msg: Message, call_index: dict[str, tuple[int, str]], content: str,
+    msg: Message, matched: tuple[int, str] | None, content: str,
 ) -> str:
-    """Format a tool result record using ``#N <name>`` when its call ID pairs with an indexed call. The row's
+    """Format a tool result record using ``#N <name>`` when its call was matched. The row's
     ``effect_disposition`` never reaches the summarizer, so an unfinished call states it in words."""
     call_id = str(msg.get("tool_call_id") or "")
     name = str(msg.get("name") or msg.get("tool_name") or "")
-    num, call_name = next((call_index[v] for v in tool_result_id_variants(call_id) if v in call_index), (None, ""))
+    num, call_name = matched or (None, "")
     label = f"{call_id} {name}".strip() if num is None else f"#{num} {name or call_name}".rstrip()
     disposition = msg.get("effect_disposition")
     if disposition and (outcome := unfinished_outcome(name or call_name, content, disposition)) and outcome not in content:
@@ -837,23 +827,6 @@ def _collect_call_paths(msg: Message, relevant_files: list[str]) -> None:
 
 
 _ERROR_WORD_RE = re.compile(r"\b(error|failed|exception|traceback|timeout|timed out|fatal)\b", re.IGNORECASE)
-
-
-def render_tool_calls_for_summary(
-    tool_calls: list[Any],
-    render_call: Callable[[Any, int], str],
-    call_index: dict[str, tuple[int, str]],
-    call_count: int,
-) -> tuple[str, int]:
-    """Render an assistant message's tool calls with sequential ``#N`` numbers and index all ID variants."""
-    rendered = []
-    for tc in tool_calls:
-        call_count += 1
-        call_name = _tool_call_name(tc)
-        for variant in tool_call_id_variants(tc):
-            call_index[variant] = (call_count, call_name)
-        rendered.append(render_call(tc, call_count))
-    return "\n[Tool calls:\n" + "\n".join(rendered) + "\n]", call_count
 
 
 class SummaryGenerationMixin:
@@ -903,6 +876,25 @@ class SummaryGenerationMixin:
         _active_compression_telemetry: Optional[dict[str, Any]]
         _consecutive_timeout_failures: int
         _consecutive_truncation_failures: int
+
+    def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
+        prefix = f"  #{index} " if index is not None else "  "
+        if not isinstance(tc, dict):
+            return f"{prefix}{_tool_call_name(tc) or '?'}(...)"
+        fn = tc.get("function") or {}
+        args = self._render_tool_args_for_summary(fn.get("arguments", ""))
+        return f"{prefix}{fn.get('name', '?')}({args})"
+
+    def _render_tool_calls_for_summary(
+        self, row: int, calls: list[Any], call_index: dict[ToolPosition, tuple[int, str]],
+    ) -> str:
+        """Number calls in display order and keep their positions even when provider IDs repeat."""
+        rendered = []
+        for slot, tc in enumerate(calls):
+            number = len(call_index) + 1
+            call_index[row, slot] = (number, _tool_call_name(tc))
+            rendered.append(self._render_tool_call_for_summary(tc, number))
+        return "\n[Tool calls:\n" + "\n".join(rendered) + "\n]"
 
     def _fallback_anchors(self, turns_to_summarize: list[Message]) -> dict[str, list[str]]:
         """Locally extractable anchors: user asks, actions, files, blockers, last dropped turns."""
@@ -1265,7 +1257,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
     ) -> list[Message]:
         """The one summarizer request. Oversized input is bounded, never split into a second request: lean mode
         even-samples it, legacy mode keeps its head and tail."""
-        records = self._serialize_records_for_summary(turns)
+        positions = tool_result_positions(turns)
+        records = self._serialize_records_for_summary(turns, positions)
         slices: list = []
         searchable = self._session_search_available()
         _, coverage = self._sample_summary_records(
@@ -1276,7 +1269,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
         typed_turns = typed_summary_messages(
             turns, records, slices, lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
-            self._render_tool_args_for_summary, recovery_hint=searchable,
+            self._render_tool_args_for_summary, recovery_hint=searchable, positions=positions,
         )
         pointer = TYPED_TURNS_POINTER + ("\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns)) else "")
         system, source = self._build_summary_prompt(pointer, summary_budget, focus_topic, memory_context, has_user_turn)

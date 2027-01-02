@@ -33,7 +33,7 @@ from agent.compaction.stubs import _elision_marker, elide_middle
 from agent.message_sanitization import coerce_tool_name
 from agent.model_metadata import estimate_messages_tokens_rough
 from persistence.workers.vocabulary import FALLBACK_PROBE_AT_MODEL_CONFIG_KEY
-from session_rules.turns import tool_call_id_variants, tool_result_id_variants
+from session_rules.tool_result_pairing import ToolPosition, summary_call_id, tool_result_positions
 
 logger = logging.getLogger(__name__)
 
@@ -388,35 +388,12 @@ def _bounded_call_arguments(rendered: str, limit: int) -> str:
     return args
 
 
-_CallKey = tuple[int, int]  # row of the assistant message, position among its calls
-
-
-def _rebuilt_calls(msg: dict[str, Any], row: int) -> list[tuple[_CallKey, str, dict[str, Any]]]:
-    """``(key, id sent, call)`` for each tool call of ``turns[row]``."""
-    calls = [tc for tc in msg.get("tool_calls") or () if isinstance(tc, dict)]
-    return [((row, n), str(tc.get("id") or f"call_{row}_{n}"), tc) for n, tc in enumerate(calls)]
-
-
-def _calls_by_result(turns: Sequence[dict[str, Any]]) -> dict[int, _CallKey]:
-    """Row of each tool result -> key of the one call it answers. Ids match in any spelling (``call_id``, ``id``,
-    ``response_item_id``, ``a|b``); the newest row wins, then the exact id. A row that reuses an id ends the wait
-    of the older call."""
-    pairs: dict[int, _CallKey] = {}
-    waiting: list[tuple[_CallKey, str, frozenset[str]]] = []
-    for row, msg in enumerate(turns):
-        if msg.get("role") == "tool":
-            result_id = msg.get("tool_call_id")
-            spellings = tool_result_id_variants(result_id)
-            matches = [call for call in waiting if call[1] == result_id or call[2] & spellings]
-            if matches:
-                call = min(matches, key=lambda c: (-c[0][0], c[1] != result_id))
-                waiting.remove(call)
-                pairs[row] = call[0]
-        elif msg.get("role") == "assistant" and msg.get("tool_calls"):
-            issued = [(key, cid, tool_call_id_variants(tc)) for key, cid, tc in _rebuilt_calls(msg, row)]
-            reused = frozenset().union(*(ids for _, _, ids in issued))
-            waiting = [call for call in waiting if not call[2] & reused] + issued
-    return pairs
+def _rebuilt_calls(msg: dict[str, Any], row: int) -> list[tuple[ToolPosition, str, dict[str, Any]]]:
+    """Keep the original slot even when a malformed call is skipped."""
+    return [
+        ((row, slot), summary_call_id(tc, row, slot), tc)
+        for slot, tc in enumerate(msg.get("tool_calls") or ()) if isinstance(tc, dict)
+    ]
 
 
 @dataclass(slots=True)
@@ -426,18 +403,11 @@ class _TypedTranscript:
     records: Sequence[str]
     render_args: Callable[[str], str]
     recovery_hint: bool
-    answered: frozenset[_CallKey]  # calls a result somewhere in the transcript answers
+    answered: frozenset[ToolPosition]  # calls a result somewhere in the transcript answers
     out: list[dict[str, Any]] = field(default_factory=list)
-    open_calls: dict[_CallKey, str] = field(default_factory=dict)  # call key -> id sent
-
-    def close_calls(self) -> None:
-        for key, call_id in self.open_calls.items():
-            content = _RESULT_NOT_SHOWN if key in self.answered else _NO_RESULT
-            self.out.append({"role": "tool", "tool_call_id": call_id, "content": content})
-        self.open_calls.clear()
+    pending: dict[ToolPosition, dict[str, Any]] = field(default_factory=dict)
 
     def add_text(self, role: str, text: str) -> None:
-        self.close_calls()
         if not text.strip():
             return
         if self.out and self.out[-1]["role"] == role and not self.out[-1].get("tool_calls"):
@@ -447,14 +417,21 @@ class _TypedTranscript:
 
     def add_gap(self, first: int, last: int) -> None:
         if last > first:
+            self.pending.clear()
             elided = sum(map(len, self.records[first:last]))
             self.add_text("assistant", records_elided_marker(first + 1, last, elided, self.recovery_hint))
 
-    def add_calls(self, rebuilt: list[tuple[_CallKey, str, dict[str, Any]]], record: str, full: str) -> None:
+    def add_result(self, key: ToolPosition | None, record: str) -> None:
+        if key is None or key not in self.pending:
+            self.add_text("assistant", record)
+            return
+        result = self.pending.pop(key)
+        result["content"] = record.split("]: ", 1)[-1] if record.startswith("[TOOL RESULT") else record
+
+    def add_calls(self, rebuilt: list[tuple[ToolPosition, str, dict[str, Any]]], record: str, full: str) -> None:
         """An assistant row with calls, shown as *record*. When the sampler cut its *full* record the calls stay
         structured (so their results stay role=tool), with the prose and every call's arguments middle-cut to one
         shared limit within the display size."""
-        self.close_calls()
         text = full.removeprefix("[ASSISTANT]: ").rsplit("\n[Tool calls:\n", 1)[0]
         fns = [tc.get("function") or {} for _, _, tc in rebuilt]
         names = [coerce_tool_name(fn.get("name"), fallback="tool") for fn in fns]
@@ -464,16 +441,20 @@ class _TypedTranscript:
             limit = _fair_record_limit([len(text), *map(len, arguments)], len(record) - sum(map(len, names)))
             text = SummaryInputSamplingMixin._bound_oversized_record(text, limit)
             arguments = [_bounded_call_arguments(args, limit) for args in rendered]
-        self.open_calls = {key: call_id for key, call_id, _ in rebuilt}
-        self.out.append({"role": "assistant", "content": text, "tool_calls": [
-            {"id": call_id, "type": "function", "function": {"name": name, "arguments": args}}
-            for call_id, name, args in zip(self.open_calls.values(), names, arguments)
-        ]})
+        calls = []
+        for (key, call_id, _), name, args in zip(rebuilt, names, arguments):
+            calls.append({"id": call_id, "type": "function", "function": {"name": name, "arguments": args}})
+            content = _RESULT_NOT_SHOWN if key in self.answered else _NO_RESULT
+            self.pending[key] = {"role": "tool", "tool_call_id": call_id, "content": content}
+        # Reserve each result in call order, even if the replies arrive in reverse.
+        self.out.append({"role": "assistant", "content": text, "tool_calls": calls})
+        self.out.extend(self.pending.values())
 
 
 def typed_summary_messages(
     turns: Sequence[dict[str, Any]], records: Sequence[str], slices: Sequence[SampledSlice],
     is_real_user: Callable[[dict[str, Any]], bool], render_args: Callable[[str], str], recovery_hint: bool = True,
+    positions: dict[int, ToolPosition] | None = None,
 ) -> list[dict[str, Any]]:
     """OpenAI-shape messages for the sampled ``slices`` (start index, display records) of ``turns``.
 
@@ -482,29 +463,30 @@ def typed_summary_messages(
     results and elision markers become assistant text. An assistant record the sampler cut still sends
     its calls as ``tool_calls`` (prose and arguments middle-cut within its display size), so its results
     stay ``role=tool``."""
-    call_of = _calls_by_result(turns)
-    typed = _TypedTranscript(records, render_args, recovery_hint, frozenset(call_of.values()))
+    if positions is None:
+        positions = tool_result_positions(turns)
+    typed = _TypedTranscript(records, render_args, recovery_hint, frozenset(positions.values()))
     cursor = 0
     for start, shown in slices:
         typed.add_gap(cursor, start)
         cursor = start + len(shown)
         for index, (msg, record) in enumerate(zip(turns[start:cursor], shown), start):
             role = msg.get("role")
+            if role == "tool":
+                typed.add_result(positions.get(index), record)
+                continue
+            typed.pending.clear()
             if role == "user":
                 body = record.removeprefix("[USER]: ")
                 if is_real_user(msg):
                     typed.add_text("user", body)
                 else:
                     typed.add_text("assistant", body and "[INTERNAL CONTEXT]: " + body)
-            elif (call_id := typed.open_calls.pop(call_of.get(index), None)) is not None:
-                body = record.split("]: ", 1)[-1] if record.startswith("[TOOL RESULT") else record
-                typed.out.append({"role": "tool", "tool_call_id": call_id, "content": body})
             elif role == "assistant" and (rebuilt := _rebuilt_calls(msg, index)):
                 typed.add_calls(rebuilt, record, records[index])
             else:
                 typed.add_text("assistant", record.removeprefix("[ASSISTANT]: "))
     typed.add_gap(cursor, len(turns))
-    typed.close_calls()
     out = typed.out
     if out and out[0]["role"] != "user":
         out.insert(0, {"role": "user", "content": _CONVERSATION_START})

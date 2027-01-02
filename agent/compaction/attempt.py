@@ -103,18 +103,6 @@ def _extract_tool_call_name_and_args(tool_call: Any) -> tuple[str, str]:
     return str(_tc_get(fn, "name") or "unknown"), str(_tc_get(fn, "arguments") or "")
 
 
-def _tool_calls_by_id(messages: list[dict[str, Any]]) -> dict[str, tuple]:
-    """Map ``tool_call_id -> (tool_name, raw_arguments)`` over every assistant tool call."""
-    out: dict[str, tuple] = {}
-    for msg in messages:
-        if msg.get("role") != "assistant":
-            continue
-        for tc in msg.get("tool_calls") or []:
-            fn = _tc_get(tc, "function", {})
-            out[_tc_get(tc, "id") or ""] = (_tc_get(fn, "name", "unknown"), _tc_get(fn, "arguments"))
-    return out
-
-
 def _collect_path_mentions(text: str, relevant_files: list[str], *, limit: int = 12) -> None:
     for match in _PATH_MENTION_RE.findall(text):
         _dedupe_append(relevant_files, match.rstrip(".,:;"), limit=limit)
@@ -1106,14 +1094,14 @@ def summary_view(
     are never pointers, stubs or dedup references (the summarizer's own input budget bounds them)."""
     if len(originals) != len(plan):
         return plan
-    calls = _tool_calls_by_id(originals)
-    window = [
-        original if (original.get("role") == "tool"
-                     and calls.get(original.get("tool_call_id") or "", ("",))[0] not in _SUMMARY_KEEPS_PRUNED_FORM)
-        else pruned
-        for pruned, original in zip(plan[start:end], originals[start:end])
-    ]
-    return [*plan[:start], *window, *plan[end:]]
+    from session_rules.tool_result_pairing import calls_for_rows
+
+    calls = calls_for_rows(originals, for_summary=True)
+    view = plan.copy()
+    for i in range(len(plan))[start:end]:
+        if originals[i].get("role") == "tool" and calls[i][0] not in _SUMMARY_KEEPS_PRUNED_FORM:
+            view[i] = originals[i]
+    return view
 
 
 def summary_tail_offset(

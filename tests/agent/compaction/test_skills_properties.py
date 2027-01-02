@@ -28,7 +28,7 @@ from agent.compaction.skills import (
     _reinject_pruned_skill_markers,
     _skill_view_call_sites,
     _synthetic_user_row,
-    skill_view_names_by_call_id,
+    skill_view_names_by_result,
 )
 from agent.skill_commands import skills_loaded_by_scaffold
 from session_rules.turns import _SINGLE_SKILL_MARKER, _SKILL_INVOCATION_PREFIX, SUMMARY_PREFIX
@@ -162,8 +162,8 @@ def test_skill_view_call_parsers_agree_with_generated_calls(evts: list[Event]) -
     conv = build(evts)
     expected_sites = [(conv.starts[i], e.name) for i, e in enumerate(evts) if e.is_skill_view]
     assert _skill_view_call_sites(conv.messages) == expected_sites
-    expected_ids = {f"call_{i}": e.name for i, e in enumerate(evts) if e.is_skill_view}
-    assert skill_view_names_by_call_id(conv.messages) == expected_ids
+    expected_results = {conv.starts[i] + 1: e.name for i, e in enumerate(evts) if e.is_skill_view}
+    assert skill_view_names_by_result(conv.messages) == expected_results
 
 
 # --- every skill lost in a compacted slice gets exactly one marker, in first-seen order --------------------
@@ -232,7 +232,8 @@ def test_protected_skills_follow_the_recent_or_tail_rule(evts: list[Event], data
 
 @given(name=_SKILL_NAMES, filler=st.integers(min_value=_SKILL_PRUNE_RECENT_WINDOW, max_value=30))
 def test_old_unmentioned_skill_is_not_protected_but_a_tail_mention_protects_it(name: str, filler: int) -> None:
-    chat = [Event("chat_user", text="go on"), Event("chat_assistant", text="done")] * filler
+    # Even a one-letter skill name must be absent from the user's filler.
+    chat = [Event("chat_user", text="..."), Event("chat_assistant", text="done")] * filler
     old = build([Event("load", name), *chat])
     boundary = len(old.messages) - 2
     assert _collect_protected_skill_names(old.messages, boundary) == set()

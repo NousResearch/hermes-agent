@@ -27,7 +27,7 @@ from agent.compaction.attempt import (
     DurableStateMixin, _MEDIA_DIRECTIVE_RE, _NEWEST_TURN_ONLY_BUDGET_KEYS, _append_text_to_content,
     _authored_request_text, _compact_fallback_turn, _content_length_for_budget, _estimate_msg_budget_tokens,
     _last_assistant_index, _model_threshold_key_rank, _pending_tool_round, _reasoning_details_text_chars,
-    _redact_compaction_text, _tc_get, _tool_calls_by_id, resolve_model_threshold, RefillWatch,
+    _redact_compaction_text, _tc_get, resolve_model_threshold, RefillWatch,
     CompactionWindowMixin, summary_tail_offset, summary_view, lean_tail_budget, with_skill_safety_rule,
     _caller_attempt_is_current, _raise_if_stale_attempt,
 )
@@ -60,7 +60,6 @@ from agent.compaction.summary import (
     PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, StaleHeldHistory, _archive_watermark_for, _prune_stale_reasoning_replay,
     _strip_persistence_markers, drop_shadowed_checkpoints, salvage_grown_transcript, stamp_db_persisted_markers,
     label_records_before_summary, SummaryDispatchMixin, SummaryGenerationMixin, format_tool_result_for_summary,
-    render_tool_call_for_summary, render_tool_calls_for_summary,
 )
 from agent.compaction.summary_input import PreLlmSkipMixin, SummaryInputSamplingMixin, call_arguments
 from agent.compaction.ui.telemetry import CompressionTelemetryMixin
@@ -88,6 +87,7 @@ from session_rules import voice_transcripts as _voice_transcripts
 from persistence.core.errors import PersistenceError
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from tools.todo_tool import TODO_INJECTION_HEADER
+from session_rules.tool_result_pairing import ToolPosition, tool_result_positions
 from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSION_CONTINUATION_USER_CONTENT,
     HISTORICAL_TASK_HEADING, LEGACY_SUMMARY_PREFIX, MAX_ITERATIONS_SUMMARY_REQUEST, MODEL_ONLY_DISPLAY_METADATA_KEY,
@@ -1384,15 +1384,16 @@ class ContextCompressor(
         # Legacy records carry the JSON form typed input sends, so the input cap counts its escaped quotes too.
         return call_arguments(args) if self.tail_mode == "legacy" else args
 
-    def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
-        return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)
-
-    def _serialize_records_for_summary(self, turns: list[dict[str, Any]]) -> list[str]:
+    def _serialize_records_for_summary(
+        self, turns: list[dict[str, Any]], positions: dict[int, ToolPosition] | None = None,
+    ) -> list[str]:
         """Serialize turns into labeled, redacted records with ``#N`` tool-call/result pairing."""
         # Lazy import: agent_runtime_helpers pulls heavy transitive imports.
         from agent.agent_runtime_helpers import strip_think_blocks
-        parts, call_index, call_count = [], {}, 0
-        for msg in turns:
+        if positions is None:
+            positions = tool_result_positions(turns)
+        parts, call_index = [], {}
+        for i, msg in enumerate(turns):
             role = msg.get("role", "unknown")
             content = _voice_transcripts.user_row_content(msg)
             if isinstance(content, list):
@@ -1403,13 +1404,11 @@ class ContextCompressor(
             if role == "assistant" and content:
                 content = strip_think_blocks(None, content)
             if role == "tool":
-                parts.append(format_tool_result_for_summary(msg, call_index, content))
+                match = call_index.get(positions[i]) if i in positions else None
+                parts.append(format_tool_result_for_summary(msg, match, content))
                 continue
-            if role == "assistant" and msg.get("tool_calls", []):
-                block, call_count = render_tool_calls_for_summary(
-                    msg["tool_calls"], self._render_tool_call_for_summary, call_index, call_count,
-                )
-                content += block
+            if role == "assistant" and (calls := msg.get("tool_calls")):
+                content += self._render_tool_calls_for_summary(i, calls, call_index)
             parts.append(f"[{role.upper()}]: {content}")
         return label_records_before_summary(turns, parts)
 

@@ -258,6 +258,19 @@ def test_result_named_by_another_id_of_the_call_stays_its_tool_result(call: dict
     assert ["the output" in m["content"] for m in messages if m["role"] == "tool"] == [True]
 
 
+def test_reusing_one_alias_retires_the_whole_older_call() -> None:
+    turns = [
+        _calls_row({"id": "c|old"}),
+        _calls_row({"id": "c"}),
+        {"role": "tool", "tool_call_id": "c|old", "content": "current"},
+        {"role": "tool", "tool_call_id": "old", "content": "late"},
+    ]
+    messages = _typed(turns, (0, len(turns)))
+    results = [m["content"] for m in messages if m["role"] == "tool"]
+    assert results[0] == _NO_RESULT and "current" in results[1]
+    assert any("late" in m["content"] for m in messages if m["role"] == "assistant")
+
+
 def test_result_goes_to_the_call_with_exactly_its_id_first() -> None:
     """Call ``a`` also carries the id ``b``, but one result answers one call."""
     turns = [

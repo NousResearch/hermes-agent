@@ -40,7 +40,32 @@ _SHOW_PROPS = ("MainPID", "ActiveState", "UnitFileState", "FragmentPath", "ExecS
 _TIMEOUT = 30
 #: The transient unit a ``--detach`` run is (``<prefix><seconds>.service``): what it starts dies with it.
 DETACHED_UNIT_PREFIX = "hermes-backend-migration-"
+# Transient scopes created for gateway terminal tool calls (foreground and background): gateway shutdown
+# kills their processes (process_registry.kill_all / reap_foreground_scopes) even though they sit outside
+# the gateway's own .service cgroup. Restart-safe cron/managed-worker scopes use other suffixes.
+_TOOL_SCOPE_PREFIXES = ("hermes-fg-", "hermes-worker-proc_")
 HEALTH_TIMEOUT = 3  # seconds for the by-hand plan's one GET /api/health
+
+
+def _service_in_cgroup(cgroup: Optional[str]) -> Optional[str]:
+    units = [part for part in (cgroup or "").split("/")
+             if part.endswith(".service") and not part.startswith("user@")]
+    return units[-1] if units else None
+
+
+def _scope_owner_service(scope: str) -> Optional[str]:
+    """The systemd service owning a gateway-killed terminal scope, or None when unreadable."""
+    from hermes_cli.update_cmd_posix_pause import _pid_cgroup, _ppid
+    pid, seen = os.getpid(), set()
+    while (pid := _ppid(pid)) > 1 and pid not in seen:
+        seen.add(pid)
+        if unit := _service_in_cgroup(_pid_cgroup(pid)):
+            return unit
+    if scope.startswith("hermes-fg-"):
+        from terminal_backends.local import foreground_scope_pid
+        if (owner_pid := foreground_scope_pid(scope)) is not None:
+            return _service_in_cgroup(_pid_cgroup(owner_pid))
+    return None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1416,12 +1441,15 @@ class SystemHost:
         return {"pid": proc.pid}
 
     def own_unit(self) -> Optional[str]:
-        """The systemd service whose cgroup this process is in (not the user manager itself), or None:
-        read from ``/proc/self/cgroup``, never inferred from how the process was started."""
+        """The systemd service whose cgroup or gateway-killed terminal scope this process is in (not
+        the user manager itself), or None: read from ``/proc``, never inferred from how the process
+        was started."""
         from hermes_cli.update_cmd_posix_pause import _pid_cgroup
-        units = [part for part in (_pid_cgroup() or "").split("/")
-                 if part.endswith(".service") and not part.startswith("user@")]
-        return units[-1] if units else None
+        cgroup = _pid_cgroup() or ""
+        if unit := _service_in_cgroup(cgroup):
+            return unit
+        scopes = [part for part in cgroup.split("/") if part.endswith(".scope")]
+        return _scope_owner_service(scopes[-1]) if scopes and scopes[-1].startswith(_TOOL_SCOPE_PREFIXES) else None
 
     def old_unit_active(self, rec: dict) -> Optional[bool]:
         if rec["supervisor"] == "launchd":

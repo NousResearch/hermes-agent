@@ -408,7 +408,9 @@ def test_refusals_name_the_profile_in_the_commands_they_offer(home, work, spawne
     r = client.post("/api/gateway/migrate/backends/apply", params={"profile": "work"}, json={})
     assert r.status_code == 409 and r.json()["error"] == "unfinished_run"
     assert r.json()["command"] == "hermes -p work gateway migrate --backends --apply"
-    assert "hermes -p work gateway migrate --backends --apply" in r.json()["message"]
+    msg = r.json()["message"]
+    assert "hermes -p work gateway migrate --backends --apply" in msg
+    assert "first" not in msg and "and exits" in msg and "second time" in msg
 
     monkeypatch.setattr(FakeHost, "same_process", lambda self, pid, start_time: True)
     engine.write_manifest(work, _manifest("running", pid=_PID, pid_start_time=1))

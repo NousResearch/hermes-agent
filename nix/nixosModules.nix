@@ -271,7 +271,10 @@
       commonUnitEnvironment = {
         HOME = cfg.stateDir;
       }
-      // common.processEnvironment { inherit hermesHome; }
+      // common.processEnvironment {
+        inherit hermesHome;
+        managedSystem = if cfg.managed then "true" else "false";
+      }
       // common.backendSessionEnvironment { inherit cfg; };
 
       unitPath = common.processPath { inherit pkgs cfg; };
@@ -529,6 +532,7 @@
                     run = asUser;
                     pipeSources = true;
                     stateDirs = common.stateSubdirs;
+                    managedSystem = if cfg.managed then "nixos" else null;
                     modes = {
                       config = configYamlMode;
                       env = "0640";

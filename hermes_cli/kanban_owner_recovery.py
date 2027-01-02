@@ -341,3 +341,14 @@ def managed_run_exit_code(conn, task_id, worker_pid, claim_lock):
     result, bound = latest('worker_result'), latest('worker_bound')
     pids = {worker_pid, *([bound.get('pid')] if bound.get('claim_lock') == claim_lock else [])}
     return result.get('exit_code') if result.get('claim_lock') == claim_lock and result.get('pid') in pids else None
+
+
+def process_stamps_agree(recorded: str, current: str | None) -> bool | None:
+    """Whether two ``_process_fingerprint`` stamps (``"<epoch>|<start time>"``) name the same process.
+    ``None`` when that is unproven: ``current`` could not be read, or an epoch part readable in one
+    is missing from the other and nothing else differs."""
+    if current is None or recorded == current:
+        return None if current is None else True
+    (epoch, start), (epoch_now, start_now) = recorded.rsplit("|", 1), current.rsplit("|", 1)
+    parts = zip(epoch.partition(":")[::2], epoch_now.partition(":")[::2])
+    return False if start != start_now or any(a != b for a, b in parts if a and b) else None

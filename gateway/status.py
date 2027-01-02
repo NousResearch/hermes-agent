@@ -471,14 +471,14 @@ def _get_process_start_time(pid: int) -> Optional[int]:
     we fall back to ``psutil.Process(pid).create_time()`` — a float epoch
     timestamp — quantized to an int (centiseconds) for stable equality.
 
-    The two sources are never mixed on a single platform: ``/proc`` always
-    succeeds first on Linux, and always fails on macOS/Windows so psutil is
-    always used there.  Because the guard only compares the value recorded at
+    The two sources are never mixed on a single platform: on Linux a failed
+    ``/proc`` read is ``None``, never psutil's other unit, and macOS/Windows
+    have no ``/proc`` so psutil is always used there.  Because the guard only compares the value recorded at
     spawn against the live value *on the same host*, the differing units across
     platforms are irrelevant — only same-source equality matters.
     """
     ticks = process_start_time_stdlib(pid)
-    if ticks is not None:
+    if ticks is not None or sys.platform == "linux":
         return ticks
 
     # No /proc (macOS / Windows): psutil, quantized to centiseconds for stable equality.

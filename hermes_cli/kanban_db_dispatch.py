@@ -266,7 +266,7 @@ def reap_worker_zombies() -> list[int]:
 def _pid_alive(pid: Optional[int]) -> bool:
     """Return True if ``pid`` is still running on this host.
 
-    Uses ``gateway.status._pid_exists`` (OpenProcess on Windows, ``os.kill(pid, 0)``
+    Uses ``pid_exists_stdlib`` (OpenProcess on Windows, ``os.kill(pid, 0)``
     on POSIX). **DO NOT** call ``os.kill(pid, 0)`` directly on Windows — there
     ``sig=0`` is ``CTRL_C_EVENT`` broadcast to the console group, potentially
     killing unrelated processes.
@@ -278,8 +278,8 @@ def _pid_alive(pid: Optional[int]) -> bool:
     """
     if not pid or pid <= 0:
         return False
-    from gateway.status import _pid_exists
-    if not _pid_exists(int(pid)):
+    from hermes_cli._subprocess_compat import pid_exists_stdlib  # psutil reports a failed /proc read as death
+    if not pid_exists_stdlib(int(pid)):
         return False
     if sys.platform == "linux":
         try:
@@ -290,9 +290,8 @@ def _pid_alive(pid: Optional[int]) -> bool:
                         if "Z" in line.split(":", 1)[1]:
                             return False
                         break
-        except (FileNotFoundError, PermissionError, OSError):
-            # proc entry gone → already reaped; treat as dead.
-            pass
+        except OSError:
+            pass  # unreadable: keep the existence answer
     elif sys.platform == "darwin":
         try:
             proc = subprocess.run(
@@ -338,35 +337,34 @@ def _worker_alive(pid: Optional[int], started_at) -> bool:
     recorded by ``_set_worker_pid``; after a reboot (or any PID recycle) an unrelated process can own
     the number, so bare existence is never enough to extend a claim or to signal. A legacy row without
     a fingerprint keeps the existence answer: killing it is the pre-fingerprint behaviour and the row is
-    rewritten with a fingerprint on its next spawn. An UNVERIFIED spawn also keeps the existence answer
-    (a claim is never released beside a possibly-live worker) but ``_terminate_reclaimed_worker``
-    refuses to signal it."""
-    if not _kb._pid_alive(pid):
-        return False
-    if started_at == UNVERIFIED_WORKER_FINGERPRINT:
+    rewritten with a fingerprint on its next spawn. An unproven identity also keeps that answer (a claim is
+    never released beside a possibly-live worker) but ``_terminate_reclaimed_worker`` refuses to signal it."""
+    return _kb._pid_alive(pid) and not _pid_recycled(pid, started_at)
+
+
+def _is_our_worker(pid: Optional[int], started_at) -> Optional[bool]:
+    """Whether a live ``pid`` is the process fingerprinted at spawn. ``None`` = unproven: the UNVERIFIED
+    marker, or a fingerprint that cannot be fully read now (not a death). A ``None`` fingerprint is a legacy
+    row, always ours; an integer one (written before the boot witness) compares the start time only."""
+    if started_at is None or not pid:
         return True
-    return not _pid_recycled(pid, started_at)
+    if started_at == UNVERIFIED_WORKER_FINGERPRINT:
+        return None
+    if isinstance(started_at, str) and "|" in started_at:
+        from hermes_cli.kanban_owner_recovery import process_stamps_agree
+        return process_stamps_agree(started_at, _process_fingerprint(int(pid)))
+    from gateway.status import _start_times_agree, get_process_start_time
+    if (current := get_process_start_time(int(pid))) is None:
+        return None
+    try:
+        return _start_times_agree(current, started_at)
+    except (TypeError, ValueError):
+        return False
 
 
 def _pid_recycled(pid: Optional[int], started_at) -> bool:
-    """True when a live ``pid`` is NOT the process fingerprinted at spawn (or the fingerprint can no
-    longer be read). Signalling it would hit a stranger. ``None`` fingerprint = legacy row, never
-    recycled; the UNVERIFIED marker is always foreign. An integer fingerprint (rows written before the
-    boot witness was added) compares the start time only."""
-    if started_at is None or not pid:
-        return False
-    if started_at == UNVERIFIED_WORKER_FINGERPRINT:
-        return True
-    if isinstance(started_at, str) and "|" in started_at:
-        return _process_fingerprint(int(pid)) != started_at
-    from gateway.status import _start_times_agree, get_process_start_time
-    current = get_process_start_time(int(pid))
-    if current is None:
-        return True
-    try:
-        return not _start_times_agree(current, started_at)
-    except (TypeError, ValueError):
-        return True
+    """True when a live ``pid`` is proven NOT to be the process fingerprinted at spawn."""
+    return _is_our_worker(pid, started_at) is False
 
 
 def _kill_fn(signal_fn) -> Optional[Callable[[int, int], None]]:
@@ -424,12 +422,13 @@ def _terminate_reclaimed_worker(
     kill = _kill_fn(signal_fn)
     if kill is None:
         return info
-    if started_at == UNVERIFIED_WORKER_FINGERPRINT:
+    alive, ours = _kb._pid_alive(pid), _is_our_worker(pid, started_at)
+    if ours is None and (alive or started_at == UNVERIFIED_WORKER_FINGERPRINT):
         # Never signal by bare number: a dead PID is "gone" (reclaim proceeds), a live one is held.
         info["signal_refused"] = True
-        info["terminated"] = not _kb._pid_alive(pid)
+        info["terminated"] = not alive
         return info
-    if _kb._pid_alive(pid) and _pid_recycled(pid, started_at):
+    if alive and ours is False:
         info["terminated"] = True
         info["pid_recycled"] = True
         return info
@@ -446,7 +445,7 @@ def _terminate_reclaimed_worker(
     if _poll_worker_exit(pid, started_at):
         info["terminated"] = True
         return info
-    if _worker_alive(pid, started_at):
+    if _kb._pid_alive(pid) and _is_our_worker(pid, started_at):
         if not _sigkill(kill, pid):
             return info
         info["sigkill"] = True
@@ -637,8 +636,8 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
         pid = int(row["worker_pid"])
         tid = row["id"]
         started_at = _kb._row_get(row, "worker_started_at")
-        if started_at == UNVERIFIED_WORKER_FINGERPRINT and _kb._pid_alive(pid):
-            # Fingerprint capture failed at spawn: we cannot prove this live PID is our worker, so
+        if (ours := _is_our_worker(pid, started_at)) is None and _kb._pid_alive(pid):
+            # No fingerprint from the spawn, or none readable now: this live PID may not be our worker, so
             # it is neither signalled nor released beside (duplicate). It is reclaimed once it exits.
             _kb._log.warning("kanban: task %s worker pid %s exceeded max runtime but has no verified "
                              "identity; not signalled", tid, pid)
@@ -648,12 +647,13 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
         # mismatch) is never signalled: the worker is already gone.
         killed = False
         kill = _kill_fn(signal_fn)
-        if kill is not None and not (_kb._pid_alive(pid) and _pid_recycled(pid, started_at)):
+        if kill is not None and not (_kb._pid_alive(pid) and ours is False):
             with contextlib.suppress(ProcessLookupError, OSError):
                 kill(pid, signal.SIGTERM)
-            # Short polling wait — no time.sleep on the write txn.
-            _poll_worker_exit(pid, started_at)
-            if _worker_alive(pid, started_at):
+            _poll_worker_exit(pid, started_at)  # before the write txn: never sleep inside it
+            if (ours := _is_our_worker(pid, started_at)) is None and _kb._pid_alive(pid):
+                continue  # unreadable since the SIGTERM: held like the unproven worker above
+            if ours and _kb._pid_alive(pid):
                 killed = _sigkill(kill, pid)
 
         error = f"elapsed {int(elapsed)}s > limit {limit}s"

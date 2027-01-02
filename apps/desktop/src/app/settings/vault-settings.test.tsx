@@ -116,6 +116,22 @@ describe('VaultSettings search in the redesign', () => {
     expect(screen.getByText('Travel card')).toBeTruthy()
   })
 
+  it('shows every item after a switch to the classic layout, which has no filter controls', async () => {
+    $shellChoice.set(true)
+    requestGateway.mockResolvedValue({ items: items(6), sources: [] })
+    renderVault()
+
+    await screen.findByText('6 saved')
+    fireEvent.change(search()!, { target: { value: 'github' } })
+    expect(screen.queryByText('Travel card')).toBeNull()
+
+    act(() => $shellChoice.set(false))
+
+    expect(search()).toBeNull()
+    expect(screen.getByText('6 saved')).toBeTruthy()
+    expect(screen.getByText('Travel card')).toBeTruthy()
+  })
+
   it('leaves a short list without a search box', async () => {
     $shellChoice.set(true)
     requestGateway.mockResolvedValue({ items: items(5), sources: [] })

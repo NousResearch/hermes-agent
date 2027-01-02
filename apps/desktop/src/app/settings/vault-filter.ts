@@ -9,12 +9,14 @@ interface VaultFilterable {
   kind: string
   label: string
   origin: null | string
+  /** Every site of a login that covers several; single-site items send only `origin`. */
+  allowed_origins?: null | readonly string[]
   identifier?: null | string
 }
 
 const normalize = (value: null | string | undefined) => (value ?? '').trim().toLocaleLowerCase()
 
-/** Items of `kind` whose label, identifier or site contains `query` (case-insensitive). */
+/** Items of `kind` whose label, identifier or any site contains `query` (case-insensitive). */
 export function filterVaultItems<T extends VaultFilterable>(
   items: readonly T[],
   query: string,
@@ -25,7 +27,9 @@ export function filterVaultItems<T extends VaultFilterable>(
   return items.filter(
     item =>
       (kind === 'all' || item.kind === kind) &&
-      [item.label, item.identifier, item.origin].some(value => normalize(value).includes(needle))
+      [item.label, item.identifier, item.origin, ...(item.allowed_origins ?? [])].some(value =>
+        normalize(value).includes(needle)
+      )
   )
 }
 

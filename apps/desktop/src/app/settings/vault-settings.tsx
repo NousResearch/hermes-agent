@@ -34,6 +34,7 @@ import { requestGatewayForAgent } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import { $gatewayState } from '@/store/session'
 import { $settingsScopeProfile } from '@/store/settings-scope'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { CONTROL_TEXT } from './constants'
 import { settingsScopeProfile, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
@@ -74,6 +75,7 @@ export interface VaultItem {
   kind: string
   label: string
   origin: null | string
+  allowed_origins?: null | readonly string[]
   created_at: string
   revision?: null | number
   identifier?: null | string
@@ -396,6 +398,8 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   }, [data, externalSources, sourcesFailed])
 
   const { visible: visibleItems, ...filter } = useVaultFilter(items, owner)
+  // Classic has no filter controls, so it always lists everything.
+  const listedItems = usePortalShell() ? visibleItems : items
 
   // Clears the secret fields with the rest of the form — the password/CVC
   // never outlive the dialog.
@@ -555,7 +559,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     [invalidate, requestGateway]
   )
 
-  const credentialRows = visibleItems.map(item => (
+  const credentialRows = listedItems.map(item => (
     <VaultCredentialRow
       item={item}
       key={item.id}

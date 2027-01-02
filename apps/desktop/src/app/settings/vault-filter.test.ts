@@ -19,6 +19,19 @@ describe('filterVaultItems', () => {
     expect(ids('  ', 'all')).toEqual(['1', '2', '3'])
   })
 
+  it('finds a login by any of its websites, the first one included', () => {
+    const shop = {
+      kind: 'login',
+      label: 'Shop',
+      origin: 'https://shop.example.com',
+      allowed_origins: ['https://shop.example.com', 'https://shop.example.co.uk']
+    }
+
+    expect(filterVaultItems([shop], 'CO.UK', 'all')).toEqual([shop])
+    expect(filterVaultItems([shop], 'example.com', 'all')).toEqual([shop])
+    expect(filterVaultItems([shop], 'co.uk', 'payment')).toEqual([])
+  })
+
   it('applies kind and search together', () => {
     expect(ids('', 'address')).toEqual(['3'])
     expect(ids('work', 'payment')).toEqual([])

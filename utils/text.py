@@ -4,6 +4,7 @@ ECMA-48: CSI, OSC (BEL/ST), DCS/SOS/PM/APC, nF, Fp/Fe/Fs and 8-bit C1 controls."
 
 import re
 import sys
+from collections.abc import Iterator
 
 # A new control-string introducer starts a fresh match after truncated output. A doubled ESC is one
 # escaped byte (tmux passthrough wraps a sequence in `ESC P tmux; ... ESC \` and doubles each inner
@@ -69,6 +70,11 @@ def strip_ansi(text: str) -> str:
     if not text or not _HAS_ESCAPE.search(text):
         return text
     return _ANSI_ESCAPE_RE.sub("", text)
+
+
+def ansi_spans(text: str) -> Iterator[tuple[int, int]]:
+    """``(start, end)`` of each sequence :func:`strip_ansi` removes from *text*."""
+    return (match.span() for match in _ANSI_ESCAPE_RE.finditer(text))
 
 
 def sanitize_display_text(text: str) -> str:

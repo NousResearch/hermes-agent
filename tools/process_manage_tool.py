@@ -44,6 +44,7 @@ PROCESS_SCHEMA = {
                 "description": "Max seconds for 'wait'.",
                 "minimum": 1
             },
+            "until": {"type": "string", "description": "'wait' returns once this text is printed."},
             "offset": {
                 "type": "integer",
                 "description": "Log line offset (default: last 200)."
@@ -75,7 +76,7 @@ def _list_processes(task_id) -> dict:
 _SESSION_ACTIONS = {
     "poll": (lambda sid, a: process_registry.poll(sid, acknowledge=a.get("acknowledge") is True), True),
     "log": (lambda sid, a: process_registry.read_log(sid, offset=a.get("offset"), limit=a.get("limit", 200)), True),
-    "wait": (lambda sid, a: process_registry.wait(sid, timeout=a.get("timeout")), True),
+    "wait": (lambda sid, a: process_registry.wait(sid, timeout=a.get("timeout"), until=a.get("until")), True),
     "kill": (lambda sid, a: process_registry.kill_process(sid), True),
     "write": (lambda sid, a: process_registry.write_stdin(sid, str(a.get("data", ""))), False),
     "submit": (lambda sid, a: process_registry.submit_stdin(sid, str(a.get("data", ""))), False),

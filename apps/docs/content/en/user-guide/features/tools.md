@@ -258,6 +258,7 @@ terminal(command="pytest -v tests/", background=true)
 process(action="list")       # Show all running processes
 process(action="poll", session_id="proc_abc123")   # Check status
 process(action="wait", session_id="proc_abc123")   # Block until done
+process(action="wait", session_id="proc_abc123", until="listening on")  # ...or until it prints this
 process(action="log", session_id="proc_abc123")    # Full output
 process(action="kill", session_id="proc_abc123")   # Terminate
 process(action="write", session_id="proc_abc123", data="y")  # Send input
@@ -274,6 +275,14 @@ approval checks as any background command. Shapes that mix in other commands
 wrappers, command substitutions (`$(...)`, backticks, `<(...)`) and commands
 whose approval category would change without the `&` are still refused with
 guidance, because Hermes cannot safely tell which part should keep running.
+
+### Waiting for a line of output
+
+`wait` with `until` returns as soon as the process prints that text (plain text, colours ignored),
+with `status: "matched"` and the matched line in `output`, and the process keeps running. Text printed before the wait began counts, so
+a server that is already up matches at once. Each match uses up the output before it: the next wait for
+`Compiled` in a watch-mode build returns on the next rebuild, not the old line. To be told about a line
+later, without waiting for it, start the process with `notify=["text"]` instead.
 
 ### Repeated waits on a quiet process
 

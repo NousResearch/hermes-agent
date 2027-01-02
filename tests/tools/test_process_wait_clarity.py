@@ -1,8 +1,16 @@
 """Tests for process wait timeout-result clarity (not-an-error semantics)."""
 
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
 import pytest
 
 from terminal_backends.process_registry import ProcessRegistry
+
+ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture
 def registry(tmp_path, monkeypatch):
@@ -134,3 +142,65 @@ class TestWaitYieldRelease:
             assert out["r"]["status"] == "timeout"
         finally:
             registry.kill_process(sid)
+
+
+class TestWaitUntil:
+    """``wait(until=...)`` ends when the awaited text is printed; each match uses up the output before it."""
+
+    def test_returns_while_the_process_runs_and_each_print_matches_once(self, registry, tmp_path, monkeypatch):
+        session = registry.spawn_local(
+            r"printf '\033[38;2;80;250;123mlist\033[0mening\nlistening\n'; sleep 30", cwd=str(tmp_path), task_id="t-until")
+        try:
+            results = [registry.wait(session.id, timeout=t, until="listening") for t in (20, 20, 1)]
+            assert [r["status"] for r in results] == ["matched", "matched", "timeout"]
+            assert results[0]["process_running"] is True and not session.exited
+            # Logs after the match push it out of the tail: the shown part starts at the matched line, and its
+            # end goes through neither a secret nor a colour code.
+            for edge in ("ghp_" + "A1b2" * 9, "\033[38;2;80;250;123m"):
+                line = "\033[32mready on :4321\033[0m\n"
+                session.append_output(line + "log " * ((990 - len(line)) // 4) + edge + " more" * 600 + "\n")
+                shown = registry.wait(session.id, timeout=5, until="ready on")["output"]
+                assert shown.startswith("ready on :4321\nlog ") and len(shown) > 900
+                assert not any(part in shown for part in ("ghp_", "38;2", "\033"))
+        finally:
+            registry.kill_process(session.id)
+        # Exited, its reader still draining: the exit is the answer, not a match.
+        session.append_output("ready on :4321\n")
+        draining = iter((True, False))
+        monkeypatch.setattr(registry, "_reader_finalizing", lambda _session: next(draining))
+        assert registry.wait(session.id, timeout=5, until="ready on")["status"] == "exited"
+
+    def test_matches_output_of_a_sandbox_process(self, registry, tmp_path):
+        from terminal_backends.local import LocalEnvironment
+
+        session = registry.spawn_via_env(
+            LocalEnvironment(cwd=str(tmp_path)), "echo listening; sleep 30", cwd=str(tmp_path), task_id="t-until-env")
+        try:
+            assert registry.wait(session.id, timeout=20, until="listening")["status"] == "matched"
+        finally:
+            registry.kill_process(session.id)
+
+    @pytest.mark.platforms("posix")
+    def test_the_next_turns_worker_does_not_match_the_same_line_again(self, tmp_path):
+        """Each managed turn is a new process that reads the output log from the start."""
+        home, rebuild = tmp_path / "home", tmp_path / "rebuild"
+        home.mkdir()
+        env = {k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "PYTHONPATH")}
+        env.update(HERMES_HOME=str(home), PYTHONPATH=str(ROOT))
+
+        def turn(body):
+            code = ("import json, os, pathlib\nfrom agent import runtime_session_store\n"
+                    "runtime_session_store._worker_process = True\n"
+                    f"from terminal_backends.process_registry import process_registry as r\n{body}\nos._exit(0)\n")
+            out = subprocess.run([sys.executable, "-c", code], env=env, cwd=ROOT, capture_output=True, text=True,
+                                 encoding="utf-8", timeout=90, check=False)
+            return json.loads(out.stdout.strip().splitlines()[-1])
+
+        command = f"echo Compiled; until [ -e {rebuild} ]; do sleep 0.1; done; echo Compiled; sleep 60"
+        sid, first = turn(f"s = r.spawn_local({command!r}, cwd={str(tmp_path)!r})\n"
+                          "print(json.dumps([s.id, r.wait(s.id, timeout=30, until='Compiled')['status']]), flush=True)")
+        again, rebuilt = turn(
+            f"r.recover_from_checkpoint()\nold = r.wait({sid!r}, timeout=3, until='Compiled')['status']\n"
+            f"pathlib.Path({str(rebuild)!r}).touch()\nnew = r.wait({sid!r}, timeout=30, until='Compiled')['status']\n"
+            f"r.kill_process({sid!r})\nprint(json.dumps([old, new]), flush=True)")
+        assert (first, again, rebuilt) == ("matched", "timeout", "matched")

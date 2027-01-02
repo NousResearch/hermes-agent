@@ -49,7 +49,7 @@ from terminal_backends.process_registry_results import (
 from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
-from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
+from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout, until_match, wait_timeout_result
 from terminal_backends.process_stdin.command_check import checked
 from tools.process_registry_stdin import send_pty_eof, write_pty
 
@@ -173,6 +173,7 @@ class ProcessSession:
     _heartbeat_last: float = field(default=0.0, repr=False)          # time of the last heartbeat (or spawn)
     _heartbeat_total_at_last: int = field(default=0, repr=False)     # total_output_chars at that moment
     _heartbeat_seq: int = field(default=0, repr=False)
+    _until_mark: int = field(default=0, repr=False)          # total_output_chars an ``until`` wait matched up to
     _watch_hits: int = field(default=0, repr=False)          # total matches delivered
     _watch_suppressed: int = field(default=0, repr=False)    # matches dropped by rate limit
     _watch_disabled: bool = field(default=False, repr=False) # permanently killed after strike limit
@@ -247,7 +248,7 @@ _CHECKPOINT_FIELDS = (
     "started_at", "task_id", "owner_task_id", "owner_home", "session_key",
     *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
     "parent_session_id", "notify_on_complete", "completion_output_chars", "watch_patterns",
-    "heartbeat_seconds", "persist_on_release", "output_log")
+    "heartbeat_seconds", "persist_on_release", "output_log", "_until_mark")
 _CHECKPOINT_DEFAULTS = {
     f.name: ([] if f.name == "watch_patterns" else f.default)
     for f in ProcessSession.__dataclass_fields__.values()
@@ -1556,11 +1557,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             self._completion_consumed.add(session.id)
         return result
 
-    def wait(self, session_id: str, timeout: int | None = None) -> dict:
-        """Block until the process exits, the timeout elapses, the user interrupts, or a
-        mid-turn user message (steer/redirect → ``request_yield``) releases the wait.
+    def wait(self, session_id: str, timeout: int | None = None, until: str | None = None) -> dict:
+        """Block until the process exits, prints *until* (``until_match``), the timeout elapses, the user
+        interrupts, or a mid-turn user message (steer/redirect → ``request_yield``) releases the wait.
         ``timeout`` defaults to (and is clamped by) TERMINAL_TIMEOUT. Returns a dict
-        with status exited|timeout|interrupted|not_found|error and an output snapshot."""
+        with status exited|matched|timeout|interrupted|not_found|error and an output snapshot."""
         from tools.context import consume_yield as _consume_yield, is_interrupted as _is_interrupted
 
         max_timeout = max_wait_timeout()
@@ -1586,6 +1587,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             if session.exited and not self._reader_finalizing(session):
                 self._completion_consumed.add(session.id)
                 result = self._exit_snapshot(session, "exited")
+            elif until and (shown := until_match(session, until)) is not None:
+                result = {"status": "matched", "command": session.command, "output": shown, "process_running": True}
+                self._write_checkpoint()  # the next turn's worker reads the output log from the start again
             elif _is_interrupted():
                 result = {
                     "status": "interrupted", "command": session.command, "output": output_tail(session, 1000),
@@ -1607,20 +1611,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            session._completion_event.wait(timeout=min(1.0, remaining))
-        result = {
-            "status": "timeout", "command": session.command, "output": output_tail(session, 1000),
-            # Not a failure — models re-issued identical waits after misreading this as an error.
-            "process_running": True}
-        base_note = (
-            f"Wait window of {effective_timeout}s elapsed — the process is still running. This is not an error.")
-        if session.started_at:
-            base_note += f" Uptime: {int(time.time() - session.started_at)}s."
-        # Only the caller-facing policy knows whether an exit message can reach this turn.
-        if not session.notify_on_complete:
-            base_note += " Poll again later or wait again for the result."
-        result["timeout_note"] = f"{timeout_note}. {base_note}" if timeout_note else base_note
-        return result
+            session._completion_event.wait(timeout=min(0.25 if until else 1.0, remaining))
+        return wait_timeout_result(session, effective_timeout, timeout_note, until)
 
     @staticmethod
     def _exit_snapshot(session: ProcessSession, status: str) -> dict:

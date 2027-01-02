@@ -20,7 +20,7 @@
   <a href="https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile"><img src="assets/google-play-badge.png" width="134" height="40" alt="在 Google Play 下载 Android 版 Hermes Agent"></a>
 </p>
 
-<p align="center" dir="ltr"><a href="README.md">English</a> · <a href="README.es.md">Español</a> · <strong>简体中文</strong> · <a href="README.ur-pk.md">اردو</a></p>
+<p align="center" dir="ltr"><a href="README.md">English</a> · <a href="README.es.md">Español</a> · <strong>简体中文</strong> · <a href="README.ur-pk.md">اردو</a> · <a href="README.ar.md" lang="ar" dir="rtl">العربية</a> · <a href="README.de.md" lang="de">Deutsch</a></p>
 
 Hermes 会记住你的偏好，检索过去的对话，并将复杂任务的处理方法整理成可复用的技能。你可以在电脑或服务器上运行 Hermes，随时用手机继续对话。
 

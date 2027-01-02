@@ -22,7 +22,7 @@
   <a href="https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile"><img src="assets/google-play-badge.png" width="134" height="40" alt="اینڈرائیڈ کے لیے Google Play سے ہرمیس ایجنٹ ڈاؤن لوڈ کریں"></a>
 </p>
 
-<p align="center" dir="ltr"><a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>اردو</strong></p>
+<p align="center" dir="ltr"><a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>اردو</strong> · <a href="README.ar.md" lang="ar" dir="rtl">العربية</a> · <a href="README.de.md" lang="de">Deutsch</a></p>
 
 ہرمیس آپ کی ترجیحات یاد رکھتا ہے، پچھلی گفتگو میں تلاش کرتا ہے اور پیچیدہ کاموں کو دوبارہ استعمال کے قابل مہارتوں میں بدلتا ہے۔ اسے اپنے کمپیوٹر یا سرور پر چلائیں اور فون سے گفتگو جاری رکھیں۔
 

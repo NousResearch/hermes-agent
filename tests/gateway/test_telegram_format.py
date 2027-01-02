@@ -19,6 +19,7 @@ from gateway.config import PlatformConfig
 # ---------------------------------------------------------------------------
 from plugins.platforms.telegram.adapter import TelegramAdapter, _strip_mdv2
 from plugins.platforms.telegram.telegram_markdown import _escape_mdv2, _wrap_markdown_tables
+from tests.fakes.platforms.telegram_standin import mdv2_error
 
 
 def _assert_balanced_mdv2_code_entities(text: str) -> None:
@@ -137,6 +138,142 @@ class TestFormatMessageCodeBlocks:
         result = adapter.format_message(text)
         assert r"echo \`hostname\`" in result
 
+    def test_quoted_triple_backticks_do_not_steal_a_real_fence(self, adapter):
+        r"""A ``` run quoted inside a line must not swallow the block below it."""
+        text = "⚙️ pattern a|```|b\nsecond line\n```\nls -la\n```"
+        result = adapter.format_message(text)
+        assert result == "⚙️ pattern a\\|\\`\\`\\`\\|b\nsecond line\n```\nls -la\n```"
+        _assert_balanced_mdv2_code_entities(result)
+        assert mdv2_error(result) is None
+
+    def test_cross_line_quoted_runs_stay_literal(self, adapter):
+        r"""Two quoted ``` runs on different lines must stay escaped literals instead of pairing."""
+        text = "⚙️ a|```|b\nprose line\n⚙️ c|```|d"
+        result = adapter.format_message(text)
+        assert result == "⚙️ a\\|\\`\\`\\`\\|b\nprose line\n⚙️ c\\|\\`\\`\\`\\|d"
+        _assert_balanced_mdv2_code_entities(result)
+        assert mdv2_error(result) is None
+
+    def test_quoted_run_elsewhere_leaves_lead_in_fence_protected(self, adapter):
+        r"""A quoted run earlier in the message must not steal a later lead-in fence's closer."""
+        text = "⚙️ a|```|b then\nHere is the code: ```python\nprint('hi')\n```"
+        result = adapter.format_message(text)
+        assert result == "⚙️ a\\|\\`\\`\\`\\|b then\nHere is the code: ```python\nprint('hi')\n```"
+        _assert_balanced_mdv2_code_entities(result)
+        assert mdv2_error(result) is None
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                "First: ```python\nx\n```\nNext-1. item\n```\ny\n```",
+                "First: ```python\nx\n```\nNext\\-1\\. item\n```\ny\n```",
+            ),
+            (
+                "First: ```python\nx\n```\nNext-1. item\n```bash\ny\n```",
+                "First: ```python\nx\n```\nNext\\-1\\. item\n```bash\ny\n```",
+            ),
+            (
+                "⚙️ a|```|b\nFirst: ```python\nx\n```\nNext-1. (item)\n```\ny\n```",
+                "⚙️ a\\|\\`\\`\\`\\|b\nFirst: ```python\nx\n```\nNext\\-1\\. \\(item\\)\n```\ny\n```",
+            ),
+            (
+                "prose ending with ```\n```python\nx\n```",
+                "prose ending with \\`\\`\\`\n```python\nx\n```",
+            ),
+            (
+                "Here is code: ```python extra\nx = 1\n```",
+                "Here is code: ```python extra\nx = 1\n```",
+            ),
+        ],
+        ids=[
+            "lead_in_then_standalone_prose_escaped",
+            "lead_in_then_tagged_standalone",
+            "quoted_before_mixed_two_blocks",
+            "line_end_quoted_before_tagged_own_line",
+            "catch_all_non_tag_tail_compat",
+        ],
+    )
+    def test_fence_candidates_resolve_in_source_order(self, adapter, text, expected):
+        r"""Closing fences accepted for an earlier block are consumed and cannot reopen a block,
+        so prose with MarkdownV2 special characters between blocks stays outside code and escaped."""
+        result = adapter.format_message(text)
+        assert result == expected
+        _assert_balanced_mdv2_code_entities(result)
+        assert mdv2_error(result) is None
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                "``` python\nx = 1\n```\nNext-1. item\n```\ny = 2\n```",
+                "``` python\nx = 1\n```\nNext\\-1\\. item\n```\ny = 2\n```",
+            ),
+            (
+                '```python title="app.py"\nx = 1\n```\nNext-1. (item)\n```bash\ny = 2\n```',
+                '```python title="app.py"\nx = 1\n```\nNext\\-1\\. \\(item\\)\n```bash\ny = 2\n```',
+            ),
+            (
+                '```python title="app.py"\nx = 1\n```\n**Important** [docs](https://example.com) - Next-1. item\n```\n# not a header\n*not italic*\n```',
+                '```python title="app.py"\nx = 1\n```\n*Important* [docs](https://example.com) \\- Next\\-1\\. item\n```\n# not a header\n*not italic*\n```',
+            ),
+            (
+                "```bash -euo pipefail\nx = 1\n```\nNext-1. item\n```bash -x\ny = 2\n```",
+                "```bash -euo pipefail\nx = 1\n```\nNext\\-1\\. item\n```bash -x\ny = 2\n```",
+            ),
+            (
+                '```python title="app.py"\nx = 1\n```\nParagraph-1.\nStray:\n```',
+                '```python title="app.py"\nx = 1\n```\nParagraph\\-1\\.\nStray:\n\\`\\`\\`',
+            ),
+            (
+                "Here is code: ```python extra\nx = 1\n```\nNext-1. item\n```\ny = 2\n```",
+                "Here is code: ```python extra\nx = 1\n```\nNext\\-1\\. item\n```\ny = 2\n```",
+            ),
+            (
+                "Here is code: ```python extra\nx = 1\n```\nParagraph-1.\nStray:\n```",
+                "Here is code: ```python extra\nx = 1\n```\nParagraph\\-1\\.\nStray:\n\\`\\`\\`",
+            ),
+            (
+                "Look at ```python extra\nx = 1\n```\nNext-1. item\n```\ny = 2\n```",
+                "Look at ```python extra\nx = 1\n```\nNext\\-1\\. item\n```\ny = 2\n```",
+            ),
+            (
+                '⚙️ pattern a|```|b\n```python title="app.py"\nx = 1\n```',
+                '⚙️ pattern a\\|\\`\\`\\`\\|b\n```python title="app.py"\nx = 1\n```',
+            ),
+            (
+                "⚙️ pattern a|```|b\n``` python\nx = 1\n```",
+                "⚙️ pattern a\\|\\`\\`\\`\\|b\n``` python\nx = 1\n```",
+            ),
+            (
+                "⚙️ a|```|b\n```\nx\n```\nNext-1.\n```\ny\n```",
+                "⚙️ a\\|\\`\\`\\`\\|b\n```\nx\n```\nNext\\-1\\.\n```\ny\n```",
+            ),
+        ],
+        ids=[
+            "own_line_leading_space_multi_block",
+            "own_line_attr_info_multi_block",
+            "own_line_attr_info_rich_prose_and_second_block",
+            "own_line_shell_args_multi_block",
+            "own_line_attr_info_before_stray_fence",
+            "lead_in_non_tag_compat_multi_block",
+            "lead_in_non_tag_compat_before_stray_fence",
+            "lead_in_no_colon_non_tag_multi_block",
+            "quoted_before_own_line_attr_block",
+            "quoted_before_own_line_leading_space_block",
+            "quoted_before_two_standalone_blocks",
+        ],
+    )
+    def test_non_tag_info_strings_preserve_multi_block_and_reject_quoted_runs(
+        self, adapter, text, expected
+    ):
+        r"""CommonMark own-line non-tag info strings and lead-in compat blocks stay intact across
+        multi-block messages, while mid-line quoted ``` runs still cannot steal their closers."""
+        result = adapter.format_message(text)
+        assert result == expected
+        _assert_balanced_mdv2_code_entities(result)
+        assert mdv2_error(result) is None
+
     def test_inline_triple_backticks_not_treated_as_fence(self, adapter):
         r"""Inline ``` spans must not be swallowed by the fenced-block regex.
 
@@ -252,6 +389,35 @@ class TestFormatMessageCodeBlocks:
         result = adapter.format_message("`orphan\n(foo)`")
 
         assert result == "\\`orphan\n\\(foo\\)\\`"
+
+    def test_escaped_backtick_span_does_not_leak_a_delimiter(self, adapter):
+        r"""Escaped backticks in an inline run must not leak an unclosed delimiter across lines."""
+        text = "字面 `\\`\\`\\`` 然后 `abc` 结束\n**加粗行**\n正文第二行\n"
+        result = adapter.format_message(text)
+        assert result == "字面 `\\\\`\\\\`\\\\\\`\\` 然后 `abc\\` 结束\n*加粗行*\n正文第二行\n"
+        _assert_balanced_mdv2_code_entities(result)
+        assert mdv2_error(result) is None
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                "标题：``quoted run`` 后面还有 `code` 结束\n**加粗行**\n正文第二行\n",
+                "标题：`quoted run` 后面还有 `code` 结束\n*加粗行*\n正文第二行\n",
+            ),
+            (
+                "标题：``stray run 后面还有 `code` 结束\n**加粗行**\n正文第二行\n",
+                "标题：\\`\\`stray run 后面还有 `code` 结束\n*加粗行*\n正文第二行\n",
+            ),
+        ],
+        ids=["paired_double_backticks", "unpaired_stray_double_backticks"],
+    )
+    def test_double_backtick_runs_preserve_later_spans_and_prose(self, adapter, text, expected):
+        r"""Paired or stray `` runs must not swallow later inline code spans or prose lines."""
+        result = adapter.format_message(text)
+        assert result == expected
+        _assert_balanced_mdv2_code_entities(result)
+        assert mdv2_error(result) is None
 
 
 @pytest.mark.asyncio

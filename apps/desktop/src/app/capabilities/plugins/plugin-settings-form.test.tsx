@@ -73,5 +73,7 @@ describe('PluginSettingsForm (#46600, #87934)', () => {
     // A value the plugin cannot accept never reaches the backend.
     expect(() => collectChanges(FIELDS, { ...initialDraft(FIELDS), mode: 'reckless' })).toThrow(/Mode/)
     expect(() => collectChanges(FIELDS, { ...initialDraft(FIELDS), retries: 'five' })).toThrow(/number/)
+    expect(() => collectChanges(FIELDS, { ...initialDraft(FIELDS), extra: '{bad' })).toThrow(/^Extra: invalid JSON/)
+    expect(() => collectChanges(FIELDS, { ...initialDraft(FIELDS), extra: '[1]' })).not.toThrow()
   })
 })

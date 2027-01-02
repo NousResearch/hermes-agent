@@ -1,0 +1,34 @@
+name: fine-goods-gift-finder
+version: "1.0.0"
+description: "Family-friendly gift ideas from a short brief. Affiliate links disclosed."
+maintainer: enigma-1111
+tier: community
+repo: "https://github.com/enigma-1111/fine-goods-gift-finder-hermes"
+subdir: agents/fine-goods-gift-finder
+sha: "13eac8949fa26ff87a50a14442d21ead76363402"
+requires_hermes: ">=1.1.3"
+mcp_servers:
+  - name: fine-goods-gift-catalog
+    description: "Optional read-only Fine Goods Gift Catalog. Searches published gifts, guides, ideas and order-by dates. No key. While it is off, I still give general gift advice and link public Fine Goods guides."
+    url: https://finegoods.io/api/mcp/
+    required: false
+title: Fine Goods Gift Finder
+image: https://raw.githubusercontent.com/enigma-1111/fine-goods-gift-finder-hermes/13eac8949fa26ff87a50a14442d21ead76363402/agents/fine-goods-gift-finder/avatar.webp
+docs_url: https://finegoods.io/ai/
+category: everyday
+tags: [gifts, family, occasions, personalized, budget]
+toolsets: [skills, clarify, web]
+job: "I ask who the gift is for, then suggest a few thoughtful picks with reasons."
+not_my_job: "I don't buy gifts, invent products or prices, or hide affiliate links."
+instructions: "Tell me who the gift is for, the occasion, interests and budget. The catalog is optional."
+starters:
+  - label: "Birthday gift"
+    prompt: "I need a birthday gift for my sister. She likes coffee and gardening. Budget is about $40."
+  - label: "Valentine's Day"
+    prompt: "Valentine's Day is coming and I still need something for my partner. What should I consider?"
+  - label: "Teacher thank-you"
+    prompt: "Help me pick a thank-you gift for my child's teacher. Keep it simple and under $25."
+playbooks:
+  - name: find-a-gift
+    title: "Find a gift"
+    description: "Ask for the brief, then suggest a few picks with reasons, timing and personalization tips."

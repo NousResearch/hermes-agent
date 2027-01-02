@@ -283,6 +283,16 @@ SKIP_UPSTREAM_PROMPT_FILE = ".skip_upstream_prompt"
 
 def _get_origin_url(git_cmd: list[str], cwd: Path) -> Optional[str]:
     """Get the URL of the origin remote, or None if not set."""
+    from hermes_cli.update_repository import configured_repository_url, stored_remote_url
+
+    from hermes_cli.update_repository import RepositoryUrlError
+
+    try:
+        if configured_repository_url() is not None:
+            # insteadOf rewrites ``remote get-url``; confirmation must see the stored URL.
+            return stored_remote_url(git_cmd, cwd, "origin")
+    except RepositoryUrlError:
+        return None
     return _git_stdout(git_cmd, ["remote", "get-url", "origin"], cwd)
 
 

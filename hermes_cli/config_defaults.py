@@ -392,7 +392,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # ("mysite.dev" also covers "preview.mysite.dev"). localhost/private IPs always exempt.
         "cache_exempt_hosts": [],
     },
-
     "browser": {
         # REMOVAL NOTE: `backend` (built-in browser_* tools vs browser_exec), `snapshot_threshold`,
         # `record_sessions`, `allow_unsafe_evaluate` and `restrict_evaluate` left with the built-in
@@ -2242,7 +2241,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "endpoint": "https://telemetry.nousresearch.com/v1/telemetry",
         },
     },
-
     "doctor": {
         # Per-probe timeout (seconds) for `hermes doctor --live` real-call probes.
         "live_probe_timeout": 10,
@@ -2282,12 +2280,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Refresh an installed cua-driver during `hermes update` (best-effort, macOS only). Turn off
         # e.g. on non-admin accounts where /Applications isn't writable.
         "refresh_cua_driver": True,
+        "repository_url": "",  # string, or a list of sources tried in order
+        "repository_type": "",
     },
     # LSP diagnostics (pyright, gopls, rust-analyzer...) in the post-write lint check of
     # write_file/patch. Runs only when the cwd or edited file is inside a git worktree; otherwise
     # dormant and the in-process syntax check is the only tier.
     "lsp": {
-        "enabled": False,  # Opt in before starting language servers, even when already installed.
+        "enabled": False,  # Opt in before starting language servers.
         # document = wait up to wait_timeout seconds for the current file's diagnostics; full = also
         # request workspace-wide diagnostics (slower).
         "wait_mode": "document",

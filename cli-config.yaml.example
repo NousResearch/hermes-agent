@@ -2415,6 +2415,17 @@ updates:
   #             installs where local source edits should not persist
   non_interactive_local_changes: "stash"
 
+  # Optional. Used only when repository_url is set. Missing, null, empty,
+  # whitespace-only, or an empty list keeps the default GitHub update flow,
+  # whatever repository_type says. A list is tried in order; the first reachable
+  # entry is used for the whole run. GitHub is contacted only if it is listed
+  # and selected.
+  # repository_type: git     # default. git = any https/SSH clone URL. gitlab = clone URL or project web URL.
+  # repository_url: "https://gitlab.example.com/group/hermes-agent.git"
+  # repository_url:
+  #   - https://gitlab.example.com/team/hermes-agent.git
+  #   - https://github.com/NousResearch/hermes-agent.git
+
 
 # =============================================================================
 # Web Dashboard

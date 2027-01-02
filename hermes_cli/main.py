@@ -2003,11 +2003,11 @@ def _update_preflight_handled(args) -> bool:
         _cmd_update_check(
             branch=branch,
             branch_explicit=bool(getattr(args, "branch", None)),
+            assume_yes=bool(getattr(args, "yes", False)),
             **({"channel": args.channel} if getattr(args, "channel", None) else {}),
         )
         return True
     return False
-
 
 from hermes_cli.update_receipt import update_receipt_scope
 

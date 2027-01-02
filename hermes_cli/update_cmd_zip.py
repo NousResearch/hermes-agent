@@ -650,6 +650,19 @@ def _update_via_zip(args, *, had_desktop_app_before_update: bool = False,
     A supplied commit keeps the archive on the target selected before Git failed.
     """
     from hermes_cli.update_cmd import _m, _complete_source_update, _mark_posix_swap_committed
+    from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url
+    try:
+        mirror = configured_repository_url()
+    except RepositoryUrlError as exc:
+        print(f"✗ {exc}")
+        print("  GitHub was not contacted.")
+        _record_stop("fetch_failed")
+        _m().sys.exit(1)
+    if mirror:
+        print("✗ The Windows ZIP fallback downloads from GitHub, and updates.repository_url is set.")
+        print("  Fix git on this machine and rerun `hermes update`. GitHub was not contacted.")
+        _record_stop("fetch_failed")
+        _m().sys.exit(1)
     # The static archive would silently ignore --branch — the exact silent-divergence bug it exists to
     # prevent. Refuse rather than lie.
     branch = _m()._resolve_update_branch(args)

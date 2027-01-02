@@ -162,6 +162,12 @@ def _head_containing(git_cmd, cwd, commit: str, repository: str) -> tuple[str, b
         shallow = _probe(git_cmd, cwd, "rev-parse", "--is-shallow-repository")
         if shallow is not None and shallow.stdout.strip() == "false":
             return None
+    from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url
+    try:
+        if configured_repository_url() is not None:
+            return head, False  # mirror path: do not ask GitHub; relation stays unproven
+    except RepositoryUrlError:
+        return head, False
     status = (_github_compare(commit, head, repository) or {}).get("status")
     return None if status in ("behind", "diverged") else (head, status in ("ahead", "identical"))
 
@@ -170,6 +176,18 @@ def _resolve_source_target(channel: str, git_cmd=None, cwd=None, *, repository=N
     from hermes_cli.release_channels import validate_name
 
     validate_name(channel)
+    from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url, resolve_mirror_release
+    try:
+        mirror = configured_repository_url()
+    except RepositoryUrlError:
+        raise
+    if mirror is not None:
+        if channel == "main":
+            return SourceTarget(channel, channel, mirror, branch="main")
+        if git_cmd is None or cwd is None:
+            raise ValueError("A configured update repository needs a git checkout to read its tags")
+        tag, commit = resolve_mirror_release(channel, git_cmd, cwd, mirror)
+        return SourceTarget(channel, channel, mirror, commit=commit, version=str(tag).removeprefix("v"))
     repository = repository or source_repository(git_cmd, cwd)
     if channel == "stable":
         return _resolve_stable(repository, git_cmd, cwd)

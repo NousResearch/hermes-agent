@@ -340,6 +340,11 @@ def run_git(git_cmd: Sequence[str], args: Sequence[str], **kwargs) -> subprocess
     # translated git must answer in English. LANGUAGE picks only the message catalog: LC_CTYPE stays.
     env["LANGUAGE"] = "C"
     kwargs["env"] = env
+    from hermes_cli.update_repository import redirect_git_env
+
+    network = git_subcommand(args) in {"fetch", "ls-remote", "pull", "push", "clone"}
+    env = redirect_git_env(env, kwargs.get("cwd"), select=network)
+    kwargs["env"] = env
     argv = git_argv(git_cmd, args)
     mutator = is_local_mutator(argv[1:])
     if mutator:

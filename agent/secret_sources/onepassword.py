@@ -24,6 +24,7 @@ from agent.secret_sources.base import (
     ErrorKind, FetchResult, SecretSource, classify_cli_error, coerce_float,
     build_minimal_provider_env, get_source_environment, is_valid_env_name, run_cli,
 )
+from agent.secret_sources.cli_errors import mask_cli_auth
 from agent.secret_sources.registry import overrides_existing
 from hermes_constants import is_launch_only_env_key
 
@@ -146,11 +147,12 @@ def _run_op_read(op: Path, reference: str, *, account: str = "", token_value: st
         cmd += ["--account", account]
     cmd += ["--", reference]  # `--` so a reference can never parse as an op flag
 
-    proc = run_cli(cmd, env=_op_child_env(token_value), timeout=_OP_RUN_TIMEOUT, label="op",
+    env = _op_child_env(token_value)
+    proc = run_cli(cmd, env=env, timeout=_OP_RUN_TIMEOUT, label="op",
                    timeout_message=f"op read timed out after {_OP_RUN_TIMEOUT}s for {reference!r}", stdin=None)
 
     if proc.returncode != 0:
-        err = _scrub(proc.stderr or "")[:200]
+        err = _scrub(mask_cli_auth(proc.stderr or "", env))[:200]
         if err:
             raise RuntimeError(f"op read failed for {reference!r}: {err}")
         raise RuntimeError(f"op read exited {proc.returncode} for {reference!r}")

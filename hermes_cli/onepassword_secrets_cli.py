@@ -18,6 +18,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 from agent.secret_sources import onepassword as op_src
+from agent.secret_sources.cli_errors import mask_cli_auth
 from agent.secret_sources.registry import preserve_existing_names
 from hermes_cli._secrets_common import (
     arg,
@@ -431,7 +432,7 @@ def _probe_whoami(binary: Path, account: str, *, token_value: str = "") -> _Whoa
     except OSError as exc:
         return _WhoamiProbe(ran=False, detail=str(exc))
     if res.returncode != 0:
-        err = op_src._scrub(res.stderr or "").replace("\n", " ")[:200]
+        err = op_src._scrub(mask_cli_auth(res.stderr or "", env)).replace("\n", " ")[:200]
         return _WhoamiProbe(detail=err or f"op whoami exited {res.returncode}")
     return _WhoamiProbe(identity=(res.stdout or "").strip().replace("\n", " ")[:120] or "authenticated")
 

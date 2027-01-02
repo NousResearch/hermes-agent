@@ -15,6 +15,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from agent.secret_sources.cli_errors import mask_cli_auth
 from hermes_constants import is_launch_only_env_key
 from hermes_cli._secrets_common import (
     arg, cfg_str, cli_version, console_safe, disable_secret_source, flag, print_status_panel,
@@ -471,7 +472,7 @@ def _list_projects(
         console.print(f"  [red]Couldn't list projects: {console_safe(str(exc))}[/red]")
         return None
     if res.returncode != 0:
-        err = (res.stderr or res.stdout).strip()[:300]
+        err = mask_cli_auth(res.stderr or res.stdout, env).strip()[:300]
         console.print(f"  [red]bws project list failed: {console_safe(err)}[/red]")
         lowered = err.lower()
         for needles, hint in _PROJECT_LIST_HINTS:

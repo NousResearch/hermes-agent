@@ -122,11 +122,12 @@ def _prune_sessions(body: SessionPrune):
     profile_home = _cron_profile_home(body.profile)[1] if body.profile else get_hermes_home()
     with _profile_store(body.profile, read_only=body.dry_run) as store:
         criteria = PruneCriteria(**fields)
-        skipped_open = store.maintenance.count_open_prune_matches(effective_older_than, source, criteria=criteria)
+        skipped_open = store.maintenance.count_open_prune_matches(effective_older_than, source, criteria=criteria,
+                                                                  stored_rows=True)
         if body.dry_run:
             # Same whole-lineage selection prune_sessions applies, so the preview lists what it deletes.
             rows = store.maintenance.list_prune_candidates(
-                effective_older_than, source, criteria=criteria, whole_lineages=True)
+                effective_older_than, source, criteria=criteria, whole_lineages=True, stored_rows=True)
             return {
                 "ok": True,
                 "removed": 0,
@@ -1484,5 +1485,6 @@ async def prune_sessions_endpoint(body: SessionPrune):
 
     def _open_matches():  # what the owner's prune left: open sessions are never pruned
         with _profile_store(body.profile, read_only=True) as store:
-            return store.maintenance.count_open_prune_matches(older_than, source, criteria=PruneCriteria(**fields))
+            return store.maintenance.count_open_prune_matches(older_than, source, criteria=PruneCriteria(**fields),
+                                                              stored_rows=True)
     return {"ok": True, "removed": result["deleted"], "skipped_open": await asyncio.to_thread(_open_matches)}

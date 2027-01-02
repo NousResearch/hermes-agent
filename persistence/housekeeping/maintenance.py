@@ -462,19 +462,19 @@ class SessionMaintenance(Protocol):
         """Import session dicts as ``export_session`` / ``export_all`` produce them. More than ``IMPORT_MAX_SESSIONS`` entries raises ``ValueError``. Every entry is validated first (an object with an id, no duplicate id, a message list within the per-session and total limits, typed text, JSON and number fields); any rejection returns ``ok=False`` with every error and writes nothing. In one write: an id deleted here refuses the whole payload by name; an existing id is skipped; each new row is inserted with ``source`` defaulting to ``import``, the flags kept (``auto_archived`` only on an archived row), the routing, handoff, rewind and activity columns reset, and its messages inserted (a message with a false ``active`` restored archived, compacted per its flag); the counters count live rows. A parent edge is kept when the parent exists in the store or the payload and closes no cycle, else the child is detached and counted."""
         ...
 
-    def list_prune_candidates(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = False) -> tuple[PruneCandidate, ...]:
-        """The matching rows ordered by recency then ``started_at``; ``whole_lineages`` applies the prune's ancestor rule."""
+    def list_prune_candidates(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = False, stored_rows: bool = False) -> tuple[PruneCandidate, ...]:
+        """The matching rows ordered by recency then ``started_at``; ``whole_lineages`` applies the prune's ancestor rule. ``stored_rows`` (prune only) counts every stored message row against the message bounds and reports that count as ``message_count``."""
         ...
 
-    def count_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), pinned_only: bool = False) -> int:
-        """The number of rows ``list_prune_candidates`` would return without ``whole_lineages``; ``pinned_only`` counts only rows carrying the pin themselves, pinned rows included."""
+    def count_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), pinned_only: bool = False, stored_rows: bool = False) -> int:
+        """The number of rows ``list_prune_candidates`` would return without ``whole_lineages``; ``pinned_only`` counts only rows carrying the pin themselves, pinned rows included; ``stored_rows`` as in ``list_prune_candidates``."""
         ...
 
-    def count_open_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria()) -> int:
-        """The number of open rows the same selection would match with only the ended guard inverted; 0 without a read when ``criteria.include_open`` is set."""
+    def count_open_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), stored_rows: bool = False) -> int:
+        """The number of open rows the same selection would match with only the ended guard inverted; 0 without a read when ``criteria.include_open`` is set; ``stored_rows`` as in ``list_prune_candidates``."""
         ...
 
-    def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True, keep_linked_subagents: bool = False, measure_total_bytes: bool = True) -> PruneReclaimEstimate:
+    def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True, keep_linked_subagents: bool = False, stored_rows: bool = False, measure_total_bytes: bool = True) -> PruneReclaimEstimate:
         """The prune's selection counted against every row, then, only when it selects a row, the stored size of the selected rows' messages and, with ``measure_total_bytes``, of every message row (hermes_cli/prune_advisor.py:171-191). The selection and its cutoff are built once, as ``list_prune_candidates`` builds them, with ``keep_linked_subagents`` as ``prune_sessions`` does. A message row's size is the summed stored length of its text and binary fields; active and inactive rows both count. A negative ``older_than_days`` raises ``ValueError``."""
         ...
 

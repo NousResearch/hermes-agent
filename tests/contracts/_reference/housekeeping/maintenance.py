@@ -270,16 +270,24 @@ class InMemoryMaintenance:
         )
 
     @staticmethod
-    def _number_match(record: SessionRecord, c: PruneCriteria) -> bool:
+    def _number_match(record: SessionRecord, c: PruneCriteria, message_rows: int) -> bool:
+        # ``message_rows`` is 0 for archive and export (the active counter alone); a prune passes every stored row
+        # (the sqlite ``MAX`` form in ``_STORED_MESSAGE_BOUNDS``).
         return (
-            _bounded(record.message_count, c.min_messages, c.max_messages)
+            _bounded(max(record.message_count, message_rows), c.min_messages, c.max_messages)
             and _bounded(record.input_tokens + record.output_tokens, c.min_tokens, c.max_tokens)
             and _bounded(record.tool_call_count, c.min_tool_calls, c.max_tool_calls)
         )
 
-    def _selected(self, c: PruneCriteria, source: Optional[str], *, open_rows: bool = False) -> list[tuple[float, SessionRecord]]:
-        """``_prune_filter_where`` over every row, ordered by recency then ``started_at``; ``open_rows`` inverts the ended guard."""
+    @staticmethod
+    def _message_rows(transcripts: Mapping[str, Any], session_id: SessionId) -> int:
+        transcript = transcripts.get(str(session_id))
+        return len(transcript.rows) if transcript is not None else 0
+
+    def _selected(self, c: PruneCriteria, source: Optional[str], *, open_rows: bool = False, stored_rows: bool = False) -> list[tuple[float, SessionRecord]]:
+        """``_prune_filter_where`` over every row, ordered by recency then ``started_at``; ``open_rows`` inverts the ended guard, ``stored_rows`` (prune only) counts every stored message row against the message bounds."""
         tail = set() if c.include_pinned else self._pinned_tail()
+        transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
         out = []
         for row in self._rows().values():
             if not c.include_open and (row["ended_at"] is None) != open_rows:
@@ -292,7 +300,7 @@ class InMemoryMaintenance:
                 or (not c.include_pinned and (record.pinned or record.session_id in tail))
                 or not self._times_match(record, last_active, c)
                 or not self._text_match(record, c, source)
-                or not self._number_match(record, c)
+                or not self._number_match(record, c, self._message_rows(transcripts, record.session_id) if stored_rows else 0)
             ):
                 continue
             out.append((last_active, record))
@@ -323,35 +331,39 @@ class InMemoryMaintenance:
             kept |= frontier
         return [(last_active, record) for last_active, record in selected if record.session_id not in kept]
 
-    def _prune_selection(self, older_than_days: Optional[float], source: Optional[str], criteria: PruneCriteria, whole_lineages: bool, keep_linked_subagents: bool = False) -> list[tuple[float, SessionRecord]]:
+    def _prune_selection(self, older_than_days: Optional[float], source: Optional[str], criteria: PruneCriteria, whole_lineages: bool, keep_linked_subagents: bool = False, stored_rows: bool = False) -> list[tuple[float, SessionRecord]]:
         """The rows a prune selects, with the cutoff resolved once; ``whole_lineages`` applies the ancestor rule, ``keep_linked_subagents`` the automatic prune's."""
-        selected = self._selected(self._resolved(older_than_days, criteria), source)
+        selected = self._selected(self._resolved(older_than_days, criteria), source, stored_rows=stored_rows)
         selected = self._whole_lineages(selected) if whole_lineages else selected
         return self._without_linked_subagents(selected) if keep_linked_subagents else selected
 
-    def list_prune_candidates(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = False) -> tuple[PruneCandidate, ...]:
-        selected = self._prune_selection(older_than_days, source, criteria, whole_lineages)
+    def list_prune_candidates(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = False, stored_rows: bool = False) -> tuple[PruneCandidate, ...]:
+        selected = self._prune_selection(older_than_days, source, criteria, whole_lineages, stored_rows=stored_rows)
+        transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
+        # The prune preview shows the count its selection used; archive and export show the active counter.
         return tuple(
             PruneCandidate(
                 session_id=record.session_id, source=record.source, title=record.title, model=record.model, started_at=record.started_at,
-                last_active=last_active, ended_at=record.ended_at, message_count=record.message_count, archived=int(record.archived),
+                last_active=last_active, ended_at=record.ended_at,
+                message_count=max(record.message_count, self._message_rows(transcripts, record.session_id)) if stored_rows else record.message_count,
+                archived=int(record.archived),
             )
             for last_active, record in selected
         )
 
-    def count_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), pinned_only: bool = False) -> int:
+    def count_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), pinned_only: bool = False, stored_rows: bool = False) -> int:
         if pinned_only:
             criteria = dataclasses.replace(criteria, include_pinned=True)
-        selected = self._selected(self._resolved(older_than_days, criteria), source)
+        selected = self._selected(self._resolved(older_than_days, criteria), source, stored_rows=stored_rows)
         return sum(1 for _, record in selected if record.pinned or not pinned_only)
 
-    def count_open_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria()) -> int:
+    def count_open_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), stored_rows: bool = False) -> int:
         if criteria.include_open:
             return 0
-        return len(self._selected(self._resolved(older_than_days, criteria), source, open_rows=True))
+        return len(self._selected(self._resolved(older_than_days, criteria), source, open_rows=True, stored_rows=stored_rows))
 
-    def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True, keep_linked_subagents: bool = False, measure_total_bytes: bool = True) -> PruneReclaimEstimate:
-        prunable = [str(record.session_id) for _, record in self._prune_selection(older_than_days, source, criteria, whole_lineages, keep_linked_subagents)]
+    def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True, keep_linked_subagents: bool = False, stored_rows: bool = False, measure_total_bytes: bool = True) -> PruneReclaimEstimate:
+        prunable = [str(record.session_id) for _, record in self._prune_selection(older_than_days, source, criteria, whole_lineages, keep_linked_subagents, stored_rows=stored_rows)]
         total = len(self._rows())
         if not prunable:
             return PruneReclaimEstimate(prunable=0, total=total, prunable_bytes=0, total_bytes=None)
@@ -367,7 +379,7 @@ class InMemoryMaintenance:
     def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, keep_linked_subagents: bool = False, media_root: str) -> PruneResult:
         if criteria.include_open:
             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
-        selected = self._prune_selection(older_than_days, source, criteria, True, keep_linked_subagents)
+        selected = self._prune_selection(older_than_days, source, criteria, True, keep_linked_subagents, stored_rows=True)
         scope = self._scope
         sessions = self._backend.sessions
         with authority_state(self._backend, scope).transaction() as staged:

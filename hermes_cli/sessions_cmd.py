@@ -817,7 +817,8 @@ def _note_pinned_skipped(store, filters, action):
     # Count matching pinned rows only: neither the unpinned ancestors a pinned tip spares nor the
     # unpinned continuations a pinned segment protects carry the pin.
     bounds, criteria = _prune_args(filters)
-    skipped = int(store.maintenance.count_prune_matches(**bounds, criteria=criteria, pinned_only=True))
+    skipped = int(store.maintenance.count_prune_matches(**bounds, criteria=criteria, pinned_only=True,
+                                                        stored_rows=action == "prune"))
     if not skipped:
         return
     suffix = "" if skipped == 1 else "s"
@@ -865,10 +866,11 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
         _note_pinned_skipped(persistence, filters, action)
     bounds, criteria = _prune_args(filters)
     # Prune deletes a compression lineage only as a unit; the preview must list the rows it deletes.
-    candidates = persistence.maintenance.list_prune_candidates(**bounds, criteria=criteria, whole_lineages=prune)
+    candidates = persistence.maintenance.list_prune_candidates(**bounds, criteria=criteria, whole_lineages=prune,
+                                                               stored_rows=prune)
     # Archive expands each matched tip to its compression lineage, so a direct-open count would
     # misdescribe its effect.
-    skipped_open = (persistence.maintenance.count_open_prune_matches(**bounds, criteria=criteria)
+    skipped_open = (persistence.maintenance.count_open_prune_matches(**bounds, criteria=criteria, stored_rows=prune)
                     if (prune or not include_open) else 0)
     if skipped_open and prune:
         print(f"Note: {skipped_open} open session{'' if skipped_open == 1 else 's'} also match these filters but "

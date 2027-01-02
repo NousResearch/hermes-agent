@@ -122,9 +122,9 @@ def _run_prune(monkeypatch, capsys, argv_tail, candidates=None, skipped_open=0, 
     ]
 
     class FakeMaintenance:
-        def list_prune_candidates(self, older_than_days=None, source=None, *, criteria, whole_lineages=False):
+        def list_prune_candidates(self, older_than_days=None, source=None, *, criteria, whole_lineages=False, stored_rows=False):
             seen.update(older_than_days=older_than_days, source=source, criteria=criteria,
-                        whole_lineages=whole_lineages)
+                        whole_lineages=whole_lineages, stored_rows=stored_rows)
             return tuple(rows)
 
         def count_open_prune_matches(self, **kwargs):
@@ -133,7 +133,7 @@ def _run_prune(monkeypatch, capsys, argv_tail, candidates=None, skipped_open=0, 
             assert kwargs == {k: v for k, v in seen.items() if k != "whole_lineages"}
             return skipped_open
 
-        def count_prune_matches(self, older_than_days=None, source=None, *, criteria, pinned_only=False):
+        def count_prune_matches(self, older_than_days=None, source=None, *, criteria, pinned_only=False, stored_rows=False):
             return 0 if pinned_only else len(rows)
 
         def prune_sessions(self, older_than_days=90, source=None, **kwargs):

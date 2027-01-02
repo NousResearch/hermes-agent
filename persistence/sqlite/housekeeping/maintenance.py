@@ -272,11 +272,19 @@ def _kept_chats_subagents_sql(selected_where: str) -> str:
             ") SELECT id FROM linked")
 
 
+# Prune-only message bounds: a prune deletes every ``messages`` row of the session, active or not (rewind and
+# compression keep their deactivated rows), so it counts them all. Archive and export keep the active counter.
+_STORED_MESSAGES_SQL = "MAX(COALESCE(s.message_count, 0), (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id))"
+_STORED_MESSAGE_BOUNDS = {
+    "min_messages": _one(_STORED_MESSAGES_SQL + " >= ?"),
+    "max_messages": _one(_STORED_MESSAGES_SQL + " <= ?"),
+}
+
 _PRUNE_FILTER_NAMES = frozenset(name for name, _, _ in _PRUNE_FILTERS) | {"archived", "include_pinned", "lineage_tips_only"}
 
 
 def _prune_filter_where(*, archived: Optional[bool] = None, include_pinned: bool = False,
-                        lineage_tips_only: bool = False, include_open: bool = False,
+                        lineage_tips_only: bool = False, include_open: bool = False, stored_rows: bool = False,
                         **filters) -> tuple[str, list]:
     """Shared WHERE clause for bulk prune/archive selection (alias ``s``): ``_PRUNE_FILTERS``
     AND together, only ended sessions are ever candidates, ``archived`` is tri-state
@@ -297,6 +305,8 @@ def _prune_filter_where(*, archived: Optional[bool] = None, include_pinned: bool
         clauses.append("COALESCE(s.title, '') <> 'Bot Chat'")
     params: list = []
     for name, applies, build in _PRUNE_FILTERS:
+        if stored_rows:
+            build = _STORED_MESSAGE_BOUNDS.get(name, build)
         value = filters.get(name)
         if (value is not None) if applies == "notnone" else bool(value):
             new_clauses, new_params = build(value)
@@ -311,7 +321,7 @@ def _prune_filter_where(*, archived: Optional[bool] = None, include_pinned: bool
 
 
 def _prune_where(older_than_days, source, filters, *, whole_lineages: bool = False,
-                 keep_linked_subagents: bool = False) -> tuple[str, list]:
+                 keep_linked_subagents: bool = False, stored_rows: bool = False) -> tuple[str, list]:
     """Translate the legacy age window into the shared activity filter, then build WHERE.
     ``whole_lineages`` (prune) keeps a compression ancestor while any continuation after it
     is unmatched; ``keep_linked_subagents`` (automatic prune) also keeps the subagents of a chat that stays."""
@@ -322,7 +332,7 @@ def _prune_where(older_than_days, source, filters, *, whole_lineages: bool = Fal
                 f"older_than_days must be >= 0, got {older_than_days!r}: a negative "
                 "retention builds a future cutoff that matches every ended session.")
         filters["last_active_before"] = time.time() - (older_than_days * 86400)
-    where, params = _prune_filter_where(source=source, **filters)
+    where, params = _prune_filter_where(source=source, stored_rows=stored_rows, **filters)
     if not whole_lineages:
         return where, params
     # A compressed-away segment ages with its conversation, not on its own: while any later
@@ -385,7 +395,7 @@ class SQLiteSessionMaintenance(SessionPortability):
             # archive-only escape hatch must never reach the delete path.
             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
         where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True,
-                                           keep_linked_subagents=keep_linked_subagents)
+                                           keep_linked_subagents=keep_linked_subagents, stored_rows=True)
         removed_ids: list[str] = []
         incomplete = False
         with _prune_progress(removed_ids):
@@ -602,13 +612,16 @@ class SQLiteSessionMaintenance(SessionPortability):
 
     def list_prune_candidates(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
                               criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = False,
-                              ) -> tuple[PruneCandidate, ...]:
-        where, params = _prune_where(older_than_days, source, asdict(criteria), whole_lineages=whole_lineages)
+                              stored_rows: bool = False) -> tuple[PruneCandidate, ...]:
+        where, params = _prune_where(older_than_days, source, asdict(criteria), whole_lineages=whole_lineages,
+                                     stored_rows=stored_rows)
+        # The prune preview shows the count its selection used; archive and export show the active counter.
+        count_sql = _STORED_MESSAGES_SQL if stored_rows else "s.message_count"
         with translated():
             rows = self._store.holder()._read_all(
                 f"""SELECT s.id, s.source, s.title, s.model, s.started_at,
                            {_LAST_ACTIVE_SQL} AS last_active,
-                           s.ended_at, s.message_count, s.archived
+                           s.ended_at, {count_sql} AS message_count, s.archived
                     FROM sessions s WHERE {where}
                     ORDER BY last_active ASC, s.started_at ASC""", params)
         return tuple(PruneCandidate(
@@ -617,11 +630,12 @@ class SQLiteSessionMaintenance(SessionPortability):
             message_count=row["message_count"], archived=row["archived"]) for row in rows)
 
     def count_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
-                            criteria: PruneCriteria = PruneCriteria(), pinned_only: bool = False) -> int:
+                            criteria: PruneCriteria = PruneCriteria(), pinned_only: bool = False,
+                            stored_rows: bool = False) -> int:
         filters = asdict(criteria)
         if pinned_only:
             filters["include_pinned"] = True
-        where, params = _prune_where(older_than_days, source, filters)
+        where, params = _prune_where(older_than_days, source, filters, stored_rows=stored_rows)
         if pinned_only:
             where += " AND COALESCE(s.pinned, 0) = 1"
         with translated():
@@ -629,11 +643,11 @@ class SQLiteSessionMaintenance(SessionPortability):
             return int(row[0]) if row is not None else 0
 
     def count_open_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
-                                 criteria: PruneCriteria = PruneCriteria()) -> int:
+                                 criteria: PruneCriteria = PruneCriteria(), stored_rows: bool = False) -> int:
         filters = asdict(criteria)
         if filters.get("include_open"):
             return 0
-        where, params = _prune_where(older_than_days, source, filters)
+        where, params = _prune_where(older_than_days, source, filters, stored_rows=stored_rows)
         ended_guard = "s.ended_at IS NOT NULL"
         if not where.startswith(ended_guard):
             raise RuntimeError("prune filter lost its ended-session safety guard")
@@ -644,10 +658,10 @@ class SQLiteSessionMaintenance(SessionPortability):
 
     def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *,
                                criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True,
-                               keep_linked_subagents: bool = False,
+                               keep_linked_subagents: bool = False, stored_rows: bool = False,
                                measure_total_bytes: bool = True) -> PruneReclaimEstimate:
         where, params = _prune_where(older_than_days, source, asdict(criteria), whole_lineages=whole_lineages,
-                                     keep_linked_subagents=keep_linked_subagents)
+                                     keep_linked_subagents=keep_linked_subagents, stored_rows=stored_rows)
         prunable_bytes, total_bytes = 0, None
         with translated():
             holder = self._store.holder()

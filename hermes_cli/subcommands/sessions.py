@@ -93,8 +93,8 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
         ("--title", dict(help="Only match sessions whose title contains this substring")),
         ("--end-reason", dict(help="Only match sessions with this end reason")),
         ("--cwd", dict(help="Only match sessions whose working directory is under this path")),
-        ("--min-messages", dict(type=int, help="Only match sessions with >= N messages")),
-        ("--max-messages", dict(type=int, help="Only match sessions with <= N messages")),
+        ("--min-messages", dict(type=int, help="Only match sessions with >= N messages (prune counts every stored message)")),
+        ("--max-messages", dict(type=int, help="Only match sessions with <= N messages (prune counts every stored message)")),
         ("--model", dict(help="Only match sessions whose model name contains this substring "
             "(e.g. 'sonnet', 'gpt-5', 'hermes')")),
         ("--provider", dict(help="Only match sessions billed through this provider "

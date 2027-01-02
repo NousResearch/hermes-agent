@@ -67,6 +67,121 @@ def test_claim_fires_hook(kanban_home, captured_hooks):
     assert kw["run_id"] is not None
 
 
+def test_review_claim_fires_hook(kanban_home, captured_hooks):
+    """Review-lane claims fire kanban_task_claimed after commit with the write lock free."""
+    db_path = kb.kanban_db_path()
+    seen: list[tuple[str, int | None, str, str]] = []
+    review_probe_active = False
+
+    def _probe(**_kw):
+        if not review_probe_active:
+            return
+        other = sqlite3.connect(str(db_path), timeout=0, isolation_level=None)
+        try:
+            row = other.execute(
+                "SELECT status, current_run_id FROM tasks WHERE id = ?", (tid,),
+            ).fetchone()
+            last = other.execute(
+                "SELECT kind FROM task_events WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+                (tid,),
+            ).fetchone()
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.execute("ROLLBACK")
+                lock = "free"
+            except sqlite3.OperationalError as exc:
+                lock = str(exc)
+            seen.append((row[0], row[1], last[0], lock))
+        finally:
+            other.close()
+
+    get_plugin_manager()._hooks["kanban_task_claimed"].append(_probe)
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="t", assignee="worker")
+        implementation = kb.claim_task(conn, tid)
+        assert implementation is not None
+        assert kb.request_review(
+            conn,
+            tid,
+            reviewer="reviewer",
+            expected_run_id=implementation.current_run_id,
+        )
+        review_probe_active = True
+        review = kb.claim_review_task(conn, tid, claimer="reviewer:1")
+        assert review is not None
+    finally:
+        conn.close()
+
+    fired = [e for e in captured_hooks if e[0] == "kanban_task_claimed"]
+    assert len(fired) == 2
+    kw = fired[1][1]
+    assert kw["task_id"] == tid
+    assert kw["board"] == kb.get_current_board()
+    assert kw["assignee"] == "reviewer"
+    assert "profile_name" in kw
+    assert kw["run_id"] == review.current_run_id
+    assert kw["run_id"] != implementation.current_run_id
+    assert seen == [("running", review.current_run_id, "claimed", "free")]
+
+
+def test_failed_review_claim_does_not_fire_hook(kanban_home, captured_hooks):
+    """A lost review-lane claim race returns None and does not fire kanban_task_claimed."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="t", assignee="worker")
+        implementation = kb.claim_task(conn, tid)
+        assert implementation is not None
+        assert kb.request_review(
+            conn,
+            tid,
+            reviewer="reviewer",
+            expected_run_id=implementation.current_run_id,
+        )
+        assert kb.claim_review_task(conn, tid, claimer="reviewer:1") is not None
+        assert kb.claim_review_task(conn, tid, claimer="reviewer:2") is None
+    finally:
+        conn.close()
+
+    fired = [e for e in captured_hooks if e[0] == "kanban_task_claimed"]
+    assert len(fired) == 2
+
+
+def test_review_claim_demoted_by_reopened_parent_does_not_fire_hook(
+    kanban_home, captured_hooks,
+):
+    """Demoting a review task back to todo on a reopened parent does not fire kanban_task_claimed."""
+    conn = kbc.connect()
+    try:
+        parent = kb.create_task(conn, title="parent", assignee="planner")
+        assert kb.complete_task(conn, parent, summary="done")
+        tid = kb.create_task(
+            conn, title="t", assignee="worker", parents=[parent],
+        )
+        implementation = kb.claim_task(conn, tid)
+        assert implementation is not None
+        assert kb.request_review(
+            conn,
+            tid,
+            reviewer="reviewer",
+            expected_run_id=implementation.current_run_id,
+        )
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET status = 'ready' WHERE id = ?", (parent,),
+            )
+        assert kb.claim_review_task(conn, tid, claimer="reviewer:1") is None
+        demoted = kb.get_task(conn, tid)
+        assert demoted is not None
+        assert demoted.status == "todo"
+    finally:
+        conn.close()
+
+    fired = [e for e in captured_hooks if e[0] == "kanban_task_claimed"]
+    assert len(fired) == 1
+    assert fired[0][1]["task_id"] == tid
+
+
 @pytest.mark.parametrize(("kind", "status", "event"), [
     ("dependency", "todo", "dependency_wait"),
     ("needs_input", "blocked", "blocked"),  # control: always post-commit

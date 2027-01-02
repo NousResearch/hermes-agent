@@ -2186,7 +2186,9 @@ def claim_review_task(
             expect_assignee=expect_assignee)
         if run_id is None:
             return None
-        return get_task(conn, task_id)
+        claimed = get_task(conn, task_id)
+    _fire_task_hook("kanban_task_claimed", claimed, task_id, run_id)
+    return claimed
 
 
 def _retry_status_for_run(

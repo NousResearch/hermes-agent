@@ -139,6 +139,33 @@ export interface SwitchCollectionProps {
   toolbarActions?: ReactNode
 }
 
+/** One in-flight write per row: the row's controls are disabled until it settles. */
+function usePendingRows() {
+  const [pending, setPending] = useState<Set<string>>(new Set())
+
+  async function withPending(id: string, run: () => Promise<void>) {
+    if (pending.has(id)) {
+      return
+    }
+
+    setPending(previous => new Set(previous).add(id))
+
+    try {
+      await run()
+    } finally {
+      setPending(previous => {
+        const next = new Set(previous)
+
+        next.delete(id)
+
+        return next
+      })
+    }
+  }
+
+  return { pending, withPending }
+}
+
 /** The shared switch list: search when the list is long, On then Off, and a bulk action whose
  *  result carries Undo. */
 export function SwitchCollection({
@@ -161,7 +188,7 @@ export function SwitchCollection({
   const copy = useAgentOverviewCopy()
   const { t } = useI18n()
   const [search, setSearch] = useState('')
-  const [pending, setPending] = useState<Set<string>>(new Set())
+  const { pending, withPending } = usePendingRows()
   const [banner, setBanner] = useState<null | { retry: () => void }>(null)
   const [bulkBusy, setBulkBusy] = useState(false)
   const appItems = appWide?.items ?? []
@@ -176,27 +203,6 @@ export function SwitchCollection({
   const on = visible.filter(item => item.enabled && !item.needsSetup)
   const off = visible.filter(item => !item.enabled || item.needsSetup)
 
-  /** One in-flight write per row: the row's controls are disabled until it settles. */
-  async function withPending(item: CollectionItem, run: () => Promise<void>) {
-    if (pending.has(item.id)) {
-      return
-    }
-
-    setPending(previous => new Set(previous).add(item.id))
-
-    try {
-      await run()
-    } finally {
-      setPending(previous => {
-        const next = new Set(previous)
-
-        next.delete(item.id)
-
-        return next
-      })
-    }
-  }
-
   function flip(
     item: CollectionItem,
     enabled: boolean,
@@ -204,7 +210,7 @@ export function SwitchCollection({
   ) {
     setBanner(null)
 
-    return withPending(item, () =>
+    return withPending(item.id, () =>
       toggle(item, enabled).catch(() => setBanner({ retry: () => void flip(item, enabled, toggle) }))
     )
   }
@@ -270,7 +276,7 @@ export function SwitchCollection({
           {onUpdate && item.update && (
             <Button
               disabled={pending.has(item.id) || bulkBusy}
-              onClick={() => void withPending(item, () => onUpdate(item))}
+              onClick={() => void withPending(item.id, () => onUpdate(item))}
               size="xs"
               variant="text"
             >
@@ -304,7 +310,7 @@ export function SwitchCollection({
                 <DropdownMenuItem
                   disabled={pending.has(item.id) || bulkBusy}
                   onSelect={() =>
-                    void withPending(item, async () => {
+                    void withPending(item.id, async () => {
                       await remove(item)
                     })
                   }
@@ -810,7 +816,7 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
   const navigate = useNavigate()
   const { config, saveFields, get } = useConfigFieldSave(owner)
-  const [pending, setPending] = useState<null | string>(null)
+  const { pending, withPending } = usePendingRows()
   const [banner, setBanner] = useState<null | { key: string; next: boolean }>(null)
   const enabled = (key: string) => get(key) !== false
 
@@ -828,16 +834,15 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
   ]
 
   async function flip(key: string, next: boolean) {
-    setPending(key)
     setBanner(null)
 
-    try {
-      await saveFields([{ key, value: next }])
-    } catch {
-      setBanner({ key, next })
-    } finally {
-      setPending(null)
-    }
+    await withPending(key, async () => {
+      try {
+        await saveFields([{ key, value: next }])
+      } catch {
+        setBanner({ key, next })
+      }
+    })
   }
 
   return (
@@ -864,7 +869,7 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
               <Switch
                 aria-label={`${item.name}: ${enabled(item.id) ? copy.on : copy.off}`}
                 checked={enabled(item.id)}
-                disabled={pending === item.id || !config.data}
+                disabled={pending.has(item.id) || !config.data}
                 onCheckedChange={checked => void flip(item.id, checked)}
               />
             </div>

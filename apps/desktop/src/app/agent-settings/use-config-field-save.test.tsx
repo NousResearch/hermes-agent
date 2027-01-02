@@ -4,10 +4,11 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
-import { getHermesConfigSchema, saveHermesConfigRecord } from '@/hermes'
+import { getHermesConfigRecord, getHermesConfigSchema, saveHermesConfigRecord } from '@/hermes'
 import type * as Hermes from '@/hermes'
 import { bindDesktopMetrics, captureDesktopMetricsGate, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
 import { immediateMetricsLocks, setMetricsGate } from '@/store/desktop-metrics-test-locks'
+import type { HermesConfigRecord } from '@/types/hermes'
 
 import { hermesConfigKey } from '../hooks/use-config-record'
 
@@ -19,7 +20,7 @@ const SCHEMA = { fields: { 'approvals.mode': { type: 'string' } } } as never
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof Hermes>()),
-  getHermesConfigRecord: vi.fn(async () => ({ approvals: { mode: 'smart' } })),
+  getHermesConfigRecord: vi.fn(),
   getHermesConfigSchema: vi.fn(),
   saveHermesConfigRecord: vi.fn()
 }))
@@ -50,9 +51,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function mount(owner = SCOUT) {
+function mount(owner = SCOUT, loaded: HermesConfigRecord = { approvals: { mode: 'smart' } }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(hermesConfigKey(owner), { approvals: { mode: 'smart' } })
+  client.setQueryData(hermesConfigKey(owner), loaded)
+  vi.mocked(getHermesConfigRecord).mockResolvedValue(loaded)
 
   return renderHook(() => useConfigFieldSave(owner), {
     wrapper: ({ children }: { children: ReactNode }) => (
@@ -120,4 +122,41 @@ it('keeps a finished save finished when the schema cannot be read', async () => 
   )
   await settle()
   expect(edits()).toEqual([])
+})
+
+// What GET /api/config hands the page: every key, defaults filled in. The auxiliary slot is only a
+// default here, so a model picked in the CLI after the page loaded is not in it (#95460).
+const LOADED = {
+  auxiliary: { curator: { model: '', provider: 'auto' } },
+  memory: { memory_enabled: true, user_profile_enabled: true }
+}
+
+it('sends only the picked key, never the cached snapshot', async () => {
+  const hook = mount(SCOUT, LOADED)
+
+  await act(async () => void (await hook.current.saveFields([{ key: 'memory.memory_enabled', value: false }])))
+
+  // PUT /api/config deep-merges onto disk: the whole snapshot would reset every key that the CLI,
+  // another window or a phone changed since the page loaded.
+  expect(saveHermesConfigRecord).toHaveBeenCalledExactlyOnceWith({ memory: { memory_enabled: false } }, SCOUT)
+  // The page still shows the whole record.
+  const shown = { ...LOADED, memory: { memory_enabled: false, user_profile_enabled: true } }
+  await waitFor(() => expect(hook.current.config.data).toEqual(shown))
+})
+
+it('a failed save reverts only its own key, not a pick that saved meanwhile', async () => {
+  const hook = mount(SCOUT, LOADED)
+  let fail = (_error: Error) => {}
+  vi.mocked(saveHermesConfigRecord).mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)))
+
+  const memory = hook.current.saveFields([{ key: 'memory.memory_enabled', value: false }])
+  await waitFor(() => expect(saveHermesConfigRecord).toHaveBeenCalledOnce())
+  await act(async () => void (await hook.current.saveFields([{ key: 'memory.user_profile_enabled', value: false }])))
+
+  fail(new Error('gateway down'))
+  await act(async () => void (await expect(memory).rejects.toThrow('gateway down')))
+
+  // Memory goes back on; USER.md keeps the Off that the backend already saved.
+  const shown = { ...LOADED, memory: { memory_enabled: true, user_profile_enabled: false } }
+  await waitFor(() => expect(hook.current.config.data).toEqual(shown))
 })

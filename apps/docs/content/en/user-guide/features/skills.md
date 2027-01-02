@@ -742,6 +742,74 @@ The review surface works in the interactive CLI and on messaging platforms
 in the pending JSON file). Memory writes have the same gate under
 `memory.write_approval` — see [Controlling memory writes](./memory.md#controlling-memory-writes-write_approval).
 
+#### Staging anchor (`anchor`, schema 1)
+
+Each staged skill record may carry an optional, versioned `anchor` describing the
+target state at staging time. It is metadata only: `anchor` and `anchor_error`
+are ignored by `apply_skill_pending` and do not alter approval decisions — the
+`skills.write_approval` defaults are unchanged and `approve` does not verify the
+anchor. Older pending records without `anchor` or `anchor_error` remain valid and
+mean "unknown", never "unchanged". One approval behavior correction accompanies
+this work: a `batch` whose operations rely on the payload's top-level default
+`name` now keeps that name when staged, so its pending diff shows the real target
+and approval replays and applies it (before, such a batch was rejected at
+approval and previewed against an empty name).
+
+```json
+"anchor": {
+  "schema": 1,
+  "repo_head": "<40-hex commit> | null",
+  "targets": {
+    "release-notes": {
+      "kind": "git_tree",
+      "path": "skills/release-notes",
+      "value": "<git tree oid>"
+    }
+  }
+}
+```
+
+`targets` has one entry per skill named by the write (a batch collapses repeated
+targets). Each target has:
+
+- `kind: "git_tree"` — a skill inside a git worktree; `path` is relative to the
+  worktree root and `value` is the tree oid (`HEAD:<path>`, or `HEAD^{tree}`
+  with path `"."` when the skill is the repository root).
+- `kind: "sha256"` — a local, non-git skill; `path` is relative to
+  `<home>/skills` (or the configured `skills.create_dir` root, in which case
+  `root: "create_dir"` is present) and `value` is a deterministic digest over
+  the skill's regular files.
+- `kind: "absent"` — the target did not exist at staging time (for example a
+  `create`); `path` is the targeted relative path, with `root: "create_dir"`
+  when creation lands under `skills.create_dir`.
+
+Capture is best effort and never blocks staging. When it fails, the record
+omits `anchor` and carries a versioned failure marker instead:
+
+```json
+"anchor_error": {"schema": 1, "reason": "dirty_worktree"}
+```
+
+Reasons are `dirty_worktree` (tracked, staged, or untracked changes),
+`multi_repo` (targets span git repositories), `unverifiable_tree` (the target
+tree cannot be resolved from `HEAD`), `ignored_files` (a tracked skill also has
+git-ignored files), `external_root` (target outside the local skills or
+creation root), `invalid_target` (name or category could not form a safe
+relative path), `symlink` (a link inside the skill tree, a tracked symlink, or a symlinked skill directory), `timeout` (capture
+deadline exceeded), and `capture_error` (unexpected capture failure). Capture
+runs hardened non-interactive git probes with a global deadline, and does not
+refresh the repository index or run its configured `core.fsmonitor`.
+
+Known limitations: the anchor describes the state when the write was staged,
+not necessarily what the agent read earlier (a foreground edit can land between
+read and staging); capture runs after target pinning and outside the mutation
+lock, so pins and the anchor can describe different states; a symlink in a
+local skill or a tracked symlink in a git skill fails capture rather than
+hashing a partial tree or anchoring a tree whose link target can change; a fully
+git-ignored local skill falls back to `sha256`, while a tracked skill with
+ignored files fails capture (`__pycache__` and `.locks` directories are
+excluded, matching `skill_digest`).
+
 To stop the agent from changing one *specific* skill at all, lock it:
 `hermes curator lock <skill>` (or the lock switch in Desktop). A locked skill stays
 readable and auto-loadable, but `skill_manage`, `write_file`, `patch` and `terminal`

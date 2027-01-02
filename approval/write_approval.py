@@ -112,9 +112,14 @@ def _pending_files(subsystem: str) -> list:
     return list(d.glob("*.json")) if d.exists() else []
 
 
-def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str) -> dict[str, Any]:
+def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str,
+                anchor: Optional[dict[str, Any]] = None,
+                anchor_error: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Persist a pending write and return its record (``id`` + metadata). ``payload`` is the exact
     kwargs to replay the write on approval; ``origin`` is ``foreground`` or ``background_review``.
+    ``anchor`` (schema 1 skill target snapshot) and ``anchor_error`` (schema 1 capture-failure
+    marker: ``{"schema": 1, "reason": <code>}``) ride the record only when given. A record with
+    neither is a pre-anchor record or a payload with no skill target: unknown, never unchanged.
     Best-effort: on disk failure it logs and still returns a record — the write is lost, which is
     the safe failure for an approval gate (nothing silently committed)."""
     pid = uuid.uuid4().hex[:8]
@@ -123,6 +128,10 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
         "summary": (summary or "").strip(), "origin": origin or "foreground",
         "created_at": time.time(), "payload": payload,
     }
+    if anchor is not None:
+        record["anchor"] = anchor
+    if anchor_error is not None:
+        record["anchor_error"] = anchor_error
     try:
         atomic_json_write(_pending_path(subsystem, pid), record)
     except Exception as e:  # pragma: no cover - disk failure path
@@ -504,7 +513,7 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
     manager = _skill_manager()
     parts = []
     for i, op in enumerate(ops):
-        op_action, op_name = op.get("action", ""), op.get("name") or ""
+        op_action, op_name = op.get("action", ""), op.get("name") or payload.get("name") or ""
         gist = skill_gist(op_action, op_name, content=op.get("content") or "",
                           file_path=op.get("file_path") or "",
                           old_string=op.get("old_string") or "",

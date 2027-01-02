@@ -11,13 +11,16 @@ from hermes_cli.skill_catalog import provenance
 
 import contextvars as _ctxvars
 import hashlib
+import inspect
 import json
 from contextlib import ExitStack, suppress
 import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
+import time
 from collections import Counter
 from itertools import chain
 from pathlib import Path
@@ -26,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import hermes_yaml as yaml
 from cron import jobs as cron_jobs
 
+from hermes_cli._subprocess_compat import harden_git_argv, workspace_git
 from utils import atomic_write_text, is_truthy_value
 from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
@@ -243,14 +247,18 @@ def _description_preview(content: str) -> str:
     return ""
 
 
-def _resolve_skill_dir(name: str, category: str | None = None) -> Path:
-    """New-skill dir; honors ``skills.create_dir`` (e.g. a shared fleet dir)."""
-    base = _skills_dir()
+def _skill_create_base() -> Path:
+    """Root for new skills: ``skills.create_dir`` when set, else the local skills dir."""
     try:
-        base = get_skill_create_dir() or base
+        return get_skill_create_dir() or _skills_dir()
     except Exception:
         logger.debug("skills.create_dir lookup failed", exc_info=True)
-    return base / (category or "") / name
+        return _skills_dir()
+
+
+def _resolve_skill_dir(name: str, category: str | None = None) -> Path:
+    """New-skill dir; honors ``skills.create_dir`` (e.g. a shared fleet dir)."""
+    return _skill_create_base() / (category or "") / name
 
 
 def _iter_skill_dirs(root: Path):
@@ -865,6 +873,358 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "skill_gate_bypass", default=False)
 
 
+def skill_digest(skill_dir: Path, *, reject_symlinks: bool = False) -> Optional[str]:
+    """§5.2 content digest: sha256 over ``<relpath>\\0<sha256 hex>\\n`` entries sorted by POSIX
+    relative path. Regular files only; symlinks ignored by default; ``__pycache__`` and ``.locks``
+    skipped. With ``reject_symlinks=True`` any symlink (file or directory) in the tree returns
+    None, so anchor capture can fail closed instead of hashing an empty tree."""
+    skill_dir = Path(skill_dir)
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(skill_dir, followlinks=False):
+        for dirname in dirnames:
+            if os.path.islink(os.path.join(dirpath, dirname)):
+                if reject_symlinks:
+                    return None
+        dirnames[:] = [d for d in dirnames
+                       if d not in ("__pycache__", ".locks")
+                       and not os.path.islink(os.path.join(dirpath, d))]
+        for filename in filenames:
+            full = Path(dirpath) / filename
+            if full.is_symlink():
+                if reject_symlinks:
+                    return None
+                continue
+            if not full.is_file():
+                continue
+            entries.append((full.relative_to(skill_dir).as_posix(),
+                            hashlib.sha256(full.read_bytes()).hexdigest()))
+    entries.sort(key=lambda e: e[0])
+    body = "".join(f"{rel}\0{digest}\n" for rel, digest in entries)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+_GIT_ANCHOR_TIMEOUT = 5
+# One staging anchor capture may run several git probes per target (up to 20 batch targets).
+# A single global deadline keeps a slow or hostile repository from stretching one staged write
+# into minutes; per-call timeouts are clamped to the remaining budget.
+_ANCHOR_CAPTURE_TIMEOUT = 30.0
+_ANCHOR_FAILURE_SCHEMA = 1
+
+
+class _AnchorFailure(Exception):
+    """Capture failed with a versioned reason; never escapes ``_skill_anchor_result``."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _AnchorGit:
+    """Hardened git runner for anchor capture, bounded by one global deadline.
+
+    Every probe runs through ``workspace_git`` (``noninteractive_repo_git_env``): inherited
+    ``GIT_DIR``/``GIT_WORK_TREE`` are dropped, repo-configured ``core.fsmonitor``/hooks/filters
+    are neutralized, and ``GIT_OPTIONAL_LOCKS=0`` plus ``stdin=DEVNULL`` prevent prompting and
+    index mutations (``status`` must not refresh the user's index or run its fsmonitor).
+    """
+
+    def __init__(self, deadline: float):
+        self._deadline = deadline
+        self._guarded: dict[str, Optional[tuple[str, dict[str, str]]]] = {}
+
+    def check_deadline(self) -> None:
+        if time.monotonic() >= self._deadline:
+            raise _AnchorFailure("timeout")
+
+    def _timeout(self) -> float:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise _AnchorFailure("timeout")
+        return min(float(_GIT_ANCHOR_TIMEOUT), remaining)
+
+    def _guard(self, directory: Path) -> tuple[str, dict[str, str]]:
+        key = str(directory)
+        if key not in self._guarded:
+            try:
+                guarded = workspace_git(directory)
+            except Exception:
+                logger.debug("skill anchor: workspace git unavailable for %s", directory, exc_info=True)
+                guarded = None
+            self._guarded[key] = (guarded.git, guarded.env) if guarded is not None else None
+        guarded = self._guarded[key]
+        if guarded is None:
+            raise _AnchorFailure("capture_error")
+        return guarded
+
+    def run(self, directory: Path, *args: str, soft: bool = False) -> Optional[str]:
+        """Hardened stdout of ``git -C directory <args>``, or None on non-zero exit.
+
+        A per-call timeout or unavailable git returns None when ``soft`` is set (the caller
+        falls back to sha256); otherwise it raises the matching reason. The global capture
+        deadline always raises ``timeout``, even for soft probes.
+        """
+        timeout = self._timeout()
+        try:
+            git, env = self._guard(directory)
+        except _AnchorFailure as exc:
+            if soft and exc.reason == "capture_error":
+                return None
+            raise
+        try:
+            proc = subprocess.run(
+                [git, "-C", str(directory), *harden_git_argv(args)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                stdin=subprocess.DEVNULL, check=False, timeout=timeout, env=env,
+            )
+        except subprocess.TimeoutExpired:
+            if soft:
+                return None
+            raise _AnchorFailure("timeout") from None
+        except OSError:
+            if soft:
+                return None
+            raise _AnchorFailure("capture_error") from None
+        return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _git_rev(directory: Path, *args: str, timeout: float = _GIT_ANCHOR_TIMEOUT) -> Optional[str]:
+    """stdout of a hardened ``git -C directory <args>``, or None when git fails, times out, or cannot run."""
+    try:
+        return _AnchorGit(time.monotonic() + timeout).run(Path(directory), *args, soft=True)
+    except _AnchorFailure:
+        return None
+
+
+def _git_status_entries(capture: _AnchorGit, repo: Path, rel: str) -> list[str]:
+    """Porcelain status lines (including ignored entries) for *rel*, or unverifiable_tree."""
+    out = capture.run(repo, "status", "--porcelain", "--untracked-files=all", "--ignored", "--", rel)
+    if out is None:
+        raise _AnchorFailure("unverifiable_tree")
+    return out.splitlines() if out else []
+
+
+def _git_tracks_symlink(capture: _AnchorGit, repo: Path, rel: str) -> bool:
+    """True when any tracked index entry under *rel* is a symlink (mode ``120000``).
+
+    Git stores a symlink itself, not its target, so a tree oid would stay unchanged when the
+    link target changes outside the repository. Fail closed instead of anchoring that tree.
+    """
+    out = capture.run(repo, "ls-files", "-s", "--", rel)
+    if out is None:
+        raise _AnchorFailure("unverifiable_tree")
+    return any(line.startswith("120000 ") for line in out.splitlines())
+
+
+_DIGEST_EXCLUDED_DIRS = ("__pycache__", ".locks")
+
+
+def _ignored_entry_is_digest_excluded(rel: str, line: str) -> bool:
+    """True when an ignored status line lies under a directory ``skill_digest`` skips.
+
+    ``skill_digest`` omits ``__pycache__`` and ``.locks`` directories by design, so their
+    ignored contents must not turn a tracked skill into ``ignored_files``.
+    """
+    path = line[3:].strip()
+    is_dir = path.endswith("/")
+    parts = tuple(p for p in path.rstrip("/").split("/") if p)
+    rel_parts = tuple(p for p in rel.split("/") if p and p != ".")
+    if rel_parts:
+        if parts[:len(rel_parts)] != rel_parts:
+            return False
+        parts = parts[len(rel_parts):]
+    dir_parts = parts if is_dir else parts[:-1]
+    return any(part in _DIGEST_EXCLUDED_DIRS for part in dir_parts)
+
+
+def _git_target_dirty(repo: Path, rel: str, capture: Optional[_AnchorGit] = None) -> bool:
+    """True when ``rel`` has tracked, staged or untracked changes in the git worktree."""
+    capture = capture or _AnchorGit(time.monotonic() + _ANCHOR_CAPTURE_TIMEOUT)
+    try:
+        return any(not line.startswith("!! ") for line in _git_status_entries(capture, repo, rel))
+    except _AnchorFailure:
+        return True
+
+
+
+def _skill_anchor_specs(payload: dict) -> dict[str, str | None]:
+    """Map each skill target to its creation category (``None`` for non-create or absent category)."""
+    ops = payload.get("operations")
+    if isinstance(ops, list):
+        default_name = payload.get("name")
+        specs: dict[str, str | None] = {}
+        for op in ops:
+            if not isinstance(op, dict):
+                continue
+            name = op.get("name") or default_name
+            if not isinstance(name, str) or not name:
+                continue
+            category = op.get("category") if op.get("action") == "create" else None
+            if name not in specs or (specs[name] is None and category):
+                specs[name] = category if isinstance(category, str) and category else None
+        return specs
+    name = payload.get("name")
+    if not isinstance(name, str) or not name:
+        return {}
+    category = payload.get("category") if payload.get("action") == "create" else None
+    return {name: category if isinstance(category, str) and category else None}
+
+
+def _anchor_failure(reason: str) -> dict:
+    """Schema 1 capture-failure marker stored next to (never instead of) the payload."""
+    return {"schema": _ANCHOR_FAILURE_SCHEMA, "reason": reason}
+
+
+def _skill_digest_target(capture: _AnchorGit, skill_dir: Path, skills_root: Path,
+                         create_base: Path) -> dict:
+    """Non-git ``sha256`` target relative to the skills root, or an explicit failure reason."""
+    if skill_dir.is_relative_to(skills_root):
+        rel, root_label = skill_dir.relative_to(skills_root).as_posix(), None
+    elif create_base != skills_root and skill_dir.is_relative_to(create_base):
+        rel, root_label = skill_dir.relative_to(create_base).as_posix(), "create_dir"
+    else:
+        raise _AnchorFailure("external_root")
+    capture.check_deadline()
+    value = skill_digest(skill_dir, reject_symlinks=True)
+    if value is None:
+        raise _AnchorFailure("symlink")
+    target = {"kind": "sha256", "path": rel, "value": value}
+    if root_label is not None:
+        target["root"] = root_label
+    return target
+
+
+def _resolved_anchor_skill_dir(found: dict) -> Path:
+    """Resolved skill directory, failing closed when the directory itself is a symlink."""
+    skill_path = Path(found["path"])
+    if skill_path.is_symlink():
+        raise _AnchorFailure("symlink")
+    return skill_path.resolve()
+
+
+def _capture_git_target(capture: _AnchorGit, skill_dir: Path, skills_root: Path,
+                        create_base: Path) -> tuple[dict, Optional[Path], Optional[str]]:
+    """Anchor target for *skill_dir*, plus its repo/head when it is a ``git_tree`` target."""
+    top = capture.run(skill_dir, "rev-parse", "--show-toplevel", soft=True)
+    if not top:
+        return _skill_digest_target(capture, skill_dir, skills_root, create_base), None, None
+    repo = Path(top).resolve()
+    try:
+        rel = skill_dir.relative_to(repo).as_posix()
+    except ValueError:
+        raise _AnchorFailure("external_root") from None
+    if _git_tracks_symlink(capture, repo, rel):
+        raise _AnchorFailure("symlink")
+    entries = _git_status_entries(capture, repo, rel)
+    if any(not line.startswith("!! ") for line in entries):
+        raise _AnchorFailure("dirty_worktree")
+    ignored = any(line.startswith("!! ") and not _ignored_entry_is_digest_excluded(rel, line)
+                  for line in entries)
+    tree_ref = "HEAD^{tree}" if rel == "." else f"HEAD:{rel}"
+    value = capture.run(repo, "rev-parse", tree_ref)
+    if not value:
+        if ignored:
+            # Target directory is fully ignored (e.g. HERMES_HOME versioned with
+            # /skills/ ignored): no tracked tree, so sha256 is exact and deterministic.
+            return _skill_digest_target(capture, skill_dir, skills_root, create_base), None, None
+        raise _AnchorFailure("unverifiable_tree")
+    if ignored:
+        raise _AnchorFailure("ignored_files")
+    head = capture.run(repo, "rev-parse", "HEAD")
+    if not head:
+        raise _AnchorFailure("unverifiable_tree")
+    return {"kind": "git_tree", "path": rel, "value": value}, repo, head
+
+
+def _skill_anchor_result(payload: dict) -> tuple[Optional[dict], Optional[dict]]:
+    """Capture the schema 1 staging anchor, plus a schema 1 failure marker on failure.
+
+    Returns ``(anchor, None)`` on success, ``(None, None)`` when ``payload`` names no skill
+    target, and ``(None, {"schema": 1, "reason": <code>})`` when capture fails. Failure reasons:
+    ``dirty_worktree``, ``ignored_files`` (tracked skill plus ignored untracked files),
+    ``multi_repo``, ``unverifiable_tree``, ``external_root``, ``invalid_target``,
+    ``symlink``, ``timeout`` and ``capture_error``. Capture never raises and never blocks
+    staging; the failure is logged at WARNING.
+
+    §5.1 schema 1: ``{"schema": 1, "repo_head": <40-hex>|null, "targets": {<name>:
+    {"kind": "git_tree"|"sha256"|"absent", "path": <posix>, "value"?: <hex>, "root"?: "create_dir"}}}``.
+    ``git_tree`` paths are relative to the git worktree root and carry no ``root`` (a skill
+    that is itself the worktree root uses ``HEAD^{tree}`` and path ``"."``). ``sha256`` targets
+    are non-git skills under ``<home>/skills`` or a ``skills.create_dir`` root outside it; only
+    the latter carries ``root="create_dir"``. A fully git-ignored local skill falls back to
+    ``sha256``; a tracked skill with ignored files fails with ``ignored_files`` (ignored
+    ``__pycache__``/``.locks`` directories are excluded, as in ``skill_digest``), and a tracked
+    symlink or a symlinked skill directory fails with ``symlink``. The anchor
+    describes the state at staging time, not necessarily what the agent read earlier (a
+    foreground edit can land between read and staging), and capture runs after the pin outside
+    the mutation lock, so pin and anchor can describe different states. Replay ignores the anchor.
+    """
+    try:
+        specs = _skill_anchor_specs(payload)
+        if not specs:
+            return None, None
+        skills_root = _skills_dir().resolve()
+        create_base = _skill_create_base().resolve()
+        capture = _AnchorGit(time.monotonic() + _ANCHOR_CAPTURE_TIMEOUT)
+        targets: dict[str, dict] = {}
+        repo_head: Optional[str] = None
+        repo_root: Optional[Path] = None
+        for name, category in sorted(specs.items()):
+            capture.check_deadline()
+            found = _find_skill(name)
+            if not found:
+                if _validate_name(name) is not None:
+                    raise _AnchorFailure("invalid_target")
+                if category is not None and _validate_category(category) is not None:
+                    raise _AnchorFailure("invalid_target")
+                rel = (category + "/" if category else "") + name
+                target = {"kind": "absent", "path": rel}
+                if create_base != skills_root:
+                    target["root"] = "create_dir"
+                targets[name] = target
+                continue
+            skill_dir = _resolved_anchor_skill_dir(found)
+            target, repo, head = _capture_git_target(capture, skill_dir, skills_root, create_base)
+            targets[name] = target
+            if repo is not None:
+                if repo_root is None:
+                    repo_root = repo
+                elif repo != repo_root:
+                    raise _AnchorFailure("multi_repo")
+                repo_head = repo_head or head
+        if not targets:
+            return None, None
+        return {"schema": 1, "repo_head": repo_head, "targets": targets}, None
+    except _AnchorFailure as exc:
+        logger.warning("skill anchor capture failed (%s); staging without anchor", exc.reason)
+        return None, _anchor_failure(exc.reason)
+    except Exception:
+        logger.warning("skill anchor capture failed (capture_error); staging without anchor", exc_info=True)
+        return None, _anchor_failure("capture_error")
+
+
+def _skill_anchor(payload: dict) -> Optional[dict]:
+    """The schema 1 staging anchor for ``payload``, or None when capture fails or has no target.
+
+    The failure reason is carried separately (see ``_skill_anchor_result``) and recorded as
+    ``anchor_error`` on a staged pending record; a missing anchor is never "unchanged".
+    """
+    return _skill_anchor_result(payload)[0]
+
+
+def _stage_write_with_anchor(wa, payload: dict, gist: str) -> dict:
+    """``wa.stage_write`` the payload plus its captured anchor or failure marker; a substituted
+    stub whose signature lacks those kwargs is called without them."""
+    anchor, anchor_error = _skill_anchor_result(payload)
+    extra = {}
+    if anchor is not None or anchor_error is not None:
+        params = inspect.signature(wa.stage_write).parameters
+        if anchor is not None and "anchor" in params:
+            extra["anchor"] = anchor
+        if anchor_error is not None and "anchor_error" in params:
+            extra["anchor_error"] = anchor_error
+    return wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin(), **extra)
+
+
 def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Refuses the write if
@@ -884,7 +1244,7 @@ def _run_write_gate(build_staging):
     payload, gist = build_staging(wa)
     if refusal := pin_staged_targets(payload):
         return json.dumps(refusal, ensure_ascii=False)
-    record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
+    record = _stage_write_with_anchor(wa, payload, gist)
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
 

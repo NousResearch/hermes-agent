@@ -61,6 +61,33 @@ class TestSkillPendingDiffBatch(unittest.TestCase):
         self.assertIn("-Step 1.", out)
         self.assertIn("+Step ONE.", out)
 
+    def test_batch_default_name_patch_previews_against_disk(self):
+        """A batch whose ops inherit the top-level default name must preview the real
+        target (not an empty name against an empty base) before approval."""
+        rec = {"id": "defname1", "payload": {
+            "action": "batch", "name": "probe",
+            "operations": [{"action": "patch",
+                            "old_string": "Step 1.", "new_string": "Step ONE."}]}}
+        out = self.wa.skill_pending_diff(rec)
+        self.assertNotIn("patch ''", out)
+        self.assertIn("patch 'probe'", out)
+        self.assertIn("-Step 1.", out)
+        self.assertIn("+Step ONE.", out)
+
+    def test_batch_default_name_full_rewrite_previews_removed_lines(self):
+        """A full rewrite through a default-name batch op must diff against the current
+        SKILL.md, showing what would be removed instead of a pure addition."""
+        rewritten = SK.format(n="probe").replace("Step 1.", "Step ONE.")
+        rec = {"id": "defname2", "payload": {
+            "action": "batch", "name": "probe",
+            "operations": [{"action": "patch", "content": rewritten}]}}
+        out = self.wa.skill_pending_diff(rec)
+        self.assertNotIn("rewrite ''", out)
+        self.assertIn("rewrite 'probe'", out)
+        self.assertIn("-Step 1.", out)
+        self.assertIn("+Step ONE.", out)
+        self.assertNotIn("@@ -0,0 +1", out)
+
     def test_single_op_paths_unchanged(self):
         create = self.wa.skill_pending_diff(
             {"payload": {"action": "create", "name": "newprobe",

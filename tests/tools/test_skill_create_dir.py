@@ -171,6 +171,20 @@ class TestCreateRouting:
         assert res.get("success"), res
         assert (isolated_home / "skills" / "local-skill" / "SKILL.md").exists()
 
+    def test_create_falls_back_when_create_dir_lookup_fails(self, isolated_home, monkeypatch):
+        from tools import skill_manager_tool as smt
+
+        def fail_lookup():
+            raise RuntimeError("config backend unavailable")
+
+        monkeypatch.setattr(smt, "get_skill_create_dir", fail_lookup)
+        res = json.loads(smt.skill_manage("", "", operations=[{
+            "action": "create", "name": "fallback-skill",
+            "content": _skill_md("fallback-skill"),
+        }]))
+        assert res.get("success"), res
+        assert (isolated_home / "skills" / "fallback-skill" / "SKILL.md").exists()
+
     def test_created_skill_is_findable_and_patchable(self, isolated_home, tmp_path):
         from tools.skill_manager_tool import skill_manage, _find_skill
         brain = tmp_path / "brain-skills"

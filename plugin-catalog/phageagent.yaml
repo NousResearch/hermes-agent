@@ -1,0 +1,19 @@
+name: phageagent
+title: PhageAgent
+repo: https://github.com/yiyabo/phageagent-mcp
+sha: d9172d347a4b92e25b08c8d4017879dc46036dca
+subdir: hermes
+version: "0.2.0"
+description: "PhageScope phage genome, protein and family database queries plus analysis tasks through PhageAgent's hosted MCP server (Streamable HTTP at https://phageagent.deepomics.org/mcp). Bundles one skill with exact tool arguments, paging and provenance rules, plus a secret config field for the user's own token (PHAGEAGENT_MCP_TOKEN). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only with no local code. Disclosure — Hosted connector operated by the plugin author; needs a free PhageAgent account and personal token (90-day expiry, 2 GB/day read cap); queries, filters and any sequences go to phageagent.deepomics.org and results reach your model provider; server logs tool names and argument digests without automatic expiry; analysis instructions and output files are stored on the server and instructions are sent to PhageAgent's model provider; server is marked untrusted so Hermes asks for tool approval (Once, Session or Always per tool). The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: yiyabo
+tier: community
+category: tools
+docs_url: https://github.com/yiyabo/phageagent-mcp/blob/d9172d347a4b92e25b08c8d4017879dc46036dca/README.md
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [PHAGEAGENT_MCP_TOKEN]

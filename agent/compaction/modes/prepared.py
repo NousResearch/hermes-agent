@@ -39,7 +39,6 @@ call only the ``PreparedCompaction`` members such a copy has.
 from __future__ import annotations
 
 import copy
-import hashlib
 import logging
 import sqlite3
 import sys
@@ -213,13 +212,13 @@ def _message_identity(msg: Any) -> _Identity:
     its text, normalised the way a SessionDB round trip normalises it."""
     if not isinstance(msg, dict):
         return "?", None, ""
-    from session_rules.turns import sanitize_context, flatten_message_text, message_uid_or_none
+    from agent.compaction.modes.stored_text import stored_text_digest
+    from session_rules.turns import message_uid_or_none
 
     role, uid = str(msg.get("role") or ""), message_uid_or_none(msg)
     if role == "tool":
         return f"tool\x1f{msg.get('tool_call_id') or ''}", uid, ""
-    text = sanitize_context(flatten_message_text(msg.get("content"))).strip()
-    digest = hashlib.blake2b(text.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
+    digest = stored_text_digest(msg.get("content"))
     return "\x1f".join([role, *map(_tool_call_identity, msg.get("tool_calls") or [])]), uid, digest
 
 

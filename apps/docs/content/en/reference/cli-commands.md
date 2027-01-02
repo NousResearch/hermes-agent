@@ -248,7 +248,8 @@ them by default; see [Security](../user-guide/security.md#remote-repository-writ
 
 Exit codes: `0` the turn completed; `2` it failed or stopped partway (`partial`,
 iteration budget, `completed: false`) — even when an explanation was printed;
-`130` it was interrupted; `1` a completed turn produced no text at all; `2` also
+`130` it was interrupted; `1` the model answered nothing (no text at all, or only the
+"didn't produce a final reply" notice after the retries); `2` also
 for usage errors (bad flags) before the run starts. These codes intentionally
 differ from `chat -q`/`-Q` above (which exit `1` for failed/partial/budget and
 `0` for a completed turn with no text): `-z` reserves `1` for "answered nothing".

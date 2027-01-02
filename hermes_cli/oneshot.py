@@ -97,7 +97,8 @@ _INTERRUPTED_EXIT_CODE = 130
 def _oneshot_exit_code(response: Optional[str], result: dict) -> int:
     """Map a finished ``-z`` turn onto its exit code: ``0`` only when the turn completed;
     ``130`` interrupted; ``2`` failed or stopped partway (``partial``, ``completed: False`` such
-    as the iteration budget); ``1`` a completed turn that produced no text at all.
+    as the iteration budget); ``1`` a completed turn that answered nothing: no text at all, or only
+    Hermes's own "didn't produce a final reply" notice after the empty-reply retries ran out.
 
     The outcome is judged from the result, not from whether text was printed: a partial or
     failed turn usually leaves an explanation on stdout, and exiting 0 for it made scripts treat
@@ -108,7 +109,7 @@ def _oneshot_exit_code(response: Optional[str], result: dict) -> int:
         return _INTERRUPTED_EXIT_CODE
     if outcome != "complete":
         return 2
-    if not (response or "").strip():
+    if not (response or "").strip() or result.get("turn_exit_reason") == "empty_response_exhausted":
         return 1
     return 0
 

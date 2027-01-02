@@ -1,0 +1,43 @@
+name: camofox-files
+title: Camofox Files & Tabs
+repo: https://github.com/Adridot/hermes-camofox-files
+sha: 431f7e5bd2ecc213f920ae663be598daf02f8cfc
+version: "0.6.2"
+description: "Adds file upload, downloads, popup and tab handling, and lighter page reads to the official Camofox
+  browser plugin, which must be installed. The agent can attach a file to a form, get back what a click
+  downloaded (or the PDF shown in the tab), follow and switch windows, click elements that have no ref, wait for
+  a selector, read links, controls, tables or chosen fields without a full snapshot, search a site and read a
+  YouTube video's captions. Disclosure: talks only to the Camofox server at CAMOFOX_URL, with CAMOFOX_API_KEY when
+  set; that server contacts the sites and YouTube. Uploads come only from the Hermes cache folders or the plugin's
+  uploads_dir; each cache file is copied into that folder, and copies older than 24 h are removed at the next
+  upload. Downloads and long captions are written to cache/documents and never overwrite a file. A tool_execution
+  middleware adds new_window and downloads to the official browser_* results, refuses actions after a window
+  change until a fresh snapshot, and runs those tools itself in a followed popup. No shell commands, background
+  processes or telemetry."
+maintainer: Adridot
+tier: community
+category: web
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/Adridot/hermes-camofox-files#readme
+known_issues:
+  - "Needs the official camofox plugin (tested with 1.2.5), and camofox-browser 1.20.0 or later for selector waits and files built by the page (blob: links)."
+  - "browser_upload_file appears only once uploads_dir is set in the plugin's settings to a folder shared with the Camofox server."
+  - "browser_vision, browser_get_images and browser_vault only work in the main window, not in a followed popup."
+capabilities:
+  provides_tools:
+  - browser_actionables
+  - browser_click_css
+  - browser_extract
+  - browser_get_downloads
+  - browser_links
+  - browser_search
+  - browser_table_rows
+  - browser_tabs
+  - browser_upload_file
+  - browser_wait
+  - browser_youtube_transcript
+  provides_hooks: []
+  provides_middleware:
+  - tool_execution
+  requires_env:
+  - CAMOFOX_URL

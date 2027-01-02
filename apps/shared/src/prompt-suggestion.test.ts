@@ -66,12 +66,26 @@ describe('prompt suggestion track', () => {
 
     expect(offeredPromptSuggestion(track, idle)).toBeNull()
   })
+
+  it('offers the remaining suffix when the typed draft matches the prefix', () => {
+    const track = feed(start('t1'), complete, suggestion('Run the tests', 't1'))
+
+    expect(offeredPromptSuggestion(track, { draft: '', hasDraft: false })).toBe('Run the tests')
+    expect(offeredPromptSuggestion(track, { draft: 'run ', hasDraft: false })).toBe('the tests')
+    expect(offeredPromptSuggestion(track, { draft: 'RUN THE T', hasDraft: false })).toBe('ests')
+    expect(offeredPromptSuggestion(track, { draft: 'run the tests', hasDraft: false })).toBeNull()
+    expect(offeredPromptSuggestion(track, { draft: 'fix', hasDraft: false })).toBeNull()
+    expect(offeredPromptSuggestion(track, { draft: 'run\n', hasDraft: false })).toBeNull()
+    expect(offeredPromptSuggestion(track, { draft: 'run ', hasDraft: true })).toBeNull()
+  })
 })
 
 describe('accept keys', () => {
-  it('accepts plain Tab and Right arrow', () => {
+  it('accepts plain Tab and Right arrow (Right arrow only at end of draft)', () => {
     expect(acceptsPromptSuggestion({ key: 'Tab' })).toBe(true)
     expect(acceptsPromptSuggestion({ key: 'ArrowRight' })).toBe(true)
+    expect(acceptsPromptSuggestion({ key: 'ArrowRight' }, { cursorAtEnd: false })).toBe(false)
+    expect(acceptsPromptSuggestion({ key: 'Tab' }, { cursorAtEnd: false })).toBe(true)
   })
 
   it('leaves modified keys, IME composition and open menus alone', () => {

@@ -125,11 +125,44 @@
   }
 }
 
+.chat-landing-agent {
+  display: flex;
+  align-items: center;
+  gap: var(--portal-space-compact);
+}
+
+.chat-landing-agent .discovery-welcome-title,
+.chat-landing-agent + .discovery-landing-subtitle {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 /* When a `chat.empty` plugin owns the empty stage, suppress core's landing
-   greeting above the composer so the two never double-stack. */
+   greeting and starters above the composer so the two never double-stack. */
 :root[data-shell='portal']
   [data-chat-landing='true'][data-chat-empty-owned]
-  .discovery-landing-greeting {
+  :is(.discovery-landing-greeting, .chat-landing-starters) {
+  display: none;
+}
+
+/* An agent's starters, between its greeting and the composer: the composer's 5px
+   grab inset keeps all three on one left edge. */
+:root[data-shell='portal'] .chat-landing-starters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--portal-space-tight);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-block-start: var(--portal-space-compact);
+  padding-inline: 5px;
+}
+
+:root[data-shell='portal'] [data-slot='composer-dock'][data-popped-out] .chat-landing-starters,
+:root[data-shell='portal'][data-virtual-keyboard='open'] .chat-landing-starters {
   display: none;
 }
 

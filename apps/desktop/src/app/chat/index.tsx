@@ -97,6 +97,7 @@ import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transc
 import { useChatAgentScope, useResumedChatOwner } from './use-chat-agent-scope'
 import { useChatBarState } from './use-chat-bar-state'
 import { chatOwnerRoute } from './use-chat-owner'
+import { useNotificationsSeen } from './use-notifications-seen'
 import { useSurfaceLocation } from './use-surface-location'
 import { useTranscriptRetention } from './use-transcript-retention'
 
@@ -250,6 +251,7 @@ export function ChatRuntimeBoundary({
   const view = useSessionView()
   const runtimeId = useStore(view.$runtimeId)
   const storedId = useStore(view.$storedId)
+  useNotificationsSeen(runtimeId, !suppressMessages)
   const connection = useStore($connection)
   const activeProfile = useStore($activeGatewayProfile)
   const connectionId = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')

@@ -168,6 +168,31 @@ def _codex_native_auto_compaction(agent: Any) -> bool:
     return codex_app_server_owns_compaction(agent.api_mode, compaction_config(agent).codex_app_server_auto_compaction)
 
 
+def _measured_prompt_tokens(compressor: Any) -> int:
+    """The engine's own count for the last request (``RealUsageLedger``), 0 when it keeps no such ledger:
+    the one figure that sees a system prompt and tool schemas carrying a short transcript over the trigger."""
+    from agent.compaction.host_views import last_real_prompt_tokens
+
+    return int(last_real_prompt_tokens(compressor) or 0)
+
+
+def _needs_assembled_check(agent: Any, tokens: int, measured: int) -> bool:
+    """A rewind invalidated the anchor, or the new input grew into the previous request's output reserve.
+
+    Either way the turn-start figure is not a priced reading of the request about to be sent: the assembled
+    pre-API pass re-measures it (with the provider's usage behind it) and owns that decision."""
+    from agent.compaction.persistence.locks import request_exceeds_model_window, request_fits_with_output_reserve
+
+    if not vars(agent).get("_request_pressure_anchored"):
+        return vars(agent).get("_usage_anchor") is not None
+    return (
+        # The previous response priced the input, not this turn's output cap.
+        request_exceeds_model_window(agent, measured) is False
+        and request_exceeds_model_window(agent, tokens) is False
+        and not request_fits_with_output_reserve(agent, tokens)
+    )
+
+
 def _preflight_compression(
     agent: Any, out: CompactionOutcome, system_message: str | None, user_message: Any,
     effective_task_id: str, plugin_user_context: str = "",
@@ -189,9 +214,20 @@ def _preflight_compression(
     plan = route_plan_for_agent(agent, compressor=compressor)
     if _tc._review_fork_first_request_pending(agent) or not _tc._should_run_preflight_estimate(
         out.messages, plan.protect_first_n, plan.protect_last_n, plan.threshold_tokens,
+        real_prompt_tokens=(measured := _measured_prompt_tokens(compressor)),
     ):
         return
     tokens = _tc._preflight_request_tokens(agent, out.messages, out.active_system_prompt or "")
+    if (
+        measured >= plan.threshold_tokens
+        and _needs_assembled_check(agent, tokens, measured)
+        and not _tc._should_run_preflight_estimate(
+            out.messages, plan.protect_first_n, plan.protect_last_n, plan.threshold_tokens,
+        )
+    ):
+        # When only the previous prompt opened the gate and its fit no longer holds,
+        # keep the assembled pre-API pass rather than judging a rebuild on rough usage.
+        return
     agent._turn_preflight_display_snapshot = flow._display_snapshot(compressor)
     deferred = flow._defers_to_real_usage(agent, compressor, tokens)
     if not deferred:
@@ -315,6 +351,22 @@ def _run_preflight_passes(
         tokens = remaining
 
 
+def _rough_overflow_after_commit(agent: Any, compressor: Any, before: int, after: int) -> bool:
+    """Whether *after* is a rough count that cannot prove the rebuilt request is unsendable.
+
+    A committed pass drops the usage anchor, so the re-estimate charges the system prompt and every tool
+    schema at heuristic rates. On a short, schema-heavy turn that rough figure can pass the model window
+    while the priced request that just fit did not: the provider is the one that can refute it."""
+    from agent.compaction.persistence.locks import request_exceeds_model_window, request_fits_with_output_reserve
+
+    return (
+        not vars(agent).get("_request_pressure_anchored")
+        and flow._awaiting_real_usage(compressor)
+        and request_fits_with_output_reserve(agent, before)
+        and request_exceeds_model_window(agent, after) is True
+    )
+
+
 def _preflight_pass(
     agent: Any, out: CompactionOutcome, compressor: Any, tokens: int, system_message: str | None, effective_task_id: str,
 ) -> int | None:
@@ -324,6 +376,7 @@ def _preflight_pass(
     from agent.turn_interrupt_exit import is_interrupt_requested
 
     rows = len(out.messages)
+    anchored = vars(agent).get("_request_pressure_anchored") is True
     rebuilt = _compress(agent, out, system_message, effective_task_id, tokens, "turn_start_threshold")
     if is_interrupt_requested(agent):
         # A pass that Stop cut short proves nothing; never fail closed on it.
@@ -340,6 +393,12 @@ def _preflight_pass(
         return None
     # Re-estimate so size-only compression (same rows, fewer tokens) counts as progress.
     after = _tc._preflight_request_tokens(agent, out.messages, out.active_system_prompt or "")
+    if anchored and rebuilt and _rough_overflow_after_commit(agent, compressor, tokens, after):
+        # The pass succeeded and the request it produced still fits the window: send it to the provider
+        # instead of failing closed on a rough overcount the commit itself created.
+        _rebaseline(agent, out)
+        flow._reset_retry_state_after_compaction(agent)
+        return None
     if not _tc.compression_made_progress(rows, len(out.messages), tokens, after):
         _tc._fail_closed_after_preflight_timeout(agent, after)
         _tc._fail_closed_on_insufficient_progress(agent, after)

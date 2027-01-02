@@ -153,6 +153,7 @@ test('the Agents list keeps a usable height; Pinned and Group chats scroll in th
 })
 
 const STRIP = '[data-testid="portal-pinned-resize"]'
+const GROUPS_STRIP = '[data-testid="portal-group-chats-resize"]'
 
 /** The three heights of the real sidebar sections, two frames after whatever was just done. */
 function heights(page: Page) {
@@ -250,6 +251,13 @@ for (const [pins, height, pointer] of [
       expectSame(stock, before, `${note}, reset`)
       await page.keyboard.press('ArrowDown')
       const one = await heights(page)
+      // What the separator reports as its maximum is the stop End and a drag reach: the number a
+      // screen reader hears is the one the clamp uses.
+      expect(
+        Math.abs(Number(await page.locator(STRIP).getAttribute('aria-valuemax')) - dragged.pinned),
+        `${note}: ${JSON.stringify({ dragged, one })}`
+      ).toBeLessThanOrEqual(5)
+
       await page.keyboard.press('ArrowDown')
       const two = await heights(page)
       const steps = `${note}: ${JSON.stringify({ dragged, one, stock, two })}`
@@ -317,6 +325,141 @@ test('every way out of a drag lets Group chats go', async () => {
     await page.close()
   }
 })
+
+/** The same column with the real Group chats section: `?groups` swaps the plain rows for it. */
+async function realGroupChats(page: Page, pins: number, height: number) {
+  await page.setViewportSize({ height, width: 900 })
+  await expect(async () => {
+    await page.goto(`${url.replace('portal-sidebar-agents-floor-test', 'portal-pinned-resize-test')}?groups`)
+    await expect(page.locator('body[data-ready]')).toBeAttached({ timeout: 40_000 })
+  }).toPass({ timeout: 150_000 })
+  await setPins(page, pins)
+  await expect(page.locator(GROUPS_STRIP)).toBeVisible()
+
+  return heights(page)
+}
+
+test('Group chats stays under the pointer beside a long Pinned list', async () => {
+  test.setTimeout(180_000)
+  const page = await browser.newPage()
+
+  try {
+    // A short window with a long Pinned list: the stock split leaves Group chats at its share, and
+    // Pinned is the section that would otherwise give the room up first.
+    const before = await realGroupChats(page, 40, 473)
+    const strip = (await page.locator(GROUPS_STRIP).boundingBox())!
+    const at = { x: strip.x + strip.width / 2, y: strip.y + strip.height / 2 }
+
+    await page.mouse.move(at.x, at.y)
+    await page.mouse.down()
+
+    // A press alone sizes nothing: neither section moves before the pointer does.
+    expectSame(await heights(page), before, 'Group chats, pressed')
+
+    await page.mouse.move(at.x, at.y + 50, { steps: 5 })
+    const dragged = await heights(page)
+    const note = `Group chats 50px down: ${JSON.stringify({ before, dragged })}`
+
+    expect(Math.abs(dragged.groups - (before.groups + 50)), note).toBeLessThanOrEqual(1)
+    expect(Math.abs(dragged.pinned - before.pinned), note).toBeLessThanOrEqual(1)
+
+    await page.mouse.up()
+    await page.locator(GROUPS_STRIP).focus()
+    await page.keyboard.press('Delete')
+
+    // Delete hands Group chats back to the stock split, and Pinned back to its own share.
+    expectSame(await heights(page), before, 'Group chats, reset')
+  } finally {
+    await page.close()
+  }
+})
+
+test('a hand-sized Group chats follows the pointer up after a reload, with Pinned steady', async () => {
+  test.setTimeout(180_000)
+  const page = await browser.newPage()
+
+  try {
+    await realGroupChats(page, 40, 473)
+    const dragBy = async (dy: number) => {
+      const strip = (await page.locator(GROUPS_STRIP).boundingBox())!
+      const at = { x: strip.x + strip.width / 2, y: strip.y + strip.height / 2 }
+
+      await page.mouse.move(at.x, at.y)
+      await page.mouse.down()
+      await page.mouse.move(at.x, at.y + dy, { steps: 5 })
+      await page.mouse.up()
+
+      return heights(page)
+    }
+
+    const saved = await dragBy(60)
+    const stored = await page.evaluate(() =>
+      window.localStorage.getItem('hermes.desktop.portalSidebar.groupChatsHeight.global.v1')
+    )
+
+    expect(stored, JSON.stringify(saved)).not.toBeNull()
+
+    // The height comes back from storage, and a press on it still holds Pinned where it is: the
+    // hold is written by the gesture, not only by a first, unsized drag.
+    await page.reload()
+    await expect(page.locator('body[data-ready]')).toBeAttached({ timeout: 40_000 })
+    // A fresh page draws no Pinned at all until it is given chats again.
+    await setPins(page, 40)
+    await expect(page.locator(STRIP)).toBeVisible()
+    await expect(page.locator(GROUPS_STRIP)).toBeVisible()
+
+    const reloaded = await heights(page)
+
+    expect(reloaded.pinned, JSON.stringify(reloaded)).toBeGreaterThan(0)
+    expect(Math.abs(reloaded.groups - saved.groups), JSON.stringify({ reloaded, saved })).toBeLessThanOrEqual(1)
+
+    const up = await dragBy(-40)
+    const note = `Group chats up 40px: ${JSON.stringify({ reloaded, saved, up })}`
+
+    expect(Math.abs(up.groups - (reloaded.groups - 40)), note).toBeLessThanOrEqual(1)
+    expect(Math.abs(up.pinned - reloaded.pinned), note).toBeLessThanOrEqual(1)
+  } finally {
+    await page.close()
+  }
+})
+
+for (const pins of [0, 40]) {
+  test(`the sash never covers the row above it on touch (${pins} pinned)`, async () => {
+    test.setTimeout(180_000)
+    const context = await browser.newContext({ hasTouch: true, isMobile: true })
+
+    try {
+      const page = await context.newPage()
+
+      await realGroupChats(page, pins, 473)
+
+      const covered = await page.evaluate(() => {
+        const section = document.querySelector("#column > [data-slot='group-chats-section']")!
+        const scroll = section.querySelector('.portal-section-scroll')!
+        const strip = document.querySelector(`[data-testid="portal-group-chats-resize"]`)!
+        const scrollBox = scroll.getBoundingClientRect()
+        const stripBox = strip.getBoundingClientRect()
+        const at = { x: scrollBox.left + scrollBox.width / 2, y: scrollBox.bottom - 3 }
+        const under = document.elementFromPoint(at.x, at.y)
+
+        return {
+          clientHeight: scroll.clientHeight,
+          hit: Boolean(under?.closest('.portal-session-item')),
+          stripTop: stripBox.top,
+          scrollBottom: scrollBox.bottom
+        }
+      })
+
+      // A touch target's worth of rows stays inside the scroller, and the last visible row takes the
+      // pointer: the sash's own 44px strip is reserved below it, never over it.
+      expect(covered.clientHeight, JSON.stringify(covered)).toBeGreaterThanOrEqual(44)
+      expect(covered.hit, JSON.stringify(covered)).toBe(true)
+      expect(covered.stripTop, JSON.stringify(covered)).toBeGreaterThanOrEqual(covered.scrollBottom - 0.5)
+    } finally {
+      await context.close()
+    }
+  })
+}
 
 test('Group chats keeps to its share when Pinned is long enough to draw only the rows in view', async () => {
   test.setTimeout(180_000)

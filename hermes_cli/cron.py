@@ -775,7 +775,7 @@ def _next_run_overdue_issue(next_run: str, job: Optional[dict[str, Any]] = None)
         return f"next_run_at is not a valid timestamp: {next_run!r}"
     if overdue_s <= _OVERDUE_GRACE_SECONDS:
         return None
-    amount = f"{overdue_s / 3600:.1f}h" if overdue_s >= 3600 else f"{overdue_s / 60:.0f}m"
+    amount = f"{overdue_s / 3600:.1f}h" if round(overdue_s / 60) >= 60 else f"{overdue_s / 60:.0f}m"
     return f"next_run_at is {amount} overdue — job is not firing (is the scheduler running?)"
 
 

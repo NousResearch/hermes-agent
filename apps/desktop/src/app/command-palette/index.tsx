@@ -61,6 +61,7 @@ import {
 import { getServers } from '@/lib/mcp-servers'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
+import { useOpenAfterAppQuestion } from '@/store/app-question'
 import { $repoWorktrees } from '@/store/coding-status'
 import {
   $commandPaletteOpen,
@@ -638,7 +639,7 @@ function themeSupportsMode(name: string, target: 'light' | 'dark'): boolean {
  * search/sub-page state reset without a close effect.
  */
 export function CommandPalette() {
-  const open = useStore($commandPaletteOpen)
+  const open = useOpenAfterAppQuestion(useStore($commandPaletteOpen))
   const [mounted, setMounted] = useState(open)
   const [openCount, setOpenCount] = useState(0)
   const [wasOpen, setWasOpen] = useState(open)

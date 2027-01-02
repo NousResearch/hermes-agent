@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { blankDraft } from '@/app/routines/routine-draft'
@@ -733,5 +734,45 @@ describe('SheetContent right-side motion', () => {
 
     expect(fakeAnimate.recorded).toHaveLength(0)
     expect(globalThis.document.querySelector('[data-slot="sheet-close-icon"]')).toBeNull()
+  })
+})
+
+describe('SheetContent size', () => {
+  afterEach(cleanup)
+
+  const content = (props: Partial<ComponentProps<typeof SheetContent>> = {}) => {
+    render(
+      <I18nProvider>
+        <Sheet open>
+          <SheetContent aria-describedby={undefined} {...props}>
+            <SheetTitle>Details</SheetTitle>
+          </SheetContent>
+        </Sheet>
+      </I18nProvider>
+    )
+    const node = screen.getByRole('dialog')
+    const overlay = globalThis.document.querySelector('[data-slot="sheet-overlay"]')!
+    const seen = { className: node.className, overlay: overlay.className, size: node.dataset.sheetSize }
+    cleanup()
+
+    return seen
+  }
+
+  it('leaves a sheet that asks for no size exactly as it was', () => {
+    const omitted = content()
+
+    expect(omitted.size).toBeUndefined()
+    expect(omitted.className.split(' ')).toEqual(expect.arrayContaining(['z-50', 'w-3/4', 'gap-3', 'border-l', 'sm:max-w-sm']))
+    expect(content({ size: 'default' })).toEqual(omitted)
+  })
+
+  it('gives the right side its extra wide size, on the modal layers, and no other side', () => {
+    const wide = content({ size: 'extraWide' })
+
+    expect(wide.size).toBe('extraWide')
+    expect(wide.className).not.toMatch(/(^| )(w-3\/4|sm:max-w-sm|gap-3|z-50)( |$)/)
+    expect(wide.className).toContain('z-(--z-modal)')
+    expect(wide.overlay).toContain('z-(--z-modal-backdrop)')
+    expect(content({ side: 'left', size: 'extraWide' })).toEqual(content({ side: 'left' }))
   })
 })

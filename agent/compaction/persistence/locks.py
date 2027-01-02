@@ -916,23 +916,23 @@ def _stall_source_fingerprint(agent: Any, messages: Any, approx_tokens: Optional
 
 def _record_stall_interrupted_backoff(
     agent: Any, *, commit_fence: Optional[CompressionCommitFence], started_at: float, messages: Any,
-    approx_tokens: Optional[int],
+    approx_tokens: Optional[int], attempt_generation: Optional[int] = None,
 ) -> bool:
-    """Persist a stall-interrupted cooldown after snapshot restore, on the same ladder as summary-LLM timeouts
-    (#62452). Must run *after* ``_restore_compressor_attempt_state`` so rollback cannot wipe the new row. Returns True
-    when the backoff was recorded."""
+    """Persist a stall-interrupted cooldown on the timeout ladder (#62452). Runs *after* the compressor rollback, which
+    would wipe it. One stall, one strike (``_stall_record``): True when its backoff is on record, here or by the host."""
     compressor = agent.context_compressor
     if (not compression_attempt_stalled(commit_fence=commit_fence, started_at=started_at)
             or not isinstance(compressor, _TimeoutRecorder)):
         return False
+    from agent.compaction._stall_record import _record_worker_stall_failure
     error = f"{STALL_INTERRUPTED_FAILURE_CLASS}:{_stall_source_fingerprint(agent, messages, approx_tokens)}"
     try:
-        compressor.record_timeout_failure(error, failure_kind="stall_interrupted")
+        recorded = _record_worker_stall_failure(compressor, error, "stall_interrupted", attempt_generation)
     except Exception:
         logger.debug("stall-interrupted compression cooldown persist failed", exc_info=True)
         return False
-    logger.info(
-        "Recorded stall-interrupted compression backoff (session=%s, %s)", agent.session_id or "none", error)
+    logger.info("Stall-interrupted compression backoff %s (session=%s, generation=%s, %s)",
+                "recorded" if recorded else "already on the host's record", agent.session_id or "none", attempt_generation, error)
     return True
 
 
@@ -1178,7 +1178,7 @@ def _release_cancelled_worker(
     """Free the cancelled worker's durable lease via the holder-qualified hook (no ABA), so a new compressor can
     acquire at once. Total-ceiling only: bounded grace for the worker to exit (#97488; it checks the fence between
     provider phases, an uninterruptible call is orphaned). An idle stall skips the join: the worker is hung, the
-    fallback needs a prompt return (#76354 S3), and the fence guards."""
+    fallback needs a prompt return (#76354 S3), and the fence guards (its late rollback: ``_stall_record``)."""
     if total_exhausted:
         grace = min(_CANCELLED_WORKER_TEARDOWN_GRACE_SECONDS, ceiling)
         if _join_cancelled_worker(future, grace):

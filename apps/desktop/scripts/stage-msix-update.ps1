@@ -117,11 +117,32 @@ try {
   # because nothing has it in use. The waiter registers only the full name built below.
   $uri = New-Object System.Uri($PackageUri)
   $op = $pm.StagePackageByUriAsync($uri, $options)
-  $task = $asTaskProg.MakeGenericMethod(
-    [Windows.Management.Deployment.DeploymentResult],
-    [Windows.Management.Deployment.DeploymentProgress]
-  ).Invoke($null, @($op))
-  $task.Wait(-1) | Out-Null
+  $types = [Windows.Management.Deployment.DeploymentResult], [Windows.Management.Deployment.DeploymentProgress]
+  $latest = $null
+  $task = $null
+  try {
+    # Generic, so the in-box compiler needs no Windows metadata.
+    Add-Type 'public class HermesLatest<T> : System.IProgress<T> { public T Value; public void Report(T value) { Value = value; } }'
+    $asTaskReporting = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+      $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 2 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperationWithProgress`2' -and $_.GetParameters()[1].ParameterType.Name -eq 'IProgress`1'
+    })[0]
+    $latest = [Activator]::CreateInstance(('HermesLatest`1' -as [type]).MakeGenericType($types[1]))
+    $task = $asTaskReporting.MakeGenericMethod($types).Invoke($null, @($op, $latest))
+  } catch {
+    # Without progress the update still installs, within the caller's one timeout.
+    $latest = $null
+    $task = $asTaskProg.MakeGenericMethod($types).Invoke($null, @($op))
+  }
+
+  # Each further percent is a 'staging' line, which starts the caller's timeout afresh: only a download
+  # that stopped moving runs into it, not a slow one.
+  $percent = 0
+  while (-not $task.Wait(5000)) {
+    if ($latest -and $latest.Value.percentage -gt $percent) {
+      $percent = [int]$latest.Value.percentage
+      Write-JsonLine @{ event = 'progress'; stage = 'fetch'; phase = 'staging'; percent = $percent; message = 'Downloading and staging the Hermes update.' }
+    }
+  }
   $result = $task.Result
 
   $hr = if ($result.ExtendedErrorCode) { $result.ExtendedErrorCode.HResult } else { 0 }

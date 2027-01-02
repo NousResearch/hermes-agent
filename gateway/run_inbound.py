@@ -1356,7 +1356,7 @@ class GatewayInboundMixin(
         # Enter admission on this task without yielding to the transport: _route_turn
         # takes the stop fence and FIFO position before its first suspension. The ack
         # can run while we wait for the turn, but must not outlive it.
-        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice, True))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         try:
             return True, await admit_message(authority, event)
         finally:

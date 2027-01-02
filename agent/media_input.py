@@ -278,7 +278,7 @@ def _fmt_duration(seconds: Optional[float]) -> str:
     if seconds is None:
         return "length unknown"
     s = round(seconds)
-    return f"{seconds:.1f}s" if seconds < 60 else f"{s // 60}m{s % 60:02d}s"
+    return f"{seconds:.1f}s" if round(seconds, 1) < 60 else f"{s // 60}m{s % 60:02d}s"
 
 
 def media_duration_label(path: str | Path) -> str:

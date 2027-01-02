@@ -190,6 +190,10 @@ function isBackgrounded(): boolean {
   return typeof document.hasFocus === 'function' && !document.hasFocus()
 }
 
+/** Runtime ids of the chats painted in this window now (`useNotificationsSeen`): beside the main chat, a split
+ *  view shows others, and a prompt the user is looking at needs no OS notification either. */
+export const chatsInView = new Set<string>()
+
 function shouldFire(kind: NativeNotificationKind, sessionId?: null | string, global = false): boolean {
   // Global notifications aren't tied to a chat session (e.g. pet generation,
   // which runs from the command center with no active conversation). They fire
@@ -201,7 +205,7 @@ function shouldFire(kind: NativeNotificationKind, sessionId?: null | string, glo
 
   // Attention kinds break through for an off-screen session even while focused.
   if (ATTENTION_KINDS.has(kind)) {
-    return isBackgrounded() || (Boolean(sessionId) && sessionId !== $activeSessionId.get())
+    return isBackgrounded() || (Boolean(sessionId) && sessionId !== $activeSessionId.get() && !chatsInView.has(sessionId ?? ''))
   }
 
   // Turn completions for interactive Desktop chats (active or tracked in this

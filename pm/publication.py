@@ -6,7 +6,6 @@ while the install lock is held. The stdlib boot journal owns crash recovery.
 from __future__ import annotations
 
 import base64
-import copy
 import hashlib
 import io
 import json
@@ -243,6 +242,28 @@ def _write_configs(project: Path, edits: list[ConfigEdit]) -> None:
         raise SelectionChanged("plugin configuration changed while publishing; retry")
 
 
+def _set_names(plugins, key: str, names: list[str]) -> None:
+    """Make ``plugins[key]`` hold exactly *names*. A comment stays with the name it describes, and the
+    lines after the list (the next section's banner) stay after it."""
+    from utils.files import _give_following, _rt_assign, _rt_remove, _take_following
+
+    current = plugins.get(key)
+    if current == names:
+        return
+    kept = isinstance(current, list) and any(name in names for name in current)
+    if not kept or current.yaml_anchor() or key not in dict(plugins.non_merged_items()):  # shared with another section
+        _rt_assign(plugins, key, names)
+        return
+    rest = _take_following(plugins, key)
+    for index in reversed(range(len(current))):
+        if current[index] not in names:
+            _rt_remove(current, index)
+    for index, name in enumerate(names):
+        if name not in current:
+            current.insert(index, name)
+    _give_following(plugins, key, rest)
+
+
 class PluginSelection:
     def __init__(self, selection: dict):
         self.configs = selection_snapshot()
@@ -264,6 +285,7 @@ class PluginSelection:
         """*previous* with this selection written into its ``plugins`` section, every other key as it is."""
         from hermes_yaml import roundtrip_yaml
         from pm.plugin_eviction import settle_record
+        from utils.files import _rt_assign, _rt_value
 
         yaml = roundtrip_yaml()
         if previous is None:
@@ -272,18 +294,21 @@ class PluginSelection:
                 raise SelectionChanged(
                     "fresh config creation requires first-stamp adoption from the client; retry plugin selection",
                 )
-            config = copy.deepcopy(created)
+            config = _rt_value(created)
         else:
-            config = yaml.load(previous.decode("utf-8-sig")) if previous else {}
+            config = yaml.load(previous.decode("utf-8-sig")) if previous else None
             if config is None:
-                config = {}
+                config = _rt_value({})
         if not isinstance(config, dict):
             raise ValueError(f"configuration must be a mapping: {self.path}")
-        plugins = config.setdefault("plugins", {})
+        names = {key: sorted(self.selection[key]) for key in ("enabled", "disabled")}
+        if not config.get("plugins"):
+            _rt_assign(config, "plugins", names)
+        plugins = config["plugins"]
         if not isinstance(plugins, dict):
             raise ValueError(f"plugins must be a mapping in {self.path}")
-        plugins["enabled"] = sorted(self.selection["enabled"])
-        plugins["disabled"] = sorted(self.selection["disabled"])
+        for key, value in names.items():
+            _set_names(plugins, key, value)
         settle_record(plugins, self.selection.get("settled", ()))
         output = io.StringIO()
         yaml.dump(config, output)

@@ -166,21 +166,28 @@ export function forgetRemovedGlobalRoute(registry: ConnectionRegistry, io: Globa
 function registryAfterRemoval(registry: ConnectionRegistry, id: string): ConnectionRegistry {
   const next = removeConnection(registry, id)
 
-  if (next === registry || !isLightVariant() || availableConnections(registry).primary !== id) {
+  const view = availableConnections(registry)
+
+  if (next === registry || !isLightVariant() || view.primary !== id) {
     return next
   }
 
   // Light cannot use the shared store's local fallback. Persist the replacement
   // in the same write so the window and the next launch see the same agent.
   const remaining = availableConnections(next)
-  const fallback = remaining.lastUsed || remaining.connections[0]?.id
+  const remotes = remaining.connections.filter(connection => connection.kind !== 'local')
+  const lastRemote = remotes.find(connection => connection.id === remaining.lastUsed)?.id
+  const fallback = lastRemote || remotes[0]?.id
 
   if (!fallback) {
     return next
   }
 
+  // Only Light with an added agent sees a local last use, and that one is the user's.
+  const lastUsed = view.lastUsed === LOCAL_CONNECTION_ID ? LOCAL_CONNECTION_ID : fallback
+
   // A last-used launch can have a local primary belonging to full Desktop.
-  return { ...next, primary: registry.primary === id ? fallback : next.primary, lastUsed: fallback }
+  return { ...next, primary: registry.primary === id ? fallback : next.primary, lastUsed }
 }
 
 /** Persist the saved-connection removal before tearing down its live resources. */

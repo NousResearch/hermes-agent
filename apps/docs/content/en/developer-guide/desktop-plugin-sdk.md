@@ -298,7 +298,7 @@ Import the area constants from the SDK; each area has its own `data` payload.
 | Kanban card badges | `KANBAN_CARD_AREAS.badges` | `data: KanbanCardBadgeContribution` — short text labels per card, painted by the board |
 | Appearance settings | `APPEARANCE_AREAS.extra` | `render` — controls appended to Settings → Appearance |
 | Tool media | `TOOL_MEDIA_RENDERER_AREA` (`'transcript.toolMedia'`) | `data: { tools, render }` — draw the `MEDIA:` files your package's own tools produced ([Tool media renderers](#tool-media-renderers)) |
-| Plugin settings page | `SETTINGS_PLUGINS_AREA` (`'settings.plugins'`) | Use `ctx.registerSettingsPage({ id, title, render, icon?, order?, children? })` — your own entry (with sub-pages) under Settings → Plugins |
+| Plugin settings page | `SETTINGS_PLUGINS_AREA` (`'settings.plugins'`) | Use `ctx.registerSettingsPage({ id, title, render, icon?, order?, children?, hideAgentSettings? })` — your own entry (with sub-pages) under Settings → Plugins |
 
 ### Panes
 
@@ -1192,7 +1192,7 @@ ctx.registerSettingsPage?.({
   core Settings. Each page renders inside its own error boundary.
 - `registerSettingsPage` is new; the `?.` keeps the plugin loading on older
   hosts. On those hosts, `ctx.register({ area: SETTINGS_PLUGINS_AREA, id, title,
-  render, data: { icon, children } })` is the same thing spelled out.
+  render, data: { icon, children, hideAgentSettings } })` is the same thing spelled out.
 - Deep link: `host.navigate(pluginSettingsHref('<your-plugin-id>', 'units'))`
   (`/settings?tab=plugins&plugin=<id>&ppage=<sub-page>`). Sub-page ids are
   yours: none is reserved.
@@ -1204,6 +1204,18 @@ ctx.registerSettingsPage?.({
   selected. In a unified package (agent half plus `desktop/plugin.js`), when
   the desktop half also registers a page, the schema form shows up as that
   entry's **Agent settings** sub-page, so the package has one entry.
+- **One page instead of two: `hideAgentSettings: true`.** When your landing page
+  already edits everything in the `config_schema`, pass this option to
+  `registerSettingsPage` and the generated **Agent settings** sub-page is not
+  listed. Your own sub-pages stay. Links to the generated form (`&agent=<key>`)
+  open your landing page. This holds only while Settings edits the agent and
+  machine your `ctx.rest` reaches (those of the chat in front); for any other
+  agent the generated form is listed, opened and saved as without the option.
+  The form also appears when your page cannot be shown: under the error if the
+  landing page crashes, and as the package's entry if `desktop/plugin.js` is
+  turned off or does not load. Keep the `config_schema` either way, because
+  `hermes plugins config <name>` and validation read it. Hosts without the
+  option ignore it and list both pages.
 
 `src/plugins/hello-runtime/plugin.runtime.js` is a complete runtime example: one
 page and two sub-pages, backed by `ctx.storage`.

@@ -37,6 +37,7 @@ SIGNED_PACKAGES = frozenset({
     "llamacpp-cuda",
     "llamacpp-hip",
     "llamacpp-vulkan",
+    "whispercpp-cpu",
 })
 _PE_EXTENSIONS = frozenset({".exe", ".dll", ".pyd", ".node"})
 _DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)

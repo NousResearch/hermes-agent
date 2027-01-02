@@ -901,8 +901,8 @@ def _protocol_violation_streak(conn: sqlite3.Connection, task_id: str) -> int:
     """Count the task's trailing run of clean-exit protocol violations.
 
     Walks closed runs newest-first (including the one ``detect_crashed_workers``
-    just closed). ``rate_limited`` runs are neutral and skipped (a quota wall
-    says nothing about the task); any other closed run breaks the streak, so
+    just closed). ``rate_limited`` and ``infrastructure`` crashed runs are neutral and skipped (a quota
+    wall or a stalled gateway says nothing about the task); any other closed run breaks the streak, so
     the budget counts ONLY protocol violations. Violations are recognized by the
     ``protocol_violation`` run-metadata marker, with the error text as fallback
     for runs recorded before the marker existed.
@@ -915,12 +915,11 @@ def _protocol_violation_streak(conn: sqlite3.Connection, task_id: str) -> int:
         (task_id, _PROTOCOL_VIOLATION_SCAN_LIMIT),
     ).fetchall()
     for row in rows:
-        outcome = row["outcome"] or ""
-        if outcome == "rate_limited":
+        outcome, meta = row["outcome"] or "", _kb._json_dict(row["metadata"])
+        if outcome == "rate_limited" or (outcome == "crashed" and meta.get("infrastructure")):
             continue
         head = (row["error"] or "").partition(WORKER_OUTPUT_SEP)[0]  # never the worker's own words
-        if outcome == "crashed" and (
-                _kb._json_dict(row["metadata"]).get("protocol_violation") or "protocol violation" in head):
+        if outcome == "crashed" and (meta.get("protocol_violation") or "protocol violation" in head):
             streak += 1
             continue
         break
@@ -1153,7 +1152,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             # A managed run's authority-recorded exit (its bound interpreter's, under this claim).
             exit_code = managed_run_exit_code(conn, row["id"], pid, row["claim_lock"])
             dead = _classify_dead_worker(pid, row["claim_lock"], exit_code, task_id=row["id"], board=board, conn=conn)
-            apply_attempt_note(conn, row["id"], pid, dead)
+            apply_attempt_note(conn, row["id"], pid, dead, board)
             retry_status = _kb._retry_status_for_run(conn, row["id"])
             dead.event_payload["retry_status"] = retry_status
             cur = conn.execute(
@@ -1213,7 +1212,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
     fp_counts: dict[str, int] = {}
     for _, _, _, dead in crash_details:
         fp = _error_fingerprint(dead.error_text)
-        fp_counts[fp] = fp_counts.get(fp, 0) + 1
+        fp_counts[fp] = fp_counts.get(fp, 0) + (not dead.event_payload.get("infrastructure"))
     for tid, pid, claimer, dead in crash_details:
         error_text = dead.error_text
         if dead.protocol_violation:
@@ -1271,9 +1270,9 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 error=error_text,
                 outcome="crashed",
                 failure_limit=1 if is_systemic else None,
-                release_claim=False,
-                end_run=False,
+                release_claim=False, end_run=False,
                 event_payload_extra=extra,
+                infrastructure=bool(dead.event_payload.get("infrastructure")),
             )
         if tripped:
             auto_blocked.append(tid)
@@ -1355,7 +1354,7 @@ def _record_task_failure(
     unconditionally (caller applied its own bounded-retry policy).
 
     ``infrastructure=True``: the host refused the spawn (no restart-safe scope,
-    #114720) — nothing about the card ran, so the run and event are recorded
+    #114720) or its gateway never answered the worker — nothing about the card ran, so the run and event are recorded
     with ``infrastructure: true`` but ``consecutive_failures`` is left alone and
     the breaker never trips; the card stays retryable and
     :func:`check_respawn_guard` spaces the retries.

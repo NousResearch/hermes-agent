@@ -11,7 +11,12 @@ import { confirmCloudMachineAwake, reachCloudMachine } from '@/lib/browser-cloud
 import { WEBAPP_LAUNCH_REQUIRED, webappSignInRequired } from '@/lib/browser-launch-session'
 import { signInSavedConnection, signOutSavedConnection } from '@/lib/browser-saved-connection-oauth'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
-import { createServedProfiles, SERVED_SET_READ_TIMEOUT_MS, UnservedProfileError } from '@/lib/browser-served-profiles'
+import {
+  createServedProfiles,
+  rosterProfiles,
+  SERVED_SET_READ_TIMEOUT_MS,
+  UnservedProfileError
+} from '@/lib/browser-served-profiles'
 import {
   type AudioSocketPath,
   type BrowserBootstrap,
@@ -27,6 +32,7 @@ import {
 import { browserLaunchProfileOrDefault } from '@/lib/platform'
 import { shellCopy } from '@/lib/shell-copy'
 import { withTimeout } from '@/lib/with-timeout'
+import type { ProfilesResponse } from '@/types/hermes'
 
 /** The serving origin is the only connection a browser-hosted Desktop has. */
 export function requireBrowserConnection(connectionId?: null | string): void {
@@ -146,15 +152,11 @@ export function createBrowserConnectionBridge({
   // The gateway's own profile, or another one it serves: the only profiles this tab's socket reaches.
   const reachesSocket = (profile?: null | string) => !ridesWithProfile(profile) || served.serves(profile)
 
-  const getProfiles = async () => {
-    const result = await api<{ profiles?: { name?: string }[] }>({ path: '/api/profiles' })
-
-    return [...new Set((result.profiles || []).map(profile => String(profile.name || '').trim()).filter(Boolean))]
-  }
+  const getProfiles = async () => rosterProfiles(await api<ProfilesResponse>({ path: '/api/profiles' }))
 
   // The list read in flight. Both mounted pickers read the roster on the same list refresh, so
   // concurrent callers share it; it is dropped once it settles, so no answer outlives its read.
-  let profilesRead: null | Promise<string[]> = null
+  let profilesRead: null | ReturnType<typeof getProfiles> = null
 
   const readProfiles = (join: boolean) => {
     if (join && profilesRead) {
@@ -179,7 +181,7 @@ export function createBrowserConnectionBridge({
   // starts a read of its own, for a caller that needs a list newer than the read in flight.
   const installedProfiles = async (join = true) => {
     const profiles = await readProfiles(join)
-    await served.refresh(profiles)
+    await served.refresh(profiles.names)
 
     return profiles
   }
@@ -307,18 +309,19 @@ export function createBrowserConnectionBridge({
 
   return {
     getAgentRoster: async () => {
-      const [profiles, remote] = await Promise.all([installedProfiles(), relayedRoster()])
+      const [{ names, metadata }, remote] = await Promise.all([installedProfiles(), relayedRoster()])
       const connectionLabel = relays?.localLabel() || window.location.host
 
       return {
         agents: [
-          ...profiles.map(profile => ({
+          ...names.map(profile => ({
             connectionId: LOCAL_CONNECTION_ID,
             connectionKind: 'local' as const,
             connectionLabel,
             // A real 'hermes' profile keeps @hermes; the default answers to @default then.
-            handle: profile === 'default' && !profiles.includes('hermes') ? 'hermes' : profile,
+            handle: profile === 'default' && !names.includes('hermes') ? 'hermes' : profile,
             profile,
+            profileMetadata: metadata.get(profile),
             targetProfile: profile,
             // Installed here, so listed, but served elsewhere or nowhere.
             ...(reachesSocket(profile) ? {} : { reachable: false as const })
@@ -422,7 +425,7 @@ export function createBrowserConnectionBridge({
       return getGatewayWsUrl(payload.profile, options)
     },
     getProfileRoutes: async (profiles: string[]) => {
-      const available = new Set((await installedProfiles()).filter(reachesSocket))
+      const available = new Set((await installedProfiles()).names.filter(reachesSocket))
 
       return [...new Set(profiles.map(profile => profile.trim() || 'default'))]
         .filter(profile => available.has(profile))

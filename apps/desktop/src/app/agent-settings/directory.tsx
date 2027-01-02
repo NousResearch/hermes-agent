@@ -3,7 +3,7 @@ import './agent-settings.css'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
@@ -37,7 +37,7 @@ import { Panel, PanelEmpty } from '../overlays/panel'
 import { UnfinishedDeletesNotice } from '../profiles/unfinished-deletes'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
-import { SETTINGS_ROUTE } from '../routes'
+import { CAPABILITIES_ROUTE, SETTINGS_ROUTE } from '../routes'
 
 import { AgentCardChat } from './agent-card-chat'
 import { useMachineOffline } from './agent-chat'
@@ -448,7 +448,15 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
           />
         )}
         <div className="agent-directory-sections">
-          <PageSection meta={visible.length} title="Your agents">
+          <PageSection
+            action={
+              <Link className="agent-directory-settings-link" to={`${CAPABILITIES_ROUTE}?tab=agents`}>
+                {t.simplifiedAgents.browseMarket}
+              </Link>
+            }
+            meta={visible.length}
+            title="Your agents"
+          >
             {visible.length === 0 ? (
               <PanelEmpty title={t.commandCenter.noResults} />
             ) : sectionsOf ? (

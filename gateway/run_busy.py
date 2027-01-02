@@ -25,6 +25,7 @@ from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
+from gateway.session_ingress_burst import send_beside_reader
 from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
 from types import SimpleNamespace
@@ -886,19 +887,25 @@ class GatewayBusySessionMixin:
             return reply_anchor if event.source.chat_type == "dm" else None
         return None if getattr(event, "internal", False) else event.message_id
 
-    async def _send_busy_reply(self, event: MessageEvent, adapter, content: str, *, plain_anchor: bool = False) -> None:
+    async def _send_busy_reply(self, event: MessageEvent, adapter, content: str, *, plain_anchor: bool = False,
+                               own_task: bool = False) -> None:
         """Send a busy-path reply anchored to the event (thread metadata included). Never to a bot:
-        an ack, redirect or drain notice is a new inbound message for its turn loop (#137027)."""
+        an ack, redirect or drain notice is a new inbound message for its turn loop (#137027).
+        On a serial reader it is sent in the background, unless the caller is a task of its own already."""
         from gateway.bot_peer_notices import automatic_notices_allowed
         if not automatic_notices_allowed(event.source):
             logger.debug("Busy-path notice suppressed for bot-authored message in %s", event.source.chat_id)
             return
         reply_anchor = self._reply_anchor_for_event(event)
-        await adapter._send_with_retry(
+        send = adapter._send_with_retry(
             chat_id=event.source.chat_id, content=content,
             reply_to=reply_anchor if plain_anchor else self._busy_reply_to(event, reply_anchor),
             metadata=self._thread_metadata_for_source(event.source, reply_anchor),
         )
+        if own_task or getattr(adapter, "serial_receive_loop", False) is not True:
+            await send
+        else:
+            send_beside_reader(adapter, self._session_key_for_source(event.source), send)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     async def _send_busy_drain_notice(self, event: MessageEvent, session_key: str, effective_mode: str) -> None:
         """Busy path while the gateway is restarting/stopping: queue (if allowed) and tell the user."""
@@ -1200,9 +1207,9 @@ class GatewayBusySessionMixin:
             logger.debug("Failed to apply busy-input onboarding hint: %s", _onb_err)
         return message
 
-    async def _send_busy_ack_reply(self, event: MessageEvent, adapter, message: str) -> None:
+    async def _send_busy_ack_reply(self, event: MessageEvent, adapter, message: str, own_task: bool = False) -> None:
         try:
-            await self._send_busy_reply(event, adapter, message)
+            await self._send_busy_reply(event, adapter, message, own_task=own_task)
         except Exception as e:
             logger.debug("Failed to send busy-ack: %s", e)
 

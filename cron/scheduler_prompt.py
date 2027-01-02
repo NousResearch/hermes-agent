@@ -543,7 +543,11 @@ def _block_and_pause_job(
         pause_job(job_id, f"Auto-paused by scheduler: {reason}")
     except Exception:
         logger.exception("Job '%s': failed to auto-pause unrunnable job", job_id)
+    return _blocked_result(job_id, job_name, reason)
 
+
+def _blocked_result(job_id: str, job_name: str, reason: str) -> tuple[bool, str, str, Optional[str]]:
+    """The failed run of a job that is already paused for *reason*."""
     now_iso = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
     doc = (
         f"# Cron Job: {job_name}\n\n"

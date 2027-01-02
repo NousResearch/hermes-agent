@@ -264,3 +264,71 @@ it('clips wide CJK suggestions by terminal cells so the Tab hint stays on one ro
   expect(hint.endsWith(PROMPT_SUGGESTION_KEY_HINT)).toBe(true)
   expect(stringWidth(hint)).toBeLessThanOrEqual(columns)
 })
+
+it('match-as-you-type keeps the remaining suffix on a matching prefix and completes on Tab, Right, and Tab+Enter', async () => {
+  const stdin = new FakeInput()
+  const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
+  let latest = ''
+  const submitted: string[] = []
+
+  function Harness() {
+    const [input, setInput] = useState('')
+    const liveInputRef = useRef('')
+    const ghostApiRef = useRef<any>(null)
+
+    latest = input
+    useInputHandlers({
+      actions: { countPrompts: () => 2, dispatchSubmission: vi.fn(), openBacktrack: vi.fn(), sys: vi.fn() },
+      composer: {
+        actions: { clearIn: vi.fn(), setInput },
+        ghostApiRef,
+        liveInputRef,
+        refs: { queueRef: { current: [] } },
+        state: { completions: [], historyIdx: null, input, inputBuf: [], queueEditIdx: null, tokens: [] },
+        suggestion: 'run the tests'
+      },
+      gateway: { gw: { isCanonical: true } },
+      terminal: { hasSelection: false, stdout },
+      voice: { recordKey: 'ctrl+b' },
+      wheelStep: 3
+    } as any)
+
+    return (
+      <TextInput
+        columns={60}
+        ghostApiRef={ghostApiRef}
+        ghostSuffix="un the tests"
+        liveValueRef={liveInputRef}
+        onChange={setInput}
+        onSubmit={text => {
+          submitted.push(text)
+          setInput('')
+        }}
+        value={input}
+      />
+    )
+  }
+
+  const instance = renderSync(<Harness />, {
+    exitOnCtrlC: false,
+    patchConsole: false,
+    stdin: stdin as any,
+    stdout: stdout as any
+  })
+
+  unmount = () => instance.unmount()
+
+  // Same-read r + Tab + Enter submits the full completed suggestion, not just 'r'.
+  stdin.send('r\t\r')
+  await vi.waitFor(() => expect(submitted).toEqual(['run the tests']))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(latest).toBe('')
+
+  // Same-read Enter + Tab after typing 'r' submits 'r' and does NOT refill the cleared composer.
+  stdin.send('r')
+  await vi.waitFor(() => expect(latest).toBe('r'))
+  stdin.send('\r\t')
+  await vi.waitFor(() => expect(submitted).toEqual(['run the tests', 'r']))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(latest).toBe('')
+})

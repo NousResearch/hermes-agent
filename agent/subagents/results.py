@@ -8,6 +8,7 @@ import threading
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 from tools.results import spill_session_text
+from agent.delegation_context import delegation_call_fields
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
@@ -463,6 +464,7 @@ def _fire_subagent_stop_hooks(results, child_by_index, parent_agent) -> None:
                 child_status=entry.get("status"),
                 tool_call_history=_subagent_stop_tool_call_history(entry.get("tool_trace")),
                 duration_ms=int((entry.get("duration_seconds") or 0) * 1000),
+                **delegation_call_fields(getattr(child, "_delegate_parent_tool_call_id", None), entry.get("task_index")),
             )
         except Exception:
             logger.debug("subagent_stop hook invocation failed", exc_info=True)

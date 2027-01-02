@@ -183,7 +183,7 @@ def _storage_refusal(sid: str, exc: Exception) -> _StorageUnread:
 
 def _start(
     sid: str, message: str, spec: dict[str, Any], parent_agent: Any, background: bool,
-    record: Optional[dict[str, Any]] = None, run_origin: str = "continue",
+    record: Optional[dict[str, Any]] = None, run_origin: str = "continue", request_id: Optional[str] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """Rebuild, hydrate and dispatch the continued child: ``(tool result JSON, None)``, or ``(None, error)`` when
     it was refused before the batch took it. A batch refused at admission already released the child. Its durable claim
@@ -241,7 +241,7 @@ def _start(
             live_deleg_id=live_id, live_writers=writers,
             rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
                       "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint"),
-                      "delegated_from": delegated_from}],
+                      "delegated_from": delegated_from}], parent_tool_call_id=request_id,
         )
         if err:
             return None, err
@@ -287,11 +287,12 @@ def _start(
 
 
 def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent_agent: Any, *, background: bool,
-                      auto: bool = False) -> str:
+                      auto: bool = False, request_id: Optional[str] = None) -> str:
     """delegate_task(action='continue'): validate ownership and finished state, then run ``message`` as the
     child's next turn. Returns the usual dispatch handle (new delegation_id, same subagent_id) or, where the
     session joins children inline, the joined result. ``auto``: the ``delegation.auto_resume`` scheduler's
-    continue (``auto_resume``), the same claim and dispatch on a stand-in for the parent."""
+    continue (``auto_resume``), the same claim and dispatch on a stand-in for the parent. ``request_id``: the
+    model's tool_call_id, for hooks."""
     sid, text = (subagent_id or "").strip(), (message or "").strip()
     if not sid or not text:
         return tool_error("action='continue' requires subagent_id (a finished child of yours) and a non-empty "
@@ -303,7 +304,7 @@ def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent
     if spec is None:
         return tool_error(err or _NOT_FOUND.format(sid=sid))
     try:
-        result, err = _start(sid, text, spec, parent_agent, background, record, "auto" if auto else "continue")
+        result, err = _start(sid, text, spec, parent_agent, background, record, "auto" if auto else "continue", request_id)
     except Exception as exc:
         logger.warning("delegate_task continue of %s failed before dispatch", sid, exc_info=True)
         result, err = None, f"Could not continue subagent '{sid}': {exc}"

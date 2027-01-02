@@ -56,6 +56,11 @@ def current_delegation_id() -> str:
     return _DELEGATION_ID.get()
 
 
+def delegation_call_fields(parent_tool_call_id: str | None, task_index: int | None) -> dict[str, str | int | None]:
+    """Lifecycle-hook fields naming the ``delegate_task`` call behind a child; empty when no such call started it."""
+    return {"parent_tool_call_id": parent_tool_call_id, "task_index": task_index} if parent_tool_call_id else {}
+
+
 def enter_non_dispatcher_owned_context() -> Token[bool]:
     """Token form of :func:`non_dispatcher_owned_context` for long try/finally scopes."""
     return _NON_DISPATCHER_OWNED_CONTEXT.set(True)

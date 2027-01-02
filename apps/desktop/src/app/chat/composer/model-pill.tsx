@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useTourMarker } from '@/app/chat/tour-marker'
-import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
+import { ModelMenuCloseContext } from '@/app/shell/model-menu-close-context'
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'

@@ -11,7 +11,6 @@ import {
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  createContext,
   Fragment,
   type KeyboardEvent,
   type ReactElement,
@@ -99,6 +98,7 @@ import {
   resolveContextControl,
   resolveFastControl
 } from './model-edit-submenu'
+import { ModelMenuCloseContext } from './model-menu-close-context'
 import { ModelMenuRowIcon, useModelMenuRowDecoration } from './model-menu-row-decorations'
 import { HiddenModelsRow, ModelPickerHeaderControls } from './model-picker/filter-controls'
 import { describeHidingFilters, providerDisplayName } from './model-picker/filter-state'
@@ -117,7 +117,7 @@ import {
 // a way to dismiss itself so clicking a model row commits + closes, while the
 // hover-revealed edit submenu (reasoning/fast) stays open to play with (its
 // items preventDefault on select).
-export const ModelMenuCloseContext = createContext<() => void>(() => {})
+export { ModelMenuCloseContext }
 
 /** Compact per-row price: `$in/$out` per Mtok (cached read appended when the
  *  provider ships it), "free", and a sale tag when the portal reports a

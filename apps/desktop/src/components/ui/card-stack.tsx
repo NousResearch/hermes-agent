@@ -1,6 +1,7 @@
 import { animate, AnimatePresence, motion, useIsPresent, useMotionValue, useReducedMotion } from 'motion/react'
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 import { cn } from '@/lib/utils'
 
 import { useReplacedPause } from './card-stack-pause'
@@ -186,7 +187,11 @@ function StackCard({
 
     const element = content.current
     const measure = () => onMeasure(element.offsetHeight + 2)
-    measure()
+
+    if (!hasNativeResizeObserver()) {
+      measure()
+    }
+
     const observer = new ResizeObserver(measure)
     observer.observe(element)
 

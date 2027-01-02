@@ -13,7 +13,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
-  useLayoutEffect,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -26,6 +26,7 @@ import { contributionById } from '@/contrib/registry'
 import { useI18n } from '@/i18n'
 import { browserUiScale } from '@/lib/browser-zoom'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
 import {
@@ -1029,7 +1030,7 @@ function useLeadingShare(
 ) {
   const [share, setShare] = useState<number | null>(null)
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const container = ref.current?.parentElement?.parentElement
     const leading = container?.children[leadingIndex]
 
@@ -1044,7 +1045,10 @@ function useLeadingShare(
       setShare(total > 0 ? Math.round((100 * size) / total) : null)
     }
 
-    measure()
+    if (!hasNativeResizeObserver()) {
+      measure()
+    }
+
     const observer = new ResizeObserver(measure)
     observer.observe(container)
     observer.observe(leading)

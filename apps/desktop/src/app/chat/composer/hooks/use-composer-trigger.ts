@@ -220,7 +220,19 @@ export function useComposerTrigger({
     setTriggerActiveExplicit(false)
   }, [])
 
-  // A `/` source with no adapter offers no menu (the onboarding chat before its setup ends).
+function hasTriggerPrefixChar(rawText: string): boolean {
+  return rawText.length > 0 && (rawText.includes('@') || rawText.includes('/') || rawText.includes(':'))
+}
+
+function isUnsupportedSlashArgStage(found: TriggerState | null): boolean {
+  if (found?.kind !== '/' || !slashArgStage(found.query)) {
+    return false
+  }
+
+  const argumentMode = desktopSlashCommandArgumentMode(slashCommandToken(found.query))
+
+  return argumentMode !== 'options' && argumentMode !== 'mixed'
+}
   const slashOff = !slash.adapter
 
   const refreshTrigger = useCallback(() => {
@@ -230,18 +242,14 @@ export function useComposerTrigger({
       return
     }
 
-    if (!trigger && caretInPlainProseWord(editor)) {
-      return
-    }
-
-    // Fast-bail: if neither `@`, `/` nor `:` appears in the current draft, there's
-    // nothing for `detectTrigger` to match. Use `textContent` (cheap browser-
-    // native walk) for the precondition check rather than `composerPlainText`
-    // (recursive child walk with chip-aware logic). Only when a trigger char
-    // is present do we pay the cost of the full walk + DOM range work.
+    // Fast-bail BEFORE calling window.getSelection() (which forces a synchronous
+    // UpdateLayoutTree in Blink when styles are dirty, e.g. on ⌘K open/close):
+    // if neither `@`, `/` nor `:` appears in the current draft, there's nothing
+    // for `detectTrigger` to match. Use `textContent` (cheap browser-native walk)
+    // rather than `composerPlainText` (recursive chip-aware walk).
     const rawText = editor.textContent ?? ''
 
-    if (!rawText.includes('@') && !rawText.includes('/') && !rawText.includes(':')) {
+    if (!hasTriggerPrefixChar(rawText)) {
       if (trigger) {
         setTrigger(null)
         resetTriggerActive()
@@ -250,11 +258,19 @@ export function useComposerTrigger({
       return
     }
 
+    if (!trigger && caretInPlainProseWord(editor)) {
+      return
+    }
+
     const before = textBeforeCaret(editor)
     const typed = detectTrigger(before ?? composerPlainText(editor))
     const found = slashOff && typed?.kind === '/' ? null : typed
 
-    const detected = found?.kind === '/' && slashMenuFinished(found.query) ? null : found
+    // A text-only command has no completion screen once its prose begins. Mixed
+    // commands such as /goal stay live so their finite subcommands can still be
+    // suggested, while arbitrary goal text remains valid.
+    const detected =
+      isUnsupportedSlashArgStage(found) || (found?.kind === '/' && slashMenuFinished(found.query)) ? null : found
 
     // Re-detecting the same token (the input flush, then the keyup for the same
     // keystroke; or a caret move inside an unchanged prefix) used to install a
@@ -438,7 +454,11 @@ export function useComposerTrigger({
       draftRef.current = composerPlainText(editor)
       setComposerText(draftRef.current)
       requestMainFocus()
-      keepOpen ? window.setTimeout(refreshTrigger, 0) : closeTrigger()
+      if (keepOpen) {
+        window.setTimeout(refreshTrigger, 0)
+      } else {
+        closeTrigger()
+      }
     }
 
     if (descendInto) {
@@ -494,9 +514,11 @@ export function useComposerTrigger({
     const followedBySpace = /^\s/.test(composerPlainText(editor).slice(caretOffsetInEditor(editor)))
     const fragment = document.createDocumentFragment()
 
-    chip
-      ? fragment.append(chip, ...(followedBySpace ? [] : [document.createTextNode(' ')]))
-      : fragment.append(document.createTextNode(followedBySpace ? text.trimEnd() : text))
+    if (chip) {
+      fragment.append(chip, ...(followedBySpace ? [] : [document.createTextNode(' ')]))
+    } else {
+      fragment.append(document.createTextNode(followedBySpace ? text.trimEnd() : text))
+    }
 
     if (!replaceBeforeCaret(editor, trigger.tokenLength, fragment)) {
       // The failed in-place attempt never consumed the fragment, so the chip +

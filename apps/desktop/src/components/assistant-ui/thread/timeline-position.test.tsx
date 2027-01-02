@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatMessage } from '@/lib/chat-messages'
 
+import { createTimelinePositionReader } from './timeline-position'
+
 const view = { $messages: atom<ChatMessage[]>([]) }
 let visible = true
 
@@ -127,6 +129,42 @@ function mount(count: number) {
 
   return { ...ui, viewport, content, groups, reads, tops, queries }
 }
+
+describe('timeline position reader', () => {
+  it('uses the shared frame rectangle reader for outer boxes', () => {
+    const viewport = window.document.createElement('div')
+    const content = window.document.createElement('div')
+    const groups = [0, 1].map(index => {
+      const group = window.document.createElement('div')
+      group.dataset.slot = 'aui_message-group'
+      group.innerHTML = `<div data-message-id="u${index}"></div>`
+      content.append(group)
+      return group
+    })
+    viewport.append(content)
+    const directRects = groups.map((group, index) =>
+      vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(100 * (index + 1)))
+    )
+    const sharedRects = new Map<HTMLElement, DOMRect>([
+      [groups[0], rect(0)],
+      [groups[1], rect(100)]
+    ])
+    const readRect = vi.fn((element: HTMLElement) => sharedRects.get(element)!)
+    const reader = createTimelinePositionReader(
+      viewport,
+      new Map([
+        ['u0', 4],
+        ['u1', 8]
+      ])
+    )
+
+    expect(reader.read(50, 9, readRect)).toBe(4)
+    expect(readRect).toHaveBeenCalledWith(groups[1])
+    expect(readRect).toHaveBeenCalledWith(groups[0])
+    expect(directRects[0]).not.toHaveBeenCalled()
+    expect(directRects[1]).not.toHaveBeenCalled()
+  })
+})
 
 describe('timeline position in the real rail component', () => {
   it('keeps exact bidirectional positions with logarithmic outer-box reads and no per-frame DOM sweep', async () => {

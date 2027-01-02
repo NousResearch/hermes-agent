@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useRef } from 'react'
+import { type ReactNode, type RefObject, useEffect, useRef } from 'react'
 
 import { COMPOSER_HEIGHT_VAR } from '@/app/chat/surface-vars'
 import { sashDragging, subscribePaneLayoutFrame } from '@/components/pane-shell/geometry'
@@ -26,22 +26,47 @@ const EDGE = '--sticky-prompt-edge'
 // composer, suppress the fade curtain so it never blacks out the narrow live strip.
 const MIN_EDGE_VISIBLE_PX = 144
 
-function findActivePrompt(visible: ReadonlySet<HTMLElement>, viewportTop: number, scale: number) {
+function findActivePrompt(
+  visible: ReadonlySet<HTMLElement>,
+  viewportTop: number,
+  scale: number,
+  stickyTopCache: WeakMap<HTMLElement, number>,
+  promptCache: WeakMap<HTMLElement, HTMLElement | null>,
+  knownGroupRects?: ReadonlyMap<HTMLElement, DOMRectReadOnly>
+) {
   let activePrompt: HTMLElement | null = null
   let exclusionBottom = viewportTop
   let atRest = false
 
   for (const group of visible) {
+    const groupRect = knownGroupRects?.get(group)
+
+    if (groupRect && groupRect.top > viewportTop + 128 * scale) {
+      continue
+    }
+
     // Read only intersecting groups: measuring a skipped turn's descendants
     // would defeat content-visibility and wake the entire transcript.
-    const prompt = group.querySelector<HTMLElement>(PROMPT)
+    let prompt = promptCache.get(group)
+
+    if (prompt === undefined || (prompt !== null && !prompt.isConnected)) {
+      prompt = group.querySelector<HTMLElement>(PROMPT)
+      promptCache.set(group, prompt)
+    }
 
     if (!prompt) {
       continue
     }
 
     const promptRect = prompt.getBoundingClientRect()
-    const stickyTop = (Number.parseFloat(getComputedStyle(prompt).top) || 0) * scale
+    let rawTop = stickyTopCache.get(prompt)
+    if (rawTop === undefined) {
+      rawTop = prompt.style.top
+        ? Number.parseFloat(prompt.style.top) || 0
+        : Number.parseFloat(getComputedStyle(prompt).top) || 0
+      stickyTopCache.set(prompt, rawTop)
+    }
+    const stickyTop = rawTop * scale
 
     if (promptRect.top > viewportTop + stickyTop + 1 || promptRect.bottom <= viewportTop) {
       continue
@@ -114,7 +139,7 @@ function collectClippedElements(
 
 function availableHeightBelowEdge(
   viewport: HTMLElement,
-  viewportRect: DOMRect,
+  viewportRect: DOMRectReadOnly,
   exclusionBottom: number,
   scale: number
 ): number {
@@ -147,7 +172,7 @@ export function useStickyPromptClip({ contentRef, edgeRef, scrollRef, paneVisibl
   const controller = useRef<ReturnType<typeof observeStickyPromptClip> | null>(null)
   const active = usePromptPinActive() && paneVisible
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const viewport = scrollRef.current
     const content = contentRef.current
     const previous = controller.current
@@ -173,7 +198,7 @@ export function useStickyPromptClip({ contentRef, edgeRef, scrollRef, paneVisibl
     }
   }, [contentRef, edgeRef, scrollRef, active, rows])
 
-  useLayoutEffect(
+  useEffect(
     () => () => {
       controller.current?.dispose()
       controller.current = null
@@ -195,7 +220,11 @@ interface ClipPlan {
 function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, edge: HTMLElement | null) {
   const observed = new Set<HTMLElement>()
   const visible = new Set<HTMLElement>()
+  const pendingIntersectionTargets = new Set<HTMLElement>()
   const clipped = new Set<HTMLElement>()
+  const stickyTopCache = new WeakMap<HTMLElement, number>()
+  const promptCache = new WeakMap<HTMLElement, HTMLElement | null>()
+  const knownGroupRects = new Map<HTMLElement, DOMRectReadOnly>()
   const shell = viewport.closest<HTMLElement>('[data-contrib-shell]')
   const group = viewport.closest<HTMLElement>('[data-tree-group]')
   let pending: ClipPlan | null = null
@@ -222,7 +251,14 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     // are not, under the web app's own UI scale. One factor converts between them.
     const scale = browserUiScale(viewport, viewportRect)
     const viewportTop = viewportRect.top
-    const { activePrompt, atRest, exclusionBottom } = findActivePrompt(visible, viewportTop, scale)
+    const { activePrompt, atRest, exclusionBottom } = findActivePrompt(
+      visible,
+      viewportTop,
+      scale,
+      stickyTopCache,
+      promptCache,
+      knownGroupRects
+    )
     const { hasStraddlingClip, next } = activePrompt
       ? collectClippedElements(visible, activePrompt, exclusionBottom, scale)
       : { hasStraddlingClip: false, next: new Map<HTMLElement, number>() }
@@ -362,7 +398,10 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     }
   }
 
-  const syncGroups = (viewportRect: DOMRect) => {
+  const syncGroups = (
+    viewportRect: DOMRect,
+    readRect: (element: HTMLElement) => DOMRect = element => element.getBoundingClientRect()
+  ) => {
     const groups = new Set(content.querySelectorAll<HTMLElement>(GROUP))
 
     for (const group of observed) {
@@ -371,6 +410,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
         sizes.unobserve(group)
         observed.delete(group)
         visible.delete(group)
+        knownGroupRects.delete(group)
       }
     }
 
@@ -382,7 +422,8 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
       // A row commit can rehome a turn before IO delivers. Measure only outer
       // boxes here; never force layout inside content-visibility's skipped rows.
-      const rect = group.getBoundingClientRect()
+      const rect = readRect(group)
+      knownGroupRects.set(group, rect)
 
       if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
         visible.add(group)
@@ -394,14 +435,37 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     }
   }
 
+  const refreshVisibleGroupRects = (readRect: (element: HTMLElement) => DOMRect) => {
+    for (const group of visible) {
+      knownGroupRects.set(group, readRect(group))
+    }
+  }
+
   // Read then write, before paint, in the same frame as the transcript's other
   // box readers: the mask this writes can never force a second layout there.
   const unsubscribeFrame = subscribeScrollFrame(viewport, {
     read: geometry => {
+      const entries = intersections.takeRecords?.() ?? []
+
+      if (entries.length > 0) {
+        for (const entry of entries) {
+          pendingIntersectionTargets.add(entry.target as HTMLElement)
+        }
+
+        stale = true
+      }
+
       if (needsReconcile) {
         needsReconcile = false
-        syncGroups(geometry.rect)
+        pendingIntersectionTargets.clear()
+        syncGroups(geometry.rect, geometry.readRect)
         stale = true
+      } else if (pendingIntersectionTargets.size > 0) {
+        refreshIntersectionTargets(geometry.rect, geometry.readRect)
+        refreshVisibleGroupRects(geometry.readRect)
+        stale = true
+      } else {
+        refreshVisibleGroupRects(geometry.readRect)
       }
 
       if (stale) {
@@ -432,6 +496,8 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
   const reconcile = () => {
     needsReconcile = false
+    intersections.takeRecords?.()
+    pendingIntersectionTargets.clear()
     syncGroups(viewport.getBoundingClientRect())
     measure()
   }
@@ -454,18 +520,32 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     schedule()
   })
 
+  const refreshIntersectionTargets = (viewportRect: DOMRect, readRect: (element: HTMLElement) => DOMRect) => {
+    for (const group of pendingIntersectionTargets) {
+      pendingIntersectionTargets.delete(group)
+
+      if (!observed.has(group)) {
+        continue
+      }
+
+      const rect = readRect(group)
+      knownGroupRects.set(group, rect)
+
+      if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
+        visible.add(group)
+        sizes.observe(group)
+      } else {
+        visible.delete(group)
+        sizes.unobserve(group)
+        knownGroupRects.delete(group)
+      }
+    }
+  }
+
   const intersections = new IntersectionObserver(
     entries => {
       for (const entry of entries) {
-        const group = entry.target as HTMLElement
-
-        if (entry.isIntersecting) {
-          visible.add(group)
-          sizes.observe(group)
-        } else {
-          visible.delete(group)
-          sizes.unobserve(group)
-        }
+        pendingIntersectionTargets.add(entry.target as HTMLElement)
       }
 
       schedule()

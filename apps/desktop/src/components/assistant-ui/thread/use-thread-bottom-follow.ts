@@ -1,6 +1,7 @@
 import { type RefObject, useEffect } from 'react'
 import type { ScrollToBottom } from 'use-stick-to-bottom'
 
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 import { onScrollToBottomRequest, publishThreadAtBottom, resetPublishedThreadScroll } from '@/store/thread-scroll'
 
 /**
@@ -211,7 +212,10 @@ export function useThreadBottomFollow({
      * under a stalled reader cannot re-dim a composer it already brought back.
      */
     const measure = (restartUndim: boolean) => {
-      const distance = element ? threadScrollDistanceFromElement(element) : 0
+      // Skip DOM geometry reads when visibility is statically determined by
+      // isHistorical (always true) or isAtBottom (always false).
+      const distance =
+        isHistorical || isAtBottom || !element ? 0 : threadScrollDistanceFromElement(element)
       const nextVisible = resolveThreadJumpButtonVisibility({
         distanceFromBottom: distance,
         isAtBottom,
@@ -236,7 +240,9 @@ export function useThreadBottomFollow({
 
     const onScroll = () => measure(true)
 
-    measure(true)
+    if (!hasNativeResizeObserver() || !element) {
+      measure(true)
+    }
 
     element?.addEventListener('scroll', onScroll, { passive: true })
 

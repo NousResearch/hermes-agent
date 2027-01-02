@@ -1,5 +1,7 @@
 import { type RefObject, useEffect, useRef } from 'react'
 
+import { hasNativeResizeObserver } from '@/lib/native-observer'
+
 /** How long a just-selected row keeps itself in view while the sidebar settles: the agents list
  *  shares its height with the sections under it, which grow and shrink as the new chat loads. */
 const SETTLE_MS = 2000
@@ -71,10 +73,17 @@ export function useRevealWhenSelected<T extends HTMLElement>(selected: boolean):
 
     const reveal = () => revealAgent(el, scroller)
 
-    reveal()
-
     if (typeof ResizeObserver === 'undefined') {
+      reveal()
+
       return
+    }
+
+    // Native ResizeObserver fires immediately after Blink's natural layout pass
+    // before first paint; skip the synchronous getBoundingClientRect() reflow
+    // during React commit and let the observer deliver it.
+    if (!hasNativeResizeObserver()) {
+      reveal()
     }
 
     const follow = new ResizeObserver(reveal)

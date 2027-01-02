@@ -49,7 +49,7 @@ describe('hidden pane painting contract', () => {
   const paneBleedRule = (): string => {
     // Anchored on the rule's own comment + selector, so reordering adjacent
     // rules or reformatting unrelated CSS can't break the extraction.
-    const match = cssText.match(/\/\* Keep-alive hidden panes[\s\S]*?\[data-pane-hidden\] \* \{[\s\S]*?\}/)
+    const match = cssText.match(/\/\* Keep-alive hidden panes[\s\S]*?\[data-pane-hidden\] (?:\*|\[style\*='visibility'\]) \{[\s\S]*?\}/)
 
     expect(match).not.toBeNull()
 

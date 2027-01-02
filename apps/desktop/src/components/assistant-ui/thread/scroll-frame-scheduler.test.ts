@@ -42,7 +42,10 @@ describe('scroll frame scheduler', () => {
 
     flush()
     expect(read).toHaveBeenCalledTimes(1)
-    expect(read.mock.calls[0][0]).toEqual({ rect, scrollTop: 0 })
+    const geometry = read.mock.calls[0][0]
+    expect(geometry.rect).toBe(rect)
+    expect(geometry.scrollTop).toBe(0)
+    expect(geometry.readRect(element)).toBe(rect)
 
     unsubscribe()
   })

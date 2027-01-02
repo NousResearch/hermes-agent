@@ -2,7 +2,16 @@ import './portal-sidebar.css'
 import './portal-sidebar-indicators.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type ReactNode, useEffect, useMemo, useState } from 'react'
+import {
+  type ComponentProps,
+  type FocusEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
@@ -811,8 +820,77 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     )
   }
 
+  const focusedItemRef = useRef<HTMLElement | null>(null)
+  const focusedRowRef = useRef<HTMLElement | null>(null)
+
+  const clearSidebarFocusAttrs = useCallback(() => {
+    focusedItemRef.current?.removeAttribute('data-focus-visible-within')
+    focusedItemRef.current = null
+    focusedRowRef.current?.removeAttribute('data-open-focus-visible')
+    focusedRowRef.current = null
+  }, [])
+
+  const handleSidebarFocus = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      clearSidebarFocusAttrs()
+
+      const target = event.target
+
+      if (!(target instanceof Element)) {
+        return
+      }
+
+      let isFocusVisible = false
+
+      try {
+        isFocusVisible = target.matches(':focus-visible')
+      } catch {
+        isFocusVisible = false
+      }
+
+      if (!isFocusVisible) {
+        return
+      }
+
+      const item = target.closest<HTMLElement>('.portal-session-item')
+
+      if (item) {
+        item.setAttribute('data-focus-visible-within', '')
+        focusedItemRef.current = item
+      }
+
+      if (target.matches('.portal-session-open')) {
+        const row = target.closest<HTMLElement>('.portal-session-row')
+
+        if (row) {
+          row.setAttribute('data-open-focus-visible', '')
+          focusedRowRef.current = row
+        }
+      }
+    },
+    [clearSidebarFocusAttrs]
+  )
+
+  const handleSidebarBlur = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        clearSidebarFocusAttrs()
+      }
+    },
+    [clearSidebarFocusAttrs]
+  )
+
+  useEffect(() => clearSidebarFocusAttrs, [clearSidebarFocusAttrs])
+
   return (
-    <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar" ref={trackGlassRail}>
+    <Sidebar
+      className="portal-sidebar"
+      collapsible="none"
+      data-tour="sessions-sidebar"
+      onBlur={handleSidebarBlur}
+      onFocus={handleSidebarFocus}
+      ref={trackGlassRail}
+    >
       <SidebarContent className="portal-sidebar-content">
         <PortalSidebarHead
           onMarkedRead={read => read.forEach(row => search.saveUnread(row, false))}

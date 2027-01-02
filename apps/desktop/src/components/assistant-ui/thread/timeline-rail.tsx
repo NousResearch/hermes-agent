@@ -1,6 +1,6 @@
 import './timeline.css'
 
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { elementScroll, useVirtualizer, type Virtualizer } from '@tanstack/react-virtual'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
@@ -103,6 +103,32 @@ const railPitch = (element: HTMLElement, boxWidth: number): number => {
   return cachedRailPitch
 }
 
+/** Observe rail size via ResizeObserver only — TanStack Virtual's default
+ *  observeElementRect reads offsetWidth/offsetHeight synchronously on mount,
+ *  forcing a full-document reflow during every tab/session switch. */
+function observeRailRect(
+  instance: { scrollElement: HTMLElement | null },
+  cb: (rect: { width: number; height: number }, sync: boolean) => void
+) {
+  const element = instance.scrollElement
+
+  if (!element || typeof ResizeObserver === 'undefined') {
+    return
+  }
+
+  const observer = new ResizeObserver(entries => {
+    const rect = entries[0]?.contentRect
+
+    if (rect && (rect.width > 0 || rect.height > 0)) {
+      cb({ height: Math.round(rect.height), width: Math.round(rect.width) }, false)
+    }
+  })
+
+  observer.observe(element)
+
+  return () => observer.disconnect()
+}
+
 /** Only the visible slice owns DOM or tooltip instances. Pointer paint is local. */
 export function TimelineRail({ activeIndex, entries, loadingId, onJump }: TimelineRailProps) {
   const root = useRef<HTMLDivElement>(null)
@@ -129,13 +155,38 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
   // Pitch the virtualizer's estimates were built with. Starts equal to the first render.
   const measuredPitch = useRef(pitch)
 
+  // Skip no-op scrollTo writes (notably TanStack Virtual's mount-time
+  // `_scrollToOffset(0)`), which otherwise call `element.scrollTo({ top: 0 })`
+  // synchronously inside useLayoutEffect and force a full-document reflow on
+  // every tab/session switch.
+  const scrollRailTo = useCallback(
+    (
+      offset: number,
+      options: Parameters<typeof elementScroll<HTMLDivElement>>[1],
+      instance: Virtualizer<HTMLDivElement, Element>
+    ) => {
+      const target = offset + (options.adjustments ?? 0)
+
+      if (Math.abs(knownScrollTop.current - target) < 0.5) {
+        return
+      }
+
+      suppressScrollRead.current = true
+      knownScrollTop.current = target
+      elementScroll(offset, options, instance)
+    },
+    []
+  )
+
   const virtualizer = useVirtualizer({
     count: entries.length,
     estimateSize: () => pitch,
     getItemKey: index => entries[index].id,
     getScrollElement: () => root.current,
     initialRect: { height: 300, width: 48 },
-    overscan: 4
+    observeElementRect: observeRailRect,
+    overscan: 4,
+    scrollToFn: scrollRailTo
   })
 
   const items = virtualizer.getVirtualItems()

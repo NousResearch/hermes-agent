@@ -5,6 +5,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
 import { translateNow } from '@/i18n'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import {
@@ -69,6 +70,7 @@ import { forgetLandedWords, noteInsertedWords } from '../land-dictation'
 import {
   caretOffsetInEditor,
   composerPlainText,
+  isComposerDomEmpty,
   normalizeComposerEditorDom,
   placeCaretAtOffset,
   placeCaretEnd,
@@ -336,10 +338,8 @@ export function useComposerDraft({
         // addRange synchronously flush style + layout during useLayoutEffect
         // (~50–80 ms on a dirty switch tree). focusEditorWithCaret places the
         // caret whenever the editor actually receives focus.
-        const hasOnlyEmptySentinel =
-          editor.childNodes.length === 0 ||
-          (editor.childNodes.length === 1 && editor.firstChild?.nodeName === 'BR')
-        const alreadyEmpty = preserveFocusedCaret && next === '' && hasOnlyEmptySentinel && 'empty' in editor.dataset
+        const alreadyEmpty =
+          preserveFocusedCaret && next === '' && isComposerDomEmpty(editor) && 'empty' in editor.dataset
 
         if (!alreadyEmpty) {
           // A durable-scope rekey can repaint the SAME unsent draft while this
@@ -429,6 +429,22 @@ export function useComposerDraft({
 
       if (isTouchInteraction() || keepsFocus) {
         markActiveComposer(target)
+      } else if ($portalShell.get() && hasNativeResizeObserver()) {
+        // Claim the composer bus synchronously, then defer DOM .focus() until
+        // right after Blink's natural layout + paint (rAF -> macrotask) so
+        // focus() never forces a synchronous full-pane reflow during tab reveal.
+        markActiveComposer(target)
+        let timer = 0
+        const raf = window.requestAnimationFrame(() => {
+          timer = window.setTimeout(() => focusInput(), 0)
+        })
+
+        return () => {
+          window.cancelAnimationFrame(raf)
+          if (timer) {
+            window.clearTimeout(timer)
+          }
+        }
       } else {
         focusInput()
       }
@@ -511,8 +527,7 @@ export function useComposerDraft({
     }
   }, [appendExternalText, focusInput, inputDisabled, paintDraft, target])
 
-  const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) =>
-    draftKey(a) === draftKey(b)
+  const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) => draftKey(a) === draftKey(b)
 
   const stashAt = (scope: string | null, text = draftRef.current, attachments = attachmentScope.$attachments.get()) => {
     if (sameDraftScope(scope, draftScopeRef.current)) {
@@ -652,7 +667,7 @@ export function useComposerDraft({
     setComposerText('')
     draftRef.current = ''
 
-    if (editorRef.current) {
+    if (editorRef.current && !isComposerDomEmpty(editorRef.current)) {
       renderComposerContents(editorRef.current, '')
 
       // Inside a send tap this must not bring back a keyboard the user put away.

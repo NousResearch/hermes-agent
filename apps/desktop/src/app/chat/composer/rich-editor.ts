@@ -698,6 +698,11 @@ export function composerPlainText(node: Node): string {
   return block && text && el.dataset.slot !== RICH_INPUT_SLOT ? `${text}\n` : text
 }
 
+/** True when a contenteditable composer holds no user content (empty or only the placeholder `<br>`). */
+export function isComposerDomEmpty(el: HTMLElement): boolean {
+  return !el.firstChild || (el.childNodes.length === 1 && el.firstChild.nodeName === 'BR')
+}
+
 /** Where each composer's caret was when it lost focus, for the switch back to it. */
 export const rememberedCarets = new WeakMap<HTMLElement, Range>()
 
@@ -794,7 +799,7 @@ const pendingReveals = new WeakSet<HTMLElement>()
  *  leave the caret wherever the old scroll position puts it (#79806). Local to
  *  the editor: `scrollIntoView` would also move the transcript. */
 export function revealCaret(editor: HTMLElement) {
-  if (pendingReveals.has(editor)) {
+  if (isComposerDomEmpty(editor) || pendingReveals.has(editor)) {
     return
   }
 

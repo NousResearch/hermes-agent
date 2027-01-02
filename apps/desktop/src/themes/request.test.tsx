@@ -16,7 +16,7 @@ import { modePref, skinPref, ThemeProvider, useTheme } from './context'
 import { midnightTheme } from './presets'
 import { requestMode, requestTheme } from './request'
 import type { DesktopTheme } from './types'
-import { THEMES_AREA } from './user-themes'
+import { installUserTheme, removeUserTheme, THEMES_AREA } from './user-themes'
 
 const cssVar = (name: string) => window.document.documentElement.style.getPropertyValue(name)
 
@@ -157,6 +157,31 @@ describe('requestTheme', () => {
       vi.advanceTimersToNextFrame()
       expect(root.dataset.themeSwitching).toBeUndefined()
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels a pending transition release when the identical theme fast path runs', () => {
+    vi.useFakeTimers()
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame')
+    const name = 'same-dark-transition-test'
+    const theme = { ...midnightTheme, description: 'v1', label: 'Same dark test', name }
+    installUserTheme(theme)
+
+    try {
+      skinPref.assign('default', 'noir')
+      modePref.assign('default', 'dark')
+      renderProbe()
+
+      act(() => void ctx.setTheme(name))
+      vi.advanceTimersToNextFrame()
+      expect(window.document.documentElement.dataset.themeSwitching).toBeDefined()
+
+      act(() => void installUserTheme({ ...theme, description: 'v2' }))
+      expect(cancel).toHaveBeenCalled()
+      expect(window.document.documentElement.dataset.themeSwitching).toBeUndefined()
+    } finally {
+      removeUserTheme(name)
       vi.useRealTimers()
     }
   })

@@ -15,7 +15,7 @@ import {
   markActiveComposer,
   yieldComposerFocus
 } from './focus'
-import { placeCaretEnd, rememberedCarets } from './rich-editor'
+import { isComposerDomEmpty, placeCaretEnd, rememberedCarets } from './rich-editor'
 
 const surfaces = new Map<string, Omit<FloatingComposerOwner, 'id'>>()
 const captureOwners = new Set<string>()
@@ -121,7 +121,7 @@ function focusSelectedComposer() {
     if (caret && editor.contains(caret.startContainer) && editor.contains(caret.endContainer) && selection) {
       selection.removeAllRanges()
       selection.addRange(caret)
-    } else {
+    } else if (!isComposerDomEmpty(editor)) {
       placeCaretEnd(editor)
     }
   }

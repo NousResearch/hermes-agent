@@ -8,7 +8,7 @@
  * the other direction.
  */
 
-import { type RefObject, useLayoutEffect } from 'react'
+import { type RefObject, useEffect } from 'react'
 
 export interface TabStripGeometry {
   /** Visible width of the strip. */
@@ -72,9 +72,9 @@ export function useActiveTabVisible(
   activeId: string,
   { enabled, last, tabCount }: { enabled: boolean; last: boolean; tabCount: number }
 ): void {
-  // Layout effect: the scroll write lands in the same frame as the tab's
-  // insertion, so a new tab never paints off-screen first.
-  useLayoutEffect(() => {
+  // Passive effect: avoids forcing synchronous style recalc + layout during
+  // React commit on tab switch while still scrolling the active tab into view.
+  useEffect(() => {
     const scroller = scrollerRef.current
 
     if (!enabled || !scroller) {
@@ -87,11 +87,12 @@ export function useActiveTabVisible(
       return
     }
 
-    const target = () => {
+    const targetWithDirection = () => {
       // Right-to-left strips start at the right edge, and Chromium counts their
       // scrollLeft from 0 down to -max: measure from the start edge and flip the
       // sign. Read each time: a language switch flips it without a remount.
-      const sign = getComputedStyle(scroller).direction === 'rtl' ? -1 : 1
+      const dir = getComputedStyle(scroller).direction
+      const sign = dir === 'rtl' ? -1 : 1
       // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
       // scroller itself isn't positioned), so offsets would be measured against
       // the wrong origin.
@@ -108,32 +109,36 @@ export function useActiveTabVisible(
       const { end: tabEnd, start: tabStart } = edges(tab)
       const close = tab.querySelector('[data-slot="pane-tab-close"]')
 
-      return (
-        sign *
-        tabStripScrollLeft({
-          clientWidth: scroller.clientWidth,
-          close: close ? edges(close) : undefined,
-          last,
-          scrollLeft: scrolled,
-          scrollWidth: scroller.scrollWidth,
-          tabEnd,
-          tabStart
-        })
-      )
+      return {
+        dir,
+        next:
+          sign *
+          tabStripScrollLeft({
+            clientWidth: scroller.clientWidth,
+            close: close ? edges(close) : undefined,
+            last,
+            scrollLeft: scrolled,
+            scrollWidth: scroller.scrollWidth,
+            tabEnd,
+            tabStart
+          })
+      }
     }
 
     // A pixel off counts as there: at fractional zoom the browser rounds the offset
     // it was given (323 reads back as 323.2), and a right-to-left strip stops a whole
     // pixel short of its rounded scrollWidth.
-    const inView = () => Math.abs(target() - scroller.scrollLeft) < 2
-
     const reveal = () => {
-      if (!inView()) {
-        scroller.scrollLeft = target()
+      const { dir, next } = targetWithDirection()
+
+      if (Math.abs(next - scroller.scrollLeft) >= 2) {
+        scroller.scrollLeft = next
       }
+
+      return dir
     }
 
-    reveal()
+    let direction = reveal()
 
     if (typeof ResizeObserver !== 'function') {
       return
@@ -145,24 +150,23 @@ export function useActiveTabVisible(
     // a click on "+" scrolled instead of opening a tab. Follow those changes
     // until the user scrolls the active tab out of view.
     let following = true
-    let direction = getComputedStyle(scroller).direction
 
     const onScroll = () => {
-      const now = getComputedStyle(scroller).direction
+      const { dir, next } = targetWithDirection()
 
       // A direction switch (a right-to-left language turned on or off) makes the
       // browser reset the offset and fire a scroll of its own: not the user's.
-      if (now !== direction) {
-        direction = now
+      if (dir !== direction) {
+        direction = dir
 
-        if (following) {
-          reveal()
+        if (following && Math.abs(next - scroller.scrollLeft) >= 2) {
+          scroller.scrollLeft = next
         }
 
         return
       }
 
-      following = inView()
+      following = Math.abs(next - scroller.scrollLeft) < 2
     }
     const observer = new ResizeObserver(() => {
       if (following) {

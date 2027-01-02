@@ -86,7 +86,10 @@ export function createMessagesBelowReader(viewport: HTMLElement, content: HTMLEl
     },
 
     /** Count messages below *bottom* (the viewport's lower edge), read live when omitted. */
-    read(bottom = viewport.getBoundingClientRect().bottom): { count: number; settled: boolean } {
+    read(
+      bottom = viewport.getBoundingClientRect().bottom,
+      readRect: (element: HTMLElement) => DOMRect = element => element.getBoundingClientRect()
+    ): { count: number; settled: boolean } {
       const current = snapshot()
       const measured = new Map<number, DOMRect>()
 
@@ -97,7 +100,7 @@ export function createMessagesBelowReader(viewport: HTMLElement, content: HTMLEl
           return cached
         }
 
-        const rect = current[index].element.getBoundingClientRect()
+        const rect = readRect(current[index].element)
         measured.set(index, rect)
 
         return rect
@@ -205,7 +208,7 @@ export function useMessagesBelow({
         }
 
         stale = false
-        const { count, settled } = reader.read(geometry.rect.bottom)
+        const { count, settled } = reader.read(geometry.rect.bottom, geometry.readRect)
 
         // One extra frame lets the skipped turn gain boxes; then publish what is
         // there so an empty turn can never stall the count.
@@ -243,6 +246,7 @@ export function useMessagesBelow({
     }
 
     schedule()
+
     viewport.addEventListener('scroll', schedule, { passive: true })
     const resize = new ResizeObserver(schedule)
     resize.observe(viewport)

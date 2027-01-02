@@ -410,14 +410,22 @@ function applyTypographyKnobs(root: HTMLElement, typo: Partial<DesktopThemeTypog
 // A palette swap can start a colour transition on every control, even between
 // two dark skins. Only the latest switch may release the hold after its paint.
 let switchFrame: number | undefined
-function holdTransitionsThroughSwitch(root: HTMLElement, skin: string, mode: 'dark' | 'light') {
+
+function cancelPendingThemeSwitch(root: HTMLElement): void {
+  if (switchFrame !== undefined) {
+    cancelAnimationFrame(switchFrame)
+    switchFrame = undefined
+    delete root.dataset.themeSwitching
+  }
+}
+
+function holdTransitionsThroughSwitch(root: HTMLElement, skin: string, mode: 'dark' | 'light'): void {
+  cancelPendingThemeSwitch(root)
+
   if (!root.dataset.hermesMode || (root.dataset.hermesMode === mode && root.dataset.hermesTheme === skin)) {
     return
   }
 
-  if (switchFrame !== undefined) {
-    cancelAnimationFrame(switchFrame)
-  }
   root.dataset.themeSwitching = ''
   switchFrame = requestAnimationFrame(() => {
     switchFrame = requestAnimationFrame(() => {
@@ -425,6 +433,61 @@ function holdTransitionsThroughSwitch(root: HTMLElement, skin: string, mode: 'da
       switchFrame = undefined
     })
   })
+}
+
+const lastAppliedThemeSig = new WeakMap<HTMLElement, string>()
+
+function isThemeAlreadyApplied(
+  root: HTMLElement,
+  themeSig: string,
+  skinName: string,
+  rendered: 'light' | 'dark',
+  customSkin: boolean,
+  isDark: boolean,
+  foreground: string,
+  hasCustomCss: boolean
+): boolean {
+  return (
+    lastAppliedThemeSig.get(root) === themeSig &&
+    root.dataset.hermesTheme === skinName &&
+    root.dataset.hermesMode === rendered &&
+    Boolean('customSkin' in root.dataset) === customSkin &&
+    root.classList.contains('dark') === isDark &&
+    root.style.getPropertyValue('--theme-foreground') === foreground &&
+    hasCustomCss === Boolean(document.getElementById('hermes-desktop-custom-css'))
+  )
+}
+
+function syncRootThemeAttributes(
+  root: HTMLElement,
+  skinName: string,
+  rendered: 'light' | 'dark',
+  customSkin: boolean,
+  isDark: boolean
+): void {
+  if (root.style.getPropertyValue('color-scheme') !== rendered) {
+    root.style.setProperty('color-scheme', rendered)
+  }
+  if (root.dataset.hermesTheme !== skinName) {
+    root.dataset.hermesTheme = skinName
+  }
+  if (root.dataset.hermesMode !== rendered) {
+    root.dataset.hermesMode = rendered
+  }
+
+  if (customSkin) {
+    if (!('customSkin' in root.dataset)) {
+      root.dataset.customSkin = ''
+    }
+  } else if ('customSkin' in root.dataset) {
+    delete root.dataset.customSkin
+  }
+
+  root.classList.toggle('dark', isDark)
+}
+
+function resolveThemeSkinName(themeName: string, mode: 'light' | 'dark'): string {
+  return themeName.endsWith(`-${mode}`) ? themeName.slice(0, -mode.length - 1) : themeName
 }
 
 function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily = $chatFontFamily.get()) {
@@ -438,7 +501,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   const rendered = renderedModeFor(c, mode)
   const isDark = rendered === 'dark'
   const midground = c.midground ?? c.ring
-  const skinName = theme.name.endsWith(`-${mode}`) ? theme.name.slice(0, -mode.length - 1) : theme.name
+  const skinName = resolveThemeSkinName(theme.name, mode)
   // The Portal palette is the only skin that owns the redesign's Figma token layer. Every other skin
   // — a VS Code Marketplace theme, a local YAML skin, a plugin theme, another built-in — paints the
   // shell out of its own seeds. The attribute is the CSS switch (tokens/color.css,
@@ -446,18 +509,27 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   // exactly as drawn. An accent-retinted copy of Portal is still Portal (it only moves the accent).
   const customSkin = (theme.accentOf ?? skinName) !== PORTAL_SKIN_NAME
 
+  const customCSSTrimmed = theme.customCSS?.trim() ?? ''
+  const themeSig = JSON.stringify([skinName, rendered, customSkin, chatFontFamily, customCSSTrimmed, c, typo])
   holdTransitionsThroughSwitch(root, skinName, rendered)
-  root.style.setProperty('color-scheme', rendered)
-  root.dataset.hermesTheme = skinName
-  root.dataset.hermesMode = rendered
 
-  if (customSkin) {
-    root.dataset.customSkin = ''
-  } else {
-    delete root.dataset.customSkin
+  if (
+    isThemeAlreadyApplied(
+      root,
+      themeSig,
+      skinName,
+      rendered,
+      customSkin,
+      isDark,
+      c.foreground,
+      Boolean(customCSSTrimmed)
+    )
+  ) {
+    return
   }
+  lastAppliedThemeSig.set(root, themeSig)
 
-  root.classList.toggle('dark', isDark)
+  syncRootThemeAttributes(root, skinName, rendered, customSkin, isDark)
 
   // Brand seeds feed every glass + shadcn token via `color-mix()` in styles.css.
   const seeds: Record<string, string> = {

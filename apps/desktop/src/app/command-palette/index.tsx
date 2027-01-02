@@ -1,7 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { Dialog as DialogPrimitive } from 'radix-ui'
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { FocusScope } from 'radix-ui/internal'
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 
 import { useConnectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
@@ -353,12 +354,23 @@ const rankGroups = (groups: PaletteGroup[], search: string): PaletteGroup[] => {
 // field and a session can share a title). The id suffix disambiguates.
 const paletteValue = (item: PaletteItem): string => `${item.label}\u0001${item.id}`
 
-// Backstop only. The palette normally retires on the content's real
-// `animationend`, so the CSS owns the close duration; this just guarantees the
-// body can't stay mounted forever somewhere animations never run (jsdom,
-// `animation: none`). Deliberately longer than any plausible exit so it never
-// races the real signal and truncates the fade.
-const EXIT_FALLBACK_MS = 1000
+const EMPTY_GROUPS: PaletteGroup[] = []
+
+let palettePortalHost: HTMLDivElement | null = null
+
+function getPalettePortalHost(): HTMLElement {
+  if (palettePortalHost && palettePortalHost.isConnected) {
+    return palettePortalHost
+  }
+
+  const host = document.createElement('div')
+  host.dataset.slot = 'command-palette-portal'
+  host.style.contain = 'style'
+  document.body.appendChild(host)
+  palettePortalHost = host
+
+  return host
+}
 
 interface PaletteGroupsProps {
   bindings: Record<string, string[]>
@@ -628,59 +640,14 @@ function themeSupportsMode(name: string, target: 'light' | 'dark'): boolean {
  * component: an in-flight update rewrote `$updateApply` per progress line and
  * rebuilt the entire row set each time, for a surface nobody could see.
  *
- * `mounted` lags `open` by the close animation rather than tracking it exactly.
- * Unmounting the body the instant `open` flips false would rip the content out
- * of the tree before Radix could play `data-[state=closed]`, so the overlay
- * would vanish instead of closing. The body reports its own exit via
- * `onExited` (the content's real `animationend`), so nothing here has to know
- * how long that animation is — the CSS owns the duration.
- *
- * The `openCount` key remounts the body per open, which is what lets local
- * search/sub-page state reset without a close effect.
  */
 export function CommandPalette() {
   const open = useOpenAfterAppQuestion(useStore($commandPaletteOpen))
-  const [mounted, setMounted] = useState(open)
-  const [openCount, setOpenCount] = useState(0)
-  const [wasOpen, setWasOpen] = useState(open)
-
-  // During render, not in an effect: the body mounts in the same pass that opens the palette, so its
-  // box has focus before the shortcut's key event ends (see openForTyping).
-  if (open !== wasOpen) {
-    setWasOpen(open)
-
-    if (open) {
-      setOpenCount(count => count + 1)
-      setMounted(true)
-    }
+  if (!open) {
+    return null
   }
 
-  const retire = useCallback(() => {
-    // Only retire the body if the palette is still closed — a reopen mid-fade
-    // must not unmount the fresh instance.
-    if (!$commandPaletteOpen.get()) {
-      setMounted(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (open) {
-      return
-    }
-
-    // Safety net for environments where the exit animation never runs (jsdom,
-    // `animation: none`), so the body can't be stranded mounted. The real
-    // unmount is `onExited` below; whichever fires first wins.
-    const timer = setTimeout(retire, EXIT_FALLBACK_MS)
-
-    return () => clearTimeout(timer)
-  }, [open, retire])
-
-  return (
-    <DialogPrimitive.Root onOpenChange={setCommandPaletteOpen} open={open}>
-      {mounted && <CommandPaletteBody key={openCount} onExited={retire} />}
-    </DialogPrimitive.Root>
-  )
+  return <CommandPaletteBody />
 }
 
 function useConnectionsPaletteTerms(portal: boolean) {
@@ -743,6 +710,259 @@ function usePaletteInputs() {
   }
 }
 
+function focusPaletteInput(input: HTMLInputElement | null): void {
+  if (!input) {
+    return
+  }
+
+  input.focus({ preventScroll: true })
+  const end = input.value.length
+  input.setSelectionRange(end, end)
+}
+
+function paletteTabStops(dialog: HTMLElement): HTMLElement[] {
+  return [...dialog.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')].filter(
+    element => !element.hasAttribute('disabled') && !element.hasAttribute('aria-hidden') && element.tabIndex >= 0
+  )
+}
+
+function usePaletteFocusAndEscape(
+  inputRef: React.RefObject<HTMLInputElement | null>,
+  escCloses: boolean,
+  goBack: () => void
+): void {
+  useLayoutEffect(() => {
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+
+    focusPaletteInput(inputRef.current)
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        const dialog = inputRef.current?.closest<HTMLElement>('[role="dialog"]')
+        const stops = dialog ? paletteTabStops(dialog) : []
+
+        if (stops.length > 0) {
+          const current = document.activeElement instanceof HTMLElement ? stops.indexOf(document.activeElement) : -1
+          const next = event.shiftKey
+            ? current <= 0
+              ? stops.length - 1
+              : current - 1
+            : current === stops.length - 1
+              ? 0
+              : current + 1
+
+          event.preventDefault()
+          event.stopPropagation()
+          stops[next]?.focus({ preventScroll: true })
+        }
+
+        return
+      }
+
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+
+        if (!escCloses) {
+          event.stopPropagation()
+          goBack()
+
+          return
+        }
+
+        setCommandPaletteOpen(false)
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown, { capture: true })
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, { capture: true })
+
+      if (previouslyFocused?.isConnected) {
+        requestAnimationFrame(() => {
+          const active = document.activeElement
+          if (previouslyFocused.isConnected && (!active || active === document.body)) {
+            previouslyFocused.focus({ preventScroll: true })
+          }
+        })
+      }
+    }
+  }, [escCloses, goBack, inputRef])
+}
+
+interface PaletteSubPageArgs {
+  availableThemes: ReturnType<typeof useTheme>['availableThemes']
+  mode: ThemeMode
+  page: string | null
+  previewTheme: ReturnType<typeof useTheme>['previewTheme']
+  resolvedMode: 'light' | 'dark'
+  resolveThemeMode: (target: ThemeMode) => 'light' | 'dark'
+  setMode: ReturnType<typeof useTheme>['setMode']
+  setTheme: ReturnType<typeof useTheme>['setTheme']
+  settingsPageGroups: PaletteGroup[]
+  t: Translations
+  themeName: string
+}
+
+function buildPaletteSubPage({
+  availableThemes,
+  mode,
+  page,
+  previewTheme,
+  resolvedMode,
+  resolveThemeMode,
+  setMode,
+  setTheme,
+  settingsPageGroups,
+  t,
+  themeName
+}: PaletteSubPageArgs): PalettePage | null {
+  if (!page) {
+    return null
+  }
+
+  switch (page) {
+    case 'theme':
+      return {
+        title: t.settings.appearance.themeTitle,
+        placeholder: t.settings.appearance.themeDesc,
+        groups: [
+          {
+            items: [
+              {
+                icon: Download,
+                id: 'theme-install',
+                keywords: ['install', 'marketplace', 'vscode', 'vs code', 'download', 'new', 'color'],
+                label: t.commandCenter.installTheme.title,
+                to: 'install-theme'
+              }
+            ]
+          },
+          {
+            heading: t.settings.appearance.colorMode,
+            items: THEME_MODES.map(entry => ({
+              active: mode === entry.mode,
+              icon: entry.icon,
+              id: `theme-mode-${entry.mode}`,
+              keepOpen: true,
+              keywords: ['appearance', 'brightness', 'color mode', t.settings.modeOptions[entry.mode].label],
+              label: t.settings.modeOptions[entry.mode].label,
+              onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
+              run: () => recordPaletteModePick(entry.mode, mode, setMode)
+            }))
+          },
+          {
+            heading: t.settings.appearance.themeTitle,
+            items: availableThemes.map(theme => {
+              const previewMode = themeSupportsMode(theme.name, resolvedMode)
+                ? resolvedMode
+                : resolvedMode === 'dark'
+                  ? 'light'
+                  : 'dark'
+
+              return {
+                active: themeName === theme.name,
+                icon: Palette,
+                id: `theme-${theme.name}`,
+                keepOpen: true,
+                keywords: ['theme', 'appearance', 'palette', theme.label, theme.description ?? ''],
+                label: theme.label,
+                onHighlight: () => previewTheme(theme.name, previewMode),
+                run: () => {
+                  setTheme(theme.name)
+
+                  if (previewMode !== resolvedMode) {
+                    setMode(previewMode)
+                  }
+                }
+              }
+            })
+          }
+        ]
+      }
+    case 'color-mode':
+      return {
+        title: t.settings.appearance.colorMode,
+        placeholder: t.settings.appearance.colorModeDesc,
+        groups: [
+          {
+            heading: t.settings.appearance.colorMode,
+            items: THEME_MODES.map(entry => ({
+              active: mode === entry.mode,
+              icon: entry.icon,
+              id: `mode-${entry.mode}`,
+              keepOpen: true,
+              keywords: ['appearance', 'brightness', t.settings.modeOptions[entry.mode].label],
+              label: t.settings.modeOptions[entry.mode].label,
+              onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
+              run: () => recordPaletteModePick(entry.mode, mode, setMode)
+            }))
+          }
+        ]
+      }
+    case 'pets':
+      return {
+        title: t.commandCenter.pets.title,
+        placeholder: t.commandCenter.pets.placeholder,
+        groups: EMPTY_GROUPS
+      }
+    case 'install-theme':
+      return {
+        title: t.commandCenter.installTheme.pageTitle,
+        placeholder: t.commandCenter.installTheme.placeholder,
+        groups: EMPTY_GROUPS
+      }
+    case 'settings':
+      return {
+        title: t.commandCenter.nav.settings.title,
+        placeholder: t.settings.search.placeholder,
+        groups: settingsPageGroups
+      }
+    default:
+      return null
+  }
+}
+
+function usePaletteSearchSources(hasSearch: boolean) {
+  // Server-backed sources for the type-to-search groups: only needed once the
+  // user actually types a filter (empty root ⌘K never displays sessions,
+  // archived chats, or MCP servers). Gating on `hasSearch` eliminates 3 HTTP
+  // requests and 200-row session indexing on every empty ⌘K open.
+  const configQuery = useQuery({
+    enabled: hasSearch,
+    queryKey: ['command-palette', 'config'],
+    queryFn: () => getHermesConfigRecord()
+  })
+
+  // staleTime 0 (not the 60s client default): renames, pins, and archives
+  // happen in the sidebar while this component is unmounted, so nothing can
+  // invalidate these keys — every search must revalidate. The cached page
+  // still paints instantly; the live-store overlay below covers the gap.
+  const sessionsQuery = useQuery({
+    enabled: hasSearch,
+    queryKey: ['command-palette', 'sessions'],
+    queryFn: () => listAllProfileSessions(200, 1, 'exclude'),
+    staleTime: 0
+  })
+
+  const archivedQuery = useQuery({
+    enabled: hasSearch,
+    queryKey: ['command-palette', 'archived'],
+    queryFn: () => listAllProfileSessions(200, 0, 'only'),
+    staleTime: 0
+  })
+
+  return {
+    archivedQuery,
+    configQuery,
+    liveCronSessions: useStore($cronSessions),
+    liveMessagingSessions: useStore($messagingSessions),
+    liveSessions: useStore($sessions),
+    removedSessionIds: useStore($removedSessionIds),
+    sessionsQuery
+  }
+}
+
 /** The nested page on screen (`null` = the root list). Esc steps back through pages the user
  *  entered, and closes from the page a deep link opened on, until Back leaves that page. */
 function usePalettePage(pendingPage: string | null) {
@@ -766,7 +986,7 @@ function usePalettePage(pendingPage: string | null) {
   return { escCloses: page === null || page === openedOn, page, setPage, stepBack }
 }
 
-function CommandPaletteBody({ onExited }: { onExited: () => void }) {
+function CommandPaletteBody() {
   useEnsurePaletteProjects()
   const { t, locale } = useI18n()
   const portal = usePortalShell()
@@ -796,6 +1016,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const [search, setSearch] = useState(() => $commandPaletteSeed.get() ?? '')
   const { escCloses, page, setPage, stepBack } = usePalettePage(pendingPage)
   const inputRef = useRef<HTMLInputElement>(null)
+  const hasSearch = search.trim().length > 0
   const { command, isUnasked, rows } = useTopRow(search, page)
 
   const updateVersionLabel = useUpdateRowLabel()
@@ -808,55 +1029,42 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     shiftKey: false
   })
 
-  const noteSelectMods = (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
+  const noteSelectMods = useCallback((event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
     lastSelectMods.current = {
       ctrlKey: event.ctrlKey,
       metaKey: event.metaKey,
       shiftKey: event.shiftKey
     }
-  }
+  }, [])
 
   const modHeld = useModHeld()
 
-  // Server-backed sources for the type-to-search groups. This component only
-  // exists while the palette is open, so the queries are inherently lazy — no
-  // `enabled` gate needed. react-query handles caching/dedup/staleness, so a
-  // reopen paints from cache and revalidates in the background.
-  const configQuery = useQuery({
-    queryKey: ['command-palette', 'config'],
-    queryFn: () => getHermesConfigRecord()
-  })
-
-  // staleTime 0 (not the 60s client default): renames, pins, and archives
-  // happen in the sidebar while this component is unmounted, so nothing can
-  // invalidate these keys — every open must revalidate. The cached page
-  // still paints instantly; the live-store overlay below covers the gap.
-  const sessionsQuery = useQuery({
-    queryKey: ['command-palette', 'sessions'],
-    queryFn: () => listAllProfileSessions(200, 1, 'exclude'),
-    staleTime: 0
-  })
-
-  const archivedQuery = useQuery({
-    queryKey: ['command-palette', 'archived'],
-    queryFn: () => listAllProfileSessions(200, 0, 'only'),
-    staleTime: 0
-  })
-
-  const liveSessions = useStore($sessions)
-  const liveCronSessions = useStore($cronSessions)
-  const liveMessagingSessions = useStore($messagingSessions)
-  const removedSessionIds = useStore($removedSessionIds)
+  const {
+    archivedQuery,
+    configQuery,
+    liveCronSessions,
+    liveMessagingSessions,
+    liveSessions,
+    removedSessionIds,
+    sessionsQuery
+  } = usePaletteSearchSources(hasSearch)
 
   // getServers is the shared choke point that also drops malformed (null/
   // scalar) entries, so the palette never lists a server the MCP tab dropped.
-  const mcpServers = useMemo(() => Object.keys(getServers(configQuery.data ?? null)).sort(), [configQuery.data])
+  const mcpServers = useMemo(
+    () => (hasSearch ? Object.keys(getServers(configQuery.data ?? null)).sort() : []),
+    [configQuery.data, hasSearch]
+  )
 
   // The sidebar's stores are where a rename / pin / archive lands first (the
   // server page confirms later). Overlay them on the fetched 200-row page so
   // the palette says what the sidebar says: same title, same pin, and no row
   // the user just archived or deleted.
   const liveRows = useMemo(() => {
+    if (!hasSearch) {
+      return []
+    }
+
     const byId = new Map(
       [...liveCronSessions, ...liveMessagingSessions, ...liveSessions].map(row => [row.id, row] as const)
     )
@@ -868,7 +1076,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
         return live ? { ...session, pinned: live.pinned, title: live.title } : session
       })
-  }, [liveCronSessions, liveMessagingSessions, liveSessions, removedSessionIds, sessionsQuery.data])
+  }, [hasSearch, liveCronSessions, liveMessagingSessions, liveSessions, removedSessionIds, sessionsQuery.data])
 
   // Same resolution as the sidebar's Pinned section: local pin order first,
   // then server-flagged pins, minus our own in-flight unpins.
@@ -877,15 +1085,20 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const pinnedSessions = useMemo(() => pinnedRows.map(toSessionEntry), [pinnedRows])
 
   const sessions = useMemo(() => {
+    if (!hasSearch || liveRows.length === 0) {
+      return []
+    }
+
     const pinned = new Set(pinnedSessions.map(session => session.id))
 
     return liveRows.filter(session => !pinned.has(session.id)).map(toSessionEntry)
-  }, [liveRows, pinnedSessions])
+  }, [hasSearch, liveRows, pinnedSessions])
 
   // Archived-only pages also backfill active pins; those belong in Pinned, not Archived chats.
   const archivedSessions = useMemo(
-    () => (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry),
-    [archivedQuery.data]
+    () =>
+      hasSearch ? (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry) : [],
+    [archivedQuery.data, hasSearch]
   )
 
   // Search/sub-page are local to a mount, and this component remounts per open
@@ -893,11 +1106,16 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   // Landing on a page (deep-link open onto Settings, drilling into a submenu,
   // stepping back out) must leave the filter typeable immediately — the whole
-  // point of the pill/⌘K hand-off is "just start typing". Radix only
-  // autofocuses on mount; a page swap re-renders the same input, and the
-  // back-button click moves focus to the button.
-  useEffect(() => {
-    inputRef.current?.focus()
+  // point of the pill/⌘K hand-off is "just start typing".
+  const prevPageRef = useRef(page)
+
+  useLayoutEffect(() => {
+    if (prevPageRef.current === page) {
+      return
+    }
+
+    prevPageRef.current = page
+    focusPaletteInput(inputRef.current)
   }, [page])
 
   useEffect(() => $commandPaletteSeed.set(null), [])
@@ -905,7 +1123,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const go = useCallback((path: string) => () => navigateToWorkspacePage(navigate, path), [navigate])
 
   // The active agent's own settings pages: ⌘K is the settings search everywhere.
-  const agentSettingsItems = useAgentSettingsItems(go, locale, t, portal)
+  const agentSettingsItems = useAgentSettingsItems(go, locale, t, portal && hasSearch)
 
   // Sessions: plain select = open beside what's already loaded (focus existing
   // tile/main, else a new tab — main only when it's a blank draft);
@@ -1259,7 +1477,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // page serves), not a hardcoded key list: ⌘K is the de-facto settings
   // search everywhere, so root and the settings page must agree. The body
   // mounts per open, so the catalog queries fire on open and stay warm.
-  const settingsCatalog = useSettingsSearchCatalog(true)
+  const settingsCatalog = useSettingsSearchCatalog(hasSearch)
 
   const settingsEntryItem = useCallback(
     (entry: SettingsSearchEntry): PaletteItem => ({
@@ -1536,6 +1754,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // always list; the granular entries surface on type, same contract as the
   // root.
   const settingsPageGroups = useMemo<PaletteGroup[]>(() => {
+    if (page !== 'settings') {
+      return EMPTY_GROUPS
+    }
+
     const settingsTab = (tab: string) => `${SETTINGS_ROUTE}?tab=${tab}`
     const cc = t.commandCenter
 
@@ -1584,118 +1806,30 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     }
 
     return result
-  }, [agentSettingsItems, connections, go, locale, portal, search, settingsCatalog, settingsEntryItem, t])
+  }, [agentSettingsItems, connections, go, locale, page, portal, search, settingsCatalog, settingsEntryItem, t])
 
-  // Nested palette pages (VS Code-style submenus). Reusable: add an entry here
-  // and point a root item at it via `to`.
-  const subPages = useMemo<Record<string, PalettePage>>(
-    () => ({
-      theme: {
-        title: t.settings.appearance.themeTitle,
-        placeholder: t.settings.appearance.themeDesc,
-        groups: [
-          // Pinned at the top: drills into the Marketplace browser.
-          {
-            items: [
-              {
-                icon: Download,
-                id: 'theme-install',
-                keywords: ['install', 'marketplace', 'vscode', 'vs code', 'download', 'new', 'color'],
-                label: t.commandCenter.installTheme.title,
-                to: 'install-theme'
-              }
-            ]
-          },
-          // Brightness lives with the palettes: one mode toggle for the whole
-          // list instead of splitting every theme across a Light and a Dark group.
-          {
-            heading: t.settings.appearance.colorMode,
-            items: THEME_MODES.map(entry => ({
-              active: mode === entry.mode,
-              icon: entry.icon,
-              id: `theme-mode-${entry.mode}`,
-              keepOpen: true,
-              keywords: ['appearance', 'brightness', 'color mode', t.settings.modeOptions[entry.mode].label],
-              label: t.settings.modeOptions[entry.mode].label,
-              onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-              run: () => recordPaletteModePick(entry.mode, mode, setMode)
-            }))
-          },
-          // Every palette once, applied on top of the selected mode. An import
-          // that only ships one variant (Dracula) flips the mode to the side it
-          // can actually render.
-          {
-            heading: t.settings.appearance.themeTitle,
-            items: availableThemes.map(theme => {
-              const previewMode = themeSupportsMode(theme.name, resolvedMode)
-                ? resolvedMode
-                : resolvedMode === 'dark'
-                  ? 'light'
-                  : 'dark'
-
-              return {
-                active: themeName === theme.name,
-                icon: Palette,
-                id: `theme-${theme.name}`,
-                keepOpen: true,
-                keywords: ['theme', 'appearance', 'palette', theme.label, theme.description ?? ''],
-                label: theme.label,
-                onHighlight: () => previewTheme(theme.name, previewMode),
-                run: () => {
-                  setTheme(theme.name)
-
-                  if (previewMode !== resolvedMode) {
-                    setMode(previewMode)
-                  }
-                }
-              }
-            })
-          }
-        ]
-      },
-      'color-mode': {
-        title: t.settings.appearance.colorMode,
-        placeholder: t.settings.appearance.colorModeDesc,
-        groups: [
-          {
-            heading: t.settings.appearance.colorMode,
-            items: THEME_MODES.map(entry => ({
-              active: mode === entry.mode,
-              icon: entry.icon,
-              id: `mode-${entry.mode}`,
-              keepOpen: true,
-              keywords: ['appearance', 'brightness', t.settings.modeOptions[entry.mode].label],
-              label: t.settings.modeOptions[entry.mode].label,
-              onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-              run: () => recordPaletteModePick(entry.mode, mode, setMode)
-            }))
-          }
-        ]
-      },
-      // Server-driven page: browse petdex gallery, adopt/switch, toggle off.
-      pets: {
-        title: t.commandCenter.pets.title,
-        placeholder: t.commandCenter.pets.placeholder,
-        groups: []
-      },
-      // Server-driven page: items come from the Marketplace, rendered by
-      // <MarketplaceThemePage> (loader + live search + per-row install).
-      'install-theme': {
-        title: t.commandCenter.installTheme.pageTitle,
-        placeholder: t.commandCenter.installTheme.placeholder,
-        groups: []
-      },
-      // Settings-scoped search (⌘K while the Settings overlay is up, or the
-      // search pill beside its close button).
-      settings: {
-        title: t.commandCenter.nav.settings.title,
-        placeholder: t.settings.search.placeholder,
-        groups: settingsPageGroups
-      }
-    }),
+  // Nested palette pages (VS Code-style submenus). Only construct the active
+  // subpage so opening the root ⌘K palette never runs theme luminance checks
+  // or allocates unused subpage item trees.
+  const activePage = useMemo<PalettePage | null>(
+    () =>
+      buildPaletteSubPage({
+        availableThemes,
+        mode,
+        page,
+        previewTheme,
+        resolvedMode,
+        resolveThemeMode,
+        setMode,
+        setTheme,
+        settingsPageGroups,
+        t,
+        themeName
+      }),
     [
       availableThemes,
       mode,
+      page,
       previewTheme,
       resolvedMode,
       resolveThemeMode,
@@ -1707,10 +1841,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     ]
   )
 
-  const activePage = page ? subPages[page] : null
-  const matches = useMemo(() => rankGroups(activePage?.groups ?? groups, search), [activePage, groups, search])
+  const unrankedGroups = activePage ? activePage.groups : groups
+  const matches = useMemo(() => rankGroups(unrankedGroups, search), [unrankedGroups, search])
   const visibleGroups: PaletteGroup[] = useWithAskHermes(matches, search, page)
-
   // The HighlightWatcher inside <Command> reports the highlighted row (arrows
   // or hover) from the cmdk store. Resolve it back to its PaletteItem so
   // preview-capable rows (the theme pickers) can paint live. Any other
@@ -1760,142 +1893,147 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   useEffect(() => clearThemePreview, [clearThemePreview])
 
-  const handleSelect = (item: PaletteItem) => {
-    if (item.to) {
-      setPage(item.to)
-      setSearch('')
+  const handleSelect = useCallback(
+    (item: PaletteItem) => {
+      if (item.to) {
+        setPage(item.to)
+        setSearch('')
 
-      return
-    }
+        return
+      }
 
-    completeFlow('command_palette')
-    recordAction(item.action ?? 'other', 'palette')
+      completeFlow('command_palette')
+      recordAction(item.action ?? 'other', 'palette')
 
-    if (!$setupGuideOnboarding.get()) {
-      leaveIntro()
-    }
+      if (!$setupGuideOnboarding.get()) {
+        leaveIntro()
+      }
 
-    if (item.runWithEvent) {
-      item.runWithEvent(lastSelectMods.current)
-    } else {
-      item.run?.()
-    }
+      if (item.runWithEvent) {
+        item.runWithEvent(lastSelectMods.current)
+      } else {
+        item.run?.()
+      }
 
-    // Clear stashed modifiers so a plain Enter after a ⌘-click isn't sticky.
-    lastSelectMods.current = { ctrlKey: false, metaKey: false, shiftKey: false }
+      // Clear stashed modifiers so a plain Enter after a ⌘-click isn't sticky.
+      lastSelectMods.current = { ctrlKey: false, metaKey: false, shiftKey: false }
 
-    if (!item.keepOpen) {
-      closeCommandPalette()
+      if (!item.keepOpen) {
+        closeCommandPalette()
 
-      return
-    }
+        return
+      }
 
-    // Staying open means the rows are still on screen — re-read anything they
-    // report (a toggle's on/off) so the note isn't showing the previous state.
-    setSelectTick(tick => tick + 1)
+      // Staying open means the rows are still on screen — re-read anything they
+      // report (a toggle's on/off) so the note isn't showing the previous state.
+      setSelectTick(tick => tick + 1)
+    },
+    [setPage]
+  )
+
+  usePaletteFocusAndEscape(inputRef, escCloses, goBack)
+
+  if (typeof document === 'undefined') {
+    return null
   }
 
-  return (
-    <DialogPrimitive.Portal>
-      {/* Transparent overlay: keeps click-away + focus trap, but no dim/blur. */}
-      <DialogPrimitive.Overlay className="fixed inset-0 z-(--z-over-modal)" />
-      <DialogPrimitive.Content
-        aria-describedby={undefined}
-        className={cn(
-          HUD_POSITION,
-          HUD_SURFACE,
-          'z-(--z-over-modal-content) w-[min(34rem,calc(100vw-2rem))] overflow-hidden duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-top-2 data-[state=open]:zoom-in-95'
-        )}
-        // The close animation finishing is what retires this whole subtree —
-        // the CSS owns the duration, not a hardcoded timer. Guarded on the
-        // content itself (descendants animate too) and on the closed state, so
-        // an OPEN animation never unmounts the palette we just opened.
-        onAnimationEnd={event => {
-          if (event.target === event.currentTarget && event.currentTarget.dataset.state === 'closed') {
-            onExited()
-          }
-        }}
-        onEscapeKeyDown={event => {
-          // The dialog hears Esc before the input does, so stepping back is handled here.
-          if (!escCloses) {
+  return createPortal(
+    <>
+      {paletteOpen && (
+        <div
+          aria-hidden
+          className="fixed inset-0 z-(--z-over-modal)"
+          onPointerDown={event => {
             event.preventDefault()
-            goBack()
-          }
-        }}
-        // Radix would select the box's text, and the next letter would replace a seed.
-        onOpenAutoFocus={event => {
-          event.preventDefault()
-          inputRef.current?.focus({ preventScroll: true })
-          inputRef.current?.setSelectionRange(search.length, search.length)
-        }}
+            setCommandPaletteOpen(false)
+          }}
+        />
+      )}
+      <FocusScope.Root
+        asChild
+        loop
+        onMountAutoFocus={event => event.preventDefault()}
+        onUnmountAutoFocus={event => event.preventDefault()}
+        trapped
       >
-        <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>
-        <Command className="bg-transparent" loop shouldFilter={false} {...command}>
-          <HighlightWatcher onValue={handleHighlight} />
-          {activePage && (
-            <button
-              className="flex w-full items-center gap-1.5 border-b border-border px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
-              onClick={goBack}
-              type="button"
-            >
-              <ChevronLeft className="size-3.5" />
-              <span>{t.commandCenter.back}</span>
-              <span className="text-muted-foreground/50">/</span>
-              <span className="font-medium text-foreground">{activePage.title}</span>
-            </button>
+        <div
+          aria-label={t.commandCenter.paletteTitle}
+          aria-modal="true"
+          className={cn(
+            HUD_POSITION,
+            HUD_SURFACE,
+            'z-(--z-over-modal-content) w-[min(34rem,calc(100vw-2rem))] overflow-hidden [contain:layout_style]'
           )}
-          <CommandInput
-            className={HUD_TEXT}
-            onKeyDown={event => {
-              // Capture modifiers before cmdk's Enter fires onSelect (which
-              // swipes the inviting MouseEvent and hands us nothing).
-              noteSelectMods(event)
-
-              if (!activePage) {
-                return
-              }
-
-              // In a submenu, empty-input Backspace steps back out too.
-              if (event.key === 'Backspace' && search === '') {
-                event.preventDefault()
-                event.stopPropagation()
-                goBack()
-
-                return
-              }
-            }}
-            onValueChange={setSearch}
-            placeholder={activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder}
-            ref={inputRef}
-            right={page === 'pets' ? <PetInlineToggle /> : undefined}
-            value={search}
-          />
-          <CommandList className="dt-portal-scrollbar max-h-[min(20rem,56vh)]">
-            {/* Server-driven pages render their own list; the rest show groups. */}
-            {page === 'pets' ? (
-              <PetPalettePage
-                onGenerate={() => {
-                  closeCommandPalette()
-                  openPetGenerate()
-                }}
-                search={search}
-              />
-            ) : page === 'install-theme' ? (
-              <MarketplaceThemePage onPickTheme={setTheme} search={search} />
-            ) : (
-              <PaletteGroups
-                bindings={bindings}
-                groups={visibleGroups}
-                modHeld={modHeld}
-                noResultsLabel={t.commandCenter.noResults}
-                onSelectItem={handleSelect}
-                onSelectMods={noteSelectMods}
-                {...rows}
-              />
+          role="dialog"
+        >
+          <Command className="bg-transparent" loop shouldFilter={false} {...command}>
+            <HighlightWatcher onValue={handleHighlight} />
+            {activePage && (
+              <button
+                className="flex w-full items-center gap-1.5 border-b border-border px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+                onClick={goBack}
+                type="button"
+              >
+                <ChevronLeft className="size-3.5" />
+                <span>{t.commandCenter.back}</span>
+                <span className="text-muted-foreground/50">/</span>
+                <span className="font-medium text-foreground">{activePage.title}</span>
+              </button>
             )}
-          </CommandList>
-        </Command>
-      </DialogPrimitive.Content>
-    </DialogPrimitive.Portal>
+            <CommandInput
+              className={HUD_TEXT}
+              onKeyDown={event => {
+                // Capture modifiers before cmdk's Enter fires onSelect (which
+                // swipes the inviting MouseEvent and hands us nothing).
+                noteSelectMods(event)
+
+                if (!activePage) {
+                  return
+                }
+
+                // In a submenu: Esc and empty-input Backspace step back out
+                // instead of closing the whole palette.
+                if (event.key === 'Backspace' && search === '') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  goBack()
+
+                  return
+                }
+              }}
+              onValueChange={setSearch}
+              placeholder={activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder}
+              ref={inputRef}
+              right={page === 'pets' ? <PetInlineToggle /> : undefined}
+              value={search}
+            />
+            <CommandList className="dt-portal-scrollbar max-h-[min(20rem,56vh)]">
+              {page === 'pets' ? (
+                <PetPalettePage
+                  onGenerate={() => {
+                    closeCommandPalette()
+                    openPetGenerate()
+                  }}
+                  search={search}
+                />
+              ) : page === 'install-theme' ? (
+                <MarketplaceThemePage onPickTheme={setTheme} search={search} />
+              ) : (
+                <PaletteGroups
+                  bindings={bindings}
+                  groups={visibleGroups}
+                  modHeld={modHeld}
+                  noResultsLabel={t.commandCenter.noResults}
+                  onSelectItem={handleSelect}
+                  onSelectMods={noteSelectMods}
+                  {...rows}
+                />
+              )}
+            </CommandList>
+          </Command>
+        </div>
+      </FocusScope.Root>
+    </>,
+    getPalettePortalHost()
   )
 }

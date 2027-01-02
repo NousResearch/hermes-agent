@@ -636,8 +636,7 @@ const OVERFLOW_TIP_EPSILON = 2
  *  clip on the block axis, horizontal strips on the inline axis. */
 function isTruncated(el: HTMLElement): boolean {
   return (
-    el.scrollWidth - el.clientWidth > OVERFLOW_TIP_EPSILON ||
-    el.scrollHeight - el.clientHeight > OVERFLOW_TIP_EPSILON
+    el.scrollWidth - el.clientWidth > OVERFLOW_TIP_EPSILON || el.scrollHeight - el.clientHeight > OVERFLOW_TIP_EPSILON
   )
 }
 
@@ -800,10 +799,17 @@ function OverflowTip({
         onPointerDown: close,
         onPointerEnter: event => {
           cancel()
+          const target = event.currentTarget
 
-          if (isTruncated(event.currentTarget)) {
-            timer.current = window.setTimeout(show, delayDuration)
-          }
+          // Defer overflow measurement until the hover delay elapses so a cursor
+          // passing over or clicking a tab/row never forces a synchronous layout.
+          timer.current = window.setTimeout(() => {
+            timer.current = undefined
+
+            if (target.isConnected && isTruncated(target)) {
+              show()
+            }
+          }, delayDuration)
         },
         // Leaving before the delay cancels the pending open. Once open, Radix's
         // own hoverable grace area decides whether the pointer reached the

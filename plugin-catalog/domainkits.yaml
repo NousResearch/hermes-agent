@@ -1,0 +1,18 @@
+name: domainkits
+title: DomainKits
+repo: https://github.com/domainkits/hermes-plugin-domainkits
+sha: 71952ce09ca3694d367ebdce73070379c164488f
+version: "1.0.0"
+description: "Search newly registered domains, search aged domains, search active domains and run a reverse nameserver lookup from Hermes, plus domain WHOIS and domain DNS check, with filters that cut the noise. Uses the hosted DomainKits MCP server (https://api.domainkits.com/v1/mcp). Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only. Disclosure — the words and domains the agent looks up go to api.domainkits.com; the tool set is served by that server at runtime and is not covered by the pinned sha; search and lookup tools are read-only, while monitor, preferences and strategy can save and delete data in the user's DomainKits account. Works without a key; an optional API key is added in the user's own Hermes config. No other service is contacted."
+maintainer: DomainKits
+tier: community
+category: tools
+docs_url: https://domainkits.com/mcp
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

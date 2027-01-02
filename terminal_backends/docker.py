@@ -411,6 +411,14 @@ def _extra_args_network_mode(extra_args: list) -> Optional[str]:
     return None
 
 
+def _extra_args_never_pull(extra_args: list) -> bool:
+    """True when ``docker_extra_args`` says ``--pull never`` / ``--pull=never`` (the last flag wins, as in docker)."""
+    args = [a for a in (extra_args or []) if isinstance(a, str)]
+    policies = [arg.split("=", 1)[1] if "=" in arg else "".join(args[i + 1:i + 2])
+                for i, arg in enumerate(args) if arg == "--pull" or arg.startswith("--pull=")]
+    return policies[-1:] == ["never"]
+
+
 # /run is separate from _BASE_SECURITY_ARGS: s6-overlay images exec
 # /run/s6/basedir/bin/init at stage0 and die (exit 126) on a noexec mount.
 _RUN_TMPFS_NOEXEC = "--tmpfs", "/run:rw,noexec,nosuid,size=64m"
@@ -481,7 +489,17 @@ _storage_opt_ok: Optional[bool] = None  # cached result across instances
 _cgroup_limits_ok: Optional[bool] = None  # cached result across instances
 
 
-def _cgroup_limits_available(image: str) -> bool:
+def _probe_args(extra_args: list | None, snap_compat: bool) -> list[str]:
+    """Flags of the throwaway probe containers, which start before the sandbox: no network, no
+    capabilities, and the operator's ``--pull never``. ``docker_network: false`` alone does not stop a
+    pull: it is about the sandbox's own traffic, and the sandbox start pulls a missing image too, so a
+    probe that did not would leave that first container without limits. ``--pull always`` is left to the
+    sandbox start: a download could outlast the probe's timeout."""
+    return ["--network=none", "--cap-drop", "ALL", *([] if snap_compat else _NO_NEW_PRIVILEGES_ARGS),
+            *(["--pull=never"] if _extra_args_never_pull(extra_args or []) else [])]
+
+
+def _cgroup_limits_available(image: str, *, extra_args: list | None = None, snap_compat: bool = False) -> bool:
     """Probe once per process whether ``--cpus``/``--memory``/``--pids-limit`` work here, via a
     throwaway ``sleep 0`` container from *image* (no extra pull). Without delegated cgroup
     controllers (unprivileged LXCs, rootless) these flags fail every start with exit 126;
@@ -497,10 +515,14 @@ def _cgroup_limits_available(image: str) -> bool:
         return False  # not cached: docker may appear later in this process
 
     try:
-        result = run_capture(
-            [docker_exe, "run", "--rm", "--cpus", "0.5", "--memory", "64m", "--pids-limit", "32",
-             image, "sleep", "0"],
-            timeout=60)
+        # ``--entrypoint``: an init image (s6 ``/init``) cannot boot without its capabilities.
+        probe = [docker_exe, "run", "--rm", *_probe_args(extra_args, snap_compat),
+                 "--cpus", "0.5", "--memory", "64m", "--pids-limit", "32", "--entrypoint"]
+        result = run_capture([*probe, "sleep", image, "0"], timeout=60)
+        if result.returncode == 127:  # not found
+            # ``sleep`` may be on PATH only through the image's own entrypoint. ``bash`` is not: every
+            # command runs through ``docker exec ... bash``, which bypasses that entrypoint too.
+            result = run_capture([*probe, "bash", image, "-p", "-c", ":"], timeout=60)
     except Exception as e:
         logger.warning("Cgroup limit probe failed; containers run without "
                        "CPU/memory/PID limits until a probe succeeds: %s", e)
@@ -763,7 +785,7 @@ class DockerEnvironment(BaseEnvironment):
 
         _ensure_docker_available()
 
-        resource_args = self._resource_args(image, cpu, memory, disk, network, shm_size, extra_args)
+        resource_args = self._resource_args(image, cpu, memory, disk, network, shm_size, extra_args, snap_compat)
         volume_args, writable_args = self._mount_args(volumes, host_cwd, auto_mount_cwd, task_id)
         if is_within_host_dir(cwd, getattr(self, "refused_host_cwd", None)):
             # Nothing of the refused dir is mounted: start in the container's own /workspace instead.
@@ -877,10 +899,10 @@ class DockerEnvironment(BaseEnvironment):
             check_extra_args_collisions(validated_extra, critical_egress_names, enforce_egress)
         return egress_label, egress_volume_args, egress_host_args, _name_only_env_args(merged_env), validated_extra
 
-    def _resource_args(self, image, cpu, memory, disk, network, shm_size, extra_args) -> list[str]:
+    def _resource_args(self, image, cpu, memory, disk, network, shm_size, extra_args, snap_compat=False) -> list[str]:
         """cgroup-gated CPU/memory/pids limits, shm size, disk quota and network mode."""
         args: list[str] = []
-        if _cgroup_limits_available(image):
+        if _cgroup_limits_available(image, extra_args=extra_args, snap_compat=snap_compat):
             if cpu > 0:
                 args.extend(["--cpus", str(cpu)])
             if memory > 0:
@@ -892,7 +914,7 @@ class DockerEnvironment(BaseEnvironment):
         if shm and shm != "0" and not _extra_args_set_shm_size(extra_args):
             args.extend(["--shm-size", shm])
         if disk > 0 and sys.platform != "darwin":
-            if self._storage_opt_supported():
+            if self._storage_opt_supported(image, _probe_args(extra_args, snap_compat)):
                 args.extend(["--storage-opt", f"size={disk}m"])
             else:
                 logger.warning(
@@ -1297,10 +1319,10 @@ class DockerEnvironment(BaseEnvironment):
         return result
 
     @staticmethod
-    def _storage_opt_supported() -> bool:
+    def _storage_opt_supported(image: str, probe_args: list[str]) -> bool:
         """Whether ``--storage-opt size=`` works (only overlay2 on XFS with pquota; ext4 errors out).
         Only definitive answers are cached: a probe that could not run (daemon cold-start,
-        hello-world pull timeout) says nothing about pquota support and is retried next spawn."""
+        image pull timeout) says nothing about pquota support and is retried next spawn."""
         global _storage_opt_ok
         if _storage_opt_ok is not None:
             return _storage_opt_ok
@@ -1312,14 +1334,18 @@ class DockerEnvironment(BaseEnvironment):
             if result.stdout.strip().lower() != "overlay2":
                 _storage_opt_ok = False  # storage driver is a host property
                 return False
-            # Probe with a real create — the fastest reliable check.
-            probe = run_capture([docker, "create", "--storage-opt", "size=1m", "hello-world"], timeout=15)
+            # Probe with a real create — the fastest reliable check. From the sandbox image, so nothing else is
+            # pulled. An inconclusive cgroup probe may have spent its 60 s on that pull already: do not hold the
+            # start up for as long again. The command is for an image that declares none, which ``create`` refuses.
+            probe = run_capture(
+                [docker, "create", *probe_args, "--storage-opt", "size=1m", image, "sleep", "0"],
+                timeout=15 if _cgroup_limits_ok is None else 60)
             if probe.returncode == 0:
                 _storage_opt_ok = True
                 if probe.stdout.strip():
                     subprocess.run([docker, "rm", "-v", probe.stdout.strip()],
                                    capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
-            elif "storage" in (probe.stderr or "").lower():
+            elif "--storage-opt is" in (probe.stderr or "").lower():  # with the space: no image name matches
                 _storage_opt_ok = False  # daemon rejected --storage-opt: a host property
             # else: pull/daemon failure unrelated to storage-opt; not cached, retried next spawn
         except Exception:

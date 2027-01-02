@@ -406,7 +406,20 @@ class TestCli:
         rc = _run_cli("set-default-workspace", "demo", "blob", home=fresh_home)
         assert rc == 2
 
+    def test_set_default_workspace_denied_for_delegated_child(self, monkeypatch):
+        # Board policy, like set-default-workdir, is not a child agent's to change.
+        import argparse
 
+        import hermes_cli.kanban as kc
+        parser = argparse.ArgumentParser()
+        kc.build_parser(parser.add_subparsers(dest="top"))
+
+        def denied(*argv):
+            monkeypatch.setattr("agent.delegation_context.kanban_path_is_fenced", lambda p: True)
+            return kc._is_delegated_child_cli_mutation(parser.parse_args(["kanban", "boards", *argv]))
+
+        assert denied("set-default-workspace", "demo", "worktree")
+        assert not denied("list")
 
 
 # ---------------------------------------------------------------------------
@@ -425,4 +438,3 @@ class TestExport:
             meta = json.load(tf.extractfile("demo/board.json"))
         assert meta["default_workspace_kind"] is None
         assert meta["default_workdir"] is None
-

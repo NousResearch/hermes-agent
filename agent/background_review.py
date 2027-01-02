@@ -661,13 +661,16 @@ _CALL_DETAIL_DEFAULTS = (
 
 
 def _collect_review_call_details(
-    review_messages: list[dict], extra_notify_tools: frozenset = frozenset(),
+    review_messages: list[dict], extra_notify_tools: frozenset[str] = frozenset(),
 ) -> tuple[set, dict]:
     """Map review-agent tool_call ids -> parsed call arguments for notify tools. Result JSON only
     says "Entry added"; the call arguments carry action, target and content previews. Restricting
     to notify tools keeps helper tools from surfacing as memory work just because they succeeded.
     ``extra_notify_tools``: the tools of this review's plugin destinations."""
-    notify_tools = {"memory", "skill_manage"} | extra_notify_tools
+    if extra_notify_tools:
+        from agent.plugin_session_fork import _called_tool
+
+    notify_tools = {"memory", "skill_manage"}
     all_tool_call_ids: set = set()
     call_details: dict = {}
     for msg in review_messages or []:
@@ -679,9 +682,14 @@ def _collect_review_call_details(
             fn = tc.get("function", {}) or {}
             fn_name = fn.get("name", "")
             tcid = tc.get("id")
-            if tcid:
-                all_tool_call_ids.add(tcid)
-            if fn_name not in notify_tools or not tcid:
+            if not tcid:
+                continue
+            all_tool_call_ids.add(tcid)
+            # The transcript retains tool_call even when the executor dispatched its single target.
+            if extra_notify_tools and (target := _called_tool(tc)) in extra_notify_tools:
+                call_details[tcid] = {"tool": target}
+                continue
+            if fn_name not in notify_tools:
                 continue
             try:
                 args = json.loads(fn.get("arguments", "{}"))
@@ -755,7 +763,7 @@ def _destination_action_lines(data: dict) -> list[str]:
 
 def summarize_background_review_actions(
     review_messages: list[dict], prior_snapshot: list[dict], notification_mode: str = "on",
-    extra_notify_tools: frozenset = frozenset(),
+    extra_notify_tools: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Human-facing action summary for a background review pass: successful memory /
     skill-management tool results from the review agent's messages, skipping tool messages already
@@ -1247,6 +1255,10 @@ class _ReviewForkState:
 
     review_agent: Any = None
     review_messages: list[dict] = field(default_factory=list)
+    # Resolve destinations only after the preflight question and the plugin veto have narrowed the review.
+    review_skills: bool = False
+    focus_block: str = ""
+    destination_tools: frozenset[str] = frozenset()
     review_usage: dict[str, Any] = field(default_factory=dict)
     store: Any = None  # the fork's own reference on the parent's store, for its usage write
 
@@ -1441,14 +1453,12 @@ def _run_review_fork(
     agent: Any, messages_snapshot: list[dict], prompt: str, task_cfg: Optional[dict[str, Any]],
     review_run: Optional[_BackgroundReviewRun], st: _ReviewForkState, review_memory: bool = False,
     explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
-    destination_tools: frozenset = frozenset(),
 ) -> None:
     """Fork phase (inside thread-scoped silence): build the fork, run the prompt under the tool
     whitelist, snapshot its messages/usage, release its clients. Partial progress lands on ``st``
     so the caller's error path still sees usage and the fork to clean up. ``explicit`` (/refine)
     keeps the ``background_review`` origin (curator/skill guards still apply) but marks the fork
-    attended, so the unattended-only memory delete gate leaves the full operation set available.
-    ``destination_tools``: tools of the enabled plugin destinations, admitted like ``extra_tools``."""
+    attended, so the unattended-only memory delete gate leaves the full operation set available."""
     st.review_agent, _rt, _routed = build_cache_parity_fork(
         agent, task_cfg, max_iterations=_REVIEW_MAX_ITERATIONS)
     st.review_agent._review_attended = explicit
@@ -1463,19 +1473,19 @@ def _run_review_fork(
         return
     if skip_skills:
         prompt = getattr(agent, "_MEMORY_REVIEW_PROMPT", _MEMORY_REVIEW_PROMPT)
-        if destination_tools:
-            # The veto made this review memory-only: its memory destinations stay, skills ones go.
-            prompt, kept = _with_review_destinations(
-                agent, prompt, _configured_destination_ids(task_cfg), True, False)
-            destination_tools = kept.get("destination_tools", frozenset())
+        st.review_skills = False
+    if destination_ids := _configured_destination_ids(task_cfg):
+        prompt, st.destination_tools = _with_review_destinations(
+            agent, st.review_agent, prompt, destination_ids, review_memory, st.review_skills)
+    prompt += st.focus_block
     _track_review_fork(agent, st.review_agent, register=True)
     from hermes_cli.plugins import set_thread_tool_whitelist, clear_thread_tool_whitelist
     review_whitelist, configured_extra_tools = _review_tool_whitelist(st.review_agent, task_cfg, review_memory)
+    review_whitelist |= st.destination_tools
+    configured_extra_tools |= st.destination_tools
     if skip_skills:  # dispatch-side only: the advertised tools[] (and prompt cache) are unchanged
         review_whitelist.discard("skill_manage")
         configured_extra_tools.discard("skill_manage")
-    review_whitelist |= destination_tools
-    configured_extra_tools |= destination_tools
     extra_list = ", ".join(sorted(configured_extra_tools))
     # The dispatcher formats {tool_name} later. Configured names must remain literal
     # or a stray brace can raise during denial and the caller will fail open.
@@ -1573,12 +1583,13 @@ def _user_taught_nothing(
 
 def _prompt_after_asking(
     agent: Any, messages_snapshot: list[dict], prompt: str, task_cfg: Optional[dict[str, Any]],
-    review_run: Optional[_BackgroundReviewRun], store: Any, review_memory: bool,
+    review_run: Optional[_BackgroundReviewRun], st: _ReviewForkState, review_memory: bool,
 ) -> Optional[str]:
     """What is left to review once the user's messages were looked at: ``prompt``, only memory's own due review, or None."""
-    if not _user_taught_nothing(agent, messages_snapshot, task_cfg, review_run, store):
+    if not _user_taught_nothing(agent, messages_snapshot, task_cfg, review_run, st.store):
         return None if review_run and review_run.cancel_requested.is_set() else prompt
     logger.info("Background skill review skipped: the user's messages hold nothing to keep")
+    st.review_skills = False
     memory_due = review_memory and not before_memory_trigger(agent)  # else it only joined the skill review
     if review_run:
         review_run.skills_settled, review_run.examined = True, not memory_due
@@ -1599,13 +1610,13 @@ def _run_review_in_thread(
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
     review_memory: bool = False, explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
     ask_first: bool = False,
-    destination_tools: frozenset = frozenset(),
+    review_skills: bool = False, focus_block: str = "",
 ) -> None:
     """Daemon-thread worker: build the fork, run the prompt, surface the action summary via
     ``agent._safe_print`` / ``background_review_callback``. ``review_run`` (from
     :func:`prepare_background_review_run`) cancelled before the first provider call aborts
-    without entering ``run_conversation()``. ``destination_tools`` (enabled plugin destinations)
-    are admitted for this review and reported in its summary.
+    without entering ``run_conversation()``. When destinations are configured, defer the focus
+    until the fork knows which instructions and tools still apply.
 
     See #84423.
     """
@@ -1625,7 +1636,7 @@ def _run_review_in_thread(
         )
         _set_thread_approval_callback(None)
         return
-    st = _ReviewForkState()
+    st = _ReviewForkState(review_skills=review_skills, focus_block=focus_block)
     # The gateway's stop may close the parent's handle while the review runs: the fork records its usage through its
     # own reference on the same store, released when the fork finishes.
     with suppress(Exception):
@@ -1644,12 +1655,12 @@ def _run_review_in_thread(
         from tools.skills_tool import bind_turn_secret_capture
         with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret):
             if ask_first:
-                left = _prompt_after_asking(agent, messages_snapshot, prompt, task_cfg, review_run, st.store, review_memory)
+                left = _prompt_after_asking(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory)
                 if left is None:
                     return
                 prompt = left
             _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit,
-                             media=media, destination_tools=destination_tools)
+                             media=media)
         # Muting controls delivery, not the outcome recorded in the completion log.
         mode = str(getattr(agent, "memory_notifications", "on") or "on").lower()
         # A buggy/legacy tool response shape must NOT take down the whole review (the outer
@@ -1666,7 +1677,7 @@ def _run_review_in_thread(
             # instead.
             actions = summarize_background_review_actions(
                 st.review_messages, messages_snapshot, notification_mode="on" if mode == "off" else mode,
-                extra_notify_tools=destination_tools,
+                extra_notify_tools=st.destination_tools,
             )
         except Exception as e:
             logger.warning(
@@ -1721,37 +1732,54 @@ _REVIEW_DESTINATIONS_HEADER = (
 
 def _configured_destination_ids(task_cfg: Optional[dict[str, Any]]) -> tuple[str, ...]:
     """Ids listed in ``auxiliary.background_review.destinations`` (default: none)."""
-    raw = _background_review_task_config(task_cfg).get("destinations") or []
+    raw = task_cfg.get("destinations") if task_cfg else None
+    if not raw:
+        return ()
     if not isinstance(raw, list):
         logger.warning("auxiliary.background_review.destinations must be a list of ids; ignoring %r", raw)
         return ()
     return tuple(dict.fromkeys(item.strip() for item in raw if isinstance(item, str) and item.strip()))
 
 
+def _review_reachable_tools(agent: Any) -> set[str]:
+    """Use the executor's scoped catalog only when the session exposes the Tool Search bridge."""
+    from agent.plugin_session_fork import _session_deferred_tools
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
+
+    names: set[str] = set(getattr(agent, "valid_tool_names", None) or ())
+    if TOOL_CALL_NAME in names:
+        names.update(_session_deferred_tools(agent))
+    return names
+
+
 def _with_review_destinations(
-    agent: Any, prompt: str, destination_ids: tuple[str, ...], review_memory: bool,
-    review_skills: bool,
-) -> tuple[str, dict[str, Any]]:
-    """``(prompt + destination sections, worker kwargs)``; any failure reviews without them."""
+    agent: Any, fork: Any, prompt: str, destination_ids: tuple[str, ...],
+    review_memory: bool, review_skills: bool,
+) -> tuple[str, frozenset[str]]:
+    """Admit only tools offered by both the session and its actual fork (which may be routed)."""
     # Same rule as _PROMPT_NAME_BY_SCOPE: with neither flag the skill prompt runs.
     triggers = {"memory"} if review_memory else set()
     if review_skills or not review_memory:
         triggers.add("skills")
     try:
+        from agent.plugin_session_fork import _deferred_call_note
         from hermes_cli.plugins import render_review_destinations
 
-        rendered = render_review_destinations(
-            destination_ids, triggers, getattr(agent, "valid_tool_names", None) or ())
-    except Exception:  # the review thread must reach _run_review_in_thread, which releases the run
+        offered = _review_reachable_tools(agent) & _review_reachable_tools(fork)
+        rendered = render_review_destinations(destination_ids, triggers, offered)
+        if not rendered:
+            return prompt, frozenset()
+        sections = "\n\n".join(
+            f"• {item.id} (from the {item.plugin} plugin; tools: {', '.join(item.tools)}):\n{item.text}"
+            for item in rendered)
+        tools = frozenset(name for item in rendered for name in item.tools)
+        deferred = tools.difference(fork.valid_tool_names)
+        # The executor checks the unwrapped target. Never whitelist the bridge itself.
+        note = _deferred_call_note(deferred) if deferred else ""
+        return f"{prompt}\n\n{_REVIEW_DESTINATIONS_HEADER}\n\n{sections}{note}", tools
+    except Exception:
         logger.warning("Background review destinations skipped; reviewing without them", exc_info=True)
-        return prompt, {}
-    if not rendered:
-        return prompt, {}
-    sections = "\n\n".join(
-        f"• {item.id} (from the {item.plugin} plugin; tools: {', '.join(item.tools)}):\n{item.text}"
-        for item in rendered)
-    tools = frozenset(name for item in rendered for name in item.tools)
-    return f"{prompt}\n\n{_REVIEW_DESTINATIONS_HEADER}\n\n{sections}", {"destination_tools": tools}
+        return prompt, frozenset()
 
 
 def spawn_background_review_thread(
@@ -1784,20 +1812,17 @@ def spawn_background_review_thread(
             "\n\nThe user explicitly requested this review with the following "
             f"focus — prioritize it over the general instructions above:\n{focus}"
         )
-    destination_ids = _configured_destination_ids(task_cfg)
+    configured = bool(task_cfg.get("destinations"))
 
     def _target() -> None:  # resolves _run_review_in_thread at call time (tests patch it)
         kwargs = {"media": _media_arg(media)} if media else {}  # (tests patch with the historical signature)
         if ask_first:
             kwargs["ask_first"] = True
-        review_prompt, destination_kwargs = prompt, {}
-        if destination_ids:
-            review_prompt, destination_kwargs = _with_review_destinations(
-                agent, prompt, destination_ids, review_memory, review_skills)
+        if configured:
+            kwargs.update(review_skills=review_skills, focus_block=focus_block)
         _run_review_in_thread(
-            agent, messages_snapshot, review_prompt + focus_block, task_cfg=task_cfg,
-            review_run=review_run, review_memory=review_memory, explicit=explicit,
-            **kwargs, **destination_kwargs)
+            agent, messages_snapshot, prompt if configured else prompt + focus_block,
+            task_cfg=task_cfg, review_run=review_run, review_memory=review_memory, explicit=explicit, **kwargs)
 
     return _target, prompt + focus_block
 

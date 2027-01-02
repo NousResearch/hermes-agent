@@ -15,7 +15,8 @@ from hermes_cli.plugins_loader import _plugin_home_scope
 from hermes_cli.plugins_manifest import PluginManifest, manifest_key
 
 if TYPE_CHECKING:  # pragma: no cover
-    from hermes_cli.plugins import LoadedPlugin
+    from hermes_cli.plugins import LoadedPlugin, ReviewDestination
+    from tools.registry import ToolEntry
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -53,6 +54,8 @@ class PluginRegistration:
     # Staged change applied only once the plugin's load succeeded (``_publish_staged_registrations``); a failed
     # or timed-out load disposes the handle first, so the change is never applied.
     publish: Optional[Callable[[], Any]] = None
+    # A shadowed tool keeps its live handle until unload. Only its current registry entry may be admitted.
+    tool_entry: Optional[ToolEntry] = field(default=None, repr=False, compare=False)
     _disposed: bool = field(default=False, init=False, repr=False)
     _on_dispose: Optional[Callable[[PluginRegistration], None]] = field(default=None, init=False, repr=False)
 
@@ -74,6 +77,9 @@ class PluginRegistration:
 
 
 class PluginLedgerMixin:
+    scope_key: str
+    _ownership_ledger: dict[str, list[PluginRegistration]]
+    _review_destinations: dict[str, ReviewDestination]
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
     _unload_generation: int
@@ -138,10 +144,15 @@ class PluginLedgerMixin:
             if registration.active and registration.publish is not None:
                 registration.publish()
         ctx._staged.clear()  # a provider that keeps its ctx must not keep the provider it replaced
-    def _owns_registration(self, plugin_key: str, kind: str, key: str) -> bool:
-        """Whether ``plugin_key`` holds a live ``(kind, key)`` registration in this manager."""
-        return any(r.kind == kind and r.key == key and r.active
-                   for r in self._ownership_ledger.get(plugin_key, ()))
+
+    def _owns_tool(self, plugin_key: str, name: str) -> bool:
+        """Check the active tool in this profile, including replacements and their restoration."""
+        from tools.registry import registry
+
+        entry = registry.snapshot_registration(name, scope=self.scope_key)
+        return entry is not None and any(
+            r.active and r.kind == "tool" and r.key == name and r.tool_entry is entry
+            for r in self._ownership_ledger.get(plugin_key, ()))
 
     def _active_persistent(self) -> list[PluginRegistration]:
         """Live persistent registrations across every plugin in the ownership ledger."""

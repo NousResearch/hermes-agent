@@ -65,7 +65,9 @@ def _facade():
     """``hermes_cli.plugins``, late-imported (it imports this module)."""
     import hermes_cli.plugins as facade
     return facade
-def _names(value: Iterable[str] | str) -> tuple:
+
+
+def _destination_tool_names(value: Iterable[str] | str) -> tuple[str, ...]:
     """One name for a bare string, else the iterable's items deduplicated in order."""
     return (value,) if isinstance(value, str) else tuple(dict.fromkeys(value))
 
@@ -613,6 +615,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                 self.manifest, "tool", name, registry, registered, previous,
                 finalize=lambda: self._manager._remove_tool_name_if_unowned(name),
             )
+            handle.tool_entry = registered
         _facade().logger.debug("Plugin %s registered tool: %s%s", self.manifest.name, name,
                                " (override)" if override else "")
         return handle
@@ -1290,6 +1293,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return self._register_entry("system_prompt_section", id, self._manager._system_prompt_sections,
                                     section, "Plugin %s registered system prompt section: %s", id,
                                     previous=existing)
+
     def register_review_destination(
         self, id: str, instructions: str, *,
         tools: Iterable[str] | str, on: str = "memory",
@@ -1305,16 +1309,16 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                              "using letters, numbers, '.', '_', or '-'")
         if not isinstance(instructions, str):
             raise TypeError("review destination instructions must be a string")
-        tool_names = _names(tools)
+        tool_names = _destination_tool_names(tools)
         if (not 0 < len(tool_names) <= MAX_REVIEW_DESTINATION_TOOLS
                 or not all(isinstance(name, str) and name for name in tool_names)):
             raise ValueError(f"review destination tools must name 1 to {MAX_REVIEW_DESTINATION_TOOLS} tools")
         foreign = [name for name in tool_names
-                   if not self._manager._owns_registration(self.plugin_id, "tool", name)]
+                   if not self._manager._owns_tool(self.plugin_id, name)]
         if foreign:
             raise ValueError(f"review destination {id!r} names tools plugin {self.plugin_id!r} has not "
                              f"registered: {', '.join(foreign)} (call ctx.register_tool first)")
-        if on not in REVIEW_DESTINATION_SCOPES:
+        if not isinstance(on, str) or on not in REVIEW_DESTINATION_SCOPES:
             raise ValueError("review destination on= must be one of: "
                              + ", ".join(sorted(REVIEW_DESTINATION_SCOPES)))
         if (isinstance(max_chars, bool) or not isinstance(max_chars, int)

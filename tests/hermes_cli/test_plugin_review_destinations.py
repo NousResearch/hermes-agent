@@ -54,7 +54,7 @@ def test_registration_requires_owned_tools_known_triggers_and_unique_ids(manager
     for not_owned in ("never_registered", "terminal", foreign):
         with pytest.raises(ValueError, match="register_tool"):
             ctx.register_review_destination("matters.updates", "text", tools=not_owned)
-    for bad_on in ("", "every-turn", ("memory", "skills")):
+    for bad_on in ("", "every-turn", ("memory", "skills"), ["skills"]):
         with pytest.raises(ValueError):
             ctx.register_review_destination("matters.updates", "text", tools=owned, on=bad_on)
     for bad_max in (0, MAX_REVIEW_DESTINATION_CHARS + 1, True):
@@ -98,6 +98,7 @@ def test_render_fails_open_one_destination_at_a_time(manager, caplog):
     ctx = _context(manager)
     rows = [
         ("matters.oversized", "x" * 21, 20),
+        ("matters.blank", "   ", 20),
         ("matters.first", "a" * 40, 40),
         ("matters.second", "b" * 40, 40),
     ]
@@ -111,6 +112,33 @@ def test_render_fails_open_one_destination_at_a_time(manager, caplog):
 
     assert [item.id for item in rendered] == ["matters.first", "matters.second"]
     assert "exceeded max_chars" in caplog.text
+
+
+def test_shadowed_tool_stops_belonging_to_the_destination_until_restored(manager):
+    ctx = _context(manager)
+    tool = _tool(ctx, "rd_replaced")
+    ctx.register_review_destination("matters.updates", "text", tools=tool)
+    other = _context(manager, "other-plugin")
+    replacement = other.register_tool(
+        name=tool, toolset=f"{ctx.plugin_id}-tools",
+        schema={"name": tool, "parameters": {"type": "object", "properties": {}}},
+        handler=lambda args, **kwargs: "{}")
+    assert replacement is not None
+
+    assert manager.render_review_destinations(["matters.updates"], {"memory"}, {tool}) == []
+    with pytest.raises(ValueError, match="register_tool"):
+        ctx.register_review_destination("matters.another", "text", tools=tool)
+    replacement.dispose()
+    assert [d.id for d in manager.render_review_destinations(
+        ["matters.updates"], {"memory"}, {tool})] == ["matters.updates"]
+
+
+def test_safe_worker_skips_even_a_configured_destination(manager, monkeypatch):
+    ctx = _context(manager)
+    tool = _tool(ctx, "rd_normal")
+    ctx.register_review_destination("matters.updates", "text", tools=tool)
+    monkeypatch.setattr("agent.safe_worker_policy.safe_worker_enabled", lambda: True)
+    assert manager.render_review_destinations(["matters.updates"], {"memory"}, {tool}) == []
 
 
 def test_unloading_the_plugin_removes_its_destination(manager):

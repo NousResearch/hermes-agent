@@ -461,51 +461,46 @@ before it can be added.
 
 ### Background-review destinations
 
-The background review decides what in a session is worth keeping and puts it
-in memory or a skill. A plugin that keeps a different kind of thing can offer
-the review another place: bounded instructions plus some of its own tools.
-Users enable it per destination
-([`destinations`](memory.md#plugin-destinations-destinations)).
+A plugin can give the built-in review a place to store a particular kind of
+information. Register the tools first, then give the destination a unique
+ID, fixed instructions and a single trigger.
 
 ```python
 def register(ctx):
     ctx.register_tool(name="matters_update", toolset="matters", schema=SCHEMA,
-                      handler=update_matter)  # register the tools first
+                      handler=update_matter)
     ctx.register_review_destination(
         "matters.updates",
-        MATTERS_TEXT,
+        "Use matters_update only when the conversation changes an existing plan.",
         tools=("matters_update",),
-        on="memory",                  # the review trigger: "memory" or "skills"
+        on="memory",  # "memory" (default) or "skills"
         max_chars=2000,
     )
 ```
 
-Registering does nothing by itself. A destination is live only when the user
-lists its ID under `auxiliary.background_review.destinations`, so the user
-decides which plugins take part in the unattended review. Then:
+Users opt in by [listing the ID in their configuration](memory.md#plugin-destinations-destinations).
+The review determines its final scope first. If the preliminary question
+or a `pre_background_review` hook drops skill work, skills destinations
+contribute neither instructions nor tools. No destination runs when the
+review is skipped.
 
-- Each review whose trigger is `on` appends the instructions after the
-  built-in review prompt and before any `/refine` focus, under a short header
-  that tells the review to keep each item in one place and to leave the
-  destination alone when the session changed nothing it covers. The review's
-  instructions are its user message, so the system prompt, `tools[]` and the
-  cached transcript prefix do not change.
-- The destination's tools join the review's runtime whitelist for that review,
-  like `extra_tools`. A destination can only name tools its plugin registered
-  itself and still owns (at most four), and each must be in the session's tool
-  list, or the destination is skipped. It cannot open the review to core tools
-  such as `terminal` or to another plugin's tools.
-- A tool result shaped `{"success": true, "message": "..."}` appears in the
-  review summary next to "Memory updated", so the user can see what the
-  review changed. Keep the message short; it is shown verbatim (capped at 200
-  characters).
+- IDs follow the system prompt section grammar. Instructions must be a
+  string. The limit after trimming is 2,000 characters by default and at
+  most 4,000. Empty or oversized text skips that destination.
+- The review appends matching instructions in configuration order to its
+  user message, before any `/refine` focus. The system prompt, tool schemas
+  and cached transcript prefix stay unchanged.
+- Name one to four tools registered by this plugin. The review checks
+  ownership again and skips the destination if any tool is unavailable
+  to the session or its fork. With Tool Search, the review includes
+  parameter hints for deferred tools. Only the named targets join the
+  runtime whitelist.
+- A successful result such as `{"success": true, "message": "Trip updated"}`
+  contributes a short message to the review summary (200 characters plus
+  an ellipsis if truncated). Keep sensitive details out of the message.
 
-The contract follows the system prompt sections above: IDs use the same
-grammar and are unique; `max_chars` is capped at 4,000 and defaults to 2,000.
-Empty or oversized instructions, unknown IDs and missing tools are skipped
-with a warning; the review runs without that destination. Reviews run often
-and unattended, so write instructions that default to doing nothing unless the
-session changed something the destination covers.
+These tools can run unattended. Check any required approvals in the tool
+itself. Starting `/refine` does not authorize every action the model selects.
 
 ### Shipped plugin-hook catalog
 

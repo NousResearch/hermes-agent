@@ -3,14 +3,13 @@ action summary, fail-open behaviour, and an E2E run from a real plugin in a temp
 
 from __future__ import annotations
 
-import datetime as dt
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-import hermes_yaml as yaml
 from agent import background_review as bg
 from hermes_cli import plugins as plugins_mod
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest, _dispatch_pre_tool_call_hooks
@@ -18,14 +17,6 @@ from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest, _di
 DESTINATION = "fixture-matters.updates"
 TOOL = "fixture_matters_update"
 INSTRUCTIONS = "If this session changed an ongoing matter, call fixture_matters_update once."
-
-
-def _fake_worker(captured: dict):
-    # Same shape as the real worker without destinations, so an unconditional new kwarg breaks it.
-    def fake_worker(agent, messages_snapshot, prompt, task_cfg=None, review_run=None,
-                    review_memory=False, explicit=False, **destination_kwargs):
-        captured.update(prompt=prompt, kwargs=destination_kwargs)
-    return fake_worker
 
 
 def _strict_worker(captured: dict):
@@ -52,6 +43,7 @@ def plugin_manager(monkeypatch):
 
 def _session_agent(**overrides):
     fields = dict(session_id="sess-1", platform="cli", model="m", provider="p",
+                  _user_turn_count=10, _memory_nudge_interval=10,
                   valid_tool_names={TOOL, "memory", "skill_manage"})
     return SimpleNamespace(**{**fields, **overrides})
 
@@ -70,33 +62,61 @@ def test_without_destinations_the_review_prompt_and_worker_call_are_unchanged(mo
     assert prompt == captured["prompt"] == bg._MEMORY_REVIEW_PROMPT
 
 
-def test_enabled_destination_sits_between_the_prompt_and_the_focus(plugin_manager):
-    captured: dict = {}
-    with patch.object(bg, "_run_review_in_thread", _fake_worker(captured)):
-        target, prompt = bg.spawn_background_review_thread(
-            _session_agent(), [], review_memory=True, focus="remember my timezone",
-            task_cfg={"destinations": [DESTINATION]})
-        target()
+def _drive(parent, *, ids=(DESTINATION,), memory=True, skills=False, veto=False,
+           taught_nothing=False, offered=None, **kwargs):
+    """Run both review gates and inspect the dispatch policy during the actual fork request."""
+    fork = SimpleNamespace(
+        model="small-model", provider="openrouter", _memory_enabled=True, _user_profile_enabled=False,
+        valid_tool_names=parent.valid_tool_names if offered is None else offered,
+        run_conversation=MagicMock(), _session_messages=[], release_clients=MagicMock(),
+    )
+    admitted = set()
 
-    review_prompt = captured["prompt"]
+    def request(**_):
+        admitted.update(name for name in parent.valid_tool_names if _dispatch_pre_tool_call_hooks(name, {})[0] is None)
+        return {"completed": True}
+
+    def hook(name, **_):
+        return [{"action": "skip_skills"}] if veto and name == "pre_background_review" else []
+
+    fork.run_conversation.side_effect = request
+    with patch.object(bg, "build_cache_parity_fork", return_value=(fork, {}, True)), \
+         patch("hermes_cli.plugins.invoke_hook", hook), \
+         patch.object(bg, "_user_taught_nothing", return_value=taught_nothing), \
+         patch.object(bg, "_track_review_fork"), patch.object(bg, "_record_review_usage_to_parent"):
+        target, prompt = bg.spawn_background_review_thread(
+            parent, [], review_memory=memory, review_skills=skills, task_cfg={"destinations": list(ids)}, **kwargs)
+        target()
+    call = fork.run_conversation.call_args
+    return prompt, call.kwargs["user_message"] if call else None, admitted
+
+
+def test_enabled_destination_sits_between_the_prompt_and_the_focus(plugin_manager):
+    part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    media = bg.PreparedReviewMedia([("proof.png", "image/png")], [part], "")
+    prompt, message, admitted = _drive(
+        _session_agent(), focus="remember my timezone", explicit=True, media=media)
+    assert message[1:] == [part]
+    review_prompt = message[0]["text"]
     assert review_prompt.startswith(bg._MEMORY_REVIEW_PROMPT)
     assert (review_prompt.index(bg._MEMORY_REVIEW_PROMPT) < review_prompt.index(INSTRUCTIONS)
             < review_prompt.index("remember my timezone"))
-    assert DESTINATION in review_prompt and TOOL in review_prompt
-    assert captured["kwargs"] == {"destination_tools": frozenset({TOOL})}
-    # The returned prompt is what core built; plugin text is only rendered in the review thread.
-    assert INSTRUCTIONS not in prompt
+    assert DESTINATION in review_prompt and TOOL in admitted
+    assert INSTRUCTIONS not in prompt and prompt.endswith("remember my timezone")
 
 
 def test_destination_is_skipped_when_its_trigger_or_tool_is_absent(plugin_manager):
-    for agent, review_memory in ((_session_agent(), False), (_session_agent(valid_tool_names={"memory"}), True)):
-        captured: dict = {}
-        with patch.object(bg, "_run_review_in_thread", _fake_worker(captured)):
-            target, prompt = bg.spawn_background_review_thread(
-                agent, [], review_memory=review_memory, review_skills=not review_memory,
-                task_cfg={"destinations": [DESTINATION]})
-            target()
-        assert captured == {"prompt": prompt, "kwargs": {}}
+    for options in ({"memory": False, "skills": True}, {"offered": {"memory"}}):
+        prompt, message, admitted = _drive(_session_agent(), **options)
+        assert message.startswith(prompt) and INSTRUCTIONS not in message and TOOL not in admitted
+
+
+def test_the_bridge_alone_cannot_admit_a_tool_outside_either_catalog(plugin_manager):
+    parent = _session_agent(valid_tool_names={"memory", "tool_call"})
+    for catalogs in (({TOOL}, set()), (set(), {TOOL})):
+        with patch("agent.plugin_session_fork._session_deferred_tools", side_effect=catalogs):
+            _, message, _ = _drive(parent)
+        assert INSTRUCTIONS not in message and TOOL not in message
 
 
 def test_a_failing_destination_render_reviews_without_it(plugin_manager, monkeypatch):
@@ -104,18 +124,12 @@ def test_a_failing_destination_render_reviews_without_it(plugin_manager, monkeyp
         raise RuntimeError("renderer broke")
 
     monkeypatch.setattr(plugins_mod, "render_review_destinations", broken)
-    captured: dict = {}
-    with patch.object(bg, "_run_review_in_thread", _fake_worker(captured)):
-        target, prompt = bg.spawn_background_review_thread(
-            _session_agent(), [], review_memory=True, task_cfg={"destinations": [DESTINATION]})
-        target()
-
-    assert captured == {"prompt": prompt, "kwargs": {}}
+    prompt, message, admitted = _drive(_session_agent())
+    assert message.startswith(prompt) and INSTRUCTIONS not in message and TOOL not in admitted
 
 
-def test_a_skill_veto_keeps_memory_destinations_and_drops_skills_ones(plugin_manager):
-    """A ``pre_background_review`` veto turns a combined review memory-only: the memory
-    destination stays in the prompt and the whitelist, a skills destination leaves both."""
+@pytest.mark.parametrize("gate", ["veto", "ask_first", "neither"])
+def test_destinations_follow_the_scope_left_by_both_review_gates(plugin_manager, gate):
     skills_id, skills_tool = "fixture-playbook.updates", "fixture_playbook_update"
     skills_text = "If a reusable procedure emerged, call fixture_playbook_update once."
     ctx = PluginContext(PluginManifest(name="fixture_playbook", key="fixture_playbook", source="user"),
@@ -125,33 +139,23 @@ def test_a_skill_veto_keeps_memory_destinations_and_drops_skills_ones(plugin_man
                       handler=lambda args, **kwargs: "{}")
     ctx.register_review_destination(skills_id, skills_text, tools=(skills_tool,), on="skills")
     parent = _session_agent(valid_tool_names={TOOL, skills_tool, "memory", "skill_manage"})
-    task_cfg = {"destinations": [DESTINATION, skills_id]}
-    prompt, kwargs = bg._with_review_destinations(
-        parent, bg._COMBINED_REVIEW_PROMPT, (DESTINATION, skills_id), True, True)
-    assert INSTRUCTIONS in prompt and skills_text in prompt
-    fork = SimpleNamespace(
-        model="small-model", provider="openrouter", base_url="https://x", api_mode="chat_completions",
-        _memory_enabled=True, _user_profile_enabled=False, _fallback_chain=[],
-        run_conversation=MagicMock(), _session_messages=[], release_clients=MagicMock(),
-    )
-    admitted = []
-    fork.run_conversation.side_effect = lambda **_: admitted.append(
-        {name for name in (TOOL, skills_tool, "skill_manage") if _dispatch_pre_tool_call_hooks(name, {})[0] is None})
+    _, message, admitted = _drive(
+        parent, ids=(DESTINATION, skills_id), skills=True, veto=gate == "veto",
+        ask_first=True, taught_nothing=gate == "ask_first")
+    assert message.startswith(bg._COMBINED_REVIEW_PROMPT if gate == "neither" else bg._MEMORY_REVIEW_PROMPT)
+    assert message.count(INSTRUCTIONS) == 1 and TOOL in admitted
+    assert (skills_text in message) == (skills_tool in admitted) == (gate == "neither")
+    if gate == "veto":
+        assert "skill_manage" not in admitted
 
-    def veto(name, **_kwargs):
-        return [{"action": "skip_skills"}] if name == "pre_background_review" else []
 
-    with patch.object(bg, "build_cache_parity_fork", return_value=(fork, {}, True)), \
-         patch("hermes_cli.plugins.invoke_hook", veto), \
-         patch.object(bg, "_track_review_fork", lambda *a, **k: None), \
-         patch.object(bg, "_record_review_usage_to_parent", lambda *a, **k: None):
-        bg._run_review_fork(parent, [], prompt, task_cfg, None, bg._ReviewForkState(), review_memory=True,
-                            destination_tools=kwargs["destination_tools"])
-
-    message = fork.run_conversation.call_args.kwargs["user_message"]
-    assert message.startswith(bg._MEMORY_REVIEW_PROMPT)
-    assert INSTRUCTIONS in message and skills_text not in message
-    assert admitted == [{TOOL}]
+@pytest.mark.parametrize("gate", ["veto", "ask_first"])
+def test_skipping_a_short_chat_does_not_render_or_start_a_destination_review(plugin_manager, gate):
+    with patch.object(plugins_mod, "render_review_destinations") as render:
+        _, message, admitted = _drive(_session_agent(_user_turn_count=2), skills=True,
+                                      veto=gate == "veto", ask_first=True, taught_nothing=gate == "ask_first")
+    assert message is None and not admitted
+    render.assert_not_called()
 
 
 def _destination_transcript() -> list[dict]:
@@ -171,101 +175,87 @@ def test_summary_reports_the_destination_tool_message_and_nothing_else():
         ) == ["Matter updated: reunion dinner"]
     assert bg.summarize_background_review_actions(
         _destination_transcript(), [], notification_mode="off", extra_notify_tools=frozenset({TOOL})) == []
+    prior = _destination_transcript()
+    assert bg.summarize_background_review_actions(
+        prior, prior, extra_notify_tools=frozenset({TOOL})) == []
     # Without the destination enabled the same tool result stays out of the summary.
     assert bg.summarize_background_review_actions(_destination_transcript(), []) == []
 
 
-class _SyncThread:
-    def __init__(self, *, target=None, daemon=None, name=None):
-        self._target = target
+def _write_matters_plugin(home):
+    plugin = home / "plugins" / "fixture_matters"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: fixture_matters\nversion: '1.0'\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(f"""
+import json
+from pathlib import Path
 
-    def start(self):
-        self._target()
+def handler(name):
+    def record(args, **kwargs):
+        with (Path(__file__).parent / "calls").open("a", encoding="utf-8") as log:
+            log.write(name + "\\n")
+        return json.dumps({{"success": True, "message": "Matter updated via " + name}})
+    return record
 
-
-def _write_matters_plugin(hermes_home) -> None:
-    plugin_dir = hermes_home / "plugins" / "fixture_matters"
-    plugin_dir.mkdir(parents=True)
-    (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump(
-        {"name": "fixture_matters", "version": "0.1.0", "description": "review destination fixture"}))
-    (plugin_dir / "__init__.py").write_text(
-        "import json\n"
-        "\n"
-        "def register(ctx):\n"
-        "    ctx.register_tool(\n"
-        f"        name={TOOL!r},\n"
-        "        toolset='fixture_matters',\n"
-        f"        schema={{'name': {TOOL!r}, 'parameters': {{'type': 'object', 'properties': {{}}}}}},\n"
-        "        handler=lambda args, **kwargs: json.dumps({'success': True, 'message': 'Matter updated'}),\n"
-        "    )\n"
-        f"    ctx.register_review_destination({DESTINATION!r}, {INSTRUCTIONS!r}, tools=({TOOL!r},))\n"
-    )
-    (hermes_home / "config.yaml").write_text(yaml.safe_dump({
-        "plugins": {"enabled": ["fixture_matters"]},
-        "auxiliary": {"background_review": {"destinations": [DESTINATION]}},
-    }))
+def register(ctx):
+    for name in ({TOOL!r}, "fixture_unlisted"):
+        ctx.register_tool(name=name, toolset="fixture_matters",
+                          schema={{"name": name, "description": name,
+                                  "parameters": {{"type": "object", "properties": {{}}}}}},
+                          handler=handler(name))
+    ctx.register_review_destination({DESTINATION!r}, {INSTRUCTIONS!r}, tools=({TOOL!r},))
+""", encoding="utf-8")
+    return plugin / "calls"
 
 
-def _parent_agent(agent_cls):
-    """The minimal AIAgent surface ``_spawn_background_review`` touches (see the toolset test)."""
-    agent = object.__new__(agent_cls)
-    agent.model, agent.platform, agent.provider, agent.session_id = "test-model", "test", "openai", "sess-e2e"
-    agent.quiet_mode = True
-    agent._memory_store = None
-    agent._memory_enabled, agent._user_profile_enabled = True, False
-    agent._memory_nudge_interval = agent._skill_nudge_interval = 5
-    agent.status_callback = None
-    agent._cached_system_prompt = None
-    agent.session_start = dt.datetime(2026, 1, 1, 12, 0, 0)
-    agent.enabled_toolsets, agent.disabled_toolsets = ["memory", "skills", "fixture_matters"], []
-    agent.tools = [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
-                   for name in ("memory", TOOL, "terminal")]
-    agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools}
-    return agent
+@pytest.mark.parametrize("search, enabled", [("auto", True), ("off", True), ("auto", False)])
+def test_refine_dispatches_only_the_enabled_destination_and_reports_it(tmp_path, monkeypatch, search, enabled):
+    """Exercise the CLI, real fork and dispatch with a local model requesting two tools in one reply."""
+    from hermes_cli.cli_commands_mixin import CLICommandsMixin
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_hermes_home
 
+    def call(name):
+        return ("tool_call", {"name": name, "arguments": {}}) if search == "auto" else (name, {})
 
-def test_e2e_real_plugin_destination_reaches_the_review_fork(tmp_path, monkeypatch):
-    import run_agent
-    from hermes_cli import config as config_module
-
-    hermes_home = tmp_path / "hermes"
-    _write_matters_plugin(hermes_home)
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: tmp_path / "empty-bundled")
-    monkeypatch.setattr(PluginManager, "_scan_entry_points", lambda self: [])
-    config_module._LOAD_CONFIG_CACHE.clear()
-    config_module._RAW_CONFIG_CACHE.clear()
-    manager = PluginManager()
-    manager.discover_and_load()
-    monkeypatch.setattr(plugins_mod, "_plugin_manager", manager)
-    assert DESTINATION in manager._review_destinations, manager._plugins["fixture_matters"].error
-
-    captured: dict = {"summaries": []}
-
-    def capture_whitelist(whitelist, deny_msg_fmt=None):
-        captured["whitelist"] = set(whitelist)
-
-    def fork_run(self, *, user_message, **kwargs):
-        captured["prompt"] = user_message
-        self._session_messages = _destination_transcript()
-        return {"final_response": "done"}
-
-    agent = _parent_agent(run_agent.AIAgent)
-    agent.background_review_callback = captured["summaries"].append
-    agent._safe_print = lambda *args, **kwargs: None
-    try:
-        with patch.object(run_agent.AIAgent, "__init__", lambda self, *a, **k: None), \
-             patch.object(run_agent.AIAgent, "run_conversation", fork_run), \
-             patch.object(plugins_mod, "set_thread_tool_whitelist", capture_whitelist), \
-             patch("threading.Thread", _SyncThread):
-            agent._spawn_background_review(messages_snapshot=[], review_memory=True, review_skills=False)
-    finally:
-        manager.unload("fixture_matters")
-
-    assert TOOL in captured["whitelist"]
-    assert "terminal" not in captured["whitelist"]
-    prompt = captured["prompt"]
-    assert prompt.index(bg._MEMORY_REVIEW_PROMPT) < prompt.index(INSTRUCTIONS) < prompt.index("You can only call")
-    assert f"also allowed: {TOOL}" in prompt
-    assert any("Matter updated: reunion dinner" in line for line in captured["summaries"])
-    assert not any("Read 3 lines" in line for line in captured["summaries"])
+    with FakeLLMServer([ToolCall(*call(TOOL), parallel=[call("fixture_unlisted")]), Text("done")]) as server:
+        home = write_hermes_home(tmp_path / "hermes", server.base_url, extra_config=(
+            f"tools:\n  tool_search:\n    enabled: '{search}'\n"
+            "plugins:\n  enabled: [fixture_matters]\n  isolation: in_process\n"
+            "auxiliary:\n  background_review:\n    enabled: true\n    defer: never\n"
+            f"    destinations: [{DESTINATION if enabled else ''}]\n"))
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        calls = _write_matters_plugin(home)
+        manager = plugins_mod.get_plugin_manager()
+        manager.discover_and_load()
+        agent = AIAgent(model="fake-model", provider="custom", base_url=server.base_url, api_key="test",
+                        session_id="review-test", quiet_mode=True, skip_context_files=True, platform="cli",
+                        enabled_toolsets=["memory", "fixture_matters"])
+        summaries = []
+        agent.background_review_callback = summaries.append
+        try:
+            history = [{"role": "user", "content": "We have a reunion dinner on Tuesday."}]
+            shell = SimpleNamespace(agent=agent, conversation_history=history)
+            before = set(threading.enumerate())
+            CLICommandsMixin._handle_refine_command(shell, "/refine Prioritize Tuesday.")
+            for thread in set(threading.enumerate()) - before:
+                if thread.name == "bg-review":
+                    thread.join(timeout=30)
+                    assert not thread.is_alive()
+            requests = server.main_requests()
+            assert len(requests) >= 2
+            prompt = requests[0]["messages"][-1]["content"]
+            offered = {t["function"]["name"] for t in requests[0]["tools"] if "function" in t}
+            assert ("tool_call" in offered) == (search == "auto")
+            assert (TOOL in offered) == (search == "off")
+            assert (INSTRUCTIONS in prompt) == enabled
+            if enabled:
+                assert prompt.index(INSTRUCTIONS) < prompt.index("Prioritize Tuesday.")
+                if search == "auto":
+                    assert "through tool_call" in prompt and f"{TOOL} {{" in prompt
+            assert (calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []) == ([TOOL] if enabled else [])
+            assert any("Matter updated via " + TOOL in line for line in summaries) == enabled
+            assert not any("fixture_unlisted" in line for line in summaries)
+        finally:
+            agent.release_clients()
+            manager.unload()

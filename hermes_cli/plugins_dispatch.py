@@ -19,10 +19,13 @@ import time
 import types
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 from hermes_cli.plugin_sdk.delivery import Delivery, SdkCallback, UninspectableEvent, on_event_delivered
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins import PluginManager
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -1017,7 +1020,7 @@ class PluginDispatchMixin:
         return text
 
     def render_review_destinations(
-        self, enabled_ids: Iterable[str], triggers: Iterable[str], available_tools: Iterable[str],
+        self: PluginManager, enabled_ids: Iterable[str], triggers: Iterable[str], available_tools: Iterable[str],
     ) -> list[RenderedReviewDestination]:
         """Render the destinations the user enabled for one review, in config order. Fail open
         per destination: an id no loaded plugin registered, a destination whose scope is not among
@@ -1038,7 +1041,7 @@ class PluginDispatchMixin:
             if destination.scope not in fired:
                 continue
             unavailable = [name for name in destination.tools if name not in offered
-                           or not self._owns_registration(destination.plugin, "tool", name)]
+                           or not self._owns_tool(destination.plugin, name)]
             if unavailable:
                 logger.warning("Review destination %s (%s) skipped: tool(s) not available in this "
                                "session: %s", destination.id, destination.plugin, ", ".join(unavailable))
@@ -1054,11 +1057,11 @@ class PluginDispatchMixin:
 
     @staticmethod
     def _render_review_destination_text(destination: ReviewDestination) -> Optional[str]:
-        """The destination's stripped text, or None (with a warning) when it is unusable."""
+        """Skip blank instructions and warn on over-budget text."""
         text = destination.instructions.strip()
         if len(text) > destination.max_chars:
             logger.warning("Review destination %s (%s) exceeded max_chars (%d > %d) and was skipped",
-                           destination.id, destination.plugin, len(destination.instructions),
+                           destination.id, destination.plugin, len(text),
                            destination.max_chars)
             return None
         return text or None

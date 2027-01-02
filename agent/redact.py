@@ -52,6 +52,7 @@ from agent.redact_pattern_shape import _pattern_structure
 from agent.redact_secret_sources import redact_secret_source_values
 from agent.redact_spaced_cfg import redact_spaced_cfg_assignments
 from agent.redact_zhipu import _ZHIPU_API_KEY_RE
+from agent.redaction.vault_unseal import mask_unseal_keys
 from agent.redact_vault_values import (  # re-exported: callers import these from agent.redact
     clear_vault_redaction_values,
     redact_registered_vault_values,
@@ -1523,7 +1524,10 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     code_file = (code_file or file_read) and not secret_file
     folded = FoldedText()
 
-    # Key blocks first: a body line holding a token prefix (``gAAAA``) would otherwise be masked into
+    # Before every other pass: a base64 key can hold another format's start (``eyJ``), which would mask only that part.
+    text = mask_unseal_keys(text, folded, _mask_token_nonreusable if file_read else _mask_token)
+
+    # Key blocks before the prefixes: a body line holding a token prefix (``gAAAA``) would otherwise be masked into
     # ``gAAAAh...Y2Nj`` and end the partial-key run there, leaving the lines past it visible.
     text = _redact_private_key_blocks(text)
     # Control/zero-width chars can split a token body so _PREFIX_RE alone misses it.

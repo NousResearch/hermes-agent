@@ -24,10 +24,13 @@ import re
 from agent.redact import (
     _CLI_SECRET_ARGV_RE,
     _mask_flag_value,
+    _mask_token,
     _redact_enabled,
     contains_secret_prefix,
     redact_sensitive_text,
 )
+from agent.redaction.gates import FoldedText
+from agent.redaction.vault_unseal import mask_unseal_keys
 
 # ``eyJ…`` that is neither a later part of a dotted token or of a vendor key (``glc_eyJ…``) nor followed by a
 # second part. One after ``=`` counts: next links and ``NAME=value`` lines carry cursors that way. So does one
@@ -110,9 +113,12 @@ def _mask_document(document: str) -> str:
             seen[raw] = raw if masked == value else _spell(masked, raw)
         return seen[raw]
 
-    # The two rules that look across strings check the setting here; the redactor does it for a single string.
+    # The rules that look across strings check the setting here; the redactor does it for a single string.
     if _KEY_WORD_RE.search(document) and _redact_enabled():
         document = _JSON_STRINGS_RE.sub(_mask_key_lines, document)
+    # An unseal key is known only by its field's name, which is another string.
+    if _redact_enabled():
+        document = mask_unseal_keys(document, FoldedText(), _mask_token)
     masked = _JSON_STRING_RE.sub(mask_string, document)
     # An argument list keeps a flag and its value in two strings, so only the document shows the pair.
     return _CLI_SECRET_ARGV_RE.sub(_mask_argument, masked) if '"-' in masked and _redact_enabled() else masked

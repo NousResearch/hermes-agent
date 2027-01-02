@@ -159,6 +159,83 @@ def _run(raw: str, args: dict[str, Any], result: dict[str, Any] | None) -> dict[
             **({"cwd": _short(where, _MAX_PATH)} if where else {})}
 
 
+_CD_STEPS = re.compile(r"^(?:cd\s+\S+\s*(?:&&|;)\s*)+")
+_VIEW = re.compile(r"\s*2>&1|\s*\|\s*(?:tail|head)(?:\s+-\S+(?:\s+\d+)?)*\s*$")  # shows less of a run, is not another run
+_SEARCHES = {"grep", "egrep", "fgrep", "rg", "ag"}
+_PASS_WORD = re.compile(r"pass|success|\bok\b", re.IGNORECASE)
+_WARNINGS_ONLY = re.compile(r"\b0 errors?\b.*\bwarnings?\b")
+_GOOD = re.compile(r"\b[1-9]\d* passed\b|^OK\b|^ok\b|All checks passed|no issues found|\b0 errors?\b|test result: ok")
+_NOTHING_RAN = re.compile(r"no tests? (?:ran|run|found|collected)|collected 0 items", re.IGNORECASE)
+
+
+def _harmless_exit(raw: str, row: dict[str, Any]) -> bool:
+    """A non-zero exit that is no failed check: a linter that found only warnings, or a search without a hit next to
+    the check. Looking for passes and finding none is not harmless."""
+    if row["exit_code"] != 1 or _BAD.search(row["result"]):
+        return False
+    searches = [s.tokens for s in _split_shell_segments(raw) if s.tokens and os.path.basename(s.tokens[0]) in _SEARCHES]
+    return bool(_WARNINGS_ONLY.search(row["result"])
+                or searches and not any(_PASS_WORD.search(" ".join(tokens)) for tokens in searches))
+
+
+class _FailedChecks:
+    """The checks that ended badly and did not pass later, per command and folder. ``runs`` cannot say this: it keeps
+    the newest rows, and a failure from before the last edit leaves it when any other check runs afterwards."""
+
+    def __init__(self) -> None:
+        self.shell = ""  # the folder the child's shell is in, as far as its results tell
+        self.start = ""
+        self.open: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+
+    def see(self, raw: str, args: dict[str, Any], result: dict[str, Any] | None, row: dict[str, Any] | None) -> None:
+        workdir, reported = str(args.get("workdir") or ""), str((result or {}).get("cwd") or "")
+        segments = _split_shell_segments(raw.strip())
+        target = ""
+        for segment in segments:
+            if segment.tokens[0] != "cd" or len(segment.tokens) != 2:
+                break
+            target = os.path.join(target, segment.tokens[1])
+        folder = os.path.normpath(os.path.join(self.shell, workdir, target)) if workdir or target else self.shell
+        if target and reported and not os.path.isabs(folder):
+            folder = reported
+        if not workdir:  # a one-off workdir does not move the shell
+            if os.path.isabs(target) and not reported and not self.shell:
+                self.start = folder  # the terminal reports a folder only when it changed: the child began here
+            self.shell = reported or (folder if target else self.shell)
+        if row is not None:
+            self._settle(" ".join(raw.split()), folder, result, row)
+
+    def _settle(self, command: str, folder: str, result: dict[str, Any] | None, row: dict[str, Any]) -> None:
+        command = _CD_STEPS.sub("", command) or command
+        key = (_VIEW.sub("", command), folder)
+        if row["passed"] is False:
+            if not _harmless_exit(command, row):
+                self.open.pop(key, None)
+                self.open[key] = (command, {"command": _short(command), "exit_code": row["exit_code"], "result": row["result"]})
+            elif key in self.open and self.open[key][0] == command:
+                del self.open[key]
+            return
+        earlier = self._same(key)
+        if earlier is None:
+            return
+        # A view like ``| tail`` hides the exit status: then the output has to say it passed, or, for the very same
+        # text, no longer say that it failed.
+        quiet = result is not None and self.open[earlier][0] == command and not _NOTHING_RAN.search(row["result"])
+        if row["passed"] or (result is not None and _GOOD.search(row["result"])) or quiet:
+            del self.open[earlier]
+
+    def _same(self, key: tuple[str, str]) -> tuple[str, str] | None:
+        """*key* as it was opened: the folder the child began in has no name until a later command tells it."""
+        command, folder = key
+        names = {folder, ""} if folder == self.start else {folder}
+        names |= {self.start} if not folder else set()
+        return next((k for k in self.open if k[0] == command and k[1] in names), None)
+
+    def rows(self) -> list[dict[str, Any]]:
+        return [{**row, "cwd": _short(folder or self.start, _MAX_PATH)} if folder or self.start else row
+                for (_command, folder), (_raw, row) in self.open.items()]
+
+
 _UNANSWERED: Any = object()
 
 
@@ -221,6 +298,7 @@ def _edited(record: dict[str, Any]) -> tuple[bool, list[str]]:
 
 def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
     """``{"runs": [...], "files_changed": [...], "note": ...}`` or None when the child ran no check and changed no file.
+    ``failed`` lists every check that ended badly and did not pass later (``_FailedChecks``), also ones ``runs`` dropped.
 
     A run is ``current`` when no patch/write_file came after it: the tree it judged is the tree the child returned.
     execute_code and delegate_task count as edits too, since what they wrote is not in this transcript.
@@ -234,6 +312,7 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
         return None
     runs: dict[str, tuple[int, dict[str, Any]]] = {}
     files: list[str] = []
+    failed = _FailedChecks()
     last_edit = -1
     for record in _paired(messages):
         name, args, result = record["name"], record["args"], record["result"]
@@ -245,7 +324,9 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
             files += [path for path in paths if path not in files]
         elif name == "terminal" and result is not _UNANSWERED and not args.get("background"):
             raw = str(args.get("command") or "")
-            if row := _run(raw, args, result):
+            row = _run(raw, args, result)
+            failed.see(raw, args, result, row)
+            if row:
                 key = f"{args.get('workdir') or ''}\0{' '.join(raw.split())}"
                 runs.pop(key, None)  # keep the latest run of a repeated command, in order
                 runs[key] = (record["at"], row)
@@ -264,6 +345,8 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
         out["files_changed_total"] = len(files)
     if kept:
         out["note"] = NOTE
+    if still_failed := failed.rows():
+        out["failed"] = still_failed
     return out
 
 

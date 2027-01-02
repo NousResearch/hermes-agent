@@ -1644,7 +1644,8 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
                      "result lost: %s", record.get("delegation_id"), exc)
 
 
-def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tasks: int) -> None:
+def push_task_failure_notice(
+    delegation_id: str, entry: dict[str, Any], *, n_tasks: int, context_budget_chars: Optional[int] = None) -> None:
     """Surface ONE failed child of a still-running detached batch to the parent now, instead of
     when the slowest sibling finishes. In a 1,393-agent run every wave-1 child died in a 401 storm
     at 08:29 and the parent learned of it at 09:36, when the batch's "unknown outcome" block finally
@@ -1666,7 +1667,7 @@ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tas
         return
     evt = {
         "type": "async_delegation", "task_failure_notice": True, "is_batch": True, "n_tasks": n_tasks,
-        "delegation_id": delegation_id, "results": [entry],
+        "delegation_id": delegation_id, "results": [entry], "context_budget_chars": context_budget_chars,
         "session_key": snapshot.get("session_key", ""),
         "origin_ui_session_id": snapshot.get("origin_ui_session_id", ""),
         "origin_session_id": snapshot.get("origin_session_id", ""),

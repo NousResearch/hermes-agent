@@ -213,10 +213,10 @@ When a top-level agent provides a `tasks` array in a session that can receive a 
 Many reports can be more than the parent can hold. When the results of one delivery take more than half of the parent's free context, and an even share would leave less than an ordinary report (about 4,000 characters) per child, the parent receives a **digest** instead. Hermes writes it from the recorded results; no model summarises anything. It lists:
 
 1. how many children finished, and how many did not, by what happened;
-2. what went wrong, in enough detail to act on: a child died, was stopped, stopped making progress, hit its step limit, ended without an answer, returned output that does not match its schema, or says it is done although the last check it ran failed. Children that failed with the same error are listed under it once, with the count;
-3. one line per finished child: the start of its report and the path of the file holding the complete report (`cache/delegation/` in the agent's home). A child that changed files without running any check is marked.
+2. what went wrong, in enough detail to act on: a child died, was stopped, stopped making progress, hit its step limit, ended without an answer, returned output that does not match its schema, or ran a check that failed and did not pass later (same command, same folder). That check is named with its folder and verdict. Children that failed with the same error are listed under it once, with the count;
+3. one line per finished child: the start of its report and the path of the file holding the complete report (`cache/delegation/` in the agent's home), followed by the checks the child ran. A child that changed files without running any check is marked.
 
-Every report the digest shortens is saved in full first. If one cannot be saved, there is no digest and the message stays as it was. Smaller deliveries are not changed. The same applies to results of several calls or groups that reach the parent as one message, and to calls whose results return inside the turn.
+Every report the digest shortens is saved in full first. If one cannot be saved, or the parent has no tool that can open the file (no file, terminal or code execution tool, or a remote terminal that does not see the folder), there is no digest and the message stays as it was. Smaller deliveries are not changed. The same applies to results of several calls or groups that reach the parent as one message, and to calls whose results return inside the turn.
 
 A child whose model gave up after repeated empty replies is reported as failed ("did not produce a response"), not as completed.
 

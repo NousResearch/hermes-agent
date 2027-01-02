@@ -12,7 +12,8 @@ from typing import Any, Callable, Optional
 
 from agent.completion_notices import rendering
 from agent.completion_notices.rendering import _DONE, _frame_subagent_text, _process_accounting_lines
-from agent.subagents.results import spill_full_report
+from agent.subagents.receipts import receipt_lines
+from agent.subagents.results import spill_full_report, spilled_text
 
 # An ordinary report runs to about this size (median 3,590 characters over 13,730 measured runs). While an even share
 # of the parent's free context still holds one, per-report trimming serves the parent better than a digest.
@@ -23,6 +24,10 @@ _LEVELS = ((1_500, 240), (600, 120), (300, 0))
 _GOAL_CHARS = 90
 # Ids, counts, times and paths with numbers in them, but not an HTTP status: 401 and 500 are different failures.
 _VOLATILE = re.compile(r"(?<![\w-])(?![1-5]\d\d(?![\w-]))[\w-]*\d[\w-]*")
+_DURATION = re.compile(r"\bin \d[\d.:msh ]*")
+_CHECK_FAILED = "a check it ran failed and did not pass later"
+# What the file of a report says in words or in the report itself; every other recorded field goes in as it is.
+_SAID_ELSEWHERE = {"summary", "error", "checks", "task_index", "status", "summary_full_path", "summary_truncated"}
 
 
 @dataclass
@@ -65,20 +70,15 @@ def too_large(size: int, budget: Optional[int], children: int) -> bool:
 
 
 # ── What went wrong ─────────────────────────────────────────────────────────
-def _last_check(entry: dict[str, Any]) -> Optional[dict[str, Any]]:
+def _failed_checks(entry: dict[str, Any]) -> list[dict[str, Any]]:
     checks = entry.get("checks")
-    runs = checks.get("runs") if isinstance(checks, dict) else None
-    return runs[-1] if isinstance(runs, list) and runs and isinstance(runs[-1], dict) else None
-
-
-def _last_check_failed(entry: dict[str, Any]) -> bool:
-    run = _last_check(entry)
-    return run is not None and run.get("passed") is False
+    failed = checks.get("failed") if isinstance(checks, dict) else None
+    return [run for run in failed if isinstance(run, dict)] if isinstance(failed, list) else []
 
 
 def _failed_check_detail(entry: dict[str, Any]) -> str:
-    run = _last_check(entry) or {}
-    return f"`{run.get('command')}` exited {run.get('exit_code')}" + (f": {run['result']}" if run.get("result") else "")
+    return "; ".join(f"`{run.get('command')}` in {run.get('cwd') or 'the folder it started in'} exited {run.get('exit_code')}"
+                     + (f": {run['result']}" if run.get("result") else "") for run in _failed_checks(entry))
 
 
 def _error(entry: dict[str, Any]) -> str:
@@ -107,7 +107,7 @@ _PROBLEMS: tuple[tuple[str, Callable[[dict[str, Any]], bool], Callable[[dict[str
     ("ended before finishing", rendering._is_incomplete, _error),
     ("ended without an answer", lambda e: not str(e.get("summary") or "").strip(), _error),
     ("output does not match its schema", lambda e: e.get("schema_valid") is False, _schema_detail),
-    ("says it is done, but its last check failed", _last_check_failed, _failed_check_detail),
+    (_CHECK_FAILED, lambda e: bool(_failed_checks(e)), _failed_check_detail),
 )
 
 
@@ -130,7 +130,9 @@ def _group_problems(reports: list[Report]) -> tuple[list[_Problem], list[Report]
             finished.append(report)
             continue
         label, detail = found
-        problems.setdefault((label, _same_error(detail)), _Problem(label, detail)).reports.append(report)
+        # Two test files that differ in a number are two failures; only the time a run took may differ.
+        same = _DURATION.sub("", detail) if label == _CHECK_FAILED else _same_error(detail)
+        problems.setdefault((label, same), _Problem(label, detail)).reports.append(report)
     return list(problems.values()), finished
 
 
@@ -149,7 +151,9 @@ def _work_note(entry: dict[str, Any]) -> str:
     runs = [r for r in checks.get("runs") or [] if isinstance(r, dict)]
     passed = sum(r.get("passed") is True for r in runs)
     notes = [f"{files} file(s) changed"] if files else []
-    if runs:
+    if failed := len(_failed_checks(entry)):
+        notes.append(f"{failed} check(s) failed, {passed} passed")
+    elif runs:
         notes.append(f"{passed} of {len(runs)} check(s) passed")
     elif files:
         notes.append("⚠ no check recorded")
@@ -171,6 +175,8 @@ def _problem_lines(problem: _Problem, error_chars: int, said_chars: int) -> list
     for r in reports:
         lines.append(f"  - {r.name}: {_one_line(r.goal, _GOAL_CHARS)}{_work_note(r.entry)}"
                      + (f" | full: {r.path}" if r.path else "") + r.transcript)
+        if problem.label != _CHECK_FAILED and (checks := _failed_check_detail(r.entry)):
+            lines.append(f"    failed check: {_one_line(checks, error_chars)}")
         words = _one_line(_own_output(r.entry), said_chars * 2) if said_chars else ""
         if words:
             said.append(f"{r.name} last said: {words}")
@@ -227,20 +233,31 @@ def _own_output(entry: dict[str, Any]) -> Any:
     return "" if error and error in summary else summary
 
 
+def _record(entry: dict[str, Any]) -> str:
+    """The end of a report's file: the child's checks in words, then every other field the delivery would have carried."""
+    lines = ["", "", "--- RECORDED BY HERMES ---", f"Status: {entry.get('status')}", *receipt_lines(entry)]
+    if _failed_checks(entry):
+        lines.append(f"Failed and did not pass later: {_failed_check_detail(entry)}")
+    for key, value in entry.items():
+        if key in _SAID_ELSEWHERE or value in (None, [], {}):
+            continue
+        items = value if isinstance(value, list) else [value]
+        lines += [f"{key}: {json.dumps(item, ensure_ascii=False, default=str)}" for item in items]
+    return "\n".join(lines) + "\n"
+
+
 def _save(report: Report) -> bool:
-    """Put the child's complete text in a file and name it on *report*. False only when that failed: a child that
-    left nothing beyond a short error needs no file, the digest shows all of it."""
+    """Put the child's complete text and its record in a file and name it on *report*. False only when that failed: a
+    child that left nothing beyond a short error needs no file, the digest shows all of it."""
     entry = report.entry
     full, error = entry.get("summary_full_path"), _error(entry) or _schema_detail(entry)
-    if not full and not _own_output(entry) and len(error) <= _LEVELS[-1][0]:
+    if not full and not _own_output(entry) and len(error) <= _LEVELS[-1][0] and not (
+            entry.get("checks") or entry.get("worktree")):
         return True
-    if full and not error:
-        report.path = full
-        return True
-    output = f"(complete output: {full})" if full else entry.get("summary") or ""
+    output = (spilled_text(full) or f"(complete output: {full})") if full else entry.get("summary") or ""
     head = f"Status: {entry.get('status')}\n{error}\n\n--- OUTPUT ---\n" if error else ""
-    path = spill_full_report(output, entry.get("task_index", 0), head=head, structured="schema_valid" in entry,
-                             name=f"report-{report.delegation_id}-task-{report.number}")
+    path = spill_full_report(output, entry.get("task_index", 0), head=head, tail=_record(entry),
+                             structured="schema_valid" in entry, name=f"report-{report.delegation_id}-task-{report.number}")
     report.path = path or ""
     return path is not None
 
@@ -279,15 +296,23 @@ def attach_digest(evt: dict[str, Any]) -> None:
         evt["digest"] = text
 
 
+def _without_failed_list(entry: dict[str, Any]) -> dict[str, Any]:
+    """``checks.failed`` is written for the digest; an uncondensed result carries the rows in ``checks.runs`` only."""
+    if not _failed_checks(entry):
+        return entry
+    return {**entry, "checks": {k: v for k, v in entry["checks"].items() if k != "failed"}}
+
+
 def joined_result(combined: dict[str, Any], goals: list[str], budget: Optional[int], call_id: str) -> dict[str, Any]:
     """A joined call's tool result, condensed when it does not fit. ``results`` keeps one short row per task for the
     surfaces that read statuses from it."""
     results = combined.get("results") or []
-    if budget is None or not too_large(len(json.dumps(combined, ensure_ascii=False)), budget, len(results)):
-        return combined
+    whole = {**combined, "results": [_without_failed_list(r) for r in results]} if results else combined
+    if budget is None or not too_large(len(json.dumps(whole, ensure_ascii=False)), budget, len(results)):
+        return whole
     text = digest_text(_reports(results, goals, call_id), budget)
     if text is None:
-        return combined
+        return whole
     rows = [{k: r[k] for k in ("task_index", "status", "duration_seconds", "subagent_id") if k in r} for r in results]
     kept = {k: v for k, v in combined.items() if k not in ("results", "process_notes", "live_transcripts")}
     return {"digest": text, **kept, "results": rows}
@@ -297,7 +322,8 @@ def _join_failure_notices(items: list[tuple[dict[str, Any], str]]) -> list[tuple
     """A storm of early "one child failed" notices as one block, each distinct error once. Their complete results
     still arrive with the unit, so nothing is saved here."""
     notices = [(evt, text) for evt, text in items if evt.get("task_failure_notice")]
-    if sum(len(text) for _evt, text in notices) <= ALWAYS_FITS_CHARS:
+    if sum(len(text) for _evt, text in notices) <= ALWAYS_FITS_CHARS or any(
+            evt.get("context_budget_chars") is None for evt, _text in notices):
         return items
     reports = [report for evt, _text in notices for report in _reports(
         evt["results"], evt.get("goals") or [], "", str(evt.get("delegation_id") or ""))]

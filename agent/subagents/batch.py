@@ -224,7 +224,8 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
                 _i = entry.get("task_index", -1)
                 _live = batch.live_paths[_i] if isinstance(_i, int) and 0 <= _i < len(batch.live_paths) else None
                 push_task_failure_notice(
-                    batch.unit_id, {**entry, **({"live_transcript": _live} if _live else {})}, n_tasks=n_tasks)
+                    batch.unit_id, {**entry, **({"live_transcript": _live} if _live else {})}, n_tasks=n_tasks,
+                    context_budget_chars=delivery_char_budget(parent_agent))
 
     try:
         from agent.subagents.config import _get_prefix_stagger_seconds

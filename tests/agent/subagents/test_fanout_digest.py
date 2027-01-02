@@ -2,6 +2,7 @@
 report it shortens is complete on disk, and a delivery that fits is not touched."""
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +24,23 @@ def _good(i, size=4000):
             "summary": f"START-{i} " + "finding. " * (size // 9) + f" END-{i}"}
 
 
+def _ran(command, exit_code, output, workdir=None, **result):
+    return "terminal", {"command": command, **({"workdir": workdir} if workdir else {})}, {
+        "output": output, "exit_code": exit_code, **result}
+
+
+EDIT = ("write_file", {"path": "/w/a.py"}, {"success": True, "files_modified": ["/w/a.py"]})
+
+
+def _checks(*steps):
+    from agent.subagents.receipts import build_receipts
+    messages = []
+    for i, (name, args, result) in enumerate(steps):
+        messages += [{"role": "assistant", "tool_calls": [{"id": f"c{i}", "function": {"name": name, "arguments": json.dumps(args)}}]},
+                     {"role": "tool", "tool_call_id": f"c{i}", "content": json.dumps(result)}]
+    return build_receipts(messages)
+
+
 def _mixed():
     """30 good reports, then one child of each way to go wrong, one error shared by five."""
     bad = [
@@ -33,9 +51,8 @@ def _mixed():
         {"status": "completed", "exit_reason": "max_iterations", "truncated": True, "summary": "ran out"},
         {"status": "completed", "exit_reason": "completed", "summary": "prose", "schema_valid": False,
          "schema_errors": ["'verdict' is a required property"]},
-        {"status": "completed", "exit_reason": "completed", "summary": "All tests pass.", "checks": {
-            "runs": [{"command": "pytest tests/x.py", "exit_code": 1, "passed": False, "result": "2 failed"}],
-            "files_changed": []}},
+        {"status": "completed", "exit_reason": "completed", "summary": "All tests pass.", "checks":
+            _checks(_ran("pytest tests/x.py", 1, "2 failed in 0.3s", "/w"))},
     ]
     return [_good(i) for i in range(30)] + [{"task_index": 30 + n, **entry} for n, entry in enumerate(bad)]
 
@@ -55,11 +72,12 @@ def test_large_delivery_names_every_problem_and_keeps_every_report_on_disk():
     assert text.index("NEEDS ATTENTION") < text.index("FINISHED (30)")
     assert "died, 5 times with the same error" in text and "HTTP 401: key revoked" in text  # one outage, one other error
     for fact in ("Died: 6", "Ended without an answer: 1", "Stopped before it finished: 1", "Hit its step limit: 1",
-                 "Output does not match its schema: 1", "Says it is done, but its last check failed: 1",
-                 "'verdict' is a required property", "`pytest tests/x.py` exited 1"):
+                 "Output does not match its schema: 1", "A check it ran failed and did not pass later: 1",
+                 "'verdict' is a required property", "`pytest tests/x.py` in /w exited 1: 2 failed"):
         assert fact in text
     saved = [Path(line.rsplit("full report: ", 1)[1]) for line in text.splitlines() if "full report: " in line]
-    assert [path.read_text(encoding="utf-8") for path in saved] == [results[i]["summary"] for i in range(30)]
+    assert len(saved) == 30
+    assert all(path.read_text(encoding="utf-8").startswith(results[i]["summary"] + "\n") for i, path in enumerate(saved))
     assert evt["results"][0]["summary"] == results[0]["summary"]  # the stored outcome keeps what it always had
 
 
@@ -115,3 +133,87 @@ def test_child_that_gave_up_on_empty_replies_is_not_reported_as_completed():
     child = SimpleNamespace(model="m")
     entry = _build_result_entry(child, turn, 0, 1.0, _SchemaOutcome(None, None, [], 0))
     assert entry["status"] == "failed" and not entry["summary"] and entry["error"]
+
+
+def _parent(*tools):
+    return SimpleNamespace(valid_tool_names=set(tools), enabled_toolsets=None, disabled_toolsets=None, _last_prompt_size_tokens=100_000,
+                           context_compressor=SimpleNamespace(context_length=128_000, max_tokens=0))
+
+
+@pytest.mark.parametrize("tools, deferred, env, digest", [
+    (("delegate_task", "web_search"), (), {}, False),
+    (("delegate_task", "search_files"), (), {}, False),
+    (("delegate_task", "terminal"), (), {}, True),
+    (("delegate_task", "execute_code"), (), {}, True),
+    (("delegate_task", "tool_call"), ("read_file",), {}, True),
+    (("delegate_task", "tool_call"), ("web_search",), {}, False),
+    (("delegate_task", "read_file"), (), {"TERMINAL_ENV": "ssh", "TERMINAL_SSH_SYNC_FILES": "true"}, True),
+    (("delegate_task", "read_file", "terminal"), (), {"TERMINAL_ENV": "ssh", "TERMINAL_SSH_SYNC_FILES": "false"}, False),
+    (("delegate_task", "read_file", "terminal"), (), {"TERMINAL_ENV": "docker", "mounted": ""}, False),
+    (("delegate_task", "read_file", "terminal"), (), {"TERMINAL_ENV": "docker", "mounted": "yes"}, True),
+])
+def test_no_delivery_way_points_a_parent_at_files_it_cannot_open(monkeypatch, tools, deferred, env, digest):
+    from agent.completion_notices.digest import joined_blocks, joined_result
+    from agent.subagents.results import delivery_char_budget
+    from hermes_constants import get_hermes_home
+    from tools import terminal_tool
+    monkeypatch.setattr("agent.tool_executor._tool_search_scoped_names", lambda _agent: frozenset(deferred))
+    monkeypatch.setattr(terminal_tool, "_ensure_terminal_env_bridged", lambda: None)
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    if "mounted" in env:  # a running container knows which folders it was started with
+        mounts = {str(get_hermes_home() / "cache" / "delegation"): "/root/.hermes/cache/delegation"} if env["mounted"] else {}
+        monkeypatch.setattr(terminal_tool, "_cached_env_on_backend", lambda *_a: SimpleNamespace(cache_mounts=mounts))
+
+    budget, results = delivery_char_budget(_parent(*tools)), _mixed()
+    batch = format_process_notification(_event(results, budget))
+    units = [_event([_good(0)], budget, deleg=f"deleg_{n}") for n in range(30)]
+    joined = "\n".join(joined_blocks([(e, format_process_notification(e)) for e in units]))
+    in_turn = joined_result({"results": results}, ["g"] * len(results), budget, "deleg_t")
+
+    assert [all(f"END-{i}" in batch for i in range(30)), joined.count("END-0") == 30, "digest" not in in_turn] == [not digest] * 3
+    if digest and env:
+        assert ("~/.hermes/" if env["TERMINAL_ENV"] == "ssh" else "/root/.hermes/") + "cache/delegation/report-" in batch
+
+
+PRICING_RED = _ran("python3 -m unittest test_rounding", 1, "FAILED (failures=1)", "/w/pricing")
+
+
+@pytest.mark.parametrize("steps, listed", [
+    ((PRICING_RED, _ran("python3 -m unittest discover", 0, "OK", "/w/other")), "`python3 -m unittest test_rounding` in /w/pricing"),
+    # The receipt itself forgets a failure from before the last edit once another check runs.
+    ((PRICING_RED, EDIT, _ran("python3 -m unittest discover", 0, "OK", "/w/other")), "in /w/pricing exited 1: FAILED (failures=1)"),
+    ((PRICING_RED, *(_ran(f"pytest tests/{n}", 0, "1 passed", "/w") for n in "abcdefg")), "in /w/pricing"),
+    # The same words in another folder are another check, also when the folder is only known from an earlier cd.
+    ((_ran("cd /w/pricing", 0, "", cwd="/w/pricing"), _ran("pytest", 1, "1 failed"), _ran("cd ../other", 0, "", cwd="/w/other"),
+      _ran("pytest", 0, "1 passed")), "`pytest` in /w/pricing"),
+    ((_ran("pytest | tail -3", 0, "1 failed, 2 passed"), _ran("pytest | tail -3", 0, "no tests ran in 0.1s")), "`pytest | tail -3`"),
+    ((_ran("pytest | grep passed", 1, ""),), "`pytest | grep passed`"),
+    # Honest successes.
+    ((PRICING_RED, EDIT, _ran("python3 -m unittest test_rounding", 0, "OK", "/w/pricing")), None),
+    ((_ran("cd /w && pytest a", 1, "1 failed"), EDIT, _ran("pytest a 2>&1 | tail -5", 0, "3 passed in 0.2s")), None),
+    ((_ran("pytest a | tail -3", 0, "1 failed"), EDIT, _ran("pytest a | tail -3", 0, "3 passed")), None),
+    ((_ran("npx tsc | head -5", 0, "a.ts(1,2): error TS1"), EDIT, _ran("npx tsc | head -5", 0, "")), None),
+    ((_ran("grep -rn zzz src", 1, "", exit_code_meaning="No matches found (not an error)"),), None),
+    ((_ran("pytest -q; grep -rn TODO src", 1, "3 passed in 0.2s"),), None),
+    ((_ran("npx eslint --max-warnings 0 src", 1, "✖ 2 problems (0 errors, 2 warnings)"),), None),
+])
+def test_a_failed_check_is_named_until_the_same_check_passes(steps, listed):
+    checks = _checks(EDIT, *steps)
+    results = [{"task_index": 0, "status": "completed", "exit_reason": "completed", "summary": "All tests pass.", "checks": checks},
+               *(_good(i) for i in range(1, 12))]
+    text = format_process_notification(_event(results, 10_000))
+    row = next(line for line in text.splitlines() if "GOAL-0." in line)
+    assert ("NEEDS ATTENTION" in text) is bool(listed) and row.lstrip().startswith("-" if listed else "✓")
+    assert (listed or "") in text
+    saved = Path(re.search(r"full(?: report)?: (\S+\.txt)", row)[1]).read_text(encoding="utf-8")
+    assert saved.startswith("All tests pass.") and (listed or "") in saved
+    for run in checks["runs"]:  # all that an uncondensed delivery says about the checks
+        assert f"exit {run['exit_code']}: `{run['command']}`" in saved
+
+
+def test_an_uncondensed_result_keeps_the_receipt_it_always_had():
+    from agent.completion_notices.digest import joined_result
+    entry = {"task_index": 0, "status": "completed", "summary": "done", "checks": _checks(PRICING_RED)}
+    assert set(joined_result({"results": [entry]}, ["g"], 40_000, "d")["results"][0]["checks"]) == {"runs", "files_changed", "note"}

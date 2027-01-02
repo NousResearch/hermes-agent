@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 import json
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
+from agent.context_engine.host import callable_tool_names_reader
 from tools.results import spill_session_text
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.receipts import mark_shared_workspace
@@ -202,17 +204,27 @@ def _spill_summary_to_file(task_index: int, summary: str, name: str = "") -> Opt
         return None
 
 def spill_full_report(
-    summary: str, task_index: int, *, head: str = "", structured: bool = True, name: str = "",
+    summary: str, task_index: int, *, head: str = "", tail: str = "", structured: bool = True, name: str = "",
 ) -> Optional[str]:
-    """Save one child's complete text, *head* (Hermes' own status lines) first, and return the path its parent can
+    """Save one child's complete text between *head* and *tail* (Hermes' own lines) and return the path its parent can
     read, or None when it could not be saved. Always the forced projection: the file outlives the process."""
     forced = redact_child_text(summary) if hasattr(summary, "forced") else redact_summary(summary, structured, True)
-    path = _spill_summary_to_file(task_index, redact_child_text(head) + forced if head else forced, name)
+    path = _spill_summary_to_file(task_index, redact_child_text(head) + forced + redact_child_text(tail), name)
     if path is None:
         return None
     # Agent-visible path: the parent's read_file runs inside the active backend (#81984, #77015).
     from terminal_backends.credential_files import to_agent_visible_cache_path
     return to_agent_visible_cache_path(path)
+
+
+def spilled_text(agent_path: str) -> Optional[str]:
+    """The complete output a trimmed summary was saved as, from the path its parent was given; None when that file is
+    not on this machine (a per-session container)."""
+    try:
+        from hermes_constants import get_hermes_dir
+        return (get_hermes_dir("cache/delegation", "delegation_cache") / Path(agent_path).name).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _trim_summary_with_footer(summary: str, cap: int, task_index: int) -> tuple[str, Optional[str]]:
@@ -302,9 +314,34 @@ def _parent_summary_char_budget(parent_agent, n_summaries: int) -> Optional[int]
         logger.debug("Summary budget computation failed", exc_info=True)
         return None
 
+_FILE_READERS = frozenset({"read_file", "terminal", "execute_code"})
+
+
+def _can_open_reports(parent_agent) -> bool:
+    """Whether *parent_agent*'s model can open a saved report: one of its tools reads files (deferred ones count), and
+    the place those tools run in sees ``cache/delegation``. Anything unknown counts as no."""
+    try:
+        from hermes_constants import get_hermes_dir
+        from terminal_backends.credential_files import to_agent_visible_cache_path
+        from tools import terminal_tool
+
+        if not _FILE_READERS & (callable_tool_names_reader(parent_agent)() or frozenset()):
+            return False
+        scope = terminal_tool._session_scope()
+        if scope.docker_session_isolated:
+            return True  # no shared folder: the report goes into the session's own container, or is not saved
+        if scope.env_type.strip().lower() == "ssh" and not terminal_tool._tenv_bool("TERMINAL_SSH_SYNC_FILES", "true"):
+            return False
+        return to_agent_visible_cache_path(str(get_hermes_dir("cache/delegation", "delegation_cache") / "report.txt")) is not None
+    except Exception:
+        logger.debug("Could not tell whether the parent can open saved reports", exc_info=True)
+        return False
+
+
 def delivery_char_budget(parent_agent) -> Optional[int]:
-    """Characters one whole delivery may take in *parent_agent*'s context; None when its context state is unknown."""
-    return _parent_summary_char_budget(parent_agent, 1)
+    """Characters one whole delivery may take in *parent_agent*'s context before it is condensed to a digest. None:
+    never condense it, because the context state is unknown or the parent could not open the files a digest names."""
+    return _parent_summary_char_budget(parent_agent, 1) if _can_open_reports(parent_agent) else None
 
 
 def _shared_summary_cap(lengths: list[int], share: int, ceiling: int) -> int:

@@ -102,6 +102,35 @@ class DiscordCommandSyncMixin:
             "options": canonical["options"],
         }
 
+    @staticmethod
+    def _app_command_option_shape(payload: dict[str, Any]) -> tuple[int, ...]:
+        """Top-level option types of a command: a subcommand container (1 = sub_command,
+        2 = sub_command_group) makes it nested; anything else is a flat argument list."""
+        return tuple(
+            int(item.get("type", 0) or 0)
+            for item in payload.get("options", []) or []
+            if isinstance(item, dict)
+        )
+
+    @classmethod
+    def _requires_app_command_recreate(
+        cls, current_payload: dict[str, Any], desired_payload: dict[str, Any]
+    ) -> bool:
+        """Whether the registry and desired command differ in nested-vs-flat option shape.
+
+        Discord rejects an in-place PATCH that switches between nested subcommand options
+        and flat arguments (and the reverse), so the reconciliation must go through the
+        full upsert for that transition — the legacy nested ``/skill`` command becoming
+        the flat autocomplete form is the production case.
+        """
+        current_shape = cls._app_command_option_shape(current_payload)
+        desired_shape = cls._app_command_option_shape(desired_payload)
+        if current_shape == desired_shape:
+            return False
+        current_nested = any(option_type in (1, 2) for option_type in current_shape)
+        desired_nested = any(option_type in (1, 2) for option_type in desired_shape)
+        return current_nested != desired_nested
+
     async def _safe_sync_slash_commands(self) -> dict[str, int]:
         """Diff existing global commands and only mutate the commands that changed."""
         summary = {"total": 0, "unchanged": 0, "updated": 0, "recreated": 0, "created": 0, "deleted": 0}
@@ -151,9 +180,13 @@ class DiscordCommandSyncMixin:
                 summary["unchanged"] += 1
                 continue
             patched = {**current_payload, **self._patchable_app_command_payload(desired)}
-            if patched != desired_payload:
+            if patched != desired_payload or self._requires_app_command_recreate(current_payload, desired_payload):
                 # A PATCH carries only name/description/options, so any other difference
                 # (install types, contexts, permissions) needs the full upsert.
+                # A nested <-> flat option shape transition needs it too: Discord
+                # rejects an in-place edit that turns subcommand options into flat
+                # arguments (or back), e.g. the legacy nested ``/skill`` command
+                # becoming the flat autocomplete form.
                 # Upsert alone recreates the command: Discord's create endpoint
                 # overwrites the existing same-name command ("Returns 201 if a
                 # command with the same name does not already exist, or a 200

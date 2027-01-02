@@ -67,6 +67,28 @@ _LEGACY_CRON_STAMP = re.compile(r"[0-9]{8}_[0-9]{6}")
 _RECEIPT_PREFIX = "binding:"
 
 
+def last_completed_at(backend: Any, scope: ProfileScope, record: SessionRecord) -> Optional[float]:
+    """The newest reply that finished and is still visible, fenced by the live turn: the reference twin of the
+    store's materialized ``sessions.last_completed_at`` (``reply_clock.py``)."""
+    from session_rules.results import UNTYPED_FAILED_TURN_NOTICES
+    from session_rules.turns import is_compaction_summary_message
+    from .transcript_store import dedupe_display, resume_lineage, rows_of
+
+    ids = resume_lineage(backend, scope, record.session_id)
+    return max((
+        row.epoch for _, row in dedupe_display(rows_of(backend, scope, ids))
+        if (msg := row.message).role == "assistant"
+        and (record.turn_started_at is None or row.epoch < record.turn_started_at)
+        and not (msg.tool_calls or msg.tool_call_id or msg.tool_name)
+        and msg.display_kind in (None, "", "plain", "final")
+        and not (msg.display_metadata or {}).get("model_only") and not (msg.display_metadata or {}).get("interrupted")
+        and (msg.display_metadata or {}).get("presentation") != "notice"
+        and (msg.finish_reason or "").strip().lower() in ("", "stop", "end_turn", "stop_sequence", "completed")
+        and str(msg.content or "").strip() and not msg.compressed_summary and not is_compaction_summary_message(msg.content)
+        and (msg.display_kind or str(msg.content).strip() not in UNTYPED_FAILED_TURN_NOTICES)
+    ), default=None)
+
+
 def recency_key(last_active: Optional[float]) -> tuple[bool, float]:
     """A recency as a sort key: a row with none ranks below every row with one, as the store's ``NULL`` does in a descending order."""
     return (last_active is not None, last_active or 0.0)
@@ -297,23 +319,7 @@ class SessionListingMixin:
         )
 
     def _last_completed(self, scope: ProfileScope, record: SessionRecord) -> Optional[float]:
-        from session_rules.results import UNTYPED_FAILED_TURN_NOTICES
-        from session_rules.turns import is_compaction_summary_message
-        from .transcript_store import dedupe_display, resume_lineage, rows_of
-
-        ids = resume_lineage(self._backend, scope, record.session_id)
-        return max((
-            row.epoch for _, row in dedupe_display(rows_of(self._backend, scope, ids))
-            if (msg := row.message).role == "assistant"
-            and (record.turn_started_at is None or row.epoch < record.turn_started_at)
-            and not (msg.tool_calls or msg.tool_call_id or msg.tool_name)
-            and msg.display_kind in (None, "", "plain", "final")
-            and not (msg.display_metadata or {}).get("model_only") and not (msg.display_metadata or {}).get("interrupted")
-            and (msg.display_metadata or {}).get("presentation") != "notice"
-            and (msg.finish_reason or "").strip().lower() in ("", "stop", "end_turn", "stop_sequence", "completed")
-            and str(msg.content or "").strip() and not msg.compressed_summary and not is_compaction_summary_message(msg.content)
-            and (msg.display_kind or str(msg.content).strip() not in UNTYPED_FAILED_TURN_NOTICES)
-        ), default=None)
+        return last_completed_at(self._backend, scope, record)
 
     def _entry(
         self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], *,

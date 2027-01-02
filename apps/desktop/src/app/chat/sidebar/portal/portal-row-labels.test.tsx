@@ -58,6 +58,16 @@ afterEach(() => {
   clearTypeTransitions()
 })
 
+it('keeps a live needs-input state on a chat that is still running', () => {
+  const chat = makeCwdSession(null, { id: 'asking', is_running: true, title: 'Asking chat' })
+  act(() => $sessions.set([chat]))
+  act(() => publishSessionState('runtime', { ...createClientSessionState('asking'), needsInput: true }))
+  const [asking] = mount([chat])
+
+  expect(asking.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Needs input')
+  act(() => $sessions.set([]))
+})
+
 it('shows a listed running turn before local hydration, but not after this window saw it end', () => {
   const chat = makeCwdSession(null, { id: 'running', is_running: true, title: 'Running chat' })
   const [running, recent] = mount([chat, makeCwdSession(null, { is_active: true })])

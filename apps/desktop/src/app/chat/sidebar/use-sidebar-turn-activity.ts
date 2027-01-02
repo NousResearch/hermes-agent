@@ -261,13 +261,18 @@ function sidebarTurnActivity(owner: string | null) {
         ...Object.values(projects).flatMap(entry => entry.sessions ?? []),
         ...Object.values(localProjects).flatMap(entry => entry.rows.map(({ row }) => row))
       ]
-      // Only an idle observation is recorded: a row already running keeps the rank it held before the turn.
+      const chats = rows.map(row => `${sessionAgentKey(row, owner)}\u0000${sessionPinId(row)}`)
+      // Any copy of a chat that is running speaks for the whole chat: the copy this pass looks at may be the stale one.
+      const runningChats = new Set(chats.filter((_, index) => listedTurnRunning(rows[index])))
+      // Only the preferred (first) copy of a chat no copy runs for records the activity it showed while idle, so a
+      // turn starting on it keeps the rank the user was looking at. A snapshot's stamp is a guess that the
+      // authoritative listing replaced, so it records nothing.
       const listed = new Set<string>()
-      for (const row of rows) {
-        const chat = `${sessionAgentKey(row, owner)}\u0000${sessionPinId(row)}`
+      for (const [index, row] of rows.entries()) {
+        const chat = chats[index]
+        const first = !listed.has(chat)
         listed.add(chat)
-        // Only a settled, authoritative row: a snapshot's stamp is a guess the listing that arrived since replaces.
-        if (!listedTurnRunning(row) && !isSidebarSnapshotRow(row)) {
+        if (first && !runningChats.has(chat) && !isSidebarSnapshotRow(row)) {
           idleActivity.set(chat, chatActivity(row))
         }
       }
@@ -279,7 +284,7 @@ function sidebarTurnActivity(owner: string | null) {
       return {
         rows,
         index: indexSidebarSessions([...rows, ...unlisted], owner),
-        hasListedRunning: rows.some(listedTurnRunning),
+        hasListedRunning: runningChats.size > 0,
         idleActivity
       }
     }

@@ -559,11 +559,11 @@ function useRowStatus(row: SessionInfo, ambiguous: boolean, unread: boolean): Se
     return owner && $ownedSessionStatus.get()[ownerUnreadId(row.id, owner.profile, owner.connectionId)]
   })
 
-  // A persisted dot is the row's own state, not this window's answer: 'unread' here can be the backend's read
-  // watermark for a turn another device ran, so it cannot outvote the listing's running flag. The runtime's own
-  // finished-turn marker is the one answer that says this window watched the turn end.
+  // A persisted dot is the row's own state, not this window's answer: 'draft' and 'unread' (the backend's read
+  // watermark for a turn another device ran) cannot qualify a row that is running. Every live state a runtime
+  // published — 'needs-input', 'stalled', 'delegating', 'background', 'working' — is kept as it is.
   const runtimeSawItEnd = useStoreSelector($unreadFinishedSessionIds, ids => ids.includes(row.id))
-  if (listedTurnRunning(row) && !(status && (status === 'idle' || runtimeSawItEnd))) {
+  if (listedTurnRunning(row) && (!status || status === 'draft' || (status === 'unread' && !runtimeSawItEnd))) {
     return 'working'
   }
 

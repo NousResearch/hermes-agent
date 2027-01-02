@@ -80,3 +80,26 @@ it('keeps the rank a chat was showing when a remote turn starts on it', () => {
 
   expect(published.get($sessions.get()[1])).toBe(400)
 })
+
+it('takes no idle rank for a chat whose other copy is running', () => {
+  const home = { ...makeSessionInfo({ id: 'dup', last_active: 400, started_at: 100 }), _lineage_root_id: 'dup' }
+  act(() => $sessions.set([home, makeSessionInfo({ id: 'other', last_active: 60, started_at: 50 })]))
+  render(<Probe />)
+
+  // A second copy of the same chat is running: the chat as a whole is running, so its idle rank is not recorded.
+  act(() =>
+    $sessions.set([
+      { ...home, is_running: true, last_active: 900, turn_started_at: 400 },
+      makeSessionInfo({ id: 'other', last_active: 60, started_at: 50 })
+    ])
+  )
+  act(() =>
+    $sessions.set([
+      { ...home, last_active: 500 },
+      makeSessionInfo({ id: 'other', last_active: 60, started_at: 50 })
+    ])
+  )
+
+  // Back to idle: the row is its own clock again, so nothing is published for it.
+  expect(published.size).toBe(0)
+})

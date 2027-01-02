@@ -206,3 +206,49 @@ def test_backfill_fills_a_compression_tip_with_no_rows_of_its_own(tmp_path):
         assert backfill_last_completed(conn) == 1  # only the tip has no rows of its own
         conn.commit()
         assert conn.execute("SELECT last_completed_at FROM sessions WHERE id = 'tip'").fetchone()[0] == 2.0
+
+
+def test_an_interrupted_upgrade_resumes_the_backfill(tmp_path):
+    """The column exists but rows are still NULL (the store crashed mid-backfill): the next write open finishes it."""
+    import sqlite3
+    from contextlib import closing
+
+    from persistence.sqlite._schema import LAST_COMPLETED_BACKFILL_KEY
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        seed_session(store, "s", "cli")
+        seed_messages(store, "s", {"role": "assistant", "content": "answer", "timestamp": 2.0,
+                                   "finish_reason": "stop"})
+    with closing(sqlite3.connect(tmp_path / "state.db")) as conn:
+        conn.execute("UPDATE sessions SET last_completed_at = NULL")
+        conn.execute("DELETE FROM state_meta WHERE key = ?", (LAST_COMPLETED_BACKFILL_KEY,))
+        conn.commit()
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        assert store.sessions.summary("s").as_list_row()["last_completed_at"] == 2.0
+    with closing(sqlite3.connect(tmp_path / "state.db")) as conn:
+        assert conn.execute("SELECT value FROM state_meta WHERE key = ?",
+                            (LAST_COMPLETED_BACKFILL_KEY,)).fetchone()[0] == "1"
+
+
+def test_an_imported_continuation_with_no_reply_of_its_own_takes_its_chains(tmp_path):
+    """A summary-only continuation imported with its parent takes the chain's finished reply."""
+    from hermes_cli.session_export import to_legacy_export_dict
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    source, target = tmp_path / "source", tmp_path / "target"
+    with open_persistence(profile_scope(home=source)) as store:
+        seed_session(store, "root", "chat")
+        seed_messages(store, "root", {"role": "assistant", "content": "answer", "timestamp": 2.0,
+                                      "finish_reason": "stop"})
+        seed_session(store, "tip", "chat", parent_session_id="root")
+        store.sessions.end("root", "compression")
+        payload = [to_legacy_export_dict(store.maintenance.export_session("root")),
+                   {**to_legacy_export_dict(store.maintenance.export_session("tip")), "parent_session_id": "root"}]
+    with open_persistence(profile_scope(home=target)) as other:
+        assert other.maintenance.import_sessions(payload).ok
+        rows = {str(e.session.session_id): e.as_list_row()["last_completed_at"] for e in
+                other.sessions.list_sessions(SessionQuery(), SessionWindow(limit=10), compact_rows=True)}
+        assert rows["tip"] == 2.0

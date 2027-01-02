@@ -9,6 +9,7 @@ from contextlib import closing
 from persistence import SessionId
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession, SessionQuery, SessionWindow
+from persistence.sqlite._schema import LAST_COMPLETED_BACKFILL_KEY
 from persistence_assembly import open_persistence, open_persistence_reader, open_store_admin, profile_scope
 from tests.fixtures.storage_holder import omit_session_list_revision
 from tests.fixtures.storage_seed import seed_admission, seed_messages, seed_session
@@ -32,6 +33,8 @@ def _previous_release_store(rotated=False):
     with closing(sqlite3.connect(home / "state.db")) as conn:
         omit_session_list_revision(conn)
         conn.execute("DROP TRIGGER IF EXISTS sessions_turn_clock_end")
+        # A store from the previous release never recorded the reply clock's backfill either.
+        conn.execute("DELETE FROM state_meta WHERE key = ?", (LAST_COMPLETED_BACKFILL_KEY,))
         for table, column in _COLUMNS:
             if column in _columns(conn, table):
                 conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")

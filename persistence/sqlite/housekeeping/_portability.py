@@ -417,6 +417,13 @@ def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[s
     _recompute_reply_clock(conn, session_id)
 
 
+def _recompute_imported_clock(conn, session_ids) -> None:
+    """After imported parents attach: a continuation imported without rows of its own (a summary-only
+    handoff) starts from the chain's newest finished reply, exactly as a rollover's child does."""
+    for session_id in session_ids:
+        _recompute_reply_clock(conn, str(session_id))
+
+
 def _attach_import_parents(conn, parent_updates: list[tuple]) -> int:
     """Re-attach imported children whose parent exists (in the store or the same payload)
     without creating a cycle; returns the detached count. Only the closing edge of a
@@ -555,8 +562,7 @@ class SessionPortability:
                     parent_updates.append((session_id, parent_id))
                 imported_ids.append(SessionId(session_id))
             detached = _attach_import_parents(conn, parent_updates)
-            for session_id in imported_ids:  # a chain imported together inherits after its edges attach
-                _recompute_reply_clock(conn, str(session_id))
+            _recompute_imported_clock(conn, imported_ids)
             return ImportResult(
                 ok=True, imported=len(imported_ids), skipped=len(skipped_ids),
                 detached=detached,

@@ -435,9 +435,10 @@ def clear_session(session_key: str) -> None:
     _forget_expired_rules(session_key)
     _release_permission_mode_dependents(session_key)
     # Session-persistent code kernels (local and remote) share this owner key and die at the same boundary so a
-    # finished conversation cannot leak a live interpreter.
+    # finished conversation cannot leak a live interpreter. So does a sudo password typed in it.
     for module, shutdown in (("tools.code_kernel", "shutdown_kernels_for_owner"),
-                             ("tools.code_kernel_remote", "shutdown_remote_kernels_for_owner")):
+                             ("tools.code_kernel_remote", "shutdown_remote_kernels_for_owner"),
+                             ("terminal_backends.sudo", "forget_session_sudo_password")):
         try:
             getattr(importlib.import_module(module), shutdown)(session_key)
         except Exception:

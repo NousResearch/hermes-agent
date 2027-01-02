@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from contextvars import ContextVar
 
 from agent.redact_secret_sources import MIN_KNOWN_SECRET_CHARS, publish_secret_source_values
@@ -57,20 +58,41 @@ def _get_sudo_password_cache_scope() -> str:
 
 
 def _get_cached_sudo_password() -> str:
-    """Return the cached sudo password for the current scope."""
+    """Return the cached sudo password for the current scope. A subagent that outlives its session keeps
+    the one it had (``forget_session_sudo_password``), whatever is typed once the session is open again."""
     scope = _get_sudo_password_cache_scope()
     with _sudo_password_cache_lock:
-        return _sudo_password_cache.get(scope, "")
+        password = _sudo_password_cache.get(scope, "")
+    if _in_delegated_child_context():
+        with suppress(ImportError):  # the module may predate an update of this process
+            from agent.subagents.background import held_sudo_password  # health: allow PLC0415 -- loads the agent stack; needed for a subagent only
+            return held_sudo_password(scope.removeprefix("session:")) or password
+    return password
 
 
 def _set_cached_sudo_password(password: str) -> None:
     """Persist a sudo password for the current scope ("" drops the entry)."""
     scope = _get_sudo_password_cache_scope()
+    if not password and _in_delegated_child_context():
+        with suppress(ImportError):
+            from agent.subagents.background import drop_held_sudo_password  # health: allow PLC0415 -- loads the agent stack; needed for a subagent only
+            if drop_held_sudo_password(scope.removeprefix("session:")):
+                return  # the session's own entry was not the rejected one
     with _sudo_password_cache_lock:
         if password:
             _sudo_password_cache[scope] = password
         else:
             _sudo_password_cache.pop(scope, None)
+
+
+def forget_session_sudo_password(session_key: str) -> None:
+    """Drop the password typed in *session_key*'s conversation (``approval.gate.clear_session``): the
+    prompt promises it for the session only, and the process outlives the session. Background subagents
+    still running keep it until they finish: they cannot ask."""
+    with _sudo_password_cache_lock:  # held for both steps: a subagent never finds the password in neither place
+        if password := _sudo_password_cache.pop(f"session:{session_key}", ""):
+            from agent.subagents.background import hold_sudo_password  # health: allow PLC0415 -- loads the agent stack; needed for a subagent only
+            hold_sudo_password(session_key, password)
 
 
 def _reset_cached_sudo_passwords() -> None:

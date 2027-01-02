@@ -72,6 +72,9 @@ _unpersisted_published_ids: set[str] = set()
 _refused: dict[Any, frozenset] = {}
 _refused_by: dict[tuple, set] = {}
 _FENCED_FIELDS = ("session_key", "parent_session_id")
+# The record of the unit this context runs in (``held_sudo_password``).
+_running_unit: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar(
+    "async_delegation_running_unit", default=None)
 
 ADMISSION_FAILED = "admission_failed"
 ADMISSION_ERROR = ("Failed to schedule async delegation: could not confirm durable registration. "
@@ -1038,6 +1041,35 @@ def has_live_for_session(session_key: str = "", origin_ui_session_id: str = "", 
     return bool(_session_records(_LIVE_STATES, session_key, origin_ui_session_id, parent_session_id))
 
 
+def hold_sudo_password(session_key: str, password: str) -> None:
+    """*session_key*'s session ended and its typed sudo password goes. A unit it left running cannot ask
+    for it again, so each one keeps the password on its own record until it finishes (``_finalize``)."""
+    from gateway.session_context import get_session_env  # health: allow PLC0415 -- as in _current_origin_session_id
+    with _records_lock:
+        for record in _records.values():
+            # The key the unit's commands run under: a TUI unit's ``session_key`` field is the durable session id.
+            if record.get("status") in _ACTIVE_STATES and (context := record.get("_context")) is not None \
+                    and context.copy().run(get_session_env, "HERMES_SESSION_KEY", "") == session_key:
+                record["_sudo_password"] = (session_key, password)
+
+
+def held_sudo_password(session_key: str) -> str:
+    """What ``hold_sudo_password`` left for the unit this context runs in, or "". A cron run inside a unit has
+    a session key of its own and gets nothing."""
+    owner, password = (_running_unit.get() or {}).get("_sudo_password") or ("", "")
+    return password if owner == session_key else ""
+
+
+def drop_held_sudo_password(session_key: str) -> bool:
+    """sudo rejected the password this unit used. True when that was the one held for it."""
+    record = _running_unit.get()
+    if record is None or not held_sudo_password(session_key):
+        return False
+    with _records_lock:
+        record.pop("_sudo_password", None)
+    return True
+
+
 def _new_delegation_id() -> str:
     return f"deleg_{uuid.uuid4().hex[:8]}"
 
@@ -1275,6 +1307,7 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
             if rec is not None:
                 # The stall clock starts when the runner starts; a unit queued behind a full pool is not stalled.
                 rec.update(_started=True, _progress_ts=time.time())
+                _running_unit.set(rec)  # this thread's own context
         try:
             result = notify_lease.run(lease, runner) or {}
             status = classify(result)
@@ -1455,6 +1488,7 @@ def _finalize(delegation_id: str, result: Any, status: str) -> bool:
         record["completed_at"] = time.time()
         record["interrupt_fn"] = None  # drop the closure; child is done
         record["progress_fn"] = None  # stop stale-monitor sampling
+        record.pop("_sudo_password", None)
         snapshot = dict(record)
     lease = snapshot.get("_approval_lease")
     if lease is not None:

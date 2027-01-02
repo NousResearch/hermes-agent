@@ -6,12 +6,14 @@ process at exit and ``/new``. Under the gateway the client is a viewer with no m
 nothing ran until idle eviction; and a close sent while a turn was live left ``ended_at`` unset for good.
 """
 import asyncio
+import contextvars
+import queue
 import threading
 from types import MethodType, SimpleNamespace
 
 import pytest
 
-from tests.waiting import async_wait_until
+from tests.waiting import async_wait_until, wait_until
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -90,6 +92,222 @@ async def test_last_viewer_close_commits_memory_and_finalizes_on_the_owner(tmp_p
     assert session_row(db, 'chat')['end_reason'] == 'cli_close'
     assert calls == [('commit', route), ('finalize', {
         'session_id': 'chat', 'platform': 'cli', 'reason': 'cli_close', 'session_key': route})]
+
+
+@pytest.fixture
+def sudo_asks(monkeypatch):
+    """``sudo_asks(route)`` prepares one sudo command in that session: whether it asked for the password."""
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from terminal_backends import sudo
+    from tools import terminal_tool
+    monkeypatch.delenv('SUDO_PASSWORD', raising=False)
+    monkeypatch.delenv('HERMES_INTERACTIVE', raising=False)
+    monkeypatch.setattr(sudo, '_sudo_password_cache', {})
+    asked = []
+    terminal_tool.set_sudo_password_callback(lambda: asked.append(1) or 'typed-sudo-TEST')
+
+    def run(route):
+        asked.clear()
+        tokens = set_session_vars(session_key=route)
+        try:
+            sudo._transform_sudo_command('sudo true')
+        finally:
+            clear_session_vars(tokens)
+        return bool(asked)
+
+    yield run
+    terminal_tool.set_sudo_password_callback(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason', ['cli_close', 'new_session', 'tui_close', 'ws_orphan_reap'])
+async def test_the_last_close_forgets_the_typed_sudo_password(tmp_path, monkeypatch, sudo_asks, reason):
+    from approval.gate import enable_session_yolo, is_session_yolo_enabled
+    monkeypatch.setattr('approval.gate._session_yolo', set())
+    db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    viewer, subscription = await _open(db, authority, tmp_path)
+    other = _viewer(authority, tmp_path)
+    second = await _call(other, 'session.resume', session_id='chat')
+    route = authority.sessions['chat'].route
+    assert [sudo_asks(route), sudo_asks('another-session')] == [True, True]
+    enable_session_yolo(route)
+
+    # Another viewer still has it open, then a viewer leaves without closing: the conversation goes on.
+    await _call(viewer, 'session.detach', session_id='chat', subscription_id=subscription, end_reason=reason)
+    assert not sudo_asks(route)
+    await _call(other, 'session.detach', session_id='chat', subscription_id=second['subscription_id'])
+    assert not sudo_asks(route)
+
+    again = await _call(other, 'session.resume', session_id='chat')
+    await _call(other, 'session.detach', session_id='chat', subscription_id=again['subscription_id'], end_reason=reason)
+    assert session_row(db, 'chat')['end_reason'] == reason
+    await _call(other, 'session.resume', session_id='chat')
+    assert authority.sessions['chat'].route == route
+    assert sudo_asks(route) and not sudo_asks('another-session')
+    assert is_session_yolo_enabled(route)  # only the password goes: the session stays resumable as it was
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('operation', ['reset', 'delete'])
+async def test_reset_and_delete_forget_the_typed_sudo_password(tmp_path, monkeypatch, sudo_asks, operation):
+    db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    authority.runner._evict_cached_agent = lambda route, **kwargs: None
+    viewer, _subscription = await _open(db, authority, tmp_path)
+    route = authority.sessions['chat'].route
+    assert [sudo_asks(route), sudo_asks('another-session')] == [True, True]
+    row = session_row(db, 'chat')
+    await _call(viewer, 'session.mutate', session_id='chat', request_id=operation, operation=operation, payload={},
+                expected_revision=row['runtime_revision'], expected_generation=row['runtime_generation'])
+    assert sudo_asks(route) and not sudo_asks('another-session')
+
+
+@pytest.fixture
+def background_child(monkeypatch):
+    """``background_child(route)`` starts a background subagent there and returns its ``sudo()`` (the line piped
+    to sudo, or None), ``reject()`` (sudo refuses the password) and ``finish()``."""
+    from agent.delegation_context import delegated_child_context
+    from agent.subagents import background
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from terminal_backends import sudo
+    background._reset_for_tests()
+    monkeypatch.setattr(background, '_push_completion_event', lambda *args: None)
+    monkeypatch.setattr(background, '_persist_dispatch', lambda *records: None)
+    finishers = []
+
+    def pipe():
+        return sudo._transform_sudo_command('sudo true')[1]
+
+    def reject():
+        return sudo._invalidate_cached_sudo_on_auth_failure('sudo true', 'sudo: 1 incorrect password attempt')
+
+    def under(route, step):
+        """*step* in the child, or in a run inside it that has a session key of its own (a cron run)."""
+        if route:
+            context = contextvars.copy_context()
+            context.run(set_session_vars, session_key=route)
+            return context.run(step)
+        return step()
+
+    def start(route):
+        asks, answers = queue.Queue(), queue.Queue()
+
+        def runner():
+            with delegated_child_context('child'):
+                while (step := asks.get(timeout=30)) is not None:
+                    answers.put(step())
+            return {'status': 'completed'}
+
+        tokens = set_session_vars(session_key=route)
+        try:  # the record names the durable session id, as for a TUI session
+            handle = background.dispatch_async_delegation(
+                goal='g', context=None, toolsets=None, role='leaf', model=None, session_key='durable-id', runner=runner)
+        finally:
+            clear_session_vars(tokens)
+        record = background._records[handle['delegation_id']]
+
+        def call(step):
+            asks.put(step)
+            return answers.get(timeout=30)
+
+        def finish():
+            asks.put(None)
+            wait_until(lambda: record['status'] == 'completed')
+
+        finishers.append(finish)
+        return SimpleNamespace(
+            record=record, finish=finish, sudo=lambda route=None: call(lambda: under(route, pipe)),
+            reject=lambda route=None: call(lambda: under(route, reject)))
+
+    yield start
+    for finish in finishers:
+        finish()
+    background._reset_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('end', ['ws_orphan_reap', 'reset', 'delete'])
+async def test_a_running_background_subagent_keeps_the_sudo_password_its_session_forgets(
+        tmp_path, monkeypatch, sudo_asks, background_child, end):
+    from gateway.session_viewer_close import _fire_orphan_close
+    db, authority, calls = await _owner(tmp_path, monkeypatch)
+    authority.runner._evict_cached_agent = lambda route, **kwargs: None
+    viewer, subscription = await _open(db, authority, tmp_path)
+    route = authority.sessions['chat'].route
+    child, stranger = background_child(route), background_child('another-session')
+    assert child.sudo() is None
+    assert sudo_asks(route)
+    assert child.sudo() == 'typed-sudo-TEST\n'
+
+    if end == 'ws_orphan_reap':
+        await _call(viewer, 'session.detach', session_id='chat', subscription_id=subscription)
+        _fire_orphan_close(authority, 'chat', end)
+        await async_wait_until(lambda: any(name == 'finalize' for name, _ in calls))
+    else:
+        row = session_row(db, 'chat')
+        await _call(viewer, 'session.mutate', session_id='chat', request_id=end, operation=end, payload={},
+                    expected_revision=row['runtime_revision'], expected_generation=row['runtime_generation'])
+
+    # The running child still has it; the session, another session's child and a child started later do not.
+    assert child.sudo() == 'typed-sudo-TEST\n'
+    assert stranger.sudo() is None and background_child(route).sudo() is None
+    assert '_sudo_password' not in stranger.record and child.sudo('cron-run') is None
+    child.finish()
+    assert '_sudo_password' not in child.record
+    assert sudo_asks(route)
+
+
+def test_a_rejected_sudo_password_is_not_kept_by_a_running_subagent(monkeypatch, sudo_asks, background_child):
+    from terminal_backends import sudo
+    child = background_child('chat-route')
+    assert sudo_asks('chat-route')
+    sudo.forget_session_sudo_password('chat-route')
+    monkeypatch.setitem(sudo._sudo_password_cache, 'session:chat-route', 'typed-later')  # the session is open again
+    monkeypatch.setitem(sudo._sudo_password_cache, 'session:cron-run', 'of-the-cron-run')
+    assert child.reject('cron-run') and child.sudo('cron-run') is None
+    assert child.sudo() == 'typed-sudo-TEST\n'
+    assert child.reject()
+    assert '_sudo_password' not in child.record
+    assert child.sudo() == 'typed-later\n'  # only the rejected one went
+    assert child.reject()
+    assert child.sudo() is None
+
+
+@pytest.mark.asyncio
+async def test_closing_a_session_whose_row_already_ended_forgets_the_sudo_password(tmp_path, monkeypatch, sudo_asks):
+    from gateway.session_viewer_close import _PendingClose, _requeue_if_busy
+    db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    viewer, subscription = await _open(db, authority, tmp_path)
+    route = authority.sessions['chat'].route
+    assert sudo_asks(route)
+    db.sessions.end('chat', 'ended_elsewhere')
+    live, close = authority.sessions['chat'], _PendingClose('cli_close')
+    await _requeue_if_busy(authority, 'chat', live, 'chat', close)  # a viewer came back during the close
+    assert not sudo_asks(route)
+    await _call(viewer, 'session.detach', session_id='chat', subscription_id=subscription, end_reason='cli_close')
+    assert session_row(db, 'chat')['end_reason'] == 'ended_elsewhere'
+    assert sudo_asks(route)
+
+
+@pytest.mark.asyncio
+async def test_pruning_a_retired_session_forgets_the_sudo_password_typed_after_its_resume(
+        tmp_path, monkeypatch, sudo_asks):
+    from gateway.session_mutations import retire_live_sessions
+    from gateway.session_retirement import _retire_restored
+    db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    viewer, subscription = await _open(db, authority, tmp_path)
+    await _call(viewer, 'session.detach', session_id='chat', subscription_id=subscription, end_reason='cli_close')
+    assert 'chat' not in authority.sessions
+    again = await _call(viewer, 'session.resume', session_id='chat')
+    live = authority.sessions['chat']
+    assert sudo_asks(live.route)
+    await _call(viewer, 'session.detach', session_id='chat', subscription_id=again['subscription_id'])
+    live.retire_timer.cancel()
+    _retire_restored(authority, 'chat', live)  # what the timer runs
+    assert 'chat' not in authority.sessions
+    assert not sudo_asks(live.route)  # out of memory, not ended
+
+    retire_live_sessions(authority, ['chat'])
+    assert sudo_asks(live.route)
 
 
 @pytest.mark.asyncio

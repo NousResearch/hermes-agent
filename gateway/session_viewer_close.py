@@ -419,11 +419,20 @@ async def settle_viewer_close(authority, session_id):
     platform = (row.source if row is not None else None) or (live.source.platform.value if live.source else '')
     from gateway.session_vault_prompt import release_unlocks
     release_unlocks(session_id)
+    _forget_sudo_password(live.route)
     await _run_close_lifecycle(authority, live, target, platform, close.reason, close.reset_to)
     if not live.subscribers:  # ended: no viewer is left to replay to; a resume refetches history
         live.event_stream.release()
     from gateway.session_retirement import retire_closed
     retire_closed(authority, session_id, live, target, idle_stamp)
+
+
+def _forget_sudo_password(route):
+    """Only the password: the full ``clear_session`` would also drop /yolo and approvals of an orphan close,
+    which stays resumable. ImportError: this process still holds the module from before an update."""
+    with contextlib.suppress(ImportError):
+        from terminal_backends.sudo import forget_session_sudo_password
+        forget_session_sudo_password(route)
 
 
 async def _resolve_abandoned_unknown(authority, session_id, live, close):
@@ -466,6 +475,8 @@ async def _requeue_if_busy(authority, session_id, live, target, close):
     drain's next idle point; any other refusal (row already ended) leaves nothing to finish."""
     if not await asyncio.to_thread(_busy, authority, session_id, target):
         if session_id not in authority.pending_closes:
+            if not live.subscribers:
+                _forget_sudo_password(live.route)
             await asyncio.to_thread(forget_persisted_close, authority, session_id, close.record)  # already ended
         return
     if live.subscribers or session_id in authority.pending_closes:

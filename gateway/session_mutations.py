@@ -7,7 +7,7 @@ branch/compress/model still require their own prepared runtime publication.
 import asyncio
 import logging
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from functools import partial
 
 from gateway.session_messaging_compress import is_chat_compress
@@ -598,6 +598,9 @@ def _project_committed(authority, ref, operation, result):
             # on, the reset's previous target, not on the logical session id.
             for saved_on in dict.fromkeys((result.get('previous_target_session_id'), ref.session_id)):
                 forget_saved(authority_persistence(authority), saved_on)
+            with suppress(ImportError):  # the module may predate an update of this process
+                from terminal_backends.sudo import forget_session_sudo_password
+                forget_session_sudo_password(route)
         # A session boundary, not a resource evict: memory providers get on_session_end first.
         evict = getattr(authority.runner, '_evict_cached_agent_at_boundary', None) or authority.runner._evict_cached_agent
         evict(route)
@@ -666,6 +669,11 @@ def retire_live_sessions(authority, session_ids, *, require_fence=False):
         # So do the password managers it unlocked: this path never reaches the viewer-close settle.
         release_unlocks(sid)
         candidate = authority.sessions.pop(sid, None)
+        # And a typed sudo password: one resumed after its close, then left without closing, retired with it.
+        route = candidate.route if candidate is not None else getattr(authority, 'retired_routes', {}).get(sid, '')
+        with suppress(ImportError):  # the module may predate an update of this process
+            from terminal_backends.sudo import forget_session_sudo_password
+            forget_session_sudo_password(route)
         if candidate is None and sid in getattr(authority, 'retired_routes', ()):
             # A conversation retirement let go: its cached agent, and what the local adapter keeps for it.
             from gateway.session_retirement import forget_retired

@@ -505,6 +505,28 @@ def unwrap_error_list(body: Any) -> Any:
     return body
 
 
+# Trailing relay trace/request-id tags (e.g. new-api's ``(request id: ...)``) stripped before
+# judging whether an HTTP 400 ``upstream_error`` message is generic/opaque.
+_RELAY_REQ_ID_SUFFIX_RE = re.compile(r"\s*[\(\[]\s*(?:request|req|trace)[\s_-]*id\s*[:=][^\)\]]*[\)\]]\s*$")
+_OPAQUE_UPSTREAM_ERROR_MSG_RE = re.compile(
+    r"^(?:error|an error occurred|something went wrong|upstream_error"
+    r"|(?:internal |upstream |gateway |server |temporary |transient |unknown )?(?:server |service |provider |gateway )?error(?: occurred)?"
+    r"|upstream(?: (?:provider|service|server|request))? (?:failed|error|unavailable)"
+    r"|(?:the )?request (?:could not be completed|failed)|bad gateway|service unavailable|provider returned error)$"
+)
+
+
+def _is_opaque_upstream_error(code: str, payload: dict, body_msg: str) -> bool:
+    """HTTP 400 with structured ``upstream_error`` and an empty or generic/opaque message (#173497).
+    Relays such as new-api stamp ``type="upstream_error"`` as a default on deterministic 400s too,
+    so descriptive schema/range/policy messages stay non-retryable."""
+    err_type = str(payload.get("type") or "").strip().lower()
+    if code != "upstream_error" and err_type != "upstream_error":
+        return False
+    clean_msg = _RELAY_REQ_ID_SUFFIX_RE.sub("", body_msg.rstrip(".! ")).rstrip(".! ")
+    return not clean_msg or _OPAQUE_UPSTREAM_ERROR_MSG_RE.fullmatch(clean_msg) is not None
+
+
 # Requests or tokens per window ("x-ratelimit-limit-req-minute", "-tokens-month"), not audio seconds or pages.
 _MODEL_LIMIT_HEADER_RE = re.compile(r"x-ratelimit-limit-(?:req|requests|tokens)(?:-(?:second|minute|hour|day|month))?")
 

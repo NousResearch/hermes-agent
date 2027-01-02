@@ -203,8 +203,9 @@ def test_a_run_keeps_the_approval_limits_of_the_place_that_started_it(
     from agent.swarm.runs import create
     from hermes_constants import get_hermes_home
     config = get_hermes_home() / "config.yaml"
-    config.write_text(json.dumps({**json.loads(config.read_text(encoding="utf-8-sig")), "delegation": {
-        "subagent_auto_approve": True}, "platform_toolsets": {"webhook": ["terminal"]}}), encoding="utf-8")
+    settings = json.loads(config.read_text(encoding="utf-8-sig"))
+    settings.update(delegation={"subagent_auto_approve": True}, platform_toolsets={"webhook": ["terminal"]})
+    config.write_text(json.dumps(settings), encoding="utf-8")
     for name, value in place.items():
         monkeypatch.setenv(name, value)
     run = create(tmp_path / "audit.py", [], str(tmp_path))

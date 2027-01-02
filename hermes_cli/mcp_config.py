@@ -515,6 +515,12 @@ def _probe_single_server(
     from tools.mcp.runtime import _run_on_mcp_loop, borrowed_mcp_loop
     from tools.mcp.manager import _connect_server
     from tools.mcp.models import _parse_boolish
+    from tools.mcp import connection as _mcp_connection
+
+    # Fail fast before the MCP loop starts. find_spec can say the SDK is present
+    # while the real import still fails (#34220).
+    if not _mcp_connection._ensure_mcp_sdk():
+        raise _mcp_connection._sdk_unavailable_error(name)
 
     config = _resolve_mcp_server_config(config)
     if connect_timeout is None:

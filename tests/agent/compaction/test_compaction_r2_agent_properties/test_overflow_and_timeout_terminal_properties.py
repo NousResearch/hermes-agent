@@ -44,7 +44,7 @@
 #       overflow terminal (no continuation request, nothing seeded, a tool-result tail closed by that answer, no
 #       exhaustion); the same death on a payload-too-large error keeps the ordinary continuation.
 #   A3. A Stop during an overflow recovery pass (context-length 400 or the long-context tier 429) ends the turn
-#       interrupted with the recovery's own Stop text after the one rejected request, never failed or exhausted.
+#       interrupted with an empty reply after the one rejected request, never failed or exhausted.
 #   A4. After an overflow pass the compacted request is resent at once: no sleep and no provider-wait
 #       receipt. A pending redirect arms its own restart instead.
 #   A5. A Stop during a turn-start pass (threshold preflight or idle compaction) ends the turn interrupted with no
@@ -120,8 +120,9 @@ _a_OUTPUT_CAP = "max_tokens: 65536 > context_window: 200000 - input_tokens: 1990
 _a_OUTPUT_CAP_UNPARSED = "max_tokens exceeds the model's output limit"
 _a_STREAM_OVERFLOW = "This model's maximum context length is 128000 tokens. However, you requested 140000 tokens."
 _a_STREAM_413 = "Request payload too large (413): 5MB exceeds the 4MB limit"
-_a_RECOVERY_STOP_TEXT = "Operation interrupted: reducing the request after the provider rejected its size."
-_a_RESTART_STOP_TEXT = "Operation interrupted: waiting to retry after context compression."
+# A person's own Stop is not answered with where the runtime happened to be: the reply stays empty.
+_a_RECOVERY_STOP_TEXT = ""
+_a_RESTART_STOP_TEXT = ""
 
 
 @pytest.fixture(scope="module")

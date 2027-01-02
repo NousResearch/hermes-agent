@@ -270,7 +270,9 @@ def _run_event(run_id: str, name: str, **fields: Any) -> dict[str, Any]:
 _RUN_STATUS = {"interrupted": "cancelled", "complete": "completed", "budget_handoff": "failed", "unfinished": "failed"}
 
 
-def terminal_run_status(result: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def terminal_run_status(
+    result: dict[str, Any], *, redact_error: Optional[Callable[[str], str]] = None,
+) -> tuple[str, dict[str, Any]]:
     """Map a ``run_conversation`` result to its terminal run status and the wire fields every
     terminal event/status carries, as a table over ``classify_turn_outcome``. An interrupted turn
     is ``cancelled``; a turn that ended without finishing (unfinished, or the iteration budget's
@@ -284,6 +286,20 @@ def terminal_run_status(result: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     }
     if not finished and result.get("turn_exit_reason"):
         fields["turn_exit_reason"] = str(result["turn_exit_reason"])
+    if interrupted:
+        # A cancelled run with no reply always says why, so clients never show bare "Run interrupted" /
+        # empty content. A partial reply stays the output and is never copied into ``error`` (ADR-003):
+        # there ``error`` carries only the cause of a system stop, and is absent for a person's.
+        # Redaction is applied by public callers exactly like the failed branch.
+        from agent.interrupt_control import ensure_interrupt_result_text, is_partial_reply, system_stop_notice
+
+        final_text = result.get("final_response")
+        text = system_stop_notice(result)
+        if text is None and not is_partial_reply(final_text):
+            fallback = final_text if isinstance(final_text, str) and final_text.strip() else result.get("error")
+            text = ensure_interrupt_result_text(result, final_response=fallback)
+        if text:
+            fields["error"] = redact_error(text) if redact_error is not None else text
     if result.get("pending_steer"):
         # Undelivered steer text rides on every terminal event/status for client replay.
         fields["pending_steer"] = result["pending_steer"]
@@ -1263,7 +1279,7 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
             result = {}
         # The committed outcome decides: a stop issued over WS by another viewer interrupts
         # this run just as much as one issued through this adapter's own /stop.
-        status, fields = terminal_run_status(result)
+        status, fields = terminal_run_status(result, redact_error=_redact_api_error_text)
         if status == "cancelled":
             _finish("cancelled", fields)
         elif result.get("failed"):

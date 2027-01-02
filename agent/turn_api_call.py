@@ -15,7 +15,7 @@ import time
 from typing import Any, Dict, Optional
 
 from agent.error_classifier import FailoverReason
-from agent.interrupt_control import note_model_dispatch
+from agent.interrupt_control import interrupt_issuer, interrupted_display_metadata, note_model_dispatch
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
@@ -236,12 +236,15 @@ def handle_api_interrupt(
         # The interrupted row is replayed next turn; looped bytes there re-seed the loop
         # (#112764). Same hidden shape as the redirect placeholder: nothing visible in the
         # transcript, a neutral api_content so the pre-call sanitizer does not re-heal it.
-        append_message(messages, {**hidden_interrupt_placeholder_row(), "finish_reason": "interrupted"})
+        append_message(messages, {
+            **hidden_interrupt_placeholder_row(), "finish_reason": "interrupted",
+            "display_metadata": interrupted_display_metadata(interrupt_issuer(agent)),
+        })
         final_response = REPETITION_LOOP_INTERRUPTED
     elif _partial:
         append_message(messages, {
             "role": "assistant", "content": _partial, "finish_reason": "interrupted",
-            "display_metadata": {"interrupted": True},
+            "display_metadata": interrupted_display_metadata(interrupt_issuer(agent)),
         })
         final_response = _partial
         # The endpoint answered and the transcript keeps the reply: the Codex Persistent updates it carried stay

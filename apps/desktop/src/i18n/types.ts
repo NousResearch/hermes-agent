@@ -4558,6 +4558,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** A reply paused for an automatic continuation (store/paused-replies.ts). */
       responseContinuing: string
       responseStopped: string
+      /** A reply the system stopped; `cause` is the backend's own words ("gateway shutdown"). */
+      responseStoppedBy: (cause: string) => string
+      /** Notices on a stopped turn that never got a reply (store/session-no-reply.ts). */
+      stoppedByUserNoReply: string
+      stoppedUnknownReason: string
       /** Greyed notice on a safety-refused turn kept for display, used when the
        *  backend sent none in display_metadata.content_refused.notice. */
       contentRefusedNotice: string

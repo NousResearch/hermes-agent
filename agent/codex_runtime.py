@@ -601,6 +601,25 @@ def _close_codex_session(agent) -> None:
 CODEX_TURN_INTERRUPTED_EXIT = "codex_turn_interrupted"
 
 
+def _capture_interrupt_attribution(agent, active: bool = True) -> dict[str, str]:
+    """Classified ``turn_exit_reason`` / ``tool_interrupt_reason`` before the interrupt is cleared. Only a system
+    producer is named in ``turn_exit_reason``, as at the loop's abort exit (``interrupted_turn_result``).
+
+    ``_consume_user_interrupt`` calls ``clear_interrupt()``, which wipes the agent-level reason,
+    so capture it first: an unattributed interrupted result would otherwise read as a system
+    stop at result-only boundaries instead of the user's Stop (ADR-001).
+    """
+    if not (active and getattr(agent, "_interrupt_requested", False)):
+        return {}
+    from agent.interrupt_control import interrupt_attribution, interrupt_stop_cause
+
+    raw_reason = getattr(agent, "_tool_interrupt_reason", None)
+    exit_reason, tool_reason = interrupt_attribution(raw_reason)
+    if interrupt_stop_cause(exit_reason, tool_reason) is None:
+        return {"tool_interrupt_reason": tool_reason}
+    return {"turn_exit_reason": exit_reason, "tool_interrupt_reason": tool_reason}
+
+
 def _consume_user_interrupt(agent, active: bool = True) -> tuple[bool, Any]:
     """(user_interrupted, interrupt_message); clears the agent-level interrupt so a hard
     stop cannot poison the next turn (mirrors the conversation-loop finalizer)."""
@@ -814,21 +833,23 @@ def _redact_projected_assistant_row(message: dict[str, Any]) -> None:
     redact_reasoning_fields(message)
 
 
-def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]]) -> bool:
-    """Splice the projected messages into ``messages`` and flush them to the session DB; True when the
-    rows are durable in the session DB (the codex thread binding may then be published).
+def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]], *, closing_text: Any = None,
+                                stop_cause: str | None = None) -> bool:
+    """Splice the projected messages into ``messages``, close an interrupted tail, and flush them
+    to the session DB; True when the rows are durable in the session DB (the codex thread binding
+    may then be published).
 
     Bypasses conversation_loop's per-step _persist_session(); the flush dedups via _DB_PERSISTED_MARKER so
     only the new codex rows are written. The agent stays the sole persister (agent_persisted=True): a
     gateway re-write would re-INSERT the user turn."""
-    if not turn.projected_messages:
+    projected_messages = list(turn.projected_messages or [])
+    if not projected_messages and not closing_text:
         return False
     from agent.message_metadata import append_message
-    projected_messages = turn.projected_messages
     # Turn-start persistence owns the accepted input. Codex's leading user item
     # only echoes its coerced wire text; later/nonmatching events remain real.
     submitted_user_text = getattr(turn, "submitted_user_text", None)
-    first = projected_messages[0]
+    first = projected_messages[0] if projected_messages else {}
     if (submitted_user_text is not None and first.get("role") == "user"
             and first.get("content") == submitted_user_text):
         projected_messages = projected_messages[1:]
@@ -837,6 +858,11 @@ def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]]) -> 
         append_message(messages, projected_message)
         if projected_message.get("role") == "assistant":
             turn_tool_tally.count_issued(agent, projected_message)
+    if closing_text:
+        # The surfaced stop line (reasoned system stop, or a real partial on a user stop) must
+        # be the durable closing assistant row, not only what the gateway delivers (ADR-002).
+        from agent.message_sanitization import close_interrupted_turn_tail
+        close_interrupted_turn_tail(messages, closing_text, stop_cause=stop_cause)
     if getattr(agent, "_session_db", None) is None:
         return False
     flush_ok = False
@@ -939,20 +965,40 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         _close_codex_session(agent)
         # A failed thread start lands here, not in the session's own error formatter: same masking as there.
         detail = redact_sensitive_text(str(exc), force=True, redact_url_credentials=True)
+        attribution = _capture_interrupt_attribution(agent)
         return _turn_result(
             _consume_user_interrupt(agent), messages, api_calls=0, completed=False,
             error=detail or type(exc).__name__,
             final_response=f"Codex app-server turn failed: {detail}. Fall back to default runtime with `/model --runtime auto`.",
+            **attribution,
         )
+    attribution = _capture_interrupt_attribution(agent, turn.interrupted)
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
+    # A turn the server ended without a user interrupt or an error still names why it stopped: a missing
+    # reason reads as iteration-budget exhaustion to a parent (``child_run._unfailed_exit_reason``).
+    server_stop = turn.interrupted and turn.error is None and not interrupt[0]
+    if server_stop:
+        attribution = {"turn_exit_reason": CODEX_TURN_INTERRUPTED_EXIT}
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
     # silence alone no longer retires — it only logs a warning (#112928).
     retire = bool(getattr(turn, "should_retire", False))
     try:
         reply = _transform_codex_reply(agent, turn, turn_id)
+        closing_text = stop_cause = None
+        if turn.interrupted:
+            from agent.interrupt_control import interrupt_stop_cause, interrupted_result_text
+            reply["final_response"] = interrupted_result_text(
+                reply.get("final_response") or "",
+                attribution.get("turn_exit_reason"),
+                attribution.get("tool_interrupt_reason"),
+                interrupt_message=interrupt[1],
+            )
+            closing_text = reply["final_response"]
+            stop_cause = interrupt_stop_cause(
+                attribution.get("turn_exit_reason"), attribution.get("tool_interrupt_reason"))
         # The binding is published only once the transcript it belongs to is durable, and never for a
         # retired thread (the next agent would only resume into the same wedge).
-        if _persist_projected_messages(agent, turn, messages) and not retire:
+        if _persist_projected_messages(agent, turn, messages, closing_text=closing_text, stop_cause=stop_cause) and not retire:
             _store_codex_thread_id(agent, turn.thread_id)
         usage_result = _finish_codex_turn(
             agent, turn, messages, original_user_message=original_user_message,
@@ -963,14 +1009,11 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         if retire:
             logger.warning("codex app-server session retired (turn error: %s)", turn.error)
             _close_codex_session(agent)
-    # A turn the server ended without a user interrupt or an error still names why it stopped: a missing
-    # reason reads as iteration-budget exhaustion to a parent (``child_run._unfailed_exit_reason``).
-    server_stop = turn.interrupted and turn.error is None and not interrupt[0]
     return _turn_result(
         interrupt, messages, api_calls=1, completed=not turn.interrupted and turn.error is None, error=turn.error,
         # We flushed the projected rows ourselves (agent_persisted); the gateway must skip its own DB write.
         agent_persisted=True, codex_thread_id=turn.thread_id, codex_turn_id=turn.turn_id, **reply, **usage_result,
-        **({"turn_exit_reason": CODEX_TURN_INTERRUPTED_EXIT} if server_stop else {}),
+        **attribution,
     )
 
 

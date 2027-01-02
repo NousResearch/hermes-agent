@@ -32,7 +32,8 @@ from gateway.session_persistence import authority_persistence
 from gateway.session_busy_controls import accept_person_input
 from gateway.session_runtime_workers import cancel_turn_warmup, track_mutation, tracked_write
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
-from gateway.session_worker_return import clear_worker_returned, spare_finished_agent, worker_returned
+from gateway.session_worker_return import (
+    clear_turn_latches, clear_worker_returned, latch_stop, spare_finished_agent, worker_returned)
 from gateway.user_device_bridge import note_connection as note_device_connection, release_if_not_local
 from agent.stream_diag import TurnTrace, park_turn_trace
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
@@ -240,6 +241,8 @@ class SessionAuthority:
         # session -> (generation, reason): a gateway restart/shutdown Stop latched before that generation's agent
         # or managed worker existed; it labels the adopted agent's interrupt, or a pre-bootstrap result (GW-22).
         self.pending_stop_causes = {}
+        # session -> (generation, tool_reason): any other system issuer of a latched Stop (an API client that left).
+        self.pending_stop_reasons = {}
         # session -> (generation, [(text, voice, client)]) accepted before that generation adopted an agent;
         # adopt_agent hands it to that agent (never a later generation's), the drain drops the rest.
         self.pending_steers = {}
@@ -1350,11 +1353,12 @@ class SessionAuthority:
             row = admission_row(await authority_persistence(self).aio.admissions.get(admission_id=requested))
         return self._receipt(row)
 
-    async def interrupt(self, actor, ref, generation, *, on_stopped=None):
+    async def interrupt(self, actor, ref, generation, *, on_stopped=None, tool_reason=None):
+        """``tool_reason`` names the system producer that asked; ``None`` is the person's own Stop."""
         self.authorize(actor, ref, 'session:control')
         if generation is not None and self.sessions[ref.session_id].returned_generation == generation:
             from gateway.session_claim_return import stop_returned
-            return await stop_returned(self, actor, ref, self.sessions[ref.session_id], on_stopped)
+            return await stop_returned(self, actor, ref, self.sessions[ref.session_id], on_stopped, tool_reason)
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise stale_generation(handle)
@@ -1370,9 +1374,8 @@ class SessionAuthority:
                 parent = agent if returned and adopted_generation == generation else None
                 if returned or adopted_generation != generation:
                     agent = None if returned else self.agent(ref)
-                    if not returned and not self._runs_own_agent(ref):
-                        # Accepted before its turn adopted an agent: the one it adopts must obey this Stop.
-                        self.pending_stops[ref.session_id] = generation
+                    if not returned and not self._runs_own_agent(ref):  # the agent it adopts must obey this Stop
+                        latch_stop(self, ref.session_id, generation, tool_reason)
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
                     parent, agent = spare_finished_agent(self, ref.session_id, generation, agent)
@@ -1382,7 +1385,7 @@ class SessionAuthority:
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:  # aborts compression too; before any await, so a hold error never skips it
-            request_hard_interrupt(agent)
+            request_hard_interrupt(agent, tool_reason=tool_reason)
         if parent is not None:
             request_children_hard_interrupt(parent)
         if stopped:  # a turn still in setup (slow ``@url:`` references) has no agent to obey the latch
@@ -1861,10 +1864,7 @@ class SessionAuthority:
             with live.event_stream.lock:
                 live.event_stream.execution = {}
                 live.event_stream.turn_segments = None
-            self.pending_stops.pop(ref.session_id, None)
-            self.pending_stop_causes.pop(ref.session_id, None)
-            self.pending_steers.pop(ref.session_id, None)
-            self.adopted.pop(ref.session_id, None)
+            clear_turn_latches(self, ref.session_id)
             # An automation turn nobody waits on settles here, at the exit that fenced it (GW-10),
             # so the followers already queued run in this drain; a person's turn still pauses.
             # A /discard can resolve the row first; its wake only marks this still-running drain.

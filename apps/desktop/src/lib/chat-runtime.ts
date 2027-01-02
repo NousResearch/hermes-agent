@@ -52,6 +52,7 @@ export function createClientSessionState(
     deferredBatchPrompt: false,
     pendingBranchGroup: null,
     interrupted: false,
+    interruptedByUser: false,
     interimBoundaryPending: false,
     needsInput: false,
     runtimeStartedAt: Date.now(),
@@ -490,7 +491,10 @@ function failedTurnRetryMeta(
 
 // The thread's stopped mark (AssistantMessage's StoppedNotice). A reply the next
 // turn went on with keeps `interrupted` but is not drawn as stopped.
-const stoppedMark = (message: ChatMessage) => (message.interrupted && !message.continued ? { interrupted: true } : {})
+const stoppedMark = (message: ChatMessage) =>
+  message.interrupted && !message.continued
+    ? { interrupted: true, ...(message.stopCause ? { stopCause: message.stopCause } : {}) }
+    : {}
 
 // Every stored row of the turn and its user rows (prompt, then steers), from its
 // completion receipt. The live copy of a turn binds stored ids to few of its

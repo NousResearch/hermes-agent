@@ -72,6 +72,13 @@ def request_hard_interrupt(
     return True
 
 
+def request_labelled_interrupt(agent: Any, message: str, *, tool_reason: str) -> None:
+    """A plain (not hard) interrupt that names its system producer. An agent whose ``interrupt`` predates
+    the label is stopped without it: a ``TypeError`` here would leave it running."""
+    label = {"tool_reason": tool_reason} if _accepts_keyword(agent.interrupt, "tool_reason") else {}
+    agent.interrupt(message, **label)
+
+
 def request_children_hard_interrupt(agent: Any) -> None:
     """Stop only the children *agent* registered (background reviews, plugin session forks), never
     *agent* itself: they can outlive its turn, which a caller has already seen return."""

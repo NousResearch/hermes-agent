@@ -96,9 +96,10 @@ def test_stop_racing_the_last_failing_result_has_one_cause(tmp_path, stop, flush
             result = agent.run_conversation("do the task")
 
         assert len(requests) == 1, "nothing may be sent to the model after the stop"
-        # No success verdict: at most the finalizer's own "no reply" explainer, never a model answer.
+        # No success verdict: at most the finalizer's own "no reply" explainer or what stopped it, never a model answer.
         assert result["completed"] is False
-        assert not result.get("final_response") or result["final_response"].startswith("⚠️ No reply")
+        stop_line = "Operation interrupted: system stop (gateway shutdown)." if stop == "gateway_shutdown" else ""
+        assert result.get("final_response") in (None, "", stop_line) or result["final_response"].startswith("⚠️ No reply")
         assert result["interrupted"] or result["failed"]
         reason = str(result["turn_exit_reason"])
         assert reason.startswith("session_persistence_failed" if flush_fails else "interrupted"), reason

@@ -66,6 +66,19 @@ def test_other_endings_get_no_restart_notice():
     assert 'warning' not in _publish('interrupted')
 
 
+def test_a_partial_reply_the_system_cut_short_says_why_beside_it():
+    def frame(text, **result):
+        return _publish('interrupted', {'result': {'interrupted': True, 'final_response': text, **result}})
+
+    system = {'turn_exit_reason': 'interrupted_during_api_call(session_turn_lease_lost)',
+              'tool_interrupt_reason': 'session turn lease lost'}
+    assert frame('partial reply', **system)['warning'] == (
+        'Operation interrupted: system stop (session turn lease lost).')
+    assert frame('partial reply', **system)['text'] == 'partial reply'
+    assert 'warning' not in frame('partial reply', turn_exit_reason='interrupted_during_api_call',
+                                  tool_interrupt_reason='user sent a new message')
+
+
 def test_a_turn_warning_is_not_overwritten():
     captured = _cause('Gateway restarting', local_viewer=True, warning='own warning')
     assert _publish('interrupted', captured)['warning'] == 'own warning'

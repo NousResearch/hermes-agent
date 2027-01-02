@@ -975,6 +975,10 @@ class GatewayTurnPersistenceMixin:
             logger.info("Suppressing intentional silence marker for session %s", session_entry.session_id)
             response = ""
 
+        # A system stop that cut the reply short says so under it; the reply itself (stored, spoken, handed to
+        # hooks) stays the model's words.
+        from gateway.run_turn_replies import chat_partial_stop_notice, send_stop_notice
+        stop_notice = chat_partial_stop_notice(source, agent_result, response)
         adapter = self._delivery_adapter_for(source)
         # Realtime supervisor consult: hand the result back to the voice model (it speaks its
         # own summary) instead of TTS-ing the reply.
@@ -1029,13 +1033,17 @@ class GatewayTurnPersistenceMixin:
                     await adapter.send(source.chat_id, _footer_line, metadata=self._event_thread_metadata(event, source))
                 except Exception as _e:
                     logger.debug("trailing footer send failed: %s", _e)
+            if stop_notice and adapter:
+                await send_stop_notice(adapter, source.chat_id, stop_notice,
+                                       self._event_thread_metadata(event, source))  # ty: ignore[missing-attribute]
             # Return None so the body isn't sent twice; stash the delivered text on the event for the
             # /loop and /goal hooks that read the return value.
             with suppress(Exception):
                 event._streamed_final_response = str(response or "")
             return None
 
-        return response
+        from gateway.runtime_footer import append_reply_line
+        return append_reply_line(response, stop_notice) if stop_notice else response
 
     # Chat-side next steps keyed by HTTP status; Hermes commands only (/login is the gateway's own
     # sign-in, `{relogin}` the profile-aware host equivalent, filled from the turn's agent provider).

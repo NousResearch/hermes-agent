@@ -251,12 +251,20 @@ class HostSupervisor:
             raise
         return request_id
 
-    def interrupt(self, sid: str, *, request_id: str | None = None, stop: bool = True) -> None:
+    def interrupt(
+        self, sid: str, *, request_id: str | None = None, stop: bool = True,
+        tool_reason: str | None = None, hook_reason: str | None = None,
+    ) -> None:
         """``stop``: the user's Stop, which advanced the parent's queue generation; False for a busy correction,
-        which only interrupts the live turn (the child neither cancels a starting turn nor advances its own)."""
+        which only interrupts the live turn (the child neither cancels a starting turn nor advances its own).
+        ``tool_reason`` / ``hook_reason`` name a system stop's issuer; both are left off a person's own Stop."""
         self.start()
-        self._send_frame(
-            {"type": "interrupt", "sid": sid, "request_id": request_id or uuid.uuid4().hex, "stop": stop})
+        frame = {"type": "interrupt", "sid": sid, "request_id": request_id or uuid.uuid4().hex, "stop": stop}
+        if tool_reason is not None:
+            frame["tool_reason"] = tool_reason
+        if hook_reason is not None:
+            frame["hook_reason"] = hook_reason
+        self._send_frame(frame)
 
     def has_pending_turn(self, sid: str) -> bool:
         """True when a host completion callback is still registered for ``sid``.

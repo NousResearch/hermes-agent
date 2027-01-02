@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from agent.i18n import t
+from gateway.run_turn_replies import deliver_queued_followup_first_response, _unexpected_silence_reply
 from agent.session_activity import format_iteration_progress
 from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE, stamp_failure
 from contextlib import nullcontext, suppress
@@ -85,12 +86,6 @@ def _tool_call_logger() -> logging.Logger:
             tool_logger.propagate = False
             tool_logger.addHandler(handler)
     return tool_logger
-
-
-
-def _unexpected_silence_reply() -> str:
-    """Reply when the model returned only a silence marker for a message that needed an answer."""
-    return t("gateway.errors.unexpected_silence")
 
 
 def hygiene_no_commit_reason(agent) -> str:
@@ -1540,13 +1535,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             self._requeue_at_depth_cap(session_key, source, pending_event, pending)
             return turn_ctx.result_holder[0] or {"final_response": response, "messages": history}
 
-        # Interrupted: discard the response ("Operation interrupted." is noise).
-        if not result.get("interrupted"):
-            # Register this turn's bubble cleanup BEFORE the first-response delivery pops and awaits
-            # the post-delivery callback: the follow-up returns early, so the normal-path
-            # registration after it would never run and the bubbles stayed up.
-            register_bubble_cleanup(response, turn_ctx)
-            await self._run_agent_deliver_first_response(turn_ctx, adapter, response, result, stream_task)
+        # User steers have a queued reply; system stops surface their reason before the follow-up.
+        await deliver_queued_followup_first_response(
+            self, turn_ctx, adapter, response, result, stream_task, register_bubble_cleanup,
+        )
         if finish_without_recursion(self, session_id, session_key, source, pending_event, pending):
             return result
 

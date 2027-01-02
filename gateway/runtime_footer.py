@@ -147,6 +147,13 @@ class FooteredReply(str):
         return (self[:self._text_len], self[self._text_len + 2:]), {}
 
 
+def append_reply_line(reply: str, line: str) -> str:
+    """``line`` as a paragraph under the reply's own text, above a runtime footer it carries."""
+    if isinstance(reply, FooteredReply):
+        return FooteredReply(f"{reply[:reply._text_len]}\n\n{line}", reply.runtime_footer)
+    return f"{reply}\n\n{line}"
+
+
 class _FooterCaption(str):
     """A photo caption that carries the runtime footer (``caption_with_footer``)."""
     runtime_footer: str

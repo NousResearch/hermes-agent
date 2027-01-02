@@ -51,6 +51,7 @@ from hermes_cli.fallback_config import get_fallback_chain, scoped_fallback_chain
 from hermes_time import now as _hermes_now, safe_strftime
 from agent.delegation_context import (
     enter_non_dispatcher_owned_context, exit_non_dispatcher_owned_context)
+from agent.interrupt_compat import request_labelled_interrupt
 from agent.memory_provider import ctx_bound
 from agent.session_activity import AwakeIdleMeter
 from agent.turn_failure_copy import is_max_iteration_handoff
@@ -1895,7 +1896,7 @@ def _run_agent_with_watchdog(
             return
         reason = cancel_reason(cancel_event)
         if agent is not None and hasattr(agent, "interrupt"):
-            agent.interrupt(f"Cron run stopped: {reason}")
+            request_labelled_interrupt(agent, f"Cron run stopped: {reason}", tool_reason="cron fire claim lost")  # not the user's Stop
         raise RuntimeError(f"Cron job '{job_name}' was stopped: {reason}")
 
     def _heartbeat_run_claim_if_due():

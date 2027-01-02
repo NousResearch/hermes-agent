@@ -6,7 +6,7 @@ Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO
 import contextlib
 import logging
 import threading
-from typing import Any, Literal, NamedTuple, Optional
+from typing import Any, Literal, NamedTuple, Optional, TypeGuard
 
 from agent.interrupt_compat import request_hard_interrupt
 from tools.context import request_yield as _request_yield
@@ -24,6 +24,41 @@ _REASON_USER_INTERRUPT = "user interrupt"
 USER_INTERRUPT_REASONS = frozenset({_REASON_HARD_STOP, _REASON_NEW_MESSAGE, _REASON_USER_INTERRUPT})
 # ``tool_reason`` the gateway's restart/shutdown stop passes (gateway.run._INTERRUPT_TOOL_REASON_GATEWAY_SHUTDOWN).
 _REASON_GATEWAY_SHUTDOWN = "gateway shutdown"
+
+# Bare transcript placeholder used only when no reason can be reconstructed (legacy).
+# User-facing surfaces must never show this alone — always prefer format_interrupt_user_text().
+BARE_INTERRUPT_PLACEHOLDER = "Operation interrupted."
+INTERRUPT_USER_PREFIX = "Operation interrupted:"
+# Runtime cancellation sentinel written while a model request is in flight; it is
+# metadata, not an answer, so it is classified as reasonless even though it carries a
+# prefix. Callers that hold only a result dict read this same owner.
+INTERRUPT_WAITING_FOR_MODEL_STEM = "Operation interrupted: waiting for model response"
+INTERRUPT_WAITING_FOR_MODEL_PREFIX = f"{INTERRUPT_WAITING_FOR_MODEL_STEM} ("
+# Synthetic interrupt-site copy (retry/backoff/overflow/recovery pauses). It is runtime
+# metadata, never a real partial answer, and must not hide the recorded cause or leak on a
+# deliberate user Stop. Keep in one place so every surface classifies the same strings.
+INTERRUPT_SITE_PREFIXES = (INTERRUPT_USER_PREFIX, "Operation interrupted during ")
+# One stable fallback for every surface when no cause was recorded. Never a session
+# id or a log path: those belong to the logs, not the transcript.
+INTERRUPT_UNKNOWN_REASON_TEXT = "the turn stopped before a reason was recorded"
+# Plain user-facing copy for human-caused reasons (never raw internal reason codes).
+USER_REASON_COPY = {
+    _REASON_HARD_STOP: "stopped by user",
+    _REASON_NEW_MESSAGE: "stopped for a new user message",
+    _REASON_USER_INTERRUPT: "stopped by user",
+}
+
+# Machine exit-reason → short human phrase for the user-visible interrupt line.
+_EXIT_REASON_USER_PHRASES = (
+    ("interrupted_by_user", "stopped by user"),
+    ("client_gone", "client disconnected"),
+    ("ws_orphan_reap", "websocket session reaped (orphan)"),
+    ("background_review_superseded", "background review superseded"),
+    ("gateway_shutdown", "gateway shutdown"),
+    ("sse_client_disconnected", "SSE client disconnected"),
+    ("session_ended", "session ended"),
+    ("codex_turn_interrupted", "Codex ended the turn"),
+)
 
 
 def _interrupt_reason(agent) -> Optional[str]:
@@ -130,6 +165,419 @@ def interrupted_by_system_reason(agent) -> Optional[str]:
     Read it before the turn-end settlement clears the interrupt."""
     issuer = interrupt_issuer(agent)
     return f"interrupted_by_system({issuer})" if issuer else None
+
+
+def is_interrupt_waiting_sentinel(text) -> bool:
+    """True when ``text`` is the runtime wait-for-model cancellation sentinel (any elapsed suffix)."""
+    return isinstance(text, str) and text.strip().startswith(INTERRUPT_WAITING_FOR_MODEL_STEM)
+
+
+def is_bare_interrupt_text(text) -> bool:
+    """True when ``text`` carries no reason: empty, the legacy bare placeholder, or the wait sentinel."""
+    if text is None:
+        return True
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if not stripped or is_interrupt_waiting_sentinel(stripped):
+        return True
+    return stripped in {BARE_INTERRUPT_PLACEHOLDER, "Operation interrupted", "Operation interrupted…"}
+
+
+def is_synthetic_interrupt_text(text) -> bool:
+    """True for synthetic interrupt status/site copy (bare placeholder, wait sentinel, or any
+    ``Operation interrupted: …`` / ``Operation interrupted during …`` line) — never a real reply."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    stripped = text.strip()
+    return is_bare_interrupt_text(stripped) or stripped.startswith(INTERRUPT_SITE_PREFIXES)
+
+
+def is_reasoned_interrupt_text(text) -> TypeGuard[str]:
+    """True for a reasoned stop line this owner produces (``system stop (...)``, an API-call
+    reason, the canonical unknown, plain user-stop copy, or a humanized exit phrase) — as
+    opposed to stale synthetic site copy or a real prose reply."""
+    body = _interrupt_line_body(text)
+    if body is None:
+        return False
+    if body.startswith(("system stop (", "interrupted during API call")):
+        return True
+    allowed = _REASONED_LINE_BODIES
+    return all(segment.strip() in allowed for segment in body.split("; "))
+
+
+def _interrupt_line_body(text) -> Optional[str]:
+    if not isinstance(text, str) or not text.strip():
+        return None
+    stripped = text.strip()
+    if not stripped.startswith(INTERRUPT_USER_PREFIX + " "):
+        return None
+    body = stripped[len(INTERRUPT_USER_PREFIX):].strip()
+    return body[:-1].strip() if body.endswith(".") else body
+
+
+def _is_user_stop_copy_body(body: str) -> bool:
+    user_phrases = set(USER_REASON_COPY.values())
+    return bool(body) and all(segment.strip() in user_phrases for segment in body.split("; "))
+
+
+def is_system_reasoned_interrupt_text(text) -> bool:
+    """True for a reasoned line that attributes the stop to a producer (not user copy/unknown)."""
+    body = _interrupt_line_body(text)
+    if body is None or body == INTERRUPT_UNKNOWN_REASON_TEXT or _is_user_stop_copy_body(body):
+        return False
+    return is_reasoned_interrupt_text(text)
+
+
+_REASONED_LINE_BODIES = {
+    INTERRUPT_UNKNOWN_REASON_TEXT,
+    *USER_REASON_COPY.values(),
+    *(phrase for _code, phrase in _EXIT_REASON_USER_PHRASES),
+}
+
+
+_RAW_INTERNAL_REASON_CODES = frozenset({
+    *USER_INTERRUPT_REASONS,
+    *{reason.replace(" ", "_") for reason in USER_INTERRUPT_REASONS},
+    "interrupted",
+})
+
+
+def is_raw_internal_reason_code(text) -> bool:
+    """True when ``text`` is a bare internal interrupt reason code, never user copy (ADR-001)."""
+    return isinstance(text, str) and text.strip().lower() in _RAW_INTERNAL_REASON_CODES
+
+
+def is_partial_reply(text) -> TypeGuard[str]:
+    """True when an interrupted turn's text is model prose the user may keep: not empty, not runtime
+    interrupt copy, not a raw reason code."""
+    return (
+        isinstance(text, str) and bool(text.strip())
+        and not is_synthetic_interrupt_text(text) and not is_raw_internal_reason_code(text)
+    )
+
+
+def is_interrupt_status_text(text) -> bool:
+    """True for runtime interrupt status lines (bare placeholder, wait sentinel, or a
+    synthetic ``Operation interrupted: …`` / ``Operation interrupted during …`` site line) —
+    metadata for surfaces with their own stop state."""
+    return is_synthetic_interrupt_text(text)
+
+
+def humanize_reason_code(reason) -> Optional[str]:
+    """Snake_case machine code → words; the one fallback every reason humanizer shares."""
+    if not reason:
+        return None
+    text = str(reason).strip()
+    if not text:
+        return None
+    return text.replace("_", " ")
+
+
+def _exit_reason_issuer(turn_exit_reason) -> Optional[str]:
+    """Issuer slug embedded in ``interrupted_by_system(…)`` / ``interrupted_during_api_call(…)``."""
+    for prefix in ("interrupted_by_system(", "interrupted_during_api_call("):
+        if turn_exit_reason.startswith(prefix) and turn_exit_reason.endswith(")"):
+            return turn_exit_reason[len(prefix):-1].strip() or None
+    return None
+
+
+def humanize_turn_exit_reason(turn_exit_reason) -> Optional[str]:
+    """Map a known machine ``turn_exit_reason`` to a short human phrase, or None when unknown/empty.
+
+    Unknown exit codes are deliberately not echoed to users: they are internal enums, and the
+    canonical unknown fallback is clearer and stable. Only exact known codes match — a future
+    ``client_gone_late`` is not claimed as ``client disconnected``.
+    """
+    if not turn_exit_reason:
+        return None
+    reason = str(turn_exit_reason).strip()
+    if not reason:
+        return None
+    if reason.startswith("interrupted_by_system(") and reason.endswith(")"):
+        issuer = reason[len("interrupted_by_system("):-1].strip() or "system"
+        return f"system stop ({issuer.replace('_', ' ')})"
+    if reason.startswith("interrupted_during_api_call(") and reason.endswith(")"):
+        detail = reason[len("interrupted_during_api_call("):-1].strip()
+        return f"interrupted during API call ({detail.replace('_', ' ')})" if detail else "interrupted during API call"
+    for code, phrase in _EXIT_REASON_USER_PHRASES:
+        if reason == code:
+            return phrase
+    return None
+
+
+def _system_reasoned_text_matches_exit(text, turn_exit_reason) -> bool:
+    """True when a kept system-reasoned line names the same cause as ``turn_exit_reason``.
+
+    A structural match is not enough: a line left over from an earlier cause (e.g. a
+    ``gateway shutdown`` line surviving when the recorded exit is ``client_gone``) must be
+    rebuilt from the recorded attribution rather than kept verbatim.
+    """
+    expected = humanize_turn_exit_reason(turn_exit_reason)
+    body = _interrupt_line_body(text)
+    if not expected or body is None:
+        return False
+    wanted = {expected.rstrip(".").casefold()}
+    # The same producer reads ``system stop (…)`` or ``interrupted during API call (…)`` by stop site.
+    if issuer := _exit_reason_issuer(str(turn_exit_reason).strip()):
+        wanted.add(f"system stop ({humanize_reason_code(issuer)})".casefold())
+    return any(segment.strip().casefold() in wanted for segment in body.split("; "))
+
+
+def interrupt_reason_phrase(tool_reason) -> Optional[str]:
+    """User reasons map to plain copy; any other recorded producer is a ``system stop (…)``."""
+    if not tool_reason:
+        return None
+    text = str(tool_reason).strip()
+    if not text:
+        return None
+    if text in USER_INTERRUPT_REASONS:
+        return USER_REASON_COPY.get(text, "stopped by user")
+    return f"system stop ({humanize_reason_code(text)})"
+
+
+def format_interrupt_user_text(
+    *,
+    final_response=None,
+    turn_exit_reason=None,
+    tool_reason=None,
+    interrupt_message=None,
+) -> str:
+    """The user-visible text of an interrupted turn: its real partial reply, else a reasoned line.
+
+    Preference order:
+    1. A real partial reply in ``final_response`` is the answer and is never replaced; its cause
+       travels separately (``interrupt_stop_cause``, ``partial_stop_notice``)
+    2. A reasoned owner line that the recorded attribution does not contradict is kept; synthetic
+       site copy and raw internal reason codes are rebuilt, never returned (ADR-001)
+    3. Trusted ``tool_reason`` from ``interrupt()`` (user reasons become plain copy)
+    4. Humanized ``turn_exit_reason``
+    5. Note that a follow-up message was queued (without echoing the full user text)
+    6. The canonical unknown line — never a session id or log path
+    """
+    if is_partial_reply(final_response):
+        return final_response.strip()
+    if is_reasoned_interrupt_text(final_response):
+        existing = final_response.strip()
+        recorded_tool_reason = str(tool_reason or "").strip()
+        if not recorded_tool_reason and not str(turn_exit_reason or "").strip():
+            return existing
+        # No tool reason to rebuild from: a producer-attributed line naming the recorded exit's
+        # own cause is already correct. User copy, the unknown line and a stale cause are rebuilt.
+        if (
+            not recorded_tool_reason
+            and is_system_reasoned_interrupt_text(existing)
+            and _system_reasoned_text_matches_exit(existing, turn_exit_reason)
+        ):
+            return existing
+
+    parts = _interrupt_reason_parts(tool_reason, turn_exit_reason, interrupt_message)
+    # De-dupe while preserving order
+    seen: set[str] = set()
+    unique: list[str] = []
+    for part in parts:
+        key = part.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(part)
+
+    body = "; ".join(unique)
+    if not body.endswith("."):
+        body = body + "."
+    return f"{INTERRUPT_USER_PREFIX} {body}"
+
+
+def _interrupt_reason_parts(tool_reason, turn_exit_reason, interrupt_message) -> list[str]:
+    """Reason clauses for ``format_interrupt_user_text``; the shared fallback is last."""
+    parts: list[str] = []
+    phrase = interrupt_reason_phrase(tool_reason)
+    if phrase:
+        parts.append(phrase)
+
+    human_exit = humanize_turn_exit_reason(turn_exit_reason)
+    # A user-reason phrase already says who stopped the turn; a system exit reason naming the
+    # same issuer as ``tool_reason`` is the same stop (e.g. an in-flight model watchdog), not a
+    # second clause. Exact duplicates are also caught by the casefold de-dupe in the caller.
+    tool_slug = str(tool_reason or "").strip().replace(" ", "_")
+    exit_issuer = _exit_reason_issuer(str(turn_exit_reason or "").strip())
+    same_issuer = bool(tool_slug and exit_issuer == tool_slug)
+    user_phrase = parts and str(tool_reason or "").strip() in USER_INTERRUPT_REASONS
+    if human_exit and not user_phrase and not same_issuer:
+        parts.append(human_exit)
+
+    if interrupt_message and not parts:
+        # Presence of a queued follow-up only — never paste the user's next message as the reason.
+        parts.append("stopped for a new user message")
+    if not parts:
+        parts.append(INTERRUPT_UNKNOWN_REASON_TEXT)
+    return parts
+
+
+def ensure_interrupt_result_text(result: Any, *, final_response=None) -> str:
+    """Reasoned user-visible interrupt line for a result dict (the result-only boundary helper)."""
+    data = result if isinstance(result, dict) else {}
+    return format_interrupt_user_text(
+        final_response=final_response,
+        turn_exit_reason=data.get("turn_exit_reason"),
+        tool_reason=data.get("tool_interrupt_reason") or data.get("interrupt_reason"),
+        interrupt_message=data.get("interrupt_message"),
+    )
+
+
+def abort_turn_exit_reason(agent) -> tuple[str, Any]:
+    """Classify ``(turn_exit_reason, tool_interrupt_reason)`` before hard-cancel clears agent flags."""
+    issuer = interrupt_issuer(agent)
+    tool_reason = getattr(agent, "_tool_interrupt_reason", None)
+    if issuer:
+        return f"interrupted_by_system({issuer})", tool_reason
+    if tool_reason in USER_INTERRUPT_REASONS:
+        return "interrupted_by_user", tool_reason
+    # No producer and no user reason recorded: leave the exit reason unknown so the shared
+    # canonical fallback line is rendered, never an invented ``system stop (unrecorded)``.
+    return "unknown", tool_reason
+
+
+def is_user_interrupt(tool_reason, turn_exit_reason) -> bool:
+    """True when an interrupted turn was stopped by the user, not a system producer."""
+    exit_reason = str(turn_exit_reason or "")
+    if exit_reason.startswith(("interrupted_by_system(", "interrupted_during_api_call(")):
+        return False
+    if exit_reason in ("interrupted_by_user", "interrupted_during_api_call"):
+        return True
+    return str(tool_reason or "").strip() in USER_INTERRUPT_REASONS
+
+
+def is_user_interrupt_result(result: Any) -> bool:
+    """True when an interrupted result dict records a human-caused stop."""
+    data = result if isinstance(result, dict) else {}
+    if not data.get("interrupted"):
+        return False
+    return is_user_interrupt(
+        data.get("tool_interrupt_reason") or data.get("interrupt_reason"),
+        data.get("turn_exit_reason"),
+    )
+
+
+def interrupt_stop_cause(turn_exit_reason, tool_reason) -> Optional[str]:
+    """Machine slug of the system producer that stopped the turn (``session_turn_lease_lost``), or
+    ``None`` for a person's stop and when no cause was recorded. Stored on the turn's closing row as
+    ``display_metadata.stop_cause``, which the model never reads."""
+    if is_user_interrupt(tool_reason, turn_exit_reason):
+        return None
+    exit_reason = str(turn_exit_reason or "").strip()
+    if issuer := _exit_reason_issuer(exit_reason):
+        return issuer
+    if reason := str(tool_reason or "").strip():
+        return reason.replace(" ", "_")
+    return exit_reason if humanize_turn_exit_reason(exit_reason) else None
+
+
+def interrupted_display_metadata(stop_cause: Optional[str] = None) -> dict[str, Any]:
+    """The stopped mark of a turn's closing row, with the system cause when there is one."""
+    return {"interrupted": True, **({"stop_cause": stop_cause} if stop_cause else {})}
+
+
+def system_stop_notice(result: Any) -> Optional[str]:
+    """The reasoned line of a turn a system producer stopped; ``None`` for a person's stop or steer, and
+    when no cause was recorded."""
+    data = result if isinstance(result, dict) else {}
+    if not data.get("interrupted"):
+        return None
+    tool_reason = data.get("tool_interrupt_reason") or data.get("interrupt_reason")
+    if interrupt_stop_cause(data.get("turn_exit_reason"), tool_reason) is None:
+        return None
+    return ensure_interrupt_result_text(data)
+
+
+def partial_stop_notice(result: Any, text: Any) -> Optional[str]:
+    """``system_stop_notice`` to show beside ``text`` when that is a kept partial reply. ``None`` when
+    the text already is the reasoned line (or the turn has none to add)."""
+    return system_stop_notice(result) if is_partial_reply(text) else None
+
+
+def interrupted_response_needs_normalization(result: Any, response: Any) -> bool:
+    """True when an interrupted result's reply must go through the shared stop-line owner: everything
+    but a real partial reply, which stays the turn's answer."""
+    return isinstance(result, dict) and bool(result.get("interrupted")) and not is_partial_reply(response)
+
+
+def interrupted_result_text(text, turn_exit_reason, tool_reason, interrupt_message=None) -> str:
+    """The normalized ``final_response`` for an interrupted turn/result.
+
+    A real partial reply stays the answer whoever stopped the turn. Without one, system stops get
+    reasoned text and user stops stay silent (synthetic copy is never shown as assistant prose).
+    """
+    if is_user_interrupt(tool_reason, turn_exit_reason):
+        return text.strip() if is_partial_reply(text) else ""
+    return format_interrupt_user_text(
+        final_response=text, turn_exit_reason=turn_exit_reason, tool_reason=tool_reason,
+        interrupt_message=interrupt_message,
+    )
+
+
+def interrupted_turn_result(interrupt_text, messages, api_call_count, turn_exit_reason, tool_reason) -> dict:
+    """The ``interrupted`` result dict an abort exit returns, with its stop text normalized. Only a system
+    producer is named in ``turn_exit_reason``; ``tool_interrupt_reason`` records a person's stop."""
+    text = interrupted_result_text(interrupt_text, turn_exit_reason, tool_reason)
+    result = {
+        "final_response": text, "messages": messages, "api_calls": api_call_count,
+        "completed": False, "interrupted": True, "tool_interrupt_reason": tool_reason,
+    }
+    if interrupt_stop_cause(turn_exit_reason, tool_reason) is not None:
+        result["turn_exit_reason"] = turn_exit_reason
+    return result
+
+
+def interrupted_zero_call_text(result: Any, response: Any) -> Optional[str]:
+    """Text for an interrupted result with zero api calls, or None for the generic retry hint.
+
+    A system attribution surfaces its reasoned cause; a real non-synthetic lease/early-stop reply
+    is kept as-is; un-attributed empty/bare results return None so the gateway emits its hint (#44212).
+    """
+    data = result if isinstance(result, dict) else {}
+    attributed = (
+        str(data.get("turn_exit_reason") or "").strip()
+        or str(data.get("tool_interrupt_reason") or "").strip()
+        or str(data.get("interrupt_reason") or "").strip()
+    )
+    if attributed and not is_user_interrupt_result(data):
+        return ensure_interrupt_result_text(data, final_response=response)
+    return response if is_partial_reply(response) else None
+
+
+def queued_followup_stop_notice(response: Any, result: dict) -> Optional[str]:
+    """Return a reasoned system-stop notice for queued-followup delivery, else None for user steers.
+
+    A reasoned line the shaped response (what production delivers) already carries is kept; a
+    sentinel/bare value or a partial reply yields the line rebuilt from the recorded cause.
+    """
+    notice = system_stop_notice(result)
+    text = queued_followup_text(response, result)
+    if notice is None or is_partial_reply(text):
+        return notice
+    return ensure_interrupt_result_text(result, final_response=text)
+
+
+def queued_followup_text(response: Any, result: dict) -> Any:
+    """The interrupted turn's own text: the shaped response's before the raw result's."""
+    if isinstance(response, dict):
+        return response.get("final_response")
+    return response if isinstance(response, str) else result.get("final_response")
+
+
+def interrupt_attribution(tool_reason) -> tuple[str, str]:
+    """Classify a producer-supplied interrupt reason into ``(turn_exit_reason, tool_reason)``.
+
+    Empty/unattributed input defaults to the plain user Stop, matching ``interrupt()``'s own
+    default so result-only boundaries never turn a user Stop into an unknown system stop.
+    """
+    text = tool_reason.strip() if isinstance(tool_reason, str) else ""
+    if not text:
+        return "interrupted_by_user", _REASON_HARD_STOP
+    if text in USER_INTERRUPT_REASONS:
+        return "interrupted_by_user", text
+    return f"interrupted_by_system({text.replace(' ', '_')})", text
 
 
 def _fence_cancel_before_commit(fence, *, when_in_flight: bool, failure_log: str) -> None:

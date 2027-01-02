@@ -5572,6 +5572,9 @@ export const deOverrides = {
       dismissError: 'Fehler schließen',
       responseContinuing: 'Wird fortgesetzt…',
       responseStopped: 'Antwort gestoppt',
+      responseStoppedBy: (cause: string) => `Antwort gestoppt: ${cause}`,
+      stoppedByUserNoReply: 'Von dir gestoppt, bevor eine Antwort kam.',
+      stoppedUnknownReason: 'Dieser Durchlauf wurde gestoppt, bevor ein Grund erfasst wurde.',
       ...deErrorCard,
       errorCodes: {
         ...deErrorCodes,

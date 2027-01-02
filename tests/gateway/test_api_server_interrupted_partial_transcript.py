@@ -22,6 +22,7 @@ from aiohttp import ClientSession, web
 from gateway.config import PlatformConfig
 from gateway.platforms.api_server import APIServerAdapter
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
+from tests.fixtures.storage_read import transcript_rows
 
 LONG_REPLY = "".join(f"word{i} " for i in range(400))
 SHORT_REPLY = "short complete answer"
@@ -95,6 +96,7 @@ async def test_disconnected_stream_keeps_partial_reply_marked_interrupted(discon
                 async with http.get(f"http://127.0.0.1:{port}/api/sessions/{session_id}/messages") as resp:
                     rows = (await resp.json())["data"]
             store = adapter._store_beside(await adapter._ensure_store_async())
+            stored = transcript_rows(store, session_id)
             status = store.sessions.lifecycle_statuses([session_id])[session_id].value
         finally:
             await runner.cleanup()
@@ -105,5 +107,7 @@ async def test_disconnected_stream_keeps_partial_reply_marked_interrupted(discon
         assert reply_row["content"] and LONG_REPLY.startswith(reply_row["content"])
         assert len(reply_row["content"]) < len(LONG_REPLY.strip())
         assert (reply_row["finish_reason"], status) == ("interrupted", "interrupted")
+        # The reader left; nobody pressed Stop. The row says so beside the partial, in no second row.
+        assert stored[-1]["display_metadata"] == {"interrupted": True, "stop_cause": "sse_client_disconnected"}
     else:
         assert (reply_row["content"], reply_row["finish_reason"], status) == (SHORT_REPLY, "stop", "complete")

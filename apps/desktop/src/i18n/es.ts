@@ -5558,6 +5558,9 @@ export const esOverrides = {
       dismissError: 'Descartar error',
       responseContinuing: 'Continuando…',
       responseStopped: 'Respuesta detenida',
+      responseStoppedBy: (cause: string) => `Respuesta detenida: ${cause}`,
+      stoppedByUserNoReply: 'La detuviste antes de que hubiera respuesta.',
+      stoppedUnknownReason: 'Este turno se detuvo antes de que se registrara un motivo.',
       ...esErrorCard,
       errorCodes: {
         ...esErrorCodes,

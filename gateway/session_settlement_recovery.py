@@ -4,7 +4,7 @@ import logging
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
-from gateway.session_worker_return import clear_worker_returned
+from gateway.session_worker_return import clear_turn_latches, clear_worker_returned
 from persistence.authority.admissions import SteerTransfers
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
 from storage_errors import is_disk_full_error
@@ -166,12 +166,19 @@ def _publish_completion(authority, live, ref, row, settled, response, captured, 
     complete = completion_payload(row, settled, response, captured)
     if unsaved:
         complete.update(warning=unsaved, failure_reason='disk_full')
-    notice = owner_stop_notice(captured, settled['outcome'], row)
+    notice = owner_stop_notice(captured, settled['outcome'], row) or _kept_partial_notice(complete, captured)
     if notice and not complete.get('warning'):
         # ``warning`` is the slot every surface already renders on message.complete (Ink activity
         # line, Desktop toast), so a turn the owner's stop cut short says why (#134889 F1).
         complete['warning'] = notice
     live.event_stream.publish(ref.session_id, complete)
+
+
+def _kept_partial_notice(complete, captured):
+    """Why a system producer cut short the partial reply ``text`` keeps; None when ``text`` says it already."""
+    from agent.interrupt_control import partial_stop_notice
+    notice = partial_stop_notice((captured or {}).get('result'), complete.get('text'))
+    return None if notice is None or notice in complete['text'] else notice
 
 
 RESTART_INTERRUPT_NOTICE = ('Gateway restarting: this turn was interrupted and will not be run again. '
@@ -457,10 +464,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                 live.event_stream.settled_turn = live.event_stream.turn_segments if settled is not None and not discarded else None
                 live.event_stream.turn_segments = None
                 clear_worker_returned(authority, ref.session_id, row['generation'])
-            authority.pending_stops.pop(ref.session_id, None)
-            authority.pending_stop_causes.pop(ref.session_id, None)
-            authority.pending_steers.pop(ref.session_id, None)
-            authority.adopted.pop(ref.session_id, None)
+            clear_turn_latches(authority, ref.session_id)
             from gateway.session_queued_controls import publish_transfers
             publish_transfers(authority, ref, row['generation'])
             if settled is None or discarded:

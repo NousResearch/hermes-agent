@@ -269,6 +269,8 @@ The terminal status of a run is derived from how the agent's turn actually ended
 | Gateway shut down while the run was active (`/v1/runs` only) | `interrupted` | `run.interrupted` | `error: "Gateway shutdown interrupted the run."` — recorded before the agent is interrupted and never overwritten by the turn's late result; a client `/stop` still settles as `cancelled` |
 | Ended without finishing (iteration budget, truncated or partial reply) | `failed` | `run.failed` | `completed: false`, `partial` when applicable, `turn_exit_reason` (e.g. `max_iterations_reached(60/60)`), `output` with any fallback text |
 
+A cancelled run the system stopped also says why in `error` (`Operation interrupted: system stop (gateway shutdown).`), beside any partial reply in `output`. A partial reply that a person's stop cut short carries no `error`.
+
 A run is never reported as `completed` with `completed: false` or `partial: true` in the same payload. The same rule applies to `/api/sessions/{id}/chat/stream`, whose `assistant.completed` payload carries the real `completed` / `partial` / `interrupted` flags and whose terminal event is `run.completed`, `run.failed`, or `run.cancelled`.
 
 `POST /v1/runs/{id}/resolve-unknown` is a canonical-authority recovery

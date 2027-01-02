@@ -12,7 +12,7 @@ import json
 import logging
 import re
 from functools import partial
-from typing import Any, Callable, Iterable, NamedTuple
+from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, hidden_interrupt_placeholder_row
 from agent.message_metadata import DB_ROW_SNAPSHOT
@@ -314,14 +314,17 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
     return "{}"
 
 
-def close_interrupted_tool_sequence(messages: list, final_response: Any = None, *, stopped: bool = False) -> bool:
+def close_interrupted_tool_sequence(
+    messages: list, final_response: Any = None, *, stopped: bool = False, stop_cause: Optional[str] = None,
+) -> bool:
     """Append a synthetic assistant turn when an interrupted tail is a tool result: a transcript
     ending on a raw ``tool`` message makes the next user message land as ``tool → user``, an
     alternation violation strict providers (Gemini, Claude) answer by hallucinating a
     continuation. Mutates in place; True if a closing turn was appended.
 
-    Only the placeholder closes silently: with no real text (or just the bare interrupt
-    placeholder) the row is hidden from the user — ``api_content`` carries the LLM-visible
+    A runtime interrupt status line closes silently: with no real text, the bare interrupt
+    placeholder, the wait-for-model sentinel, or a synthetic ``Operation interrupted: …`` site
+    line, the row is hidden from the user — ``api_content`` carries the LLM-visible
     text (substituted at API-build time by ``substitute_api_content``), ``content=""`` +
     ``display_kind="hidden"`` keep it out of rendered transcripts, matching the
     ``_INTERRUPTED_PLACEHOLDER`` shape in ``turn_api_call.py``. A caller-supplied banner
@@ -331,22 +334,67 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     ``stopped`` (an interrupted turn: a user stop or any other interrupt, not a truncation or
     overflow exit) puts the stopped mark and ``finish_reason="interrupted"`` on the closing row, as
     ``turn_api_call.py`` does on every interrupted partial reply: it is the turn's last stored row,
-    so a reopened transcript and the session's lifecycle status still say the turn was stopped."""
+    so a reopened transcript and the session's lifecycle status still say the turn was stopped.
+    ``stop_cause`` names the system producer behind it (``interrupt_stop_cause``)."""
     last = messages[-1] if messages else None
     if not isinstance(last, dict) or last.get("role") != "tool":
         return False
     text = final_response if isinstance(final_response, str) else ""
+    from agent.interrupt_control import (
+        interrupted_display_metadata, is_bare_interrupt_text, is_reasoned_interrupt_text, is_synthetic_interrupt_text,
+    )
     from agent.message_metadata import append_message
 
     stripped = text.strip()
-    if not stripped or stripped == _INTERRUPTED_PLACEHOLDER:
+    hidden_interrupt = (
+        is_bare_interrupt_text(stripped)
+        or stripped == _INTERRUPTED_PLACEHOLDER
+        or (is_synthetic_interrupt_text(stripped) and not is_reasoned_interrupt_text(stripped))
+    )
+    if hidden_interrupt:
         row = hidden_interrupt_placeholder_row()
     else:
         row = {"role": "assistant", "content": stripped}
     if stopped:
         row["finish_reason"] = "interrupted"
-        row["display_metadata"] = {"interrupted": True}
+        row["display_metadata"] = interrupted_display_metadata(stop_cause)
     append_message(messages, row)
+    return True
+
+
+def close_interrupted_turn_tail(messages: list, final_response: Any = None, *, stop_cause: Optional[str] = None) -> bool:
+    """Persist how an interrupted turn ended (ADR-002). Returns whether a new row was appended.
+
+    A tool-result tail closes through :func:`close_interrupted_tool_sequence` (hidden marker when there
+    is no visible text). An assistant tail (the partial the model streamed before the stop) already
+    closes the turn: it takes the stopped mark and ``stop_cause``, never a second assistant row behind
+    it. Only a tail with no reply at all (a stop before the first token) gets the surfaced stop text as
+    its closing row.
+    """
+    if close_interrupted_tool_sequence(messages, final_response, stopped=True, stop_cause=stop_cause):
+        return True
+    from agent.interrupt_control import interrupted_display_metadata, is_bare_interrupt_text
+    from agent.message_metadata import append_message
+
+    text = final_response.strip() if isinstance(final_response, str) else ""
+    if is_bare_interrupt_text(text):
+        return False
+    tail = messages[-1] if messages else None
+    marks = interrupted_display_metadata(stop_cause)
+    if isinstance(tail, dict) and tail.get("role") == "assistant":
+        stored = tail.get("display_metadata") or {}
+        if marks.items() <= stored.items():
+            return False  # the exit that wrote the partial marked it already
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+
+        tail.setdefault("finish_reason", "interrupted")
+        tail["display_metadata"] = {**stored, **marks}
+        # The row may be stored already: without its marker the next flush repairs it in place.
+        tail.pop(_DB_PERSISTED_MARKER, None)
+        return False
+    append_message(messages, {
+        "role": "assistant", "content": text, "finish_reason": "interrupted", "display_metadata": marks,
+    })
     return True
 
 

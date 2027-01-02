@@ -5583,6 +5583,9 @@ export const frOverrides = {
       dismissError: "Ignorer l'erreur",
       responseContinuing: 'Reprise en cours…',
       responseStopped: 'Réponse interrompue',
+      responseStoppedBy: (cause: string) => `Réponse interrompue : ${cause}`,
+      stoppedByUserNoReply: 'Arrêté par vous avant toute réponse.',
+      stoppedUnknownReason: 'Ce tour s’est arrêté avant qu’un motif soit enregistré.',
       ...frErrorCard,
       errorCodes: {
         ...frErrorCodes,

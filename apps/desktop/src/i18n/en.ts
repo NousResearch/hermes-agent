@@ -5085,6 +5085,9 @@ export const en: Translations = {
       dismissError: 'Dismiss error',
       responseContinuing: 'Continuing…',
       responseStopped: 'Response stopped',
+      responseStoppedBy: (cause: string) => `Response stopped: ${cause}`,
+      stoppedByUserNoReply: 'Stopped by you before any reply.',
+      stoppedUnknownReason: 'This turn stopped before a reason was recorded.',
       contentRefusedNotice: "This message was refused by the model's safety filter — try a different query.",
       failedTurnRetry: {
         before: 'Your request was not processed. ',

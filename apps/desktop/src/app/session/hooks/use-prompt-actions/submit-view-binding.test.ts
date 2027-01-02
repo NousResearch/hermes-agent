@@ -7,7 +7,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import type { ClientSessionState } from '../../../types'
 
-import { rebindPaneToResumedRuntime, type ResumedRuntimeBindingDeps } from './submit'
+import { rebindPaneToResumedRuntime, type ResumedRuntimeBindingDeps, seedSubmitTurn } from './submit'
 
 const STORED = 'stored-b'
 const RESUMED_RUNTIME = 'rt-resumed'
@@ -112,4 +112,18 @@ it('never carries another conversation into the resumed runtime', (): void => {
 
   expect(resumed?.messages).toEqual([])
   expect($activeSessionId.get()).toBe(RESUMED_RUNTIME)
+})
+
+it('clears a stale interruptedByUser label when a fresh submit seeds the turn', (): void => {
+  const state: ClientSessionState = {
+    ...createClientSessionState(STORED),
+    interrupted: true,
+    interruptedByUser: true
+  }
+
+  const next = seedSubmitTurn(state, Date.now(), 'optimistic-1', null)
+
+  expect(next.busy).toBe(true)
+  expect(next.interrupted).toBe(false)
+  expect(next.interruptedByUser).toBe(false)
 })

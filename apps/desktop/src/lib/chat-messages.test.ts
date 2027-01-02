@@ -169,6 +169,26 @@ describe('toChatMessages', () => {
     expect(messages.map(message => message.interrupted)).toEqual([undefined, true, undefined, undefined])
   })
 
+  it('restores what stopped a reply the user did not stop, once', () => {
+    const stopped = (content: string) =>
+      toChatMessages([
+        { role: 'user', content: 'tell a story', timestamp: 1 },
+        {
+          role: 'assistant',
+          content,
+          timestamp: 2,
+          display_metadata: '{"interrupted": true, "stop_cause": "gateway_shutdown"}'
+        }
+      ]).at(-1)
+
+    expect(stopped('Once upon')).toMatchObject({ interrupted: true, stopCause: 'gateway shutdown' })
+
+    // A row that is only the reasoned line says it already.
+    const line = stopped('Operation interrupted: system stop (gateway shutdown).')
+    expect(line?.interrupted).toBe(true)
+    expect(line?.stopCause).toBeUndefined()
+  })
+
   it('starts a hydrated bubble at an earlier leading tool call', () => {
     const messages = toChatMessages([
       {

@@ -1917,6 +1917,7 @@
                 },
                 "registry": {
                   "enum": [
+                    "browse-apps",
                     "browse-sh",
                     "clawhub",
                     "github",
@@ -2009,6 +2010,7 @@
                 },
                 "registry": {
                   "enum": [
+                    "browse-apps",
                     "browse-sh",
                     "clawhub",
                     "github",

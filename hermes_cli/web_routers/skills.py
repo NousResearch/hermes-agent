@@ -47,6 +47,7 @@ _SKILL_HUB_SOURCE_LABELS = {
     "github": "GitHub",
     "lobehub": "LobeHub",
     "browse-sh": "browse.sh",
+    "browse-apps": "browseapps.sh",
 }
 
 

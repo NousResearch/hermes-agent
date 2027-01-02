@@ -15,7 +15,7 @@ def _flag(parser, *names, help, **kw):
 # (skills.sh) and clawhub are no longer searched; they stay so a script gets that answer, not a usage error.
 _SOURCE_CHOICES = [
     "all", "official", "skills-sh", "skills.sh", "well-known", "github", "clawhub", "lobehub", "browse-sh",
-    "nvidia", "openai", "anthropic", "huggingface", "voltagent", "gstack", "minimax"]
+    "browse-apps", "nvidia", "openai", "anthropic", "huggingface", "voltagent", "gstack", "minimax"]
 
 
 def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:

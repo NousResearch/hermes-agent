@@ -66,7 +66,7 @@ _REPO_HOSTS = {
 }
 _SKILLS_SH_PREFIXES = ("skills-sh/", "skills.sh/", "skils-sh/", "skils.sh/")
 # Identifiers these registries own: their second segment is a category, slug or host, not a repository.
-_REGISTRY_PREFIXES = ("official/", "clawhub/", "lobehub/", "browse-sh/", "@")
+_REGISTRY_PREFIXES = ("official/", "clawhub/", "lobehub/", "browse-sh/", "browse-apps/", "@")
 # Install metadata naming the repository an adapter resolved an identifier to.
 _REPO_METADATA = ("source_url", "repo_url", "upstream_repo")
 

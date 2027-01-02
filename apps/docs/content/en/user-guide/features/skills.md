@@ -800,7 +800,7 @@ hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 | `well-known` | `well-known:https://mintlify.com/docs/.well-known/skills/mintlify` | Skills served directly from `/.well-known/skills/index.json` on a website. Search using the site or docs URL. |
 | `url` | `https://sharethis.chat/SKILL.md` | Direct HTTP(S) URL to `SKILL.md` plus explicitly referenced support files. Name resolution: frontmatter → URL slug → interactive prompt → `--name` flag. |
 | `github` | `openai/skills/k8s` | Direct GitHub repo/path installs and custom taps. The replacement for retired skills.sh and ClawHub skills. |
-| `clawhub`, `lobehub`, `browse-sh` | Source-specific identifiers | `clawhub` is excluded (refused with a notice); `lobehub` and `browse-sh` are community/marketplace integrations. |
+| `clawhub`, `lobehub`, `browse-sh`, `browse-apps` | Source-specific identifiers | `clawhub` is excluded (refused with a notice); `lobehub`, `browse-sh`, and `browse-apps` are community/marketplace integrations. |
 
 ### Integrated hubs and registries
 
@@ -913,7 +913,24 @@ hermes skills install browse-sh/airbnb.com/search-listings-ddgioa
 
 Identifiers use the form `browse-sh/<hostname>/<task-id>` and match the slug exposed by the browse.sh catalog. Content is resolved through the per-skill detail endpoint (`/api/skills/<slug>` → `skillMdUrl`), not through the catalog's GitHub `sourceUrl`.
 
-#### 8. Direct URL (`url`)
+#### 8. browseapps.sh (`browse-apps`)
+
+Hermes integrates with [browseapps.sh](https://browseapps.sh), a public catalog of 100+ mobile app automation SKILL.md files for Android and iPhone (Airbnb, Amazon Shopping, Google Maps, Uber, WhatsApp, and more), along with core phone-control skills and workflow kits.
+
+- Site: [browseapps.sh](https://browseapps.sh/)
+- Catalog API: `https://browseapps.sh/api/skills`
+- Hermes source id: `browse-apps`
+- Trust level: `community`
+
+```bash
+hermes skills search airbnb --source browse-apps
+hermes skills inspect browse-apps/airbnb
+hermes skills install browse-apps/airbnb
+```
+
+Identifiers use the form `browse-apps/<slug>` and match the slug exposed by the browseapps.sh catalog. Content is fetched through the per-skill detail endpoint (`/api/skills/<slug>` -> `skillMdUrl`) along with any advertised `references/` files.
+
+#### 9. Direct URL (`url`)
 
 Install `SKILL.md` directly from any HTTP(S) URL — useful when an author hosts a skill on their own site (no hub listing, no GitHub path to type). Hermes also fetches explicitly referenced files under `references/`, `templates/`, `scripts/`, `assets/`, and `examples/`, then scans and installs the complete bundle.
 

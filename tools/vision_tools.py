@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import logging
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
@@ -382,8 +383,12 @@ _MAX_BASE64_BYTES = 20 * 1024 * 1024
 # byte-budget ladder), well under every provider's per-image limit.
 _EMBED_MAX_DIMENSION = 1568
 
-# Target when auto-resizing after a provider size rejection (retry once).
+# Ceiling of the first downscale after a provider size rejection.
 _RESIZE_TARGET_BYTES = 5 * 1024 * 1024
+
+# A size rejection retries with a smaller image up to this many times, each round at most half the payload
+# the provider just refused, so the worst case is bounded and every retry actually changes the request.
+_SIZE_RETRY_MAX_ATTEMPTS = 3
 
 _SIZE_ERROR_HINTS = (
     "too large", "payload", "413", "content_too_large",
@@ -395,6 +400,34 @@ def _is_image_size_error(error: Exception) -> bool:
     """Detect if an API error is related to image or payload size."""
     err_str = str(error).lower()
     return any(hint in err_str for hint in _SIZE_ERROR_HINTS + ("image_url", "invalid_request"))
+
+
+# Wording that names a size limit outright. Unlike _is_image_size_error it does not accept a bare "invalid_request",
+# "image_url" or "payload", which a refusal of the model, the prompt or the account carries just as well.
+_EXPLICIT_SIZE_HINTS = (
+    "too large", "too big", "content_too_large", "request_too_large", "payload too",
+    "size limit", "file size", "image size", "max size", "maximum size",
+)
+# "413" as a status ("HTTP 413", "Error code: 413"), not as digits inside a request id; "exceeds 5 MB".
+_EXPLICIT_SIZE_PATTERN = re.compile(r"(?:\b(?:http|status|status_code|error code)\b\W{0,3}413\b|\bexceeds?\b[^.\n]{0,40}\d\s*(?:[kmg]i?b|bytes?)\b)")
+
+
+def _is_explicit_size_error(error: Exception) -> bool:
+    """True when an API error states a size limit: a 413 status or size wording, not just a generic invalid request."""
+    if getattr(error, "status_code", None) == 413 or getattr(getattr(error, "response", None), "status_code", None) == 413:
+        return True
+    err_str = str(error).lower()
+    return any(hint in err_str for hint in _EXPLICIT_SIZE_HINTS) or bool(_EXPLICIT_SIZE_PATTERN.search(err_str))
+
+
+def _should_retry_smaller(error: Exception, payload_len: int) -> bool:
+    """Whether to resend a smaller image after ``error`` for a payload of ``payload_len`` bytes. Above the old 5 MB
+    target the established broad size test applies, as before. At or below it the provider's own limit is the lower
+    one, so only an error that states a size limit counts: retrying a model, policy or server error costs paid
+    image calls and cannot help."""
+    if payload_len > _RESIZE_TARGET_BYTES:
+        return _is_image_size_error(error)
+    return _is_explicit_size_error(error)
 
 
 def _build_scale_note(scale_info: Optional[dict], crop_offset: Optional[dict]) -> Optional[str]:
@@ -765,6 +798,41 @@ async def _resize_prepared(prepared: _PreparedImage, scale_info: dict, **kwargs)
     )
 
 
+async def _call_vision_with_downscale_retry(
+    call_kwargs: dict, messages: list, prepared: _PreparedImage, scale_info: dict, image_data_url: str,
+    rejected: Exception,
+) -> Any:
+    """Resend a size-rejected image smaller: up to ``_SIZE_RETRY_MAX_ATTEMPTS`` times, each at most half the
+    refused payload (JPEG, so dense screenshots stay legible), stopping at the embed budget or when a resize
+    reclaims nothing (no Pillow). A payload under 5 MB is retried too, because a provider's own limit can be
+    lower, but only on an error that states a size limit (see ``_should_retry_smaller``). Raises ``rejected`` when
+    the ladder runs out; an error that does not call for a smaller image propagates at once."""
+    floor = min(_RESIZE_TARGET_BYTES, _resolve_embed_target_bytes())
+    for attempt in range(1, _SIZE_RETRY_MAX_ATTEMPTS + 1):
+        if len(image_data_url) <= floor:
+            break
+        # Each resize re-derives its scale from the file, so a rung that keeps the pixels must not inherit the
+        # previous rung's note: collect it apart and adopt it only for a payload that is actually sent.
+        rung_scale: dict = {}
+        smaller = await _resize_prepared(
+            prepared, rung_scale, max_base64_bytes=min(_RESIZE_TARGET_BYTES, len(image_data_url) // 2), force_jpeg=True)
+        if len(smaller) >= len(image_data_url):
+            break
+        scale_info.clear()
+        scale_info.update(rung_scale)
+        logger.info("API rejected image (%.1f MB, %s); downscaling to %.1f MB, retry %d/%d...",
+                    len(image_data_url) / (1024 * 1024), rejected, len(smaller) / (1024 * 1024),
+                    attempt, _SIZE_RETRY_MAX_ATTEMPTS)
+        image_data_url = smaller
+        messages[0]["content"][1]["image_url"]["url"] = image_data_url
+        try:
+            return await async_call_llm(**call_kwargs)
+        except Exception as retry_error:
+            if not _should_retry_smaller(retry_error, len(image_data_url)):
+                raise
+    raise rejected
+
+
 async def _vision_analyze_native(
     image_url: str, question: str, task_id: Optional[str] = None, region: Optional[list] = None,
 ) -> Any:
@@ -1014,14 +1082,10 @@ async def vision_analyze_tool(
         try:
             response = await async_call_llm(**call_kwargs)
         except Exception as _api_err:
-            if not (_is_image_size_error(_api_err) and len(image_data_url) > _RESIZE_TARGET_BYTES):
+            if not _should_retry_smaller(_api_err, len(image_data_url)):
                 raise
-            logger.info(
-                "API rejected image (%.1f MB, likely too large); auto-resizing to ~%.0f MB and retrying...",
-                len(image_data_url) / (1024 * 1024), _RESIZE_TARGET_BYTES / (1024 * 1024))
-            image_data_url = await _resize_prepared(prepared, _scale_info)
-            messages[0]["content"][1]["image_url"]["url"] = image_data_url
-            response = await async_call_llm(**call_kwargs)
+            response = await _call_vision_with_downscale_retry(
+                call_kwargs, messages, prepared, _scale_info, image_data_url, _api_err)
         analysis = await _call_vision_llm(
             call_kwargs, "Vision LLM returned empty content, retrying once", response)
         return analysis, _build_scale_note(_scale_info or None, prepared.crop_offset or None)

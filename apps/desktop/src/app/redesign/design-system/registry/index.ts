@@ -38,6 +38,7 @@ export const NOT_SHOWN: Readonly<Record<string, string>> = {
   'keyboard-first': 'Hooks that tell keyboard focus from pointer focus; no UI of its own.',
   'pane-tab': "The pane tree's tab chrome; selection, drag and close need a live zone.",
   'pane-tab-keyboard': 'Hook: arrow-key movement across pane tabs; no UI of its own.',
+  'pane-tab-touch': 'Hook: what a finger opens and closes on a pane tab; no UI of its own.',
   'preview-document-frame': 'Hosts a previewed document in a sandboxed frame; it needs a real document.',
   'row-button':
     'An unstyled full-row click target: its look is the row that uses it (PageSidebarRow, SettingsLinkRow).',

@@ -1945,11 +1945,16 @@ body.guest-pointer-lock :is(webview, iframe) {
    stack the glass tint and still let the label bleed through. */
 [data-slot='pane-tab'][data-closeable] {
   --pane-tab-close-width: 1.5rem;
+  --pane-tab-close-side: right;
 }
 
-[data-slot='pane-tab'][data-closeable]:hover > .pane-tab-content {
+[data-slot='pane-tab'][data-closeable]:dir(rtl) {
+  --pane-tab-close-side: left;
+}
+
+[data-slot='pane-tab'][data-closeable]:is(:hover, [data-touched]) > .pane-tab-content {
   mask-image: linear-gradient(
-    to right,
+    to var(--pane-tab-close-side),
     #000 calc(100% - var(--pane-tab-close-width) - 1rem),
     transparent calc(100% - var(--pane-tab-close-width))
   );

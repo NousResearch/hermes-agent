@@ -94,7 +94,7 @@ describe('tool parts sealed without a result', () => {
     expect(container.querySelector('[data-delegate-card]')).toBeNull()
   })
 
-  it('still lists the children of a batch that dispatched', async () => {
+  it('still counts the children of a batch that dispatched', async () => {
     $activeSessionId.set('sess-1')
 
     const { container } = render(
@@ -107,7 +107,7 @@ describe('tool parts sealed without a result', () => {
       />
     )
 
-    expect(await screen.findByText('inspect A')).toBeTruthy()
+    expect(await screen.findByText('2 Subagents')).toBeTruthy()
     expect(container.querySelector('[data-delegate-card]')).not.toBeNull()
   })
 

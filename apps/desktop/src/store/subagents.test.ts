@@ -219,6 +219,18 @@ describe('subagent store', () => {
     expect(item?.stream.find(e => e.kind === 'summary')?.text).toBe('search complete')
   })
 
+  it('keeps every tool call as a step, however much the child thinks in between', () => {
+    upsertSubagent('s1', { goal: 'g', subagent_id: 'a1' }, true, 'subagent.start')
+
+    for (let index = 0; index < 40; index += 1) {
+      upsertSubagent('s1', { subagent_id: 'a1', tool_name: 'terminal' }, false, 'subagent.tool')
+      upsertSubagent('s1', { subagent_id: 'a1', text: `thought ${index}` }, false, 'subagent.thinking')
+    }
+
+    expect(listFor('s1')[0]?.steps).toHaveLength(40)
+    expect(listFor('s1')[0]?.stream.length).toBeLessThanOrEqual(24)
+  })
+
   it('prunes delegate fallback rows once native events arrive', () => {
     upsertSubagent('s1', { goal: 'fallback', status: 'running', subagent_id: 'delegate-tool:abc:0', task_index: 0 })
     upsertSubagent('s1', { goal: 'native', status: 'running', subagent_id: 'sa-0-xyz', task_index: 0 })

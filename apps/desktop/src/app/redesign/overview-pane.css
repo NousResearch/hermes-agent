@@ -755,3 +755,68 @@
     -webkit-text-fill-color: currentColor;
   }
 }
+
+/* A delegation in the panel (overview-subagents.tsx): the transcript's task list at the panel's own text
+   size, on the pane's card. Each subagent is a block: its name, its step or result, and its line over the
+   full width. */
+.portal-overview-delegation {
+  --conversation-tool-font-size: var(--overview-section-size);
+  --conversation-line-height: 1.35;
+  --conversation-scaffold-text: var(--portal-text-primary);
+
+  min-width: 0;
+  scroll-margin-block: 1rem;
+}
+
+.portal-overview-delegation .work-task-frame {
+  margin-block-start: 0.375rem;
+  margin-inline: calc(-1 * var(--overview-inset));
+  padding: 0.5rem var(--overview-inset);
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+.portal-overview-delegation li > .work-task-row {
+  grid-template-columns: minmax(0, 1fr);
+  padding-block: 0.375rem;
+}
+
+.portal-overview-delegation li > .work-task-row > :is(.work-task-name, .work-task-detail, .work-task-lane) {
+  grid-area: auto;
+}
+
+.portal-overview-delegation li > .work-task-row > .work-task-detail {
+  order: 1;
+  padding-inline-start: calc(var(--work-task-depth, 0) * 0.75rem);
+}
+
+.portal-overview-delegation li > .work-task-row > .work-task-lane {
+  order: 2;
+  height: 1.625rem;
+}
+
+.portal-overview-delegation .work-task-detail-text {
+  color: var(--portal-text-secondary);
+}
+
+/* A helper's line hangs right under the line it branches off, its words below: the branch crosses no text. */
+.portal-overview-delegation li > .work-task-row[data-helper] > .work-task-lane {
+  order: -1;
+}
+
+.portal-overview-delegation li > .work-task-row[data-helper] {
+  padding-block-start: 0;
+}
+
+/* A result is what the reader came for: two lines of it before it is cut. */
+.portal-overview-delegation .work-task-detail-text[data-status='complete'],
+.portal-overview-delegation .work-task-detail-text[data-status='failed'] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
+.portal-overview-delegation .work-task-detail-text[data-quiet] {
+  color: var(--agent-trace-warm);
+}

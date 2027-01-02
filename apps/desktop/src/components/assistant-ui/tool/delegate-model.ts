@@ -6,6 +6,7 @@ import {
   type SubagentStatus
 } from '@/store/subagents'
 
+import type { AgentTrace } from './agent-trace-model'
 import { numberValue, parseMaybeObject } from './fallback-model'
 
 /**
@@ -30,6 +31,16 @@ export interface DelegateRow {
   /** No child was ever built for this task (its backend, or the whole call,
    *  was refused), so no live or settled child can describe it. */
   refused?: boolean
+  /** The answer or error itself, when `activity` ends with a notice after it. */
+  result?: string
+  /** The latest tool call, as a line of text. */
+  step?: string
+  /** When it started, ended and called its tools; absent when nothing live ever described it. */
+  trace?: AgentTrace
+  /** A subagent at work that takes instructions and a stop, by its `id`. */
+  steerable?: boolean
+  /** Set on a helper: an agent that one of this call's own agents started. */
+  helper?: { depth: number; parentId: string }
 }
 
 /**
@@ -170,6 +181,7 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
       id,
       model: entry ? field(entry, 'model') || undefined : undefined,
       ...(fromHandle?.refused ? { refused: true } : {}),
+      ...(summary && missed ? { result: summary } : {}),
       status: entry ? settledRowStatus(field(entry, 'status')) : idle
     }
   })
@@ -178,6 +190,18 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
 /** A child as the card reads it: a live store row, or a pruned child's compact outcome. */
 type DelegateChild = SettledSubagentOutcome
 
+export function traceOfChild(child: DelegateChild): AgentTrace | undefined {
+  if (child.status === 'queued' || !child.startedAt) {
+    return undefined
+  }
+
+  return {
+    ...(child.status === 'running' ? { heardAt: child.heardAt } : { endedAt: child.updatedAt }),
+    startedAt: Math.min(child.startedAt, child.steps?.[0]?.at ?? child.startedAt),
+    steps: child.steps ?? []
+  }
+}
+
 function fromSubagent(live: DelegateChild, fallbackId: string, fallbackGoal: string): DelegateRow {
   return {
     activity: live.stream.map(entry => entry.text).filter(Boolean),
@@ -185,8 +209,14 @@ function fromSubagent(live: DelegateChild, fallbackId: string, fallbackGoal: str
     goal: live.goal || fallbackGoal,
     id: live.id || fallbackId,
     model: live.model,
+    // Activity is one line per entry; the answer keeps its own lines, as it reads after a reload.
+    ...(live.status === 'completed' && live.summary ? { result: live.summary } : {}),
     sessionId: live.sessionId,
-    status: live.status
+    status: live.status,
+    // The stand-in row of a gateway that reports no subagents names no real one.
+    ...(live.status === 'running' && !live.id.startsWith('delegate-tool:') ? { steerable: true } : {}),
+    step: live.stream.findLast(entry => entry.kind === 'tool')?.text,
+    trace: traceOfChild(live)
   }
 }
 
@@ -390,6 +420,82 @@ export function applyDelegationOutcomes(
 
     return outcome ? rowWithOutcome(row, outcome.status) : row
   })
+}
+
+const helperRows = new WeakMap<DelegateChild, DelegateRow>()
+
+function helperRow(child: DelegateChild, parentId: string, depth: number): DelegateRow {
+  const known = helperRows.get(child)
+
+  if (known?.helper?.depth === depth && known.helper.parentId === parentId) {
+    return known
+  }
+
+  const row = { ...fromSubagent(child, child.id, child.goal), helper: { depth, parentId } }
+  helperRows.set(child, row)
+
+  return row
+}
+
+/**
+ * A continued agent keeps its id, so one id can name several runs, each in its
+ * own call's card. A helper belongs to the run it was started in: at or after
+ * that run's start, and before the same agent's next one.
+ */
+function startedInRun(helper: DelegateChild, run: DelegateRow, children: readonly DelegateChild[]): boolean {
+  const start = run.trace?.startedAt
+
+  if (start === undefined || helper.startedAt < start) {
+    return false
+  }
+
+  return !children.some(other => {
+    const next = other.id === run.id ? traceOfChild(other)?.startedAt : undefined
+
+    return next !== undefined && next > start && next <= helper.startedAt
+  })
+}
+
+/** The call's rows, each followed by the agents it started itself, and theirs. */
+export function withHelperRows(rows: readonly DelegateRow[], children: readonly DelegateChild[]): DelegateRow[] {
+  const byParent = new Map<string, DelegateChild[]>()
+
+  for (const child of children) {
+    if (child.parentId) {
+      byParent.set(child.parentId, [...(byParent.get(child.parentId) ?? []), child])
+    }
+  }
+
+  if (byParent.size === 0) {
+    return [...rows]
+  }
+
+  const own = new Set(rows.map(row => row.id))
+  const out: DelegateRow[] = []
+
+  const add = (row: DelegateRow, depth: number) => {
+    out.push(row)
+
+    // A helper can be continued too: its newest run stands for it, in its first run's place.
+    const helpers = new Map<string, DelegateChild>()
+
+    for (const child of byParent.get(row.id) ?? []) {
+      const known = helpers.get(child.id)
+
+      if (!own.has(child.id) && !(known && known.startedAt >= child.startedAt) && startedInRun(child, row, children)) {
+        helpers.set(child.id, child)
+      }
+    }
+
+    for (const child of helpers.values()) {
+      own.add(child.id)
+      add(helperRow(child, row.id, depth + 1), depth + 1)
+    }
+  }
+
+  rows.forEach(row => add(row, 0))
+
+  return out
 }
 
 /** Only a running child ticks: a queued one has not started, so it shows no live mark or timer. */

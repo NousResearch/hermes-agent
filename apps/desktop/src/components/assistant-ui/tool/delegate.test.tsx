@@ -1,12 +1,17 @@
-import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { Profiler } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $layoutTree, setTreePaneHidden } from '@/components/pane-shell/tree/store'
 import { I18nProvider } from '@/i18n/context'
 import type { ChatMessage } from '@/lib/chat-messages'
-import { $activeSessionId } from '@/store/session'
+import * as gateway from '@/store/gateway'
+import { $overviewOpen, closeOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $activeSessionId, setSessionOwnerHint } from '@/store/session'
+import { $shownDelegation } from '@/store/shown-delegation'
 import {
   $delegationOutcomesBySession,
   $settledSubagentsBySession,
@@ -17,9 +22,11 @@ import {
   recordDelegationOutcomes,
   upsertSubagent
 } from '@/store/subagents'
+import { setToolDisclosureOpen } from '@/store/tool-view'
 import * as windowsStore from '@/store/windows'
 
-import { DelegateTool } from './delegate'
+import { DelegateCard, DelegateTool } from './delegate'
+import { headline } from './work-task'
 
 const SESSION = 'session-delegate-task-test'
 const TWO_TASKS = {
@@ -52,7 +59,7 @@ function renderCard(args: unknown = TWO_TASKS, result?: unknown, toolCallId = 'c
   return render(
     <I18nProvider configClient={null} initialLocale="en">
       <SessionViewProvider value={view()}>
-        <DelegateTool args={args} result={result} toolCallId={toolCallId} />
+        <DelegateCard args={args} result={result} toolCallId={toolCallId} />
       </SessionViewProvider>
     </I18nProvider>
   )
@@ -139,7 +146,7 @@ describe('delegate tasks', () => {
     const activity = container.querySelector('[data-slot="aui_work-task-activity"]')
 
     expect(activity?.textContent).toBe('Checked calendar connection · 56s')
-    expect(container.textContent).not.toContain('Checked inbox connection')
+    expect(activity?.textContent).not.toContain('Checked inbox connection')
     expect(getByRole('button', { name: /Tomorrow's events/ }).getAttribute('aria-expanded')).toBe('true')
   })
 
@@ -169,6 +176,222 @@ describe('delegate tasks', () => {
 
     fireEvent.click(getByRole('button', { name: 'Open Inspect logs in new window' }))
     expect(openSpy).toHaveBeenCalledWith('child-sess-42', { parentSessionId: null, watch: true })
+  })
+})
+
+describe('live rows', () => {
+  const child = (id: string, extra: Record<string, unknown> = {}) => ({
+    delegation_id: 'deleg_trace',
+    goal: id,
+    subagent_id: id,
+    task_index: 0,
+    ...extra
+  })
+
+  const details = (container: HTMLElement) =>
+    [...container.querySelectorAll('[data-slot="aui_work-task-detail"]')].map(node => node.textContent)
+
+  it('shows the latest step, then the result, and lists a helper under the agent that started it', () => {
+    upsertSubagent(SESSION, child('Audit'), true, 'subagent.start')
+    upsertSubagent(SESSION, child('Audit', { tool_name: 'terminal', tool_preview: 'git log' }), false, 'subagent.tool')
+    const helper = { delegation_id: 'deleg_inner', parent_id: 'Audit' }
+    upsertSubagent(SESSION, child('Read docs', helper), true, 'subagent.start')
+    upsertSubagent(SESSION, child('Read docs', { ...helper, tool_name: 'web_search' }), false, 'subagent.tool')
+
+    const { container } = renderCard(
+      { tasks: [{ goal: 'Audit' }] },
+      { delegation_id: 'deleg_trace', goals: ['Audit'], status: 'dispatched' }
+    )
+
+    expect(details(container)).toEqual(['Waiting for its helpers', 'Web Search'])
+    // One task was asked for: the helper is no second task of this call.
+    expect(progressLine(container)).toBeUndefined()
+
+    act(() => upsertSubagent(SESSION, child('Read docs', { ...helper, status: 'completed', summary: 'Nothing new' }), false, 'subagent.complete'))
+    expect(details(container)).toEqual(['Terminal("git log")', 'Nothing new'])
+
+    act(() => upsertSubagent(SESSION, child('Audit', { status: 'completed', summary: 'Two gaps found' }), false, 'subagent.complete'))
+    act(() => pruneFinishedSessionSubagents(SESSION))
+    // The next turn prunes finished agents from the live list; the rows stay.
+    expect(details(container)).toEqual(['Two gaps found', 'Nothing new'])
+  })
+
+  it('keeps a helper with the run that started it when the agent is continued', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+
+    try {
+      const helper = { delegation_id: 'deleg_inner', parent_id: 'Audit' }
+      const again = { delegation_id: 'deleg_again' }
+      upsertSubagent(SESSION, child('Audit'), true, 'subagent.start')
+      vi.advanceTimersByTime(1_000)
+      upsertSubagent(SESSION, child('Read docs', helper), true, 'subagent.start')
+      upsertSubagent(SESSION, child('Read docs', { ...helper, status: 'completed', summary: 'Nothing new' }), false, 'subagent.complete')
+      upsertSubagent(SESSION, child('Audit', { status: 'completed', summary: 'Two gaps found' }), false, 'subagent.complete')
+      vi.advanceTimersByTime(60_000)
+      upsertSubagent(SESSION, child('Audit', again), true, 'subagent.start')
+      upsertSubagent(SESSION, child('Audit', { ...again, status: 'completed', summary: 'Dates confirmed' }), false, 'subagent.complete')
+
+      const card = (delegation_id: string) =>
+        details(
+          renderCard({ tasks: [{ goal: 'Audit' }] }, { delegation_id, goals: ['Audit'], status: 'dispatched' }).container
+        )
+
+      expect(card('deleg_trace')).toEqual(['Two gaps found', 'Nothing new'])
+      expect(card('deleg_again')).toEqual(['Dates confirmed'])
+
+      // The continued agent starts a helper and continues that one too: its newest answer counts, pruned or not.
+      upsertSubagent(SESSION, child('Audit', { delegation_id: 'deleg_third' }), true, 'subagent.start')
+
+      for (const [delegation_id, summary] of [['inner_1', 'First answer'], ['inner_2', 'Newer answer']]) {
+        vi.advanceTimersByTime(1_000)
+        const run = { delegation_id, parent_id: 'Audit' }
+        upsertSubagent(SESSION, child('Count files', run), true, 'subagent.start')
+        upsertSubagent(SESSION, child('Count files', { ...run, status: 'completed', summary }), false, 'subagent.complete')
+      }
+
+      upsertSubagent(SESSION, child('Audit', { delegation_id: 'deleg_third', status: 'completed', summary: 'Counted' }), false, 'subagent.complete')
+      pruneFinishedSessionSubagents(SESSION)
+      expect(card('deleg_third')).toEqual(['Counted', 'Newer answer'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('steers one agent from its own row, and folds away and back with its title', async () => {
+    const request = vi.spyOn(gateway, 'requestGatewayForAgent').mockResolvedValue({ status: 'queued' })
+    setSessionOwnerHint(SESSION, { connectionId: 'owner', profile: 'default' })
+    upsertSubagent(SESSION, child('Audit'), true, 'subagent.start')
+    upsertSubagent(SESSION, child('Read docs', { delegation_id: 'deleg_inner', parent_id: 'Audit' }), true, 'subagent.start')
+    const call = [{ tasks: [{ goal: 'Audit' }] }, { delegation_id: 'deleg_trace', goals: ['Audit'], status: 'dispatched' }, 'call-fold'] as const
+    const { container, getByRole, getByText, unmount } = renderCard(...call)
+
+    fireEvent.click(getByRole('button', { name: 'Read docs' }))
+    fireEvent.change(getByRole('textbox'), { target: { value: 'Only the API pages' } })
+    fireEvent.click(getByRole('button', { name: 'Steer' }))
+    await waitFor(() => expect(getByText('Queued for the next checkpoint')).toBeTruthy())
+    expect(request).toHaveBeenCalledWith('owner', 'default', 'subagent.steer', {
+      session_id: SESSION,
+      subagent_id: 'Read docs',
+      text: 'Only the API pages'
+    })
+
+    fireEvent.click(getByRole('button', { name: /1 subagent/i }))
+    expect(container.querySelector('[data-task-id]')).toBeNull()
+    unmount()
+    // Leaving the chat and coming back keeps it folded.
+    expect(renderCard(...call).container.querySelector('[data-task-id]')).toBeNull()
+    setToolDisclosureOpen('delegate-card:call-fold', true)
+  })
+
+  it('calls no agent quiet for time it was not watched, or spent waiting for a helper', () => {
+    vi.useFakeTimers({ now: 10_000_000 })
+
+    try {
+      const roster = (tool_count: number) =>
+        reconcileSubagentSnapshot(SESSION, [
+          child('Audit', { last_tool: 'read_file', started_at: 9_000, status: 'running', tool_count }) as never
+        ])
+
+      // Joined after it had run for a quarter of an hour.
+      roster(12)
+      const { container } = renderCard(
+        { tasks: [{ goal: 'Audit' }] },
+        { delegation_id: 'deleg_trace', goals: ['Audit'], status: 'dispatched' }
+      )
+      expect(details(container)).toEqual(['Read File'])
+
+      // Polls that bring nothing new do not count as work; a risen count does.
+      act(() => void vi.advanceTimersByTime(200_000))
+      act(() => roster(12))
+      act(() => void vi.advanceTimersByTime(101_000))
+      expect(details(container)[0]).toMatch(/^Quiet for 5/)
+      act(() => roster(20))
+      expect(details(container)).toEqual(['Read File'])
+
+      const helper = { delegation_id: 'deleg_inner', parent_id: 'Audit' }
+      const below = { delegation_id: 'deleg_below', parent_id: 'Read docs' }
+      act(() => {
+        upsertSubagent(SESSION, child('Read docs', helper), true, 'subagent.start')
+        upsertSubagent(SESSION, child('Count pages', below), true, 'subagent.spawn_requested')
+        upsertSubagent(SESSION, child('Read docs', { ...helper, status: 'completed', summary: 'ok' }), false, 'subagent.complete')
+      })
+      act(() => void vi.advanceTimersByTime(400_000))
+      expect(details(container)[0]).toBe('Waiting for its helpers')
+      act(() => upsertSubagent(SESSION, child('Count pages', { ...below, status: 'completed' }), false, 'subagent.complete'))
+      expect(details(container)[0]).toBe('Read File')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says the first line of an answer with its names, signs and numbers intact', () => {
+    const answer = '```python\n- **Fixed** `__init__.py`, -5% time\nMore below'
+    upsertSubagent(SESSION, child('Audit'), true, 'subagent.start')
+    upsertSubagent(SESSION, child('Audit', { status: 'completed', summary: answer }), false, 'subagent.complete')
+
+    const { container } = renderCard(
+      { tasks: [{ goal: 'Audit' }] },
+      { delegation_id: 'deleg_trace', goals: ['Audit'], status: 'dispatched' }
+    )
+
+    expect(details(container)).toEqual(['Fixed __init__.py, -5% time'])
+    expect(['Fixed __init__.py', '-5% regression', '#123 fixed', 'The __init__ method', '## Done', '2 * 3 ** 4'].map(headline)).toEqual([
+      'Fixed __init__.py',
+      '-5% regression',
+      '#123 fixed',
+      'The __init__ method',
+      'Done',
+      '2 * 3 ** 4'
+    ])
+  })
+
+  it('calls an agent quiet after five minutes without a step', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+
+    try {
+      upsertSubagent(SESSION, child('Audit'), true, 'subagent.start')
+      upsertSubagent(SESSION, child('Audit', { tool_name: 'terminal' }), false, 'subagent.tool')
+
+      const { container } = renderCard(
+        { tasks: [{ goal: 'Audit' }] },
+        { delegation_id: 'deleg_trace', goals: ['Audit'], status: 'dispatched' }
+      )
+
+      act(() => void vi.advanceTimersByTime(299_000))
+      expect(details(container)).toEqual(['Terminal'])
+      act(() => void vi.advanceTimersByTime(2_000))
+      expect(details(container)[0]).toMatch(/^Quiet for 5/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('the chat line', () => {
+  it('keeps the list out of the chat and shows it in the side panel, then puts the panel away', () => {
+    const call = { args: { tasks: [{ goal: 'Audit' }, { goal: 'Docs' }] }, result: { delegation_id: 'deleg_line', goals: ['Audit', 'Docs'], status: 'dispatched' } }
+    $layoutTree.set(split('row', [group(['workspace']), group([OVERVIEW_PANE_ID])]))
+    setTreePaneHidden(OVERVIEW_PANE_ID, true)
+
+    try {
+      const { container, getByRole } = render(
+        <I18nProvider configClient={null}>
+          <DelegateTool args={call.args} result={call.result} toolCallId="call-line" />
+        </I18nProvider>
+      )
+      const line = getByRole('button', { name: /2 subagents/i })
+
+      expect(container.querySelector('[data-task-id]')).toBeNull()
+      expect(line.getAttribute('aria-expanded')).toBe('false')
+
+      fireEvent.click(line)
+      expect($overviewOpen.get()).toBe(true)
+      expect($shownDelegation.get()).toEqual({ toolCallId: 'call-line' })
+    } finally {
+      closeOverviewPane()
+      $shownDelegation.set(null)
+      $layoutTree.set(null)
+    }
   })
 })
 
@@ -208,7 +431,7 @@ describe('delegate card after its children are pruned', () => {
     expect(progressLine(card.container)).toBe('2 of 2 done')
     expect(statuses(card.container).filter(status => status === 'failed')).toHaveLength(1)
     // Settled from outcomes alone: no task borrows activity text from another call.
-    expect(card.container.querySelectorAll('[aria-expanded]')).toHaveLength(0)
+    expect(card.container.querySelectorAll('[data-task-id] [aria-expanded]')).toHaveLength(0)
 
     // A sibling call sharing the goals but not the id stays parked.
     const sibling = { ...dispatched, delegation_id: 'deleg_bg2' }
@@ -405,14 +628,14 @@ describe('delegate card with waiting children', () => {
       <I18nProvider configClient={null} initialLocale="en">
         <SessionViewProvider value={view()}>
           <Profiler id="done" onRender={count}>
-            <DelegateTool
+            <DelegateCard
               args={{ tasks: [{ goal: 'Old one' }, { goal: 'Old two' }] }}
               result={JSON.stringify({ delegation_id: 'del-done', status: 'dispatched' })}
               toolCallId="call-done"
             />
           </Profiler>
           <Profiler id="live" onRender={count}>
-            <DelegateTool
+            <DelegateCard
               args={{ tasks: goals.map(goal => ({ goal })) }}
               result={JSON.stringify({ delegation_id: 'del-live', status: 'dispatched' })}
               toolCallId="call-live"

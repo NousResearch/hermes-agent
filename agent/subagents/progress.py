@@ -138,6 +138,8 @@ _LEGACY_EVENT_MAP: dict[str, DelegateEvent] = {
 # DelegateEvent). Any other DelegateEvent (TASK_TOOL_STARTED) takes the tool-started
 # path; None means "recognised but ignored".
 _LIFECYCLE_EVENTS = frozenset({"subagent.spawn_requested", "subagent.start", "subagent.complete", "subagent.text"})
+# A nested child's own steps, already relayed once by its relay: they climb unchanged, under that child's identity.
+_DESCENDANT_EVENTS = frozenset({"subagent.tool", "subagent.thinking"})
 _EVENT_HANDLERS: dict[Any, Optional[str]] = {
     "subagent.spawn_requested": "_on_spawn_requested",
     "subagent.start": "_on_start",
@@ -151,7 +153,7 @@ _EVENT_HANDLERS: dict[Any, Optional[str]] = {
 def _normalize_event(event_type: Any) -> Any:
     """Lifecycle string / DelegateEvent / legacy string / ``delegate.*`` string
     → dispatch key; None for unknown events."""
-    if isinstance(event_type, DelegateEvent) or (isinstance(event_type, str) and event_type in _LIFECYCLE_EVENTS):
+    if isinstance(event_type, DelegateEvent) or (isinstance(event_type, str) and event_type in _LIFECYCLE_EVENTS | _DESCENDANT_EVENTS):
         return event_type
     try:
         return _LEGACY_EVENT_MAP.get(event_type) or DelegateEvent(event_type)
@@ -467,6 +469,9 @@ class _ChildProgressRelay:
 
     def __call__(self, event_type, tool_name: str | None = None, preview: str | None = None, args=None, **kwargs):
         key = _normalize_event(event_type)
+        if key in _DESCENDANT_EVENTS:
+            self._relay(key, tool_name, preview, args, **kwargs)
+            return
         method = None if key is None else _EVENT_HANDLERS.get(key, "_on_tool_started")
         if method is not None:
             getattr(self, method)(tool_name, preview, args, kwargs)

@@ -17,6 +17,7 @@ every reply by <s> seconds.
 ``[[steps: <step> | <step> ...]]`` scripts a whole turn, one reply per step. A step reads
 ``{thought} text > command ; command``, each piece optional: reasoning, prose, then ``terminal`` calls.
 The first step without a command ends the turn, e.g. ``[[steps: Checking. > sleep 1 | All green.]]``.
+A command written ``call <tool> <json arguments>`` calls that tool instead; ``refuse`` answers the request with HTTP 400.
 
 Usage: fake_provider.py <port> <requests.jsonl>. Streams when asked to; logs each request's
 path, model, message count and last role so a scenario can assert a turn reached the model it chose.
@@ -167,6 +168,13 @@ def _step_script(text: str) -> str | None:
         return json.load(file).get(text.strip())
 
 
+def _step_call(command: str) -> dict:
+    if not command.startswith("call "):
+        return _call({"command": command})
+    _, name, arguments = command.split(" ", 2)
+    return dict(_call({}), function={"name": name, "arguments": arguments})
+
+
 def scripted_step(msgs: list) -> tuple[list[dict], str, str] | None:
     """The calls, text and thought of the ``[[steps: ...]]`` step this request is for, if the turn has one."""
     last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=None)
@@ -181,7 +189,7 @@ def scripted_step(msgs: list) -> tuple[list[dict], str, str] | None:
     if not step:
         return None
     commands = [c.strip() for c in (step["commands"] or "").split(" ; ") if c.strip()]
-    calls = [dict(_call({"command": command}), id=f"call_{done}_{i}") for i, command in enumerate(commands)]
+    calls = [dict(_step_call(command), id=f"call_{done}_{i}") for i, command in enumerate(commands)]
     return calls, step["text"], step["thought"] or ""
 
 
@@ -255,6 +263,8 @@ class Handler(BaseHTTPRequestHandler):
         script = scripted_step(msgs)
         if script is not None:
             time.sleep(1)
+            if script[0] and json.loads(script[0][0]["function"]["arguments"]).get("command") == "refuse":
+                return self.send_error(400, "refused by the rig")
             return self._tool_reply(req, script[0], script[1], usage, script[2])
         scripted = _tool_call(msgs)
         if scripted is not None:

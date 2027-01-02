@@ -21,6 +21,7 @@ from functools import partial
 from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional, Tuple, Union
 
 from gateway.config import Platform, PlatformConfig
+from gateway.dead_targets import refused_for_good
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult,
 )
@@ -40,6 +41,7 @@ from gateway.relay.egress import (
 )
 from gateway.relay.inbound_admission import admit_relay_delivery, mark_configured_bot
 from gateway.relay.media import RelayMediaClient
+from gateway.relay.results import send_result
 from gateway.relay.transport import RelayCredentialsMissing, RelayTransport
 from datetime import UTC, datetime
 
@@ -91,14 +93,6 @@ def _utf16_len(text: str) -> int:
 
 
 _LEN_FNS: dict[str, Callable[[str], int]] = {"chars": len, "utf16": _utf16_len}
-
-
-def _send_result(result: dict[str, Any], **extra: Any) -> SendResult:
-    """Project a connector ``outbound_result`` dict onto a SendResult."""
-    return SendResult(
-        success=bool(result.get("success")), message_id=result.get("message_id"),
-        error=result.get("error"), **extra,
-    )
 
 
 def _event_ids(event) -> tuple[Optional[str], Optional[str]]:
@@ -1230,7 +1224,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         if isinstance(result, dict):
             if not result.get("success") and is_egress_decline(result):
                 log_decline("send", chat_id, result)
-        return _send_result(result, raw_response=result)
+        return send_result(result)
 
     def _format_hints(
         self, descriptor: Optional[CapabilityDescriptor], platform: Optional[str]
@@ -1283,6 +1277,12 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         if descriptor is None and self.descriptor.platform == str(platform_value):
             descriptor = self.descriptor
         return self._stamp_format_hints(descriptor, str(platform_value), metadata)
+
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        """A permanent refusal or an ambiguous outcome rules out both retries and the plain-text fallback."""
+        raw = getattr(result, "raw_response", None)
+        ambiguous = isinstance(raw, dict) and bool(raw.get("ambiguous"))
+        return refused_for_good(result) or ambiguous or super()._send_retry_is_final(result)
 
     async def send(
         self,
@@ -1338,7 +1338,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         waiter = self._auto_thread_waiters.get(str(chat_id))
         if waiter is not None:
             waiter.set()
-        return _send_result(result)
+        return send_result(result)
 
     def auto_thread_info_for_chat(self, chat_id: str) -> Optional[tuple[str, str]]:
         """(thread_id, initial_name) of the connector-created auto-thread for the most
@@ -1602,7 +1602,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         # `edit_message` lane laundered declines into a plain send.
         if isinstance(result, dict) and not result.get("success") and is_egress_decline(result):
             log_decline("follow_up", session_key, result)
-        return _send_result(result, raw_response=result)
+        return send_result(result)
 
     # ── Phase 2 media ─────────────────────────────────────────────────────
 

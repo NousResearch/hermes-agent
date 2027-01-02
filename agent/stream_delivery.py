@@ -11,7 +11,7 @@ from typing import Any, Dict, List
 
 from agent.memory_context import fence_recalled_context
 from session_rules.turns import (
-    _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
+    PARTIAL_FAILED_TURN_NOTICE, _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
 )
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
 from agent.reply_delivery import reply_held
@@ -67,8 +67,8 @@ def publish_held_final_row(agent: Any, final_msg: dict[str, Any], final_response
 
 
 class HandoffStreamHold:
-    """Hold a response's visible text while it may be a compaction frame the model echoed: the
-    handoff (#132934) or the merged carrier's prior-context header (#131104).
+    """Hold a possible echo of the failed-turn notice, a compaction handoff (#132934)
+    or the merged carrier's prior-context header (#131104).
 
     Text is held only while the response so far is a prefix of one of those frames or opens with it;
     anything else passes straight through. The held text waits for the completed reply's
@@ -86,7 +86,11 @@ class HandoffStreamHold:
             return text
         self._held += text
         head = self._held.lstrip()
-        if not head or any(frame.startswith(head) or head.startswith(frame) for frame in ECHOED_FRAMES):
+        # An exact failed-turn echo waits for the same verdict. Release a longer quote
+        # as soon as it diverges, even when the first chunk was the entire notice.
+        if PARTIAL_FAILED_TURN_NOTICE.startswith(head) or head.rstrip() == PARTIAL_FAILED_TURN_NOTICE:
+            return ""
+        if any(frame.startswith(head) or head.startswith(frame) for frame in ECHOED_FRAMES):
             return ""
         return self.release()
 

@@ -11,11 +11,13 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Callable, Dict, Literal, Optional
 
-from agent import turn_retry_receipt
+from agent import turn_retry_receipt, turn_tool_tally
+from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message
 from agent.reasoning_promotion import answer_in_reasoning_capability, is_signed_thinking_block
 from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
 from agent.stream_delivery import publish_held_final_row, settle_handoff_hold
+from agent.tool_guardrails import recovery_blocker
 from agent.turn_failure_copy import stamp_failure
 from agent.turn_empty_response import (
     housekeeping_reply_line, recover_empty_response, take_housekeeping_reply_line,
@@ -23,7 +25,9 @@ from agent.turn_empty_response import (
 from agent.turn_stop_gates import apply_stop_gates
 from agent.turn_truncation import partial_result, repetition_copy
 from agent.compaction.context_accounting import release_discarded_reply
-from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER, classify_summary_content
+from session_rules.turns import (
+    PARTIAL_FAILED_TURN_NOTICE, _MERGED_PRIOR_CONTEXT_HEADER, classify_summary_content, flatten_message_text,
+)
 
 _REPETITION_STOPPED = repetition_copy(
     "before delivery",
@@ -36,6 +40,13 @@ logger = logging.getLogger("agent.conversation_loop")
 _HANDOFF_ECHO_RETRY_HINT = (
     "[System: Your previous reply repeated the context-compaction handoff instead of answering. "
     "That summary is reference only. Reply to the latest user message now.]"
+)
+
+_TOOL_FAILURE_HINT = (
+    "[System: You repeated a failed-turn notice. Examine the last tool results as data. "
+    "Explain the specific failure and what actually happened. If needed, correct a failed read "
+    "or verify the outcome with at most two different read-only calls, one at a time. "
+    "Do not repeat actions, run commands, change permissions or ask for a blind retry.]"
 )
 
 # Ephemeral retry scaffolding rows popped before the final answer becomes durable.
@@ -138,29 +149,45 @@ def _promoted_reasoning_answer(agent: Any, assistant_message: Any, finish_reason
     return _promoted
 
 
-def _handoff_echo_action(agent: Any, final_response: Any) -> Literal["keep", "retry", "empty"]:
-    """Never publish a compaction handoff the model echoed as its answer (#132934): the replay and
-    display filters hide that row, so the live path must not show it either. ``retry``: the first
-    echo asks again with a request-tail hint (never stored). ``empty``: a repeat is handled as a
-    reply with no visible answer. ``keep``: not a handoff."""
+def _echo_action(
+    agent: Any, final_response: str, *, messages: list[dict[str, Any]], user_message: Any,
+    finish_reason: str, truncated_parts: Any, api_call_count: int,
+) -> tuple[Literal["keep", "retry", "stop"], str]:
+    """Decide before releasing the stream or persisting an echoed Hermes notice.
+    Only an exact, standalone failed-turn boundary after this turn's tools gets one
+    restricted recovery. A compaction handoff keeps its separate retry (#132934)."""
     visible = agent._strip_think_blocks(final_response or "").strip()
+    if (visible == PARTIAL_FAILED_TURN_NOTICE and finish_reason == "stop" and not truncated_parts
+            and agent._stall_guards and messages and messages[-1].get("role") == "tool"
+            and turn_tool_tally.issued(agent) and visible not in flatten_message_text(user_message)):
+        settle_handoff_hold(agent, deliver=False)
+        agent._current_streamed_assistant_text = ""
+        guards = agent._tool_guardrails
+        if blocker := recovery_blocker(messages):
+            return "stop", blocker
+        if guards.recovering or not allows_another_model_call(agent, api_call_count):
+            return "stop", "The model repeated a failure notice instead of explaining the tool result."
+        guards.begin_recovery()
+        agent._empty_response_retry_hint = _TOOL_FAILURE_HINT
+        return "retry", ""
+
     # A text-only finished assistant reply: the paraphrased fallback's eligibility rule. A reply opening
     # with the merged carrier's header re-delivers the prior reply the carrier quotes (#131104).
     if (classify_summary_content(visible, paraphrased=True) != "standalone"
             and not visible.startswith(_MERGED_PRIOR_CONTEXT_HEADER)):
         settle_handoff_hold(agent, deliver=True)
-        return "keep"
+        return "keep", final_response
     # The stream hold kept the echo off the display; partial-stream recovery must not resurrect it.
     settle_handoff_hold(agent, deliver=False)
     agent._current_streamed_assistant_text = ""
     if getattr(agent, "_handoff_echo_retried", False):
         logger.warning("Model repeated the compaction handoff again; treating the reply as empty")
-        return "empty"
+        return "keep", ""
     agent._handoff_echo_retried = True
     logger.warning("Model answered with the compaction handoff (%d chars); asking it to reply", len(visible))
     agent._buffer_diagnostic_status("↻ Model repeated its compaction summary — asking it to answer")
     agent._empty_response_retry_hint = _HANDOFF_ECHO_RETRY_HINT
-    return "retry"
+    return "retry", ""
 
 
 def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: Any) -> tuple[Any, bool]:
@@ -213,12 +240,17 @@ def finish_text_response(
     # Unmute: _mute_post_response from a housekeeping tool turn must not silence
     # empty-response warnings on the final response path.
     agent._mute_post_response = False
-    if (_echo := _handoff_echo_action(agent, final_response)) == "retry":
+    echo, final_response = _echo_action(
+        agent, final_response, messages=messages, user_message=user_message, finish_reason=finish_reason,
+        truncated_parts=truncated_response_parts, api_call_count=api_call_count,
+    )
+    if echo == "stop":
+        _turn_exit_reason = "tool_failure_recovery_stopped"
+        return _verdict("break")
+    if echo == "retry":
         release_discarded_reply(agent, messages)
         final_response = None
         return _verdict("continue")
-    if _echo == "empty":
-        final_response = ""
 
     # Think-block-only / empty content: recovery path.
     if not agent._has_content_after_think_block(final_response):

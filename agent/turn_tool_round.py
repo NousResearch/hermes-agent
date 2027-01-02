@@ -16,9 +16,11 @@ from agent import turn_tool_tally
 from agent.message_metadata import append_message
 from session_rules.turns import coalesce_tool_call_id
 from agent.compaction.turn.preflight_flow import compress_after_tool_results
-from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
+from agent.tool_guardrails import recovery_blocker
 from agent.turn_surface_tools import request_tool_names
+from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
 from agent.turn_truncation import loosen_open_seam
+from utils import safe_json_loads
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -56,6 +58,29 @@ def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: 
         maybe_prepare(agent, messages, origin="tool-batch")
 
 
+def _recovery_refusal(agent: Any, calls: list[Any], messages: list[dict[str, Any]]) -> str | None:
+    """Check a recovery round before validation can repair a name or expand a bridge.
+    No batch, plugin override or provider-owned tool inherits a built-in read's safety."""
+    guards = getattr(agent, "_tool_guardrails", None)
+    if guards is None or not guards.recovering:
+        return None
+    if blocker := recovery_blocker(messages):
+        return blocker
+    from agent.inline_tool_executors import ToolRoute, tool_route
+    from tools.registry import registry
+
+    if len(calls) == 1:
+        fn = calls[0].function
+        name = fn.name
+        args = fn.arguments if isinstance(fn.arguments, dict) else safe_json_loads(fn.arguments)
+        entry = registry.get_entry(name)
+        if (name in agent.valid_tool_names and entry is not None and registry.is_builtin(entry)
+                and tool_route(agent, name) == ToolRoute.REGISTRY and isinstance(args, dict)
+                and guards.reserve_recovery_read(name, args)):
+            return None
+    return "I couldn't finish with the available read-only checks. I stopped before running the next request."
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -80,6 +105,11 @@ def run_tool_round(
             current_turn_user_idx=current_turn_user_idx, result=result,
         )
 
+    if blocker := _recovery_refusal(agent, assistant_message.tool_calls, messages):
+        final_response = blocker
+        _turn_exit_reason = "tool_failure_recovery_stopped"
+        return _verdict("break")
+
     loosen_open_seam(messages, truncated_response_parts)
     if not agent.quiet_mode:
         agent._vprint(f"{agent.log_prefix}🔧 Processing {len(assistant_message.tool_calls)} tool call(s)...")
@@ -95,10 +125,8 @@ def run_tool_round(
         conversation_history=conversation_history, api_call_count=api_call_count,
         effective_task_id=effective_task_id,
     )
-    if _tvv.action == "return":
-        return _verdict("return", _tvv.result)
-    if _tvv.action == "continue":
-        return _verdict("continue")
+    if _tvv.action in ("return", "continue"):
+        return _verdict(_tvv.action, _tvv.result)
 
     # Normalize only this unpersisted turn. Each local bridge entry must pass
     # through the same scope, approvals, state and scheduling as a singleton.

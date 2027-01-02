@@ -193,6 +193,25 @@ describe('revalidateRemoteConnection', () => {
     expect(test.resetConnection).not.toHaveBeenCalled()
   })
 
+  it.each(['direct', 'cause'])('drops a lost primary tunnel on the first %s connection refusal', async shape => {
+    const refused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:62547'), { code: 'ECONNREFUSED' })
+    const error = shape === 'direct' ? refused : new Error('fetch failed', { cause: refused })
+    const test = harness({ probe: vi.fn().mockRejectedValue(error) })
+
+    await expect(revalidateRemoteConnection(test.options)).resolves.toEqual({ ok: true, rebuilt: true })
+    expect(test.resetConnection).toHaveBeenCalledOnce()
+    expect(test.log).toHaveBeenCalledWith(expect.stringContaining('ECONNREFUSED'))
+    expect(test.tracker.recordFailure('https://gateway.example.com')).toEqual({ failures: 1, shouldReset: false })
+  })
+
+  it('keeps a responding primary whose HTTP error body mentions a refused connection', async () => {
+    const error = Object.assign(new Error('503: upstream ECONNREFUSED'), { statusCode: 503 })
+    const test = harness({ probe: vi.fn().mockRejectedValue(error) })
+
+    await expect(revalidateRemoteConnection(test.options)).resolves.toEqual({ ok: true, rebuilt: false })
+    expect(test.resetConnection).not.toHaveBeenCalled()
+  })
+
   it('keeps failures one and two, then resets on the third failure', async () => {
     const probe = vi.fn().mockRejectedValue(new Error('offline'))
     const test = harness({ probe })
@@ -223,7 +242,7 @@ describe('revalidateRemoteConnection', () => {
 
     await Promise.resolve()
     test.current.promise = Promise.resolve({ baseUrl: 'https://new.example.com', mode: 'remote' })
-    rejectProbe(new Error('old connection failed'))
+    rejectProbe(Object.assign(new Error('old connection refused'), { code: 'ECONNREFUSED' }))
 
     await expect(pending).resolves.toEqual({ ok: true, rebuilt: false })
     expect(test.resetConnection).not.toHaveBeenCalled()
@@ -282,7 +301,11 @@ describe('revalidateRemoteConnection', () => {
 
     const localConnection = { baseUrl: 'http://127.0.0.1:3000', mode: 'local' }
     const localPromise = Promise.resolve(localConnection)
-    const local = harness({ connectionPromise: localPromise, currentConnectionPromise: () => localPromise, force: true })
+    const local = harness({
+      connectionPromise: localPromise,
+      currentConnectionPromise: () => localPromise,
+      force: true
+    })
 
     await expect(revalidateRemoteConnection(local.options)).resolves.toEqual({ ok: true, rebuilt: false })
     expect(local.resetConnection).not.toHaveBeenCalled()

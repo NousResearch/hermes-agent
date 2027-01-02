@@ -84,6 +84,7 @@ HOST_OBJECT_BASES: dict[str, str] = {
     "register_video_gen_provider": "agent.video_gen_provider:VideoGenProvider",
     "register_web_search_provider": "agent.web_search_provider:WebSearchProvider",
     "register_browser_provider": "agent.browser_provider:BrowserProvider",
+    "register_connector_provider": "agent.connector_provider:ConnectorProvider",
     "register_terminal_environment_provider": _TERMINAL_PROVIDER,
     "register_sdk_terminal": _TERMINAL_PROVIDER,
     "register_secret_source": "agent.secret_sources.base:SecretSource",

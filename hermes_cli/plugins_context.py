@@ -1363,6 +1363,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return register_scoped_provider(self, "register_secret_source", source)
 
     @scoped_provider_registrar
+    def register_connector_provider(self, provider):
+        return register_scoped_provider(self, "register_connector_provider", provider)
+
+    @scoped_provider_registrar
     def register_tts_provider(self, provider):
         return register_scoped_provider(self, "register_tts_provider", provider)
 

@@ -32,6 +32,8 @@ _FALSE_STRINGS = frozenset({"false", "0", "no", "off", ""})
 class ConnectorConfig:
 
     enabled: bool = True
+    # Hosted app broker: "nous_portal" (native) or a plugin provider name.
+    provider: str = "nous_portal"
     # Hosted apps this profile (agent) may not see or call, though the account has them connected.
     disabled_connectors: frozenset[str] = frozenset()
 
@@ -44,8 +46,10 @@ class ConnectorConfig:
             off = raw.get("disabled_connectors")
             if isinstance(off, str):
                 off = off.split(",")  # `disabled_connectors: gmail` or `gmail, slack`, not just a list
+            provider = str(raw.get("provider") or "nous_portal").strip().lower() or "nous_portal"
             return cls(
                 enabled=_coerce_bool(raw.get("enabled"), True),
+                provider=provider,
                 disabled_connectors=frozenset(
                     str(slug).strip().lower() for slug in off if str(slug).strip()
                 ) if isinstance(off, list) else frozenset(),
@@ -131,20 +135,11 @@ def managed_tools_rolled_out() -> bool:
     return bool(account_info.logged_in) and account_info.managed_tools_rolled_out
 
 
-def connectors_available(
-    config_loader: Optional[Callable[[], ConnectorConfig]] = None,
+def _portal_connectors_available(
     entitlement_check: Optional[Callable[[], bool]] = None,
 ) -> bool:
-    """Fail closed so availability failures do not become model-visible errors.
-
-    The one gate for the connectors surface, and the tool's ``check_fn``: outside it the tool is
-    not in the schema at all, so the model never narrates a gateway 404 to a user the portal has
-    not enabled. Free-tier identities are always in, and so is a user with no identity who may get
-    one; accounts are in only when the portal says so via the token claim."""
+    """Native Nous Portal availability: fail closed on entitlement/identity errors."""
     try:
-        resolved_loader = config_loader or load_config
-        if not resolved_loader().enabled:
-            return False
         if entitlement_check is None:
             from hermes_cli.anon_auth import is_guest_state
             from tools.managed_tool_gateway import _read_nous_provider_state
@@ -155,6 +150,33 @@ def connectors_available(
 
             entitlement_check = managed_tools_rolled_out
         return bool(entitlement_check())
+    except Exception as e:
+        logger.debug("Connector availability check failed: %s", e)
+        return False
+
+
+def connectors_available(
+    config_loader: Optional[Callable[[], ConnectorConfig]] = None,
+    entitlement_check: Optional[Callable[[], bool]] = None,
+) -> bool:
+    """Fail closed so availability failures do not become model-visible errors.
+
+    The one gate for the connectors surface, and the tool's ``check_fn``: outside it the tool is
+    not in the schema at all. A configured plugin provider is asked through its own availability
+    probe; the native default keeps the Nous Portal entitlement rules (free-tier identities and
+    users with no identity may connect; accounts are in only when the portal enables them)."""
+    try:
+        resolved_loader = config_loader or load_config
+        config = resolved_loader()
+        if not config.enabled:
+            return False
+        import os as _os
+        provider_name = (_os.environ.get("HERMES_CONNECTOR_PROVIDER") or "").strip().lower() or config.provider
+        if provider_name != "nous_portal":
+            from agent.connector_provider_registry import get_provider
+            provider = get_provider(provider_name)
+            return bool(provider is not None and provider.is_available())
+        return _portal_connectors_available(entitlement_check)
     except Exception as e:
         logger.debug("Connector availability check failed: %s", e)
         return False

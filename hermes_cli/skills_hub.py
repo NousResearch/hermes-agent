@@ -1704,12 +1704,15 @@ def _github_publish(skill_path: Path, skill_name: str, target_repo: str, auth) -
         return False, f"Network error creating PR: {e}"
 
 
-def do_snapshot_export(output_path: str, console: Optional[Console] = None) -> None:
+def do_snapshot_export(output_path: str, console: Optional[Console] = None) -> Optional[bool]:
     """Export current hub skill configuration to a portable JSON file."""
     from tools.skills_hub import HubLockFile, TapsManager
     c = console or _console
-    installed = HubLockFile().list_installed()
-    tap_list = TapsManager().list_taps()
+    try:
+        installed, tap_list = HubLockFile().list_installed(strict=True), TapsManager().list_taps(strict=True)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return False
     snapshot = {
         "hermes_version": "0.1.0",
         "exported_at": datetime.now(UTC).isoformat(),
@@ -1787,7 +1790,7 @@ def do_snapshot_import(input_path: str, force: bool = False,
 def _snapshot_cli(args) -> Optional[bool]:
     snap_action = getattr(args, "snapshot_action", None)
     if snap_action == "export":
-        do_snapshot_export(args.output)
+        return do_snapshot_export(args.output)
     elif snap_action == "import":
         return do_snapshot_import(args.input, force=getattr(args, "force", False))
     else:

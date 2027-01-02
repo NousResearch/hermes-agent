@@ -22,7 +22,6 @@ DEFERRED = {"approvals": {"yolo_immediate": False}}
 def _clean(monkeypatch):
     monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
     monkeypatch.setattr(approval_module, "_YOLO_MODE_FROZEN", False)
-    monkeypatch.setattr(yolo_inline, "PASTED_GESTURES", set(), raising=False)
     approval_module.clear_session(SESSION_KEY)
     yield
     approval_module.clear_session(SESSION_KEY)
@@ -170,6 +169,31 @@ def test_pasted_gesture_is_not_activation(typed, paste, trim):
     buf.text = buf.text.removesuffix(trim)  # the user may trim an example down to its gesture line
     cli._tui_submit_buffer(SimpleNamespace(app=MagicMock(current_buffer=buf)), buf)
     assert _run_next(cli) == [(typed + paste.removesuffix(trim), False)]
+
+
+def test_literal_submission_never_activates():
+    text = SubmittedPrompt("example /yolo!", literal=True, submitted_at=15.0)
+    assert yolo_inline.submit_composer_yolo(_cli(), text) is text
+
+
+@pytest.mark.parametrize("submit", [_enter, _editor])
+def test_indented_example_stays_literal(submit):
+    cli = _cli()
+    submit(cli, "    example /yolo!")
+    assert _run_next(cli) == [("example /yolo!", False)]
+
+
+def test_paste_history_is_local_and_editing_prefix_does_not_enable():
+    cli = _cli()
+    buf = Buffer()
+    cli._tui_handle_paste(SimpleNamespace(data="example /yolo!", current_buffer=buf, app=MagicMock()))
+    _enter(cli, "edited /yolo!")
+    assert _run_next(cli) == [("edited /yolo!", False)]
+    _enter(cli, "edited /yolo!")
+    assert _run_next(cli) == [("edited /yolo!", False)]
+    other = _cli()
+    _enter(other, "example /yolo!")
+    assert _run_next(other) == [("example", True)]
 
 
 def test_typing_the_gesture_after_an_unrelated_paste_activates():

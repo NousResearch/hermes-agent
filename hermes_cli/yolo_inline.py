@@ -18,8 +18,6 @@ from hermes_cli.cli_loops_mixin import SubmittedPrompt
 
 _GESTURE = re.compile(r"(?<=\s)/yolo!\Z", re.IGNORECASE)
 
-PASTED_GESTURES: set[str] = set()  # lines carrying the gesture that reached this composer by paste
-
 
 def _flag(config: Optional[Mapping[str, Any]], key: str) -> bool:
     # Some input paths receive a partial config. Respect explicit opt-outs and
@@ -46,9 +44,18 @@ def inline_yolo_enabled(config: Optional[Mapping[str, Any]]) -> bool:
     return _flag(config, "inline_yolo")
 
 
-def note_paste(text: str) -> None:
-    """Remember pasted lines that carry the gesture, so they never activate (recall included)."""
-    PASTED_GESTURES.update(line.strip() for line in text.splitlines() if "/yolo!" in line.lower())
+def note_paste(cli, text: str) -> None:
+    """Guard this draft even if edited. Keep only process-local hashes for history recall."""
+    for line in text.splitlines():
+        if "/yolo!" in line.lower():
+            cli._yolo_paste_pending = True
+            cli.__dict__.setdefault("_yolo_pasted_lines", set()).add(hash(line.strip()))
+
+
+def apply_queued_yolo(cli, original) -> None:
+    """Apply the composer's flag once, at the start of its own turn."""
+    if isinstance(original, SubmittedPrompt) and original.yolo and not original.literal:
+        cli._toggle_yolo(enabled=True)
 
 
 def split_inline_yolo(text: str) -> tuple[bool, str]:
@@ -69,7 +76,7 @@ def split_inline_yolo(text: str) -> tuple[bool, str]:
     return True, prompt
 
 
-def submit_composer_yolo(cli, text: str) -> str:
+def submit_composer_yolo(cli, text: str, raw: str | None = None) -> str:
     """Handle the gesture on a human composer submission (Enter or editor save); the only place it is read.
 
     Mid-turn with ``yolo_immediate`` YOLO turns on now and the prompt routes per ``busy_input_mode``.
@@ -77,10 +84,17 @@ def submit_composer_yolo(cli, text: str) -> str:
     when it runs.
     """
     config = getattr(cli, "config", None)
-    if not inline_yolo_enabled(config):
+    pasted = cli.__dict__.pop("_yolo_paste_pending", False)
+    if not inline_yolo_enabled(config) or getattr(text, "literal", False):
         return text
-    found, prompt = split_inline_yolo(text)
-    if not found or any(line in text.rstrip().rsplit("\n", 1)[-1] for line in PASTED_GESTURES):
+    last = text.rstrip().rsplit("\n", 1)[-1].strip()
+    if pasted and "/yolo!" in last.lower():
+        cli.__dict__.setdefault("_yolo_pasted_lines", set()).add(hash(last))
+    if hash(last) in cli.__dict__.get("_yolo_pasted_lines", ()):
+        return text
+    found, prompt = split_inline_yolo(raw if raw is not None else text)
+    prompt = prompt.strip()
+    if not found:
         return text
     submitted_at = getattr(text, "submitted_at", None)
     if cli._agent_running and yolo_immediate_enabled(config):

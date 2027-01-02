@@ -328,7 +328,7 @@ class CLIModalMixin:
             if app is not None:
                 app.invalidate()
 
-        text = submit_composer_yolo(self, text)
+        text = submit_composer_yolo(self, text, buffer.text)
         # `!<command>` shell mode is checked before slash dispatch, matching the Enter path.
         try:
             if self.handle_bang_shell(text):

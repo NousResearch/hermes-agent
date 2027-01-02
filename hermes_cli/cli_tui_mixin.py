@@ -1412,7 +1412,7 @@ class CLITuiMixin:
         has_images = bool(self._attached_images)
         if not (text or has_images):
             return
-        text = submit_composer_yolo(self, text)
+        text = submit_composer_yolo(self, text, buf.text)
         if self._tui_enter_inline_command(event, text, has_images):
             return
         images = list(self._attached_images)
@@ -1661,7 +1661,7 @@ class CLITuiMixin:
             # Sanitize surrogates (Word/Google Docs paste) before writing.
             from agent.message_sanitization import _sanitize_surrogates
             pasted_text = _sanitize_surrogates(pasted_text)
-            note_paste(pasted_text)
+            note_paste(self, pasted_text)
             line_count = pasted_text.count('\n')
             buf = event.current_buffer
             if (
@@ -1716,7 +1716,7 @@ class CLITuiMixin:
         self._tui_prev_newline_count = line_count
         is_paste = chars_added > 1 or newlines_added >= 4
         if is_paste:
-            note_paste(text)
+            note_paste(self, text)
         if (
             self._tui_paste_over_threshold(text, line_count, "paste_collapse_threshold_fallback")
             and is_paste

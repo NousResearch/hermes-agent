@@ -1,0 +1,21 @@
+name: ohmyhost
+title: ohmyho.st
+repo: https://github.com/amerged-org/ohmyhost-hermes
+sha: "6406e65c1fe0169c6e07476ef55fe9c104accfb9"
+description: "Build a website, form or web app, try a live preview and publish the version you approve. Includes managed PostgreSQL and deployment troubleshooting. Four Markdown skills connect to the hosted ohmyho.st MCP server. Tool arguments, including app source and data, go to app.ohmyho.st. Guest previews are public. Workspace actions require OAuth and can change or delete resources and consume hosting credits. The plugin requests approval through Hermes with trust set to untrusted. Tools are discovered at runtime."
+maintainer: amerged-org
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+version: "0.1.134"
+docs_url: https://github.com/amerged-org/ohmyhost-hermes/blob/6406e65c1fe0169c6e07476ef55fe9c104accfb9/README.md
+image: https://raw.githubusercontent.com/amerged-org/ohmyhost-web/7a5a98b34aad58fed9f049db6d6017fe922a9a67/site/og.png
+readme: true
+known_issues:
+  - "For workspace actions, enable the plugin, run hermes mcp login ohmyhost in an interactive terminal and reload MCP. Guest drafts need no sign-in."
+  - "Anyone with the guest preview URL can view it. Signed-in previews and default production addresses also start public. Check access before uploading sensitive content."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

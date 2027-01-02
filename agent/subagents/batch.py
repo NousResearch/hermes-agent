@@ -19,7 +19,7 @@ from agent.subagents.background import (
     ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, is_waiting, record_unit_child,
 )
 from agent.subagents.child_run import (
-    _attach_child, _close_child, _detach_child, _fabricated_entry, _register_child, _signal_child_stop,
+    ParentWorkspace, _attach_child, _close_child, _detach_child, _fabricated_entry, _register_child, _signal_child_stop,
 )
 from agent.subagents.config import _get_max_async_children
 from agent.subagents.live_log import show_transcript_paths
@@ -571,6 +571,9 @@ def _dispatch_background(batch: _Batch) -> str:
         parent_session_id=getattr(parent_agent, "session_id", None), max_async_children=_get_max_async_children(),
     )
 
+    workspace = ParentWorkspace.of(parent_agent, pin_head=True)
+    for _, _, child in batch.children:
+        child._delegate_parent_workspace = workspace
     units = [replace(unit, refused=[]) for unit in _units_of(batch)]
     # The tasks the call's units run, apart from the refused ones: the durable outcome read waits for these.
     expected = sorted(i for unit in units for (i, _, _) in unit.children)

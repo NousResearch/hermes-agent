@@ -7,6 +7,7 @@ Only the model is scripted: registry, child build, store, dispatch and completio
 
 import json
 import sqlite3
+import subprocess
 import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
@@ -42,6 +43,7 @@ class _ScriptedModel:
 
     def __call__(self, **kw):
         from hermes_constants import get_hermes_home
+        from tools.terminal_tool import get_session_cwd
 
         child = MagicMock(_delegate_continue_history=None, _session_init_model_config={})
         child.session_id = kw.get("session_id") or f"child-sess-{len(self.builds)}"
@@ -54,6 +56,7 @@ class _ScriptedModel:
         def run_conversation(user_message, conversation_history=None, **_):
             from tests.fixtures.storage_seed import seed_messages, seed_session
             self.turns.append({"session_id": child.session_id, "message": user_message,
+                               "cwd": get_session_cwd(child._subagent_id),
                                "history": conversation_history, "home": str(get_hermes_home())})
             seed_session(db, child.session_id, "subagent", parent_session_id=kw.get("parent_session_id"))
             reply = f"done: {user_message}"
@@ -701,9 +704,10 @@ def full_pool(monkeypatch):
     monkeypatch.setattr("agent.subagents.batch._get_max_async_children", lambda: 1)
 
     def occupy():
-        background.dispatch_async_delegation(
+        held = background.dispatch_async_delegation(
             goal="hold the only slot", context=None, toolsets=None, role="leaf", model="m", session_key="other-chat",
             runner=lambda: release.wait(60) and {"status": "completed", "summary": "x"}, max_async_children=1)
+        assert held["status"] == "dispatched", held
         return release
     yield occupy
     release.set()
@@ -737,6 +741,49 @@ def test_a_full_pool_queues_spawns_and_continues_outside_the_turn(full_pool):
         assert _completion(follow_up["delegation_id"])["results"][0]["status"] == "completed"
         assert _completion(spawned["delegation_id"])["results"][0]["status"] == "completed"
     assert [turn["message"].splitlines()[-1] for turn in model.turns[1:]] == ["follow up", "last"]
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+def test_a_queued_child_works_where_its_parent_delegated(full_pool, tmp_path, monkeypatch, isolated):
+    """The parent moves to another project, commits in the first one and starts a new turn while the call waits."""
+    from agent.subagents.spawn import delegate_task
+    from agent.subagents import worktree
+    from tools.terminal_tool import record_session_cwd
+
+    def git(repo, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    create, trees = worktree.create_subagent_worktree, []
+
+    def created(*args, **kw):
+        trees.append((info := create(*args, **kw)) and (info["repo_root"], git(info["path"], "rev-parse", "HEAD")))
+        return info
+    monkeypatch.setattr(worktree, "create_subagent_worktree", created)
+    monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: isolated)
+    first, second = tmp_path / "A", tmp_path / "B"
+    for repo in (first, second):
+        repo.mkdir()
+        git(repo, "init", "-q")
+        git(repo, "commit", "-q", "--allow-empty", "-m", repo.name)
+    delegated_at = git(first, "rev-parse", "HEAD")
+
+    model, parent = _ScriptedModel(), _parent()
+    parent._current_task_id = "turn-1"
+    record_session_cwd("turn-1", str(first))
+    with patch("run_agent.AIAgent", side_effect=model):
+        release = full_pool()
+        out = json.loads(delegate_task(tasks=[{"goal": "fix it here"}], background=True, parent_agent=parent))
+        assert out.get("queued") is True, out
+        git(first, "commit", "-q", "--allow-empty", "-m", "later work")
+        parent._current_task_id = "turn-2"
+        for turn in ("turn-1", "turn-2"):
+            record_session_cwd(turn, str(second))
+        release.set()
+        result = _completion(out["delegation_id"])["results"][0]
+    assert result["status"] == "completed"
+    assert trees == ([(str(first), delegated_at)] if isolated else [])
+    assert isolated or model.turns[0]["cwd"] == str(first)
 
 
 def test_a_continue_past_the_waiting_limit_is_refused_and_stays_continuable(full_pool):

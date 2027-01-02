@@ -5091,6 +5091,8 @@
     "redesign.routines.schedule.hourlyAt",
     "redesign.routines.schedule.monthly",
     "redesign.routines.schedule.once",
+    "redesign.routines.schedule.runCount",
+    "redesign.routines.schedule.runsLeft",
     "redesign.routines.schedule.weekdays",
     "redesign.routines.schedule.weekly",
     "redesign.routines.scheduleRequired",

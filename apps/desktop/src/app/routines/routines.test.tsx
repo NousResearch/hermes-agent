@@ -481,6 +481,72 @@ describe('the Routines page', () => {
     await waitFor(() => expect(api.resumeCronJob).toHaveBeenCalledWith(paused.id, listedBy('default')))
   })
 
+  it('replaces a finished routine’s cadence with its run count and last run in the list and detail', async () => {
+    const done: CronJob = {
+      ...review,
+      enabled: false,
+      last_run_at: '2025-12-26T14:00:00',
+      next_run_at: null,
+      repeat: { completed: 4, times: 4 },
+      schedule: { expr: '0 14 * * 5', kind: 'cron' },
+      state: 'completed'
+    }
+    const legacy = { ...done, id: 'legacy', name: 'Legacy report', repeat: { times: 4 } }
+    setCronJobs([])
+    api.getCronJobs.mockResolvedValueOnce([done, legacy])
+    renderPage()
+
+    const row = await screen.findByRole('button', { name: /Weekly review/ })
+    expect(row.textContent).not.toContain('Every Friday')
+    expect(row.textContent).toMatch(/4 of 4 runs.*Dec 26/)
+    expect(screen.getByRole('button', { name: /Legacy report/ }).textContent).toContain('Run limit 4')
+    fireEvent.click(row)
+
+    const summary = screen.getByRole('region', { name: 'Weekly review' })
+    expect(summary.textContent).not.toContain('Every Friday')
+    expect(within(summary).getByText('4 of 4 runs')).toBeTruthy()
+    expect(within(summary).getAllByText(/Dec 26/)).toHaveLength(1)
+    expect(within(summary).getByText(copy.notScheduled)).toBeTruthy()
+  })
+
+  it('keeps the cadence and shows runs left only for an active limited recurring routine', async () => {
+    const limited = { ...brief, repeat: { completed: 2, times: 4 } }
+    const disabled = { ...limited, enabled: false, id: 'disabled', name: 'Disabled brief' }
+    const unlimited = { ...review, repeat: { completed: 2, times: null } }
+    const once: CronJob = {
+      ...brief,
+      id: 'once',
+      name: 'Launch reminder',
+      repeat: { completed: 0, times: 1 },
+      schedule: { kind: 'once', run_at: '2099-01-01T07:00:00' }
+    }
+    setCronJobs([])
+    api.getCronJobs.mockResolvedValueOnce([
+      limited,
+      unlimited,
+      once,
+      { ...paused, repeat: limited.repeat },
+      disabled,
+      { ...disabled, id: 'error', name: 'Failed brief', next_run_at: null, state: 'error' },
+      { ...limited, id: 'held', name: 'Held brief', paused_at: '2026-12-25T14:00:00Z' }
+    ])
+    renderPage()
+
+    const row = await screen.findByRole('button', { name: /Daily brief/ })
+    expect(row.textContent).toMatch(/Every day.*2 runs left/)
+    expect(screen.getByRole('button', { name: /runs? left/ })).toBe(row)
+    expect(screen.getByRole('button', { name: /Launch reminder/ }).textContent).toContain('Jan 1, 2099')
+    fireEvent.click(row)
+
+    const summary = screen.getByRole('region', { name: 'Daily brief' })
+    expect(within(summary).getByText(/Every day.*2 runs left/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: en.cron.title }))
+    fireEvent.click(screen.getByRole('button', { name: /Disabled brief/ }))
+    const off = screen.getByRole('region', { name: 'Disabled brief' })
+    expect(within(off).getByText(/Every day/).textContent).not.toContain('runs left')
+  })
+
   it('offers neither Pause nor Resume on a routine that has finished its runs', () => {
     const finished = { ...brief, enabled: false, id: 'job-done', name: 'One-off report', state: 'completed' } as CronJob
     setCronJobs([brief, finished])

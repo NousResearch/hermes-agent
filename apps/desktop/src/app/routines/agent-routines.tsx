@@ -16,7 +16,7 @@ import { SettingsCard, SettingsCardSkeleton, SettingsEmptyRow, SettingsLinkRow }
 import { useMarkedRoutines } from './routine-dismissal'
 import { compareRoutines, routineStatus, routineTitle } from './routine-model'
 import { StatusChip } from './routine-parts'
-import { describeSchedule } from './routine-schedule'
+import { describeRoutineSchedule } from './routine-schedule'
 import { useRoutinesCopy } from './routines-copy'
 import { openRoutineSheet, refOf, selectRoutine } from './routines-store'
 
@@ -44,7 +44,7 @@ export function useScheduleWords(): (job: CronJob) => string {
   const copy = useRoutinesCopy()
   const words = { copy, dayName: (day: string) => t.cron.days[day] ?? day, locale }
 
-  return job => describeSchedule(job.schedule, words, job.next_run_at)
+  return job => describeRoutineSchedule(job, words).summary
 }
 
 /** One agent's routines, read from its own machine. */

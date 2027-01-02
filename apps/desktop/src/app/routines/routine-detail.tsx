@@ -24,7 +24,7 @@ import {
 } from './routine-model'
 import { RoutineBanner, StatusChip, useAgentLabel, useOwnerLabel } from './routine-parts'
 import { RoutineRuns } from './routine-runs'
-import { capitalized, describeSchedule, formatMoment } from './routine-schedule'
+import { capitalized, describeRoutineSchedule, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 import { openRoutineSheet, refOf } from './routines-store'
@@ -175,6 +175,7 @@ function RoutineSummary({ job }: { job: CronJob }) {
   const severalMachines = useStore($otherMachines).length > 0
   const [expanded, setExpanded] = useState(false)
   const words = { copy, dayName: (day: string) => t.cron.days[day] ?? day, locale }
+  const schedule = describeRoutineSchedule(job, words)
   const instruction = jobIsScriptOnly(job) && !job.prompt ? copy.scriptRoutine : (job.prompt ?? '')
   const long = instruction.split('\n').length > INSTRUCTION_LINES || instruction.length > INSTRUCTION_LINES * 80
 
@@ -186,7 +187,7 @@ function RoutineSummary({ job }: { job: CronJob }) {
 
   const facts: [string, string, string?][] = [
     ...(severalMachines ? [[copy.agent, ownerLabel(job)] as [string, string]] : []),
-    [copy.frequency, describeSchedule(job.schedule, words, job.next_run_at)],
+    [schedule.label, schedule.value],
     [copy.lastRan, job.last_run_at ? capitalized(formatMoment(job.last_run_at, locale), locale) : copy.notRunYet],
     [copy.nextRunLabel, next, nextRunIsExternal(job) ? copy.externalSchedulerHint : undefined],
     [copy.sendResultsTo, deliveryLabel(job)]

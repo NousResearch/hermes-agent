@@ -30,6 +30,7 @@ export interface CronJob {
   name?: null | string
   next_run_at?: null | string
   no_agent?: boolean
+  paused_at?: null | string
   profile?: string
   prompt?: null | string
   provider?: null | string

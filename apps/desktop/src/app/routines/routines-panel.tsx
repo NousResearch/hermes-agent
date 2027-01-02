@@ -20,7 +20,7 @@ import {
   routineTitle
 } from './routine-model'
 import { AgentTag, StatusChip, useOwnerLabel } from './routine-parts'
-import { describeSchedule } from './routine-schedule'
+import { describeRoutineSchedule } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 import { refOf, routineKey, sameRoutine, selectRoutine } from './routines-store'
@@ -81,7 +81,7 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
             <PageCard className="routines-surface-card">
               {groups[group].map(job => {
                 const status = routineStatus(job, actions.isLive(job))
-                const schedule = describeSchedule(job.schedule, words, job.next_run_at)
+                const schedule = describeRoutineSchedule(job, words).summary
                 const showChip =
                   status === 'failed' || status === 'overdue' || status === 'delivery' || status === 'running'
 

@@ -140,36 +140,46 @@ def _ratio(a: str, b: str) -> float:
     return SequenceMatcher(None, a, b).ratio()
 
 
-def _ownership(skill_name: str, skill_path: Path) -> str:
-    """Human-facing origin label, with a note when the skill can't be curated.
+def _ownership_labels(skills: Sequence[Dict[str, object]]) -> Dict[str, str]:
+    """Resolve ownership once per distinct candidate skill, using bulk report data.
 
-    Path is checked before name: ``skills.external_dirs`` entries are
-    externally owned and read-only, but ``skill_usage.provenance()`` has no
-    concept of "external" — it classifies purely by name against the hub and
-    bundled manifests. A skill discovered only in an external directory can
-    share its name with an unrelated hub or bundled entry, in which case
-    naming-only classification reports the wrong origin for the file this
-    scan actually read. Checking the discovered path first avoids that.
+    The discovered path takes precedence over name-based provenance. The
+    "agent" provenance bucket includes handmade skills; only the explicit
+    management marker (or bundled pruning policy) makes one curator-managed.
     """
-    try:
-        from agent.skill_utils import is_external_skill_path
+    from agent.skill_utils import external_skill_roots, is_external_skill_path
+    from tools import skill_usage
 
-        if is_external_skill_path(skill_path):
-            return "external, read-only"
-    except Exception:
-        pass
-
-    try:
-        from tools import skill_usage
-
-        label = skill_usage.provenance(skill_name)
-        if skill_usage.is_protected_builtin(skill_name):
-            return f"{label}, protected"
-        return label
-    except Exception:
-        # Usage state is optional context for the report, never a prerequisite
-        # for producing it.
-        return "unknown"
+    roots = external_skill_roots()
+    index = skill_usage._provenance_index()
+    usage = skill_usage.load_usage()
+    local_root = skill_usage._skills_dir().resolve()
+    labels = {}
+    for skill in skills:
+        name = str(skill["name"])
+        path = Path(str(skill["path"]))
+        if is_external_skill_path(path, roots):
+            labels[name] = "external, read-only"
+            continue
+        origin = skill_usage.provenance(name, index=index)
+        if skill_usage.is_protected_builtin(name):
+            labels[name] = f"{origin}, protected"
+        elif origin == "hub":
+            labels[name] = "hub, not curator-managed"
+        elif origin == "bundled":
+            labels[name] = "bundled, policy-controlled"
+        elif origin == "external":
+            # An explicit scan of an unrelated path must not inherit a mounted
+            # skill's name-based origin.
+            labels[name] = "unknown, unmanaged"
+        else:
+            managed = (
+                path.resolve().is_relative_to(local_root)
+                and name in index.local
+                and skill_usage._is_curator_managed_record(usage.get(name))
+            )
+            labels[name] = "local, curator-managed" if managed else "local, unmanaged"
+    return labels
 
 
 def _load_skills(skills_dirs: Optional[Sequence[Path]] = None) -> List[Dict[str, object]]:
@@ -229,7 +239,8 @@ def _boilerplate_headings(skills: Sequence[Dict[str, object]]) -> Set[str]:
     counts: Counter = Counter()
     for skill in skills:
         counts.update(skill["headings"])  # type: ignore[arg-type]
-    cutoff = max(2, math.ceil(_BOILERPLATE_DF_RATIO * len(skills)))
+    # A heading exclusive to one pair is evidence, not corpus boilerplate.
+    cutoff = max(3, math.ceil(_BOILERPLATE_DF_RATIO * len(skills)))
     return {heading for heading, count in counts.items() if count >= cutoff}
 
 
@@ -271,6 +282,31 @@ def _compare(a: Dict[str, object], b: Dict[str, object]) -> Optional[Tuple[str, 
     return "medium", tuple(signals)
 
 
+def _iter_matches(skills_dirs: Optional[Sequence[Path]] = None):
+    """Yield lexical matches without consulting provenance or usage state."""
+    skills = _load_skills(skills_dirs)
+    boilerplate = _boilerplate_headings(skills)
+    for skill in skills:
+        skill["distinctive"] = skill["headings"] - boilerplate  # type: ignore[operator]
+
+    for i, left in enumerate(skills):
+        for right in skills[i + 1 :]:
+            verdict = _compare(left, right)
+            if verdict is not None:
+                confidence, signals = verdict
+                yield left, right, confidence, signals
+
+
+def count_duplicates(skills_dirs: Optional[Sequence[Path]] = None) -> Dict[str, int]:
+    """Count lexical matches without enriching any pair with ownership."""
+    counts = Counter(confidence for _, _, confidence, _ in _iter_matches(skills_dirs))
+    return {
+        "possible_duplicate_pairs": counts["high"] + counts["medium"],
+        "high_confidence_pairs": counts["high"],
+        "medium_confidence_pairs": counts["medium"],
+    }
+
+
 def scan_duplicates(
     skills_dirs: Optional[Sequence[Path]] = None,
 ) -> List[DuplicateCandidate]:
@@ -280,31 +316,28 @@ def scan_duplicates(
     configured skills directory. Ordering is deterministic (highest confidence
     first, then alphabetical) so the output can be diffed between runs.
     """
-    skills = _load_skills(skills_dirs)
+    matches = list(_iter_matches(skills_dirs))
+    if not matches:
+        return []
+    distinct = {str(skill["name"]): skill for left, right, _, _ in matches for skill in (left, right)}
+    try:
+        ownership = _ownership_labels(list(distinct.values()))
+    except Exception:
+        # Ownership context is optional; preserve the lexical diagnostic if
+        # usage/config state is unreadable.
+        ownership = {}
 
-    boilerplate = _boilerplate_headings(skills)
-    for skill in skills:
-        skill["distinctive"] = skill["headings"] - boilerplate  # type: ignore[operator]
-
-    candidates: List[DuplicateCandidate] = []
-    for i, left in enumerate(skills):
-        for right in skills[i + 1 :]:
-            verdict = _compare(left, right)
-            if verdict is None:
-                continue
-            confidence, signals = verdict
-            name_a, name_b = str(left["name"]), str(right["name"])
-            candidates.append(
-                DuplicateCandidate(
-                    name_a=name_a,
-                    name_b=name_b,
-                    confidence=confidence,
-                    signals=signals,
-                    ownership_a=_ownership(name_a, Path(str(left["path"]))),
-                    ownership_b=_ownership(name_b, Path(str(right["path"]))),
-                )
-            )
-
+    candidates = [
+        DuplicateCandidate(
+            name_a=str(left["name"]),
+            name_b=str(right["name"]),
+            confidence=confidence,
+            signals=signals,
+            ownership_a=ownership.get(str(left["name"]), "unknown"),
+            ownership_b=ownership.get(str(right["name"]), "unknown"),
+        )
+        for left, right, confidence, signals in matches
+    ]
     candidates.sort(key=lambda c: (_CONFIDENCE_ORDER.get(c.confidence, 9), c.name_a, c.name_b))
     return candidates
 

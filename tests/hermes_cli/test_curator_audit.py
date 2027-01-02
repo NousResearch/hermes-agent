@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import io
 import json
+
+import pytest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
 
@@ -92,47 +94,57 @@ def test_audit_reports_clean_registry(monkeypatch):
     assert "None found" in _run(curator_cli._cmd_audit, json=False)
 
 
-def test_registry_health_block_lists_counts(monkeypatch):
-    from tools import skills_duplicate_audit
+@pytest.mark.parametrize("managed", [False, True])
+def test_registry_health_status_is_opt_in_on_both_paths(tmp_path, monkeypatch, managed):
+    from tools import skill_usage
 
-    monkeypatch.setattr(skills_duplicate_audit, "scan_duplicates", lambda: _CANDIDATES)
+    home = tmp_path / "hermes"
+    skills = home / "skills"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for name in ("duplicate-one", "duplicate-two"):
+        directory = skills / name
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Same task\n---\n"
+            "A sufficiently long shared body to identify these duplicates reliably.\n",
+            encoding="utf-8")
+    if managed:
+        skill_usage.mark_agent_created("duplicate-one")
 
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        curator_cli._print_registry_health()
-    out = buf.getvalue()
+    def status(*flags):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            assert curator_cli.cli_main(["status", *flags]) == 0
+        return buf.getvalue()
 
-    assert "registry health" in out
-    assert "possible duplicate pairs  2" in out
-    assert "curator audit" in out
+    plain = status()
+    assert "registry health" not in plain
+    assert ("curator-managed skills: 1 total" if managed else "no curator-managed skills") in plain
+    audited = status("--audit")
+    assert "registry health" in audited
+    assert "possible duplicate pairs  1" in audited
+    assert "curator audit" in audited
 
 
 def test_registry_health_stays_silent_when_clean(monkeypatch):
-    """Status is already dense. A registry with nothing to report should add no
-    lines at all."""
     from tools import skills_duplicate_audit
 
-    monkeypatch.setattr(skills_duplicate_audit, "scan_duplicates", lambda: [])
-
+    monkeypatch.setattr(skills_duplicate_audit, "count_duplicates",
+                        lambda: skills_duplicate_audit.summarize([]))
     buf = io.StringIO()
     with redirect_stdout(buf):
         curator_cli._print_registry_health()
-
     assert buf.getvalue() == ""
 
 
 def test_registry_health_survives_a_broken_scan(monkeypatch):
-    """`status` reports curator state; a duplicate-scan failure is not a reason to
-    deny the user the rest of it."""
     from tools import skills_duplicate_audit
 
     def _boom():
         raise OSError("skills directory vanished")
 
-    monkeypatch.setattr(skills_duplicate_audit, "scan_duplicates", _boom)
-
+    monkeypatch.setattr(skills_duplicate_audit, "count_duplicates", _boom)
     buf = io.StringIO()
     with redirect_stdout(buf):
         curator_cli._print_registry_health()
-
     assert buf.getvalue() == ""

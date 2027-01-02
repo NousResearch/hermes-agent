@@ -2,7 +2,10 @@
 
 import hashlib
 
+import pytest
+
 from tools.skills_duplicate_audit import (
+    count_duplicates,
     format_duplicate_report,
     scan_duplicates,
     summarize,
@@ -180,34 +183,74 @@ def test_scan_never_mutates_the_skill_library(tmp_path):
 
 
 def test_default_scan_classifies_external_dirs_as_external(tmp_path, monkeypatch):
-    """`skills.external_dirs` entries are read-only and externally owned, but
-    `skill_usage.provenance()` classifies purely by name against the hub and
-    bundled manifests — it has no notion of "external" at all. A skill that
-    exists only in an external directory must not inherit whatever provenance
-    an unrelated same-named manifest entry would produce; the discovered path
-    has to settle it. Exercises the *default* scan (no explicit skills_dirs),
-    since that's the path skill_usage.get_all_skills_dirs() feeds in
-    production."""
-    import agent.skill_utils as skill_utils
+    """Real config and manifest: the discovered path wins over a name collision."""
+    import json
 
-    local_root = tmp_path / "local"
+    home = tmp_path / "hermes"
+    home.mkdir()
+    local_root = home / "skills"
     external_root = tmp_path / "external"
-    local_root.mkdir()
-    external_root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text(
+        json.dumps({"skills": {"external_dirs": [str(external_root)]}}), encoding="utf-8")
 
     _write_skill(local_root, "ai-voice-cloning", "Clone a voice", VOICE_BODY)
     _write_skill(external_root, "cosyvoice2-voice-cloning", "Clone a voice", VOICE_BODY)
+    (local_root / ".bundled_manifest").write_text(
+        "cosyvoice2-voice-cloning:abc\n", encoding="utf-8")
 
-    monkeypatch.setattr(skill_utils, "get_all_skills_dirs", lambda: [local_root, external_root])
-    monkeypatch.setattr(skill_utils, "get_external_skills_dirs", lambda: [external_root])
-
-    candidates = scan_duplicates()  # default scan — no explicit skills_dirs
+    candidates = scan_duplicates()
 
     assert len(candidates) == 1
     ownership = {candidates[0].name_a: candidates[0].ownership_a,
                  candidates[0].name_b: candidates[0].ownership_b}
     assert ownership["cosyvoice2-voice-cloning"] == "external, read-only"
-    assert ownership["ai-voice-cloning"] != "external, read-only"
+    assert ownership["ai-voice-cloning"] == "local, unmanaged"
+
+
+@pytest.mark.parametrize("size", [8, 13, 14])
+def test_pair_exclusive_headings_survive_boilerplate_cutoff(tmp_path, size):
+    _write_skill(tmp_path, "alpha", "Generate synthetic audio",
+                 "## Sample alignment\nFirst trim the sample to match the reference.\n")
+    _write_skill(tmp_path, "beta", "Prepare meeting slides",
+                 "## Sample alignment\nAdjust the second recording against the baseline.\n")
+    for i in range(size - 2):
+        _write_skill(tmp_path, f"other-{i}", "",
+                     f"## Unrelated section {i}\nDifferent filler text {i}.\n")
+    candidate = next(c for c in scan_duplicates([tmp_path]) if (c.name_a, c.name_b) == ("alpha", "beta"))
+    assert candidate.confidence == "medium"
+    assert candidate.signals == ("matching document headings (1.00)",)
+
+
+def test_counts_skip_ownership_and_detailed_audit_uses_one_index(tmp_path, monkeypatch):
+    from tools import skill_usage
+
+    home = tmp_path / "hermes"
+    skills = home / "skills"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for name in ("alpha", "beta", "gamma"):
+        _write_skill(skills, name, "Clone a voice", VOICE_BODY)
+    skill_usage.mark_agent_created("alpha")
+
+    calls = []
+    real = skill_usage._provenance_index
+
+    def counted_index():
+        calls.append(1)
+        return real()
+
+    monkeypatch.setattr(skill_usage, "_provenance_index", counted_index)
+    counts = count_duplicates()
+    assert counts["possible_duplicate_pairs"] == 3
+    assert not calls
+
+    candidates = scan_duplicates()
+    assert counts == summarize(candidates)
+    assert len(calls) == 1
+    labels = {name: label for c in candidates for name, label in
+              ((c.name_a, c.ownership_a), (c.name_b, c.ownership_b))}
+    assert labels["alpha"] == "local, curator-managed"
+    assert labels["beta"] == labels["gamma"] == "local, unmanaged"
 
 
 def test_registry_boilerplate_headings_are_discounted(tmp_path):

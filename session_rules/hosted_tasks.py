@@ -34,6 +34,18 @@ _bounded_int = partial(bounded_int, error=DriverValidationError)
 MAX_TASK_INPUT_EVENTS = 128
 
 
+# Why a turn was deferred. Nothing was ever sent to its member, so the member
+# has not seen any messages from that turn and must receive them on retry.
+NOT_REACHED_REASON = "member_not_reached"
+
+
+def seen_through(kind: str, payload: Mapping[str, Any]) -> int:
+    """Return the last sequence the member actually received for a turn."""
+    if kind == "turn.deferred" and payload.get("reason") == NOT_REACHED_REASON:
+        return 0
+    return int(payload.get("seen_through_seq") or 0)
+
+
 def settled_member_watermark(seen_through_seq: int, reply_seq: int) -> int:
     """Count the author's reply as seen only when it immediately follows the turn's input.
 

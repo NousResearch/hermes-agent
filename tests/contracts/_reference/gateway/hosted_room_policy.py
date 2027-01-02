@@ -13,7 +13,7 @@ from typing import Any
 
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import HostedPlacement, PolicyProjectionError, PolicySnapshot, RoomNotFoundError
-from session_rules.hosted_tasks import compact_json, settled_member_watermark, validate_task_input
+from session_rules.hosted_tasks import compact_json, seen_through, settled_member_watermark, validate_task_input
 
 from ..backend import register_repository
 from .hosted_room_tables import HostedTables, event_from_row, find_event, read_tables, room_events, write_tables
@@ -136,7 +136,7 @@ def _apply_discussion_event(tables: HostedTables, event: Mapping[str, Any], payl
         tables.rows("hosted_room_policy_publications", room_id).setdefault((task_id, kind, execution_generation), {
             "room_id": room_id, "task_id": task_id, "kind": kind, "execution_generation": execution_generation, "seq": seq})
     member_id = _text(payload, "member_id")
-    seen_through_seq = int(payload.get("seen_through_seq") or 0)
+    seen_through_seq = seen_through(kind, payload)
     if kind == "turn.settled" and payload.get("message_event_id"):
         committed = _settled_message(tables, room_id, discussion_event_id, payload["message_event_id"])
         if committed is not None:

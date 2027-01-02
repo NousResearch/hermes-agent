@@ -67,7 +67,7 @@ def legacy_cache(db, store, cache_version):
     return room, original, planned
 
 
-@pytest.mark.parametrize("cache_version", [2, 3])
+@pytest.mark.parametrize("cache_version", [2, 3, 5])
 def test_old_cache_rebuilds_late_receipts_and_context_without_changing_history(tmp_path, cache_version, store):
     db = tmp_path / "state.db"
     room, original, old_plan = legacy_cache(db, store, cache_version)

@@ -27,7 +27,7 @@ from gateway.hosted_room_task_input import validate_task_input
 from gateway.hosted_rooms_common import compact_json
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from session_rules.hosted_rooms import room_tool_name
-from session_rules.hosted_tasks import settled_member_watermark
+from session_rules.hosted_tasks import seen_through, settled_member_watermark
 
 
 MAX_DISCUSSION_MEMBERS = 6
@@ -577,7 +577,7 @@ def _derive_member_watermarks(events: Sequence[_ValidatedEvent]) -> dict[tuple[s
                 raise DiscussionValidationError(f"task '{task_id}' deferral generation did not advance")
         terminal_by_task[task_id] = event
         key = (str(event.payload["thread_id"]), str(event.payload["member_id"]))
-        watermark = int(event.payload["seen_through_seq"])
+        watermark = seen_through(event.kind, event.payload)
         if event.kind == "turn.settled" and not event.payload["passed"]:
             message = messages_by_id.get(str(event.payload["message_event_id"]))
             if message is None or any(

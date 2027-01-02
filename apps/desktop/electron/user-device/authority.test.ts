@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { DEVICE_NOT_THIS, DEVICE_REFUSED, userDeviceAgentKey } from '../../../shared/src/user-device'
 
 import { UserDeviceAuthority, type UserDeviceAuthorityDeps } from './authority'
-import { runDeviceExec } from './executor'
+import { runHere, thisComputer } from './exec.test-helpers'
 
 const DEVICE = 'device-aaaa-1111'
 const MINE = { connectionId: 'spark', profile: 'coder' }
@@ -13,10 +13,10 @@ function authority(overrides: Partial<UserDeviceAuthorityDeps> = {}) {
   let clock = 1_000_000
   const subject = new UserDeviceAuthority({
     deviceId: DEVICE,
-    execHost: () => ({ env: { PATH: process.env.PATH }, isWindows: false, spawnCwd: process.cwd() }),
+    execHost: () => thisComputer,
     now: () => clock,
-    run: runDeviceExec,
-    shell: () => '/bin/bash',
+    run: runHere,
+    shell: () => thisComputer.shell,
     // The agent these cases run as has said yes (an agent nobody answered for is asked first).
     agents: { [userDeviceAgentKey(MINE)]: 'on' },
     ...overrides

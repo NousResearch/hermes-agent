@@ -1525,6 +1525,54 @@ One directory per plugin means every plugin's data is inspectable in one
 predictable place. Secrets don't belong here — credential reads go through
 the standard `.env` / secret-scope path like everywhere else.
 
+For a file-backed queue or read-modify-write operation shared by several
+processes, use the public storage lock rather than the session registry's
+private locking helpers:
+
+```python
+from plugins.plugin_storage import file_lock, plugin_data_dir
+
+data = plugin_data_dir("my-plugin")
+with file_lock(data / "state.lock", timeout=0.0):
+    update_state(data / "state.json")  # your plugin's read-modify-write operation
+```
+
+`file_lock(path, *, timeout=None)` creates the parent directory and lock file,
+holds an exclusive cross-process lock on POSIX and Windows, and releases it
+even when the body raises. `None` waits indefinitely; `0` tries once; a positive
+timeout bounds contention waiting. Contention raises `TimeoutError`; other I/O
+errors propagate. Use a separate, stable lock file: do not unlink or replace it
+while other processes may use it. The lock does not make the data write atomic.
+
+### Observe active sessions
+
+Presence observers can read the owning profile's last published lease snapshot
+without competing with its registry writer:
+
+```python
+from hermes_cli.active_sessions import ActiveSessionRegistryError, active_session_registry_snapshot
+
+try:
+    leases = active_session_registry_snapshot(hermes_home, read_only=True)
+    present = {entry["session_id"] for entry in leases}
+except ActiveSessionRegistryError:
+    present = None  # unknown, not proof that every session is absent
+```
+
+Pass the owning `hermes_home`, especially from deferred or cross-profile code;
+omitting it uses the currently bound profile. `read_only=True` takes no writer
+lock and creates or rewrites no files or directories, including permission
+repairs. It validates the registry, filters releases queued in this process,
+and excludes dead or recycled process owners without writing the prune back.
+A missing registry returns an empty list; corruption or unprovable required
+liveness raises `ActiveSessionRegistryError`. `strict=True` requires provable
+liveness for every entry, not only tracked leases. The default
+`read_only=False` retains the locked snapshot and dead-lease cleanup behavior.
+
+A presence snapshot is advisory: it neither grants routing/write permission nor
+proves that a model turn is executing. Never use it instead of the host's
+authoritative acquisition or delivery checks.
+
 ### Redact secrets before storing or sending text
 
 Text your plugin saves or uploads (a transcript, a diff, a log) can carry API keys
@@ -2277,6 +2325,15 @@ The canonical list of kinds is `VALID_MIDDLEWARE` in `hermes_cli/middleware.py`:
 - A middleware callback that raises is logged and skipped; the chain continues. A downstream failure raised after your `next_call` propagates as itself. Middleware can never break the base runtime path.
 - Middleware payloads carry `middleware_schema_version` (`hermes.middleware.v1`) alongside the observer telemetry fields.
 - Unknown kinds register with a warning instead of failing, so a plugin written against a newer Hermes still loads on an older one.
+
+Observers can call the public `hermes_cli.plugins.has_middleware(kind)` to check
+whether middleware of that kind is available in the current profile. It
+lazy-discovers plugins first and respects the runtime's safe-worker policy.
+This is an advisory registration check, not proof that a particular request
+ran unchanged: execution middleware may replace or suppress downstream calls.
+For example, a delivery observer can defer automatic acknowledgement while
+`has_middleware("llm_execution")` is true instead of inspecting private manager
+registries.
 
 ### Give each session's commands its own environment variables
 

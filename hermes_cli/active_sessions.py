@@ -267,7 +267,9 @@ class _FileLock:
             fh.close()
 
 
-def _read_entries(path: Path, *, strict: bool = False) -> list[dict[str, Any]]:
+def _read_entries(
+    path: Path, *, strict: bool = False, repair_permissions: bool = True,
+) -> list[dict[str, Any]]:
     def invalid(what: str) -> ActiveSessionRegistryError:
         return ActiveSessionRegistryError(f"active session registry {what}: {path}")
 
@@ -281,10 +283,11 @@ def _read_entries(path: Path, *, strict: bool = False) -> list[dict[str, Any]]:
             raise invalid("unreadable") from exc
         logger.warning("Ignoring corrupt active session registry at %s", path)
         return []
-    # A registry an older build wrote world-readable is closed on the first read, not left
-    # exposed until the next write (read-only callers like attach discovery never write).
-    _strip_other_access(path)
-    _strip_other_access(path.parent)
+    # Ordinary readers repair older world-readable registries. Advisory observers
+    # must not mutate a profile, including its permissions, just to inspect presence.
+    if repair_permissions:
+        _strip_other_access(path)
+        _strip_other_access(path.parent)
     entries = data.get("entries") if isinstance(data, dict) else data
     if not isinstance(entries, list):
         if strict:
@@ -829,6 +832,7 @@ def release_orphaned_leases(live_lease_ids: set[str]) -> int:
 
 def active_session_registry_snapshot(
     registry_home: str | Path | None = None, *, strict: bool = False,
+    read_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Return live leases; attachment callers require provable liveness.
 
@@ -838,8 +842,19 @@ def active_session_registry_snapshot(
     (#115578). The prune write-back re-locks and drops only the lease ids
     already proven dead, so a lease created between the snapshot and the
     write-back is never lost.
+
+    ``read_only=True`` observes the last atomically published snapshot without
+    taking the writer lock, pruning on disk, repairing permissions or creating
+    directories. Structural validation, queued-release filtering and liveness
+    checks still apply; unavailable required evidence raises ActiveSessionRegistryError.
+    This advisory presence snapshot never authorizes a write or proves an active
+    model turn. Pass the owning ``registry_home`` outside its bound profile scope.
     """
     state_path, lock_path = _lease_paths(registry_home=registry_home)
+    if read_only:
+        return _prune_dead(
+            _read_entries(state_path, strict=True, repair_permissions=False), strict=strict,
+        )
     with _FileLock(lock_path):
         raw_entries = _read_entries(state_path, strict=True)
     entries = _prune_dead(raw_entries, strict=strict)

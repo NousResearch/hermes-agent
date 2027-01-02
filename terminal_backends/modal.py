@@ -10,6 +10,7 @@ import logging
 import shlex
 import tarfile
 import threading
+import uuid
 import weakref
 from concurrent.futures import Future
 from dataclasses import dataclass, field
@@ -95,6 +96,17 @@ async def _stream_stdin(proc, payload: str, chunk_size: int) -> None:
         await proc.stdin.drain.aio()
     proc.stdin.write_eof()
     await proc.stdin.drain.aio()
+
+
+# Kills one command's process group inside the sandbox. It waits up to 2s for the pid file (cancel
+# can race the start of the command), sends SIGTERM, and sends SIGKILL if the group is still
+# alive 2s later.
+_CANCEL_SCRIPT = (
+    "i=0; while [ ! -s {pid_file} ] && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; "
+    "g=$(cat {pid_file} 2>/dev/null); rm -f {pid_file}; [ -n \"$g\" ] || exit 0; "
+    "kill -TERM -- -$g 2>/dev/null; "
+    "i=0; while kill -0 -- -$g 2>/dev/null && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; "
+    "kill -KILL -- -$g 2>/dev/null; exit 0")
 
 
 def _as_text(value) -> str:
@@ -265,11 +277,12 @@ class _ClientBuildError(Exception):
 
 class ModalEnvironment(BaseEnvironment):
     """Modal cloud execution via native Modal sandboxes: spawn-per-call via _ThreadedProcessHandle
-    wrapping async SDK calls, cancel_fn wired to sandbox.terminate for interrupt support."""
+    wrapping async SDK calls. cancel_fn kills only the running command, so an interrupt or timeout
+    keeps the sandbox and its files."""
 
     _stdin_mode = "payload"
     # The askpass prologue checks sudo ``-A`` support inside each command, so no capability probe
-    # runs here (a timed-out probe could only be cancelled by stopping the sandbox).
+    # runs here.
     _sudo_askpass_runtime_checked = True
     _snapshot_timeout = 60  # Modal cold starts can be slow
     # Modal SDK stdin buffer limit: the command-router path allows 16 MB but the legacy server
@@ -281,7 +294,10 @@ class ModalEnvironment(BaseEnvironment):
                  persistent_filesystem: bool = True, task_id: str = "default"):
         super().__init__(cwd=cwd, timeout=timeout)
         self._persistent, self._task_id = persistent_filesystem, task_id
-        self._sandbox = self._app = None
+        self._sandbox: Any = None
+        self._app = self._client = None
+        self._sandbox_kwargs = dict(modal_sandbox_kwargs or {})
+        self._sandbox_lock = threading.Lock()
         self._worker = _AsyncWorker()
         self._sync_manager: FileSyncManager | None = None  # initialized after sandbox creation
         restored_snapshot_id, restored_from_legacy_key = (
@@ -293,28 +309,10 @@ class ModalEnvironment(BaseEnvironment):
         pair = _routed_token_pair()
         home = hermes_home_key() if pair else ""
         ensure_lazy_dep("modal")
-        import modal as _modal
         self._worker.start()
-
-        def _create(image_spec: Any) -> None:
-            async def _create_sandbox():
-                if pair:
-                    try:
-                        client = await _profile_client(_modal, home, pair)
-                    except Exception as exc:
-                        raise _ClientBuildError(exc) from exc
-                else:
-                    client = None
-                app = await _modal.App.lookup.aio("hermes-agent", create_if_missing=True, client=client)
-                create_kwargs = dict(modal_sandbox_kwargs or {})
-                sandbox = await _modal.Sandbox.create.aio(
-                    "sleep", "infinity", image=image_spec, app=app, client=client,
-                    timeout=int(create_kwargs.pop("timeout", 3600)), **create_kwargs)
-                return app, sandbox
-            self._app, self._sandbox = self._worker.run_coroutine(_create_sandbox(), timeout=300)
         try:
             try:
-                _create(_resolve_modal_image(restored_snapshot_id or image))
+                self._create_sandbox(_resolve_modal_image(restored_snapshot_id or image), pair, home)
             except _ClientBuildError as exc:
                 raise exc.cause from None
             except Exception as exc:
@@ -323,7 +321,7 @@ class ModalEnvironment(BaseEnvironment):
                 logger.warning("Modal: failed to restore snapshot %s, retrying with base image: %s",
                                restored_snapshot_id[:20], exc)
                 _delete_direct_snapshot(self._task_id, restored_snapshot_id)
-                _create(_resolve_modal_image(image))
+                self._create_sandbox(_resolve_modal_image(image), pair, home)
             else:
                 if restored_snapshot_id and restored_from_legacy_key:
                     _store_direct_snapshot(self._task_id, restored_snapshot_id)
@@ -334,6 +332,31 @@ class ModalEnvironment(BaseEnvironment):
                 raise exc.cause from None
             raise
         logger.info("Modal: sandbox created (task=%s)", self._task_id)
+        self._prepare_sandbox()
+
+    def _create_sandbox(self, image_spec: Any, pair: tuple[str, str] | None = None, home: str = "") -> None:
+        """Start a sandbox from ``image_spec``. Startup passes the routed profile's token pair; a
+        replacement reuses the first sandbox's client, so it stays on the same Modal account."""
+        import modal as _modal  # health: allow PLC0415 -- optional extra, installed on first use
+
+        async def _create():
+            client = self._client
+            if client is None and pair:
+                try:
+                    client = await _profile_client(_modal, home, pair)
+                except Exception as exc:
+                    raise _ClientBuildError(exc) from exc
+            app = await _modal.App.lookup.aio("hermes-agent", create_if_missing=True, client=client)
+            create_kwargs = dict(self._sandbox_kwargs)
+            sandbox = await _modal.Sandbox.create.aio(
+                "sleep", "infinity", image=image_spec, app=app, client=client,
+                timeout=int(create_kwargs.pop("timeout", 3600)), **create_kwargs)
+            return app, sandbox, client
+        self._app, self._sandbox, self._client = self._worker.run_coroutine(_create(), timeout=300)
+        self._image_spec = image_spec
+
+    def _prepare_sandbox(self) -> None:
+        """Push host files and capture the shell snapshot into a fresh sandbox."""
         self._sync_manager = FileSyncManager(
             get_files_fn=lambda: iter_sync_files("/root/.hermes"),
             upload_fn=self._modal_upload, delete_fn=self._modal_delete,
@@ -384,18 +407,39 @@ class ModalEnvironment(BaseEnvironment):
     def _modal_delete(self, remote_paths: list[str]) -> None:
         self._exec(quoted_rm_command(remote_paths), timeout=15)
 
+    def _ensure_sandbox_ready(self) -> None:
+        """Replace a sandbox that has stopped (Modal lifetime timeout, crash). Without this every
+        later command fails against the dead sandbox."""
+        with self._sandbox_lock:
+            if self._worker.run_coroutine(self._sandbox.poll.aio(), timeout=30) is None:
+                return
+            logger.warning("Modal: sandbox for task %s has stopped, creating a new one", self._task_id)
+            self._create_sandbox(self._image_spec)
+            self._mark_recreated()
+            self._prepare_sandbox()
+
     def _before_execute(self) -> None:
+        self._ensure_sandbox_ready()
         self._sync_manager.sync()  # rate-limited internally
 
     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120, stdin_data: str | None = None):
         sandbox, worker = self._sandbox, self._worker
+        # The command runs in its own process group (set -m) and the group id goes to a pid file,
+        # so cancel can kill just this command tree. set +m right after keeps job notices out of
+        # the output.
+        pid_file = shlex.quote(f"{self.get_temp_dir()}/hermes_exec_{uuid.uuid4().hex}.pid")
+        runner = (f"set -m; {shlex.join(bash_argv(cmd_string, login))} & set +m; "
+                  f"echo $! > {pid_file}; wait $!; rc=$?; rm -f {pid_file}; exit $rc")
 
         def cancel():
-            worker.run_coroutine(sandbox.terminate.aio(), timeout=15)
+            async def _kill():
+                proc = await sandbox.exec.aio("bash", "-c", _CANCEL_SCRIPT.format(pid_file=pid_file))
+                await proc.wait.aio()
+            worker.run_coroutine(_kill(), timeout=15)
 
         def exec_fn() -> tuple[str, int]:
             async def _do():
-                process = await sandbox.exec.aio(*bash_argv(cmd_string, login), timeout=timeout)
+                process = await sandbox.exec.aio("bash", "-c", runner, timeout=timeout)
                 if stdin_data is not None:
                     await _stream_stdin(process, stdin_data, self._STDIN_CHUNK_SIZE)
                 stdout = _as_text(await process.stdout.read.aio())

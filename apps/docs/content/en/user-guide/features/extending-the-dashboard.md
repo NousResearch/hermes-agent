@@ -164,7 +164,7 @@ catalog keeps the injected origins fixed. For a fully custom face, set
 | Key | Values | Description |
 |-----|--------|-------------|
 | `radius` | any CSS length (`"0"`, `"0.25rem"`, `"0.5rem"`, `"1rem"`, ...) | Corner-radius token. Maps to `--radius` and cascades into `--radius-sm/md/lg/xl` — every rounded element shifts together. |
-| `density` | `compact` \| `comfortable` \| `spacious` | Spacing multiplier applied as the `--spacing-mul` CSS var. `compact = 0.85×`, `comfortable = 1.0×` (default), `spacious = 1.2×`. Scales Tailwind's base spacing, so padding, gap, and space-between utilities all shift proportionally. |
+| `density` | `compact` \| `comfortable` \| `spacious` | Spacing multiplier applied as the `--theme-spacing-mul` CSS var. `compact = 0.85×`, `comfortable = 1.0×` (default), `spacious = 1.2×`. Scales Tailwind's base spacing, so padding, gap, and space-between utilities all shift proportionally. |
 
 ```yaml
 layout:
@@ -858,7 +858,7 @@ The file is injected as a `<link>` tag on plugin load. Use specific class names 
 }
 ```
 
-The dashboard exposes every shadcn token as `--color-*` plus theme extras (`--theme-asset-*`, `--component-<bucket>-*`, `--radius`, `--spacing-mul`). Reference those and your plugin automatically reskins with the active theme.
+The dashboard exposes every shadcn token as `--color-*` plus theme extras (`--theme-asset-*`, `--component-<bucket>-*`, `--radius`, `--theme-spacing-mul`). Reference those and your plugin automatically reskins with the active theme.
 
 ### Plugin discovery & reload
 

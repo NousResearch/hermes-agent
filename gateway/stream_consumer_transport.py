@@ -49,12 +49,27 @@ class StreamTransportMixin:
                 pass
         return await self.adapter.edit_message(**kwargs)
 
+    def _frame_kwargs(self, *, finalize: Optional[bool] = None) -> dict[str, Any]:
+        """Native-frame routing kwargs: forward thread routing metadata when adapter accepts it."""
+        kwargs: dict[str, Any] = dict(
+            chat_id=self.chat_id, reply_to=self._initial_reply_to_id, turn_id=self._turn_id)
+        if finalize is not None:
+            kwargs["finalize"] = finalize
+        if self.metadata:
+            try:
+                params = inspect.signature(self.adapter.send_stream_frame).parameters
+                if "metadata" in params or any(
+                    param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()):
+                    kwargs["metadata"] = self.metadata
+            except (TypeError, ValueError):
+                pass
+        return kwargs
+
     async def _try_seed_frame(self, fail_log: str, *, exc_info: bool = False) -> bool:
         """Open a native stream with an empty seed frame (typing indicator before any token) as a
         bool; a raise logs ``fail_log`` at DEBUG (error formatted in, or the traceback when
         ``exc_info``) and reads as False."""
-        seed = self.adapter.send_stream_frame(
-            "", chat_id=self.chat_id, reply_to=self._initial_reply_to_id, turn_id=self._turn_id)
+        seed = self.adapter.send_stream_frame("", **self._frame_kwargs())
         return await self._try_frame(seed, fail_log, exc_info=exc_info)
 
     @staticmethod
@@ -82,8 +97,8 @@ class StreamTransportMixin:
             if not finalize and (not grows or frame == self._last_sent_text):
                 return True
         ok = await self.adapter.send_stream_frame(
-            frame if grows else self._last_sent_text, finalize=finalize, chat_id=self.chat_id,
-            reply_to=self._initial_reply_to_id, turn_id=self._turn_id)  # ty: ignore[missing-attribute]
+            frame if grows else self._last_sent_text,
+            **self._frame_kwargs(finalize=finalize))  # ty: ignore[missing-attribute]
         if self._grow_only and ok:
             self._last_sent_text = frame if grows else self._last_sent_text
             self._native_stream_opened = self._native_stream_opened and not finalize

@@ -151,9 +151,18 @@ async def probe(peer, creator):
             assert (await rpc(viewer, 'session.resume', session_id=sid))['stored_session_id'] == sid
             assert await rpc(viewer, 'prompt.submit', **followup) == accepted
             peer.release.set()
+            stream = authority.sessions[sid].event_stream
             def settled():
                 rows = [admission_row(record) for record in authority.persistence.admissions.list(session_id=sid, pending_only=False)]
-                return rows if len(rows) == 2 and all(row['status'] == 'terminal' for row in rows) else None
+                if len(rows) != 2 or any(row['status'] != 'terminal' for row in rows):
+                    return None
+                # Settlement commits the terminal row in a worker, then publishes message.complete
+                # (``commit_and_publish``); the raw row read here skips the ``live.settling`` mask
+                # the product's own readers honour, so also wait for the frames the replay reads.
+                replay = stream.since(initial['replay_epoch'], initial['last_sequence'])
+                completes = [frame for frame in replay['events'] if frame['type'] == 'message.complete']
+                # A lost replay window is reported by the snapshot assertion below, not as a timeout.
+                return rows if replay['snapshot_required'] or len(completes) == 2 else None
             rows = await async_wait_until(settled, timeout=45, what='both admissions terminal')
             assert [row['principal_id'] for row in rows] == attribution
             assert authority.persistence.bindings.receipt(sid).principal_id == original_owner

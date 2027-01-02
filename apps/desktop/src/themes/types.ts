@@ -7,8 +7,7 @@
  *   typography  — font families + optional stylesheet URL + optional
  *                 baseSize/lineHeight/letterSpacing overrides.
  *
- * Everything else (layout, sizing, radius, line-height) lives in styles.css —
- * except the three typography knobs above, which themes may override.
+ *   portal      — optional redesign shape, spacing and transition tokens.
  * Add new themes in `presets.ts` — no other code changes needed.
  */
 
@@ -93,7 +92,25 @@ export interface DesktopTerminalPalette {
   brightWhite?: string
 }
 
+/** Redesign only. Lengths are pixels, transition times are milliseconds. */
+interface PortalThemeTokens {
+  controlRadius?: number
+  cardRadius?: number
+  composerRadius?: number
+  floatingRadius?: number
+  composerShadow?: 'none' | 'raised'
+  floatingShadow?: 'none' | 'raised'
+  divider?: string
+  compactSpacing?: number
+  tightSpacing?: number
+  titleTracking?: number
+  fastMs?: number
+  baseMs?: number
+  slowMs?: number
+}
+
 export interface DesktopTheme {
+  portal?: PortalThemeTokens
   name: string
   label: string
   description: string

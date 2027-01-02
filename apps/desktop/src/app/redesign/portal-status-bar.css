@@ -56,7 +56,7 @@
 /* Hover enters instantly; only the return to rest eases. */
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   :root[data-shell='portal'] [data-slot='portal-status-bar']:not(:hover, :focus-within) {
-    transition: opacity var(--portal-motion-slow) var(--portal-ease);
+    transition: opacity var(--portal-motion-transition-slow) var(--portal-ease);
   }
 }
 

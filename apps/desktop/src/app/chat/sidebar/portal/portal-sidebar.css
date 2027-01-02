@@ -1025,7 +1025,7 @@ button.portal-section-title:hover {
   border-radius: inherit;
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--portal-motion-base) ease-in-out;
+  transition: opacity var(--portal-motion-transition-base) ease-in-out;
 }
 
 .portal-session-row::before {
@@ -2255,7 +2255,7 @@ button.portal-section-title:hover {
       box-shadow var(--portal-motion-fast) var(--portal-ease),
       color var(--portal-motion-fast) var(--portal-ease),
       opacity var(--portal-motion-fast) var(--portal-ease),
-      transform var(--portal-motion-base) var(--portal-ease);
+      transform var(--portal-motion-transition-base) var(--portal-ease);
   }
 }
 

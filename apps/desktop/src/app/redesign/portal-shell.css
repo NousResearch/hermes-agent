@@ -710,7 +710,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     :is(.portal-nav-row-label, .portal-nav-brand) {
     transition:
       opacity var(--portal-motion-fast) var(--portal-ease),
-      transform var(--portal-motion-base) var(--portal-ease);
+      transform var(--portal-motion-transition-base) var(--portal-ease);
   }
 
   :root[data-shell='portal']

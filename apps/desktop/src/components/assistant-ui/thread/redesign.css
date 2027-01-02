@@ -1657,7 +1657,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   :root[data-shell='portal'] [data-slot='thread-timeline'] {
-    transition: opacity var(--portal-motion-base) var(--portal-ease);
+    transition: opacity var(--portal-motion-transition-base) var(--portal-ease);
   }
 }
 

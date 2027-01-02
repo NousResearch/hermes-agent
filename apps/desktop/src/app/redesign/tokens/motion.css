@@ -7,6 +7,9 @@
   --portal-motion-tab: 150ms;
   --portal-motion-base: 180ms;
   --portal-motion-slow: 240ms;
+  /* Use the transition aliases for themeable durations; keep keyframes on the stock scale. */
+  --portal-motion-transition-base: var(--portal-motion-base);
+  --portal-motion-transition-slow: var(--portal-motion-slow);
   /* The notifications tray's wing artwork fades in once, with the tray (HADESK-1076). */
   --portal-motion-tray-wing: 600ms;
   --portal-motion-spin: 1.2s;
@@ -41,4 +44,13 @@
   --portal-ease-type-in: cubic-bezier(0.2, 0.7, 0.2, 1);
   --portal-ease-type-fade: cubic-bezier(0.3, 0.6, 0.4, 1);
   --portal-ease-reveal: cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+/* A theme can tune ordinary transitions, not opt a user back into motion. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='portal'] {
+    --portal-motion-fast: var(--theme-portal-fast, 120ms);
+    --portal-motion-transition-base: var(--theme-portal-base, var(--portal-motion-base));
+    --portal-motion-transition-slow: var(--theme-portal-slow, var(--portal-motion-slow));
+  }
 }

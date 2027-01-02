@@ -1,4 +1,4 @@
-import type { HermesSelectPathsOptions, HermesStagedUpload } from '@/global'
+import type { HermesSelectPathsOptions, HermesStagedImage, HermesStagedUpload } from '@/global'
 import { translateNow } from '@/i18n'
 import { blobToDataUrl } from '@/lib/base64'
 import { browserApi, type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
@@ -280,7 +280,7 @@ interface BrowserUploadsOptions {
    *  come from here even when the upload goes to a relayed gateway. */
   assetsBasePath: string
   /** Resolve both before a picker or encode can yield to a gateway switch. */
-  currentTarget: () => { bootstrap: BrowserBootstrap; profile: string | null }
+  currentTarget: () => { bootstrap: BrowserBootstrap; connectionId: string; profile: string | null }
   /** Blob URLs handed to the page; the installer revokes them on unload. */
   objectUrls: Set<string>
   /** Only sandbox-wrapped HTML is eligible for the preview opener. */
@@ -295,11 +295,12 @@ export function createBrowserUploadsBridge({
   previewUrls
 }: BrowserUploadsOptions): Pick<
   Window['hermesDesktop'],
-  'getStagedFileDisplayName' | 'getStagedFileForAttach' | 'getStagedMediaMime' | 'saveImageBuffer' | 'savePastedText' | 'selectPaths' | 'stageFileForAttach'
+  'getStagedFileDisplayName' | 'getStagedFileForAttach' | 'getStagedImage' | 'getStagedMediaMime' | 'saveImageBuffer' | 'savePastedText' | 'selectPaths' | 'stageFileForAttach'
 > {
   const displayNames = new Map<string, string>()
   const stagedUploads = new Map<string, HermesStagedUpload>()
   const stagedMediaMimes = new Map<string, string>()
+  const stagedImages = new Map<string, HermesStagedImage>()
 
   const rememberStaged: OnStaged = (path, name, staged, mediaMime) => {
     // A clip staged by /api/chat/media-upload is already where the session reads it: the send
@@ -344,10 +345,10 @@ export function createBrowserUploadsBridge({
     }
 
     if (imageMime) {
-      const { bootstrap, profile } = currentTarget()
+      const { bootstrap, connectionId, profile } = currentTarget()
       const dataUrl = await blobToDataUrl(new Blob([bytes], { type: imageMime }))
 
-      const uploaded = await browserApi<{ path?: string }>(bootstrap, {
+      const uploaded = await browserApi<{ mime_type?: string; path?: string }>(bootstrap, {
         body: {
           data_url: dataUrl,
           filename: `desktop-upload${extension}`
@@ -356,6 +357,12 @@ export function createBrowserUploadsBridge({
         path: '/api/chat/image-upload',
         profile
       })
+
+      // The image is now where a chat on this backend and profile reads it: the send admits it by
+      // path and MIME instead of reading it back and uploading it again.
+      if (uploaded.path && uploaded.mime_type) {
+        rememberBounded(stagedImages, uploaded.path, { connectionId, mime: uploaded.mime_type, profile })
+      }
 
       return uploaded.path || ''
     }
@@ -376,6 +383,7 @@ export function createBrowserUploadsBridge({
 
   return {
     getStagedFileDisplayName: (path: string) => displayNames.get(path),
+    getStagedImage: (path: string) => stagedImages.get(path),
     getStagedMediaMime: (path: string) => stagedMediaMimes.get(path),
     getStagedFileForAttach: (path: string) => stagedUploads.get(path),
     saveImageBuffer: saveBuffer,

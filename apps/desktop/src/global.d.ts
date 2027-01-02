@@ -504,6 +504,8 @@ declare global {
       getStagedFileDisplayName?: (path: string) => string | undefined
       /** Webapp: MIME of an audio/video clip already staged on the server (/api/chat/media-upload). */
       getStagedMediaMime?: (path: string) => string | undefined
+      /** Webapp: an image /api/chat/image-upload already stored, with the backend and profile holding it. */
+      getStagedImage?: (path: string) => HermesStagedImage | undefined
       normalizePreviewTarget: (target: string, baseDir?: string, mode?: 'automatic') => Promise<HermesPreviewTarget | null>
       /** Resolves to `HermesReadFileErrorResult` when the watched file was
        *  already gone at call time (a restored tab probing a deleted path) —
@@ -2268,6 +2270,13 @@ export interface HermesStagedUpload {
   install_id: string
   path: string
   profile_home: string
+}
+
+export interface HermesStagedImage {
+  connectionId: string
+  /** The type the server stored, which differs from the pasted one after a conversion to PNG. */
+  mime: string
+  profile: null | string
 }
 
 export interface HermesSelectPathsOptions {

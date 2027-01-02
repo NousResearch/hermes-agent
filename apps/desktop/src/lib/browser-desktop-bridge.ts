@@ -212,7 +212,11 @@ export function installBrowserDesktopBridge(): boolean {
 
   const uploads = createBrowserUploadsBridge({
     assetsBasePath: bootstrap.basePath,
-    currentTarget: () => ({ bootstrap: bootstrapFor(activeConnectionId()), profile: currentProfile() }),
+    currentTarget: () => {
+      const connectionId = activeConnectionId()
+
+      return { bootstrap: bootstrapFor(connectionId), connectionId, profile: currentProfile() }
+    },
     objectUrls,
     previewUrls
   })

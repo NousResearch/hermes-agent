@@ -197,6 +197,36 @@ describe('browser image paste size', () => {
   })
 })
 
+describe('browser image paste staging record', () => {
+  // The send admits a staged image by path and MIME on the backend and profile that hold it,
+  // instead of reading it back and uploading it a second time.
+  it('remembers the backend, profile and stored MIME of a pasted image', async () => {
+    seedWebappSession('served-token')
+    vi.stubGlobal('fetch', async () => Response.json({ connections: [{ id: 'mini', kind: 'remote' }] }))
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const desktop = window.hermesDesktop!
+    await desktop.connections!.list()
+    $connection.set({ ...(await desktop.getConnection('default')), connectionId: 'mini', profile: 'research' })
+    const stored = '/srv/hermes/cache/images/upload.png'
+    vi.stubGlobal('fetch', async () => Response.json({ mime_type: 'image/png', path: stored }))
+
+    await expect(desktop.saveImageBuffer(png(8), '.bmp')).resolves.toBe(stored)
+
+    expect(desktop.getStagedImage?.(stored)).toEqual({ connectionId: 'mini', mime: 'image/png', profile: 'research' })
+    expect(desktop.getStagedImage?.('/srv/hermes/cache/images/other.png')).toBeUndefined()
+  })
+
+  it('keeps no record when the server names no MIME', async () => {
+    seedWebappSession('served-token')
+    const stored = '/srv/hermes/cache/images/upload.png'
+    vi.stubGlobal('fetch', async () => Response.json({ path: stored }))
+    expect(installBrowserDesktopBridge()).toBe(true)
+
+    await expect(window.hermesDesktop!.saveImageBuffer(png(8), '.png')).resolves.toBe(stored)
+    expect(window.hermesDesktop!.getStagedImage?.(stored)).toBeUndefined()
+  })
+})
+
 describe('browser file stage size', () => {
   // A picked or dropped file over the upload limit gets the server's 413 "Upload request is too large",
   // which doesn't say what the limit is, and a refused image pick used to show nothing at all.

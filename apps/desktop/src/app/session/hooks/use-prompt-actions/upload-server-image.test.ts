@@ -9,7 +9,12 @@ import { $connection, $sessions } from '@/store/session'
 import { deleteRuntimeSessionOwner, recordRuntimeSessionEventScope } from '@/store/session-runtime-owners'
 import { $sessionStates } from '@/store/session-states'
 
-import { captureSubmissionDestination, destinationAfterCreate, type SubmissionDestination } from './submission-destination'
+import {
+  captureSubmissionDestination,
+  connectionAuthorityKey,
+  destinationAfterCreate,
+  type SubmissionDestination
+} from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
 
 const STORED = { mime_type: 'image/png', path: '/gateway/images/a.png' }
@@ -101,6 +106,56 @@ test.each([
     ['/api/chat/image-upload', { data_url: JPEG, filename: 'a.png' }],
     ['/api/chat/media-upload', { data_url: JPEG, filename: 'a.png' }]
   ])
+})
+
+test('an image the Webapp staged on this backend and profile is admitted as it is', async () => {
+  const getStagedImage = vi.fn(() => ({ connectionId: 'c1', mime: 'image/jpeg', profile: 'work' }))
+  window.hermesDesktop = { ...window.hermesDesktop, getStagedImage } as never
+
+  expect(await send()).toMatchObject({ attachedSessionId: 's1', mime: 'image/jpeg', path: '/local/a.png' })
+  expect(getStagedImage).toHaveBeenCalledExactlyOnceWith('/local/a.png')
+
+  for (const unused of [api, readFileDataUrl, readFileDataUrlForAttach, uploadLocalFile]) {
+    expect(unused).not.toHaveBeenCalled()
+  }
+})
+
+test('the serving gateway of a Webapp tab has no registry id and admits its own staged image', async () => {
+  const connection = $connection.get()
+  const getStagedImage = () => ({ connectionId: 'local', mime: 'image/webp', profile: 'default' })
+  window.hermesDesktop = { ...window.hermesDesktop, getStagedImage } as never
+
+  try {
+    $connection.set({ baseUrl: 'https://hermes.example', mode: 'remote' } as never)
+
+    const served = {
+      assertResolved: async () => 'default',
+      connectionAuthority: connectionAuthorityKey(),
+      connectionMode: 'remote',
+      owner: 'default',
+      source: { connectionId: '', profile: 'default' }
+    } as unknown as SubmissionDestination
+
+    const staged = await uploadServerOwnedImage({ ...attachment }, served, '/local/a.png', 'a.png', 's1', false, 's1')
+
+    expect(staged).toMatchObject({ attachedSessionId: 's1', mime: 'image/webp', path: '/local/a.png' })
+
+    for (const unused of [api, readFileDataUrl, uploadLocalFile]) {
+      expect(unused).not.toHaveBeenCalled()
+    }
+  } finally {
+    $connection.set(connection)
+  }
+})
+
+test.each([
+  ['another backend', { connectionId: 'c2', mime: 'image/jpeg', profile: 'work' }],
+  ['another profile', { connectionId: 'c1', mime: 'image/jpeg', profile: 'home' }]
+])('an image the Webapp staged on %s is uploaded to the owner of the chat', async (_name, staged) => {
+  window.hermesDesktop = { ...window.hermesDesktop, getStagedImage: () => staged } as never
+
+  expect(await send()).toMatchObject({ mime: STORED.mime_type, path: STORED.path })
+  expect(uploadLocalFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId: 'c1', profile: 'work' }))
 })
 
 test('a refused upload is reported, not sent again', async () => {

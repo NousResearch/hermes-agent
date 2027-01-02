@@ -855,6 +855,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # Main's batch panel (classic CLI, Ink TUI) shows every question at once: one request.
             from gateway.session_clarify_batch import ask_clarify_batch
             return ask_clarify_batch(self, questions)
+        from gateway.clarify_queued_input import NOTICE, take_waiting_messages
+        if take_waiting_messages(self):
+            return {"answers": {}, "outcome": "cancelled", "notice": NOTICE}
         answers: dict[str, Any] = {}
         reply: dict[str, Any] = {"answers": answers, "outcome": "submitted"}
         last = len(questions) - 1

@@ -949,7 +949,7 @@ def _install_fake_backend(monkeypatch):
 
 
 def test_factory_builds_kubernetes_env(monkeypatch):
-    import tools.terminal_tool_backends as tt
+    import terminal_backends.backends as tt
 
     captured, fake_cls = _install_fake_backend(monkeypatch)
     env = tt._create_environment(
@@ -976,7 +976,7 @@ def test_factory_rejects_a_kind_it_has_no_provisioner_for(monkeypatch, bad):
     is called, so an unimplemented kind never becomes a request the server
     would answer with a confusing 404. Everything else is the server's to
     validate."""
-    import tools.terminal_tool_backends as tt
+    import terminal_backends.backends as tt
 
     _install_fake_backend(monkeypatch)
     with pytest.raises(ValueError, match="unsupported apiVersion/kind"):
@@ -989,7 +989,7 @@ def test_factory_rejects_a_kind_it_has_no_provisioner_for(monkeypatch, bad):
 
 def test_check_requirements_kubernetes_missing_client(monkeypatch):
     import tools.terminal_tool as tt
-    import tools.terminal_tool_backends as ttb
+    import terminal_backends.backends as ttb
 
     monkeypatch.setattr(tt, "_get_env_config", lambda: {"env_type": "kubernetes"})
     import importlib.util as _ilu
@@ -1007,7 +1007,7 @@ def test_check_requirements_kubernetes_missing_client(monkeypatch):
 
 def test_check_requirements_kubernetes_present(monkeypatch):
     import tools.terminal_tool as tt
-    import tools.terminal_tool_backends as ttb
+    import terminal_backends.backends as ttb
 
     monkeypatch.setattr(
         tt, "_get_env_config",
@@ -1022,7 +1022,7 @@ def test_check_requirements_does_not_validate_config(monkeypatch):
     problems surface as the factory's ValueError or the API server's 400 —
     both name the offender, which a False here never could."""
     import tools.terminal_tool as tt
-    import tools.terminal_tool_backends as ttb
+    import terminal_backends.backends as ttb
 
     monkeypatch.setattr(
         tt, "_get_env_config",

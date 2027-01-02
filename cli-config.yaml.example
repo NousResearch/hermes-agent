@@ -575,7 +575,7 @@ terminal:
 #
 # Every setting lives in config.yaml. Every key, its default, and the RBAC /
 # NetworkPolicy manifests are documented on the Kubernetes docs page
-# (website/docs/user-guide/kubernetes.md).
+# (apps/docs/content/en/user-guide/kubernetes.md).
 #
 # terminal:
 #   backend: "kubernetes"

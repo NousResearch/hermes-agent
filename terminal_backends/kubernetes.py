@@ -29,7 +29,7 @@ from terminal_backends.file_sync import (
     quoted_rm_command,
     unique_parent_dirs,
 )
-from tools.environments.remote_common import ensure_lazy_dep
+from terminal_backends.remote_common import ensure_lazy_dep
 
 logger = logging.getLogger(__name__)
 

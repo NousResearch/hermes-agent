@@ -22,7 +22,7 @@ from approval.detection.env_split import _env_split_payload, _split_env_string
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
     _ENV_ASSIGNMENT_RE, _PARSER_LIMIT_DESCRIPTION, _command_parser_limit_exceeded, _deobfuscate_shell_word_for_detection,
-    _iter_shell_command_starts, _iter_shell_command_word_spans, _normalize_command_for_detection,
+    _iter_shell_command_start_bounds, _iter_shell_command_word_spans, _normalize_command_for_detection,
     _read_shell_word, _shell_command_segment, _shell_segment_tokens,
 )
 from approval.detection.wrappers import (
@@ -120,13 +120,14 @@ def _wrapper_chain_sudo_starts(variant: str):
     """Offsets of sudo words inside a leading exec-wrapper chain (``xargs sudo -S id``,
     ``nice -n 5 sudo -S id``): the shared word walk stops at wrappers it has no grammar for, and
     the wrapper peel blanks sudo along with the rest of the chain. Option values are not wrappers."""
-    for start in _iter_shell_command_starts(variant):
+    for start, bound in _iter_shell_command_start_bounds(variant):
         wrappers: list[int] = []
-        _wrapper_prefix_end(variant, start, wrappers)
+        text = variant[:bound]
+        _wrapper_prefix_end(text, start, wrappers)
         for offset in wrappers:
-            _, _, word = _read_shell_word(variant, offset)
+            _, _, word = _read_shell_word(text, offset)
             if re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower() in _SUDO_WORDS:
-                yield offset
+                yield offset, bound
 
 
 def _scan(command: str) -> tuple:
@@ -135,14 +136,14 @@ def _scan(command: str) -> tuple:
     capped: list[str] = []
     variants = itertools.chain((command,), hardline_detection_variants(command, capped=capped))
     for variant in itertools.chain.from_iterable(dict.fromkeys((v, _case_bodies_marked(v))) for v in variants):
-        for start, _, word in _iter_shell_command_word_spans(variant):
+        for start, _, word, bound in _iter_shell_command_word_spans(variant):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
-            if name in _SUDO_WORDS and _sudo_requests_stdin(_shell_command_segment(variant, start)):
+            if name in _SUDO_WORDS and _sudo_requests_stdin(_shell_command_segment(variant[:bound], start)):
                 return (True, SUDO_STDIN_DESCRIPTION)
-            if _unprojected_env_split_runs_sudo(variant, start, word):
+            if _unprojected_env_split_runs_sudo(variant[:bound], start, word):
                 return (True, SUDO_STDIN_DESCRIPTION)
-        for start in _wrapper_chain_sudo_starts(variant):
-            if _sudo_requests_stdin(_shell_command_segment(variant, start)):
+        for start, bound in _wrapper_chain_sudo_starts(variant):
+            if _sudo_requests_stdin(_shell_command_segment(variant[:bound], start)):
                 return (True, SUDO_STDIN_DESCRIPTION)
     # eval code nested past the carrier depth was not inspected: fail closed like the hardline floor.
     return (True, _PARSER_LIMIT_DESCRIPTION) if capped else (False, None)

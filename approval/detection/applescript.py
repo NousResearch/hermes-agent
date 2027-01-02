@@ -96,7 +96,7 @@ def _classify(text: str) -> set[str]:
     if not _mentions_osascript(text):
         return found
     body_span = (-1, -1)  # a heredoc body already read; command words inside it are data
-    for start, end, word in _iter_shell_command_word_spans(text):
+    for start, end, word, _ in _iter_shell_command_word_spans(text):
         if body_span[0] <= start < body_span[1]:
             continue
         name = _program_name(word)

@@ -21,10 +21,10 @@ def _quoted_grep_pattern_spans(command: str) -> tuple[list[tuple[int, int]], boo
     for segment in _iter_top_level_shell_segments(command):
         segment_at = command.find(segment, offset)
         offset = segment_at + len(segment)
-        for start, _, word in _iter_shell_command_word_spans(segment):
+        for start, _, word, bound in _iter_shell_command_word_spans(segment):
             if os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower() not in {"grep", "egrep"}:
                 continue
-            tokens = _shell_tokens_with_spans(segment, start)
+            tokens = _shell_tokens_with_spans(segment[:bound], start)
             if tokens is None:
                 return [], True
             args, pattern_indexes = tokens[1:], []

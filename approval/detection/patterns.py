@@ -365,7 +365,8 @@ def _contains_shell_carrier(command: str) -> bool:
     """Return whether any command-position word is a shell-carrying command."""
     return any(
         os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower() in _SHELL_CARRIER_NAMES
-        for _, _, word in _iter_shell_command_word_spans(command)
+        for _, _, word, bound in _iter_shell_command_word_spans(command)
+        if bound == len(command)  # a one-word substitution body has no argument to carry
     )
 
 
@@ -1025,6 +1026,7 @@ def _normalize_command_for_detection(command: str) -> str:
     # home fold must see the decoded absolute path.
     command = expand_ansi_c_quotes(command)
     command = unicodedata.normalize('NFKC', strip_ansi(command).replace('\x00', ''))
+    _parser_budget.note_escaped_backticks(command)  # before the two steps below drop the backslash
     # Collapse backslash-newline continuations (`rm -rf \<newline>/` runs as `rm -rf /`). MUST
     # precede the generic escape strip below, whose [^\n] class skips newlines and would leave the
     # backslash wedged between tokens, defeating the structured rm/mkfs/dd patterns incl. the HARDLINE floor.
@@ -1208,6 +1210,7 @@ def _shell_segment_tokens(segment: str, start: int) -> list[str] | None:
     """Tokenize an already-bounded command segment. ``None`` distinguishes malformed quoting from
     an empty segment so callers can fail closed for a program-bearing option rather than silently
     skip it."""
+    _parser_budget.charge_tokens(len(segment) - start)
     try:
         lexer = shlex.shlex(segment[start:], posix=True, punctuation_chars="<>")
         lexer.whitespace_split, lexer.commenters = True, ""
@@ -1350,14 +1353,17 @@ def _powershell_command_payload(args: list[str]) -> str | None:
     return None
 
 
+@_parser_budget.skip_known_clean
 def _execution_flag_findings(command: str):
     """Yield scoped execution mechanisms and any executable payloads."""
     for segment in _iter_top_level_shell_segments(command):
-        for start, _, word in _iter_shell_command_word_spans(segment):
+        for start, _, word, bound in _iter_shell_command_word_spans(segment):
             executable = _deobfuscate_shell_word_for_detection(word)
-            tokens = _shell_segment_tokens(segment, start)
             executable_name = os.path.basename(executable).lower()
             family = _interpreter_family(executable)
+            if family is None and executable_name not in _SHELL_NAMES and executable_name not in _READ_TOOL_EXEC_FLAGS:
+                continue
+            tokens = _shell_segment_tokens(segment[:bound], start)
             if tokens is None:
                 if family is not None or executable_name in _READ_TOOL_EXEC_FLAGS:
                     yield (_MALFORMED_EXEC_DESCRIPTION, None)
@@ -1394,12 +1400,12 @@ def _eval_payloads(command: str):
     """Yield the code each ``eval`` in *command* hands back to the shell, like a ``-c`` payload.
     Kept out of _execution_flag_findings: eval is not itself a dangerous mechanism, only its code is."""
     for segment in _iter_top_level_shell_segments(command):
-        for start, _, word in _iter_shell_command_word_spans(segment):
+        for start, _, word, bound in _iter_shell_command_word_spans(segment):
             if os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower() != "eval":
                 continue
             # Bound to eval's own command: a `$(eval …)` / backtick nested in an outer command ends at
             # its closing `)`/`` ` ``, so the outer command's arguments are not eval code.
-            tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0)
+            tokens = _shell_segment_tokens(_shell_command_segment(segment[:bound], start), 0)
             payload = _eval_payload(tokens[1:]) if tokens else None
             if payload:
                 yield payload
@@ -1508,8 +1514,21 @@ def _deobfuscate_shell_word(word: str) -> str:
     return word
 
 
-def _iter_shell_command_starts(command: str):
-    starts = [0]
+# A substitution body of one word (`field`, $(date)). Only there does the command word touch the closer and run
+# on into the later siblings; a body with a space, quote (`$'\x60'` decodes to a quoted backtick), grouping,
+# `${...}` or nested substitution is read to the end of the command, as its first closer may not be its end.
+# So is an assignment or a redirection: `x=1` and `>x` print nothing, and the shell runs the words after them.
+_ONE_WORD_BODY_RE = re.compile(r"[^\s`(){}'\"=<>]*")
+
+
+def _iter_shell_command_start_bounds(command: str):
+    """Yield ``(start, bound)`` for each command start. In a substitution body of one plain word, *bound*
+    is the body's end, so ``command[:bound]`` reads that command without its later siblings; otherwise it
+    is the end of *command*, because a word cut short would hide a command."""
+    budget = _parser_budget.active()
+    exact = budget is not None and not budget.nested_backticks
+    whole = len(command)
+    starts = [(0, whole)]
 
     def scan(start: int, end: int) -> None:
         skip = -1
@@ -1518,24 +1537,26 @@ def _iter_shell_command_starts(command: str):
             if kind == "subst":
                 # Record a nested $(...)/backtick command start and scan its body.
                 inner = i + (1 if command[i] == "`" else 2)
-                starts.append(inner)
-                scan(inner, end if j is None else j - 1)
+                body_end = end if j is None else j - 1
+                one_word = exact and j is not None and _ONE_WORD_BODY_RE.fullmatch(command, inner, body_end)
+                starts.append((inner, body_end if one_word else whole))
+                scan(inner, body_end)
             elif kind == "char" and quote is None and i != skip:
                 # `{` opens a brace group only as its own word (after whitespace or a separator): `${IFS}`
                 # is a parameter expansion and `-{delete,print}` a brace-expansion word, and a start
                 # marked inside either splits the word the flat patterns need to see intact.
                 if command[i] in "(;\n" or (command[i] == "{" and (i == 0 or command[i - 1].isspace()
                                                                    or command[i - 1] in "(;&|)")):
-                    starts.append(i + 1)
+                    starts.append((i + 1, whole))
                 elif command[i] in "&|":
                     repeated = i + 1 < end and command[i + 1] == command[i]
                     skip = i + 1 if repeated else skip
-                    starts.append(i + 1 + repeated)
+                    starts.append((i + 1 + repeated, whole))
 
     scan(0, len(command))
     seen = set()
     run_from = run_to = -1
-    for start in starts:
+    for start, bound in starts:
         # Each newline of a blank-line run is a start that skips to the same word: reuse the last skip
         # when the start falls inside the run it covered instead of rescanning the run per newline.
         if not run_from <= start <= run_to:
@@ -1544,10 +1565,14 @@ def _iter_shell_command_starts(command: str):
         if start >= len(command) or start in seen or _is_shell_comment_start(command, start):
             continue
         seen.add(start)
-        yield start
-        _, end, word = _read_shell_word(command, start)
+        yield start, bound
+        _, end, word = _read_shell_word(command[:bound], start)
         if word in _SHELL_COMMAND_TRANSITIONS:
-            starts.append(end)
+            starts.append((end, bound))
+
+
+def _iter_shell_command_starts(command: str):
+    return (start for start, _ in _iter_shell_command_start_bounds(command))
 
 
 def _mark_command_starts(command: str, marker: str = "\n", skip=()) -> str:
@@ -1562,10 +1587,12 @@ def _mark_command_starts(command: str, marker: str = "\n", skip=()) -> str:
     return _splice(command, [(o, o, marker) for o in offsets]) if offsets else command
 
 
-def _iter_shell_command_word_spans(command: str):
-    """Yield command-position words that may be executable names."""
+def _iter_shell_command_word_spans(text: str):
+    """Yield ``(start, end, word, bound)`` for command-position words that may be executable names;
+    *bound* as in :func:`_iter_shell_command_start_bounds`."""
     from approval.detection.wrappers import _is_query_option
-    for pos in _iter_shell_command_starts(command):
+    for pos, bound in _iter_shell_command_start_bounds(text):
+        command = text[:bound]
         wrapper, positionals = None, 0
         options, skip_arg = True, False
         while pos < len(command):
@@ -1603,7 +1630,7 @@ def _iter_shell_command_word_spans(command: str):
                 continue
             if _ENV_ASSIGNMENT_RE.fullmatch(word):
                 continue
-            yield (word_start, word_end, word)
+            yield (word_start, word_end, word, bound)
             if name not in _COMMAND_WRAPPER_WORDS:
                 break
             wrapper, options = name, True
@@ -1736,7 +1763,7 @@ def _single_command_detection_variants(
     # backtick word and the command inside it), so apply them sorted; spans overlapping an applied
     # one wait for the next round, one combined variant per nesting level.
     pending = sorted(
-        ((word_start, word_end, deobfuscated) for word_start, word_end, word in _iter_shell_command_word_spans(normalized)
+        ((word_start, word_end, deobfuscated) for word_start, word_end, word, _ in _iter_shell_command_word_spans(normalized)
          if (deobfuscated := _deobfuscate_shell_word_for_detection(word)) and deobfuscated != word),
         key=lambda span: span[:2],
     )
@@ -1801,7 +1828,7 @@ def _upload_flag_owner_ranges(command: str) -> tuple[list[int], list[int]]:
     (``eval "curl -d …"``, ``ssh host "curl …"``) that another program may re-parse as a command.
     Built once per command, so many delimiter flags cost one parse instead of one parse each."""
     ranges = []
-    for start, _, _ in _iter_shell_command_word_spans(command):
+    for start, *_ in _iter_shell_command_word_spans(command):
         end = start + len(_shell_command_segment(command, start))
         pos = start
         while pos < end:
@@ -1859,12 +1886,12 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
     reading stdin (`echo "..." | pwsh -`). A launcher word elsewhere (`echo ssh "..."`, `pwsh -v &&
     echo "..."`) leaves the quoted text prose."""
     prev_start = None
-    for start, _, word in _iter_shell_command_word_spans(variant):
+    for start, _, word, bound in _iter_shell_command_word_spans(variant):
         stage_start, prev_start = prev_start, start
         name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower().removesuffix(".exe")
         if name not in _PS_QUOTED_SCRIPT_LAUNCHERS:
             continue
-        segment = _lower_preserving_flags(_shell_command_segment(variant, start))
+        segment = _lower_preserving_flags(_shell_command_segment(variant[:bound], start))
         if name == "cmd" and not re.match(r"cmd(?:\.exe)?\s+/[ck]\b", segment, _RE_FLAGS):
             continue
         if pattern_re.search(segment):
@@ -1880,12 +1907,12 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
 def _output_option_write_findings(command: str):
     """Yield the output-option rule when a command's own output option names a sensitive target:
     `curl -o ~/.ssh/authorized_keys URL` is the same write as `curl URL > ~/.ssh/...`."""
-    for start, _, word in _iter_shell_command_word_spans(command):
+    for start, _, word, bound in _iter_shell_command_word_spans(command):
         name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
         if name not in OUTPUT_OPTION_TOOLS:
             continue
         # Redirections stay in as inert operands: a quoted `sort -t '>'` separator looks the same here.
-        args = (_shell_segment_tokens(_shell_command_segment(command, start), 0) or [])[1:]
+        args = (_shell_segment_tokens(_shell_command_segment(command[:bound], start), 0) or [])[1:]
         for path, is_dir in output_operands(name, args):
             # Fold again: a home glued to its option letter (`-C/root/.ssh`) had no boundary to fold at.
             path = _rewrite_resolved_user_home(_rewrite_resolved_hermes_home(path))

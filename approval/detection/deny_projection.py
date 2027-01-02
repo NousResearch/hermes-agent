@@ -52,8 +52,8 @@ def _deny_projection_variants(command: str, capped: list[str]):
             if work < 0:
                 capped.append(source)
                 return
-        for start, end, word in _iter_shell_command_word_spans(source):
-            segment = _shell_command_segment(source, start)
+        for start, end, word, bound in _iter_shell_command_word_spans(source):
+            segment = _shell_command_segment(source[:bound], start)
             executable = _deobfuscate_shell_word_for_detection(word)
             tail = segment[end - start:]
             # Collapse only unquoted inter-word whitespace; quoted prose is data.

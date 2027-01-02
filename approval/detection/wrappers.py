@@ -254,13 +254,15 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
 
 def strip_wrapper_prefixes(command: str) -> str:
     """Blank every leading wrapper chain so the real verb sits at the ``_CMDPOS`` anchor."""
-    from approval.detection.patterns import _iter_shell_command_starts, _splice
+    from approval.detection.patterns import (  # health: allow PLC0415 -- patterns imports this module's variants
+        _iter_shell_command_start_bounds, _splice,
+    )
 
     # Starts are not discovered in offset order (`if` bodies come after later commands), so sort
     # and drop overlaps before splicing against the original offsets.
     cuts = sorted(
-        (start, end) for start in _iter_shell_command_starts(command)
-        if (end := _wrapper_prefix_end(command, start)) > start
+        (start, end) for start, bound in _iter_shell_command_start_bounds(command)
+        if (end := _wrapper_prefix_end(command[:bound], start)) > start
     )
     edits, last_end = [], -1
     for start, end in cuts:
@@ -308,13 +310,13 @@ def _carried_payloads(command: str):
         if payload:
             yield payload
     for segment in _iter_top_level_shell_segments(command):
-        for start, _, word in _iter_shell_command_word_spans(segment):
+        for start, _, word, bound in _iter_shell_command_word_spans(segment):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
             if name not in ("env", "su", "runuser"):
                 continue
             # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
             # the substitution is not su's argv and would leave the tokenizer an unmatched quote.
-            tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0)
+            tokens = _shell_segment_tokens(_shell_command_segment(segment[:bound], start), 0)
             if not tokens:
                 continue
             payload = _env_split_payload(tokens) if name == "env" else _su_command_payload(tokens[1:])

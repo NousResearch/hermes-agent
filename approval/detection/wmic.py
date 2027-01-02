@@ -36,14 +36,14 @@ class WmicShadowDeleteMatcher:
 
         if "wmic" not in text.lower():
             return None
-        for _, end, word in _iter_shell_command_word_spans(text):
+        for _, end, word, bound in _iter_shell_command_word_spans(text):
             # Split the path before deobfuscating: the shell reading drops the backslashes of C:\...\wmic.
             name = _deobfuscate_shell_word_for_detection(re.split(r"[\\/]", word)[-1]).strip("\"'").lower().removesuffix(".exe")
             if name == "wmic":
-                if match := _WMIC_DELETE_IN_SEGMENT_RE.search(" " + _shell_command_segment(text, end)):
+                if match := _WMIC_DELETE_IN_SEGMENT_RE.search(" " + _shell_command_segment(text[:bound], end)):
                     return match
             elif name in self._CARRIERS and depth < self._MAX_DEPTH:
-                for script in self._carrier_script(name, _shell_command_segment(text, end)):
+                for script in self._carrier_script(name, _shell_command_segment(text[:bound], end)):
                     if match := self.search(script, depth + 1):
                         return match
         return None

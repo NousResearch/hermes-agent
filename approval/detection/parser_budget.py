@@ -20,6 +20,7 @@ from typing import Any
 
 import contextlib
 import contextvars
+import functools
 import hashlib
 import re
 from typing import Any
@@ -42,10 +43,15 @@ class ParserBudgetExceeded(Exception):
 
 
 class _Budget:
-    __slots__ = ("memo", "remaining")
+    __slots__ = ("memo", "nested_backticks", "remaining", "token_remaining")
 
     def __init__(self, limit: int) -> None:
         self.remaining = limit
+        # Splitting programs' arguments (charge_tokens) has an allowance of its own, so it cannot use up the
+        # steps of a script the scanners get through.
+        self.token_remaining = limit
+        # Set once an escaped backtick was seen (note_escaped_backticks), never cleared.
+        self.nested_backticks = False
         # (fn, *args) -> result of a pure scanner call: every command-start and word pass re-asks
         # for the same substitution ends and command words, and only a fresh call is real work.
         self.memo: dict[tuple, object] = {}
@@ -63,6 +69,7 @@ def parser_budget(command: str):
         yield
         return
     token = _active.set(_Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command)))
+    note_escaped_backticks(command)
     try:
         yield
     finally:
@@ -78,6 +85,52 @@ def charge(units: int) -> None:
     budget = _active.get()
     if budget is not None:
         budget.spend(units)
+
+
+def charge_tokens(chars: int) -> None:
+    """Spend the argument-splitting allowance on *chars* characters handed to shlex, a quarter step each:
+    enough to end a rescan per substitution."""
+    budget = _active.get()
+    if budget is not None:
+        budget.token_remaining -= chars // 4
+        if budget.token_remaining < 0:
+            raise ParserBudgetExceeded
+
+
+# A line continuation right before the backtick counts too: joining the lines drops that backslash as well.
+# So do quotes in between (`'\\''`'`): a nested reader (eval, ssh) removes them from its argument first.
+_ESCAPED_BACKTICK_RE = re.compile(r"\\(?:\r?\n|['\"])*`")
+
+
+def note_escaped_backticks(text: str) -> None:
+    """Remember that *text*, about to lose its backslashes, escapes a backtick. In the scanned text the outer
+    body then seems to end where the nested one opens, so no body's end can be trusted. Call it on every
+    decoded form: `$'\\x5c\\x60'` or a fullwidth backtick spells the escape only after decoding."""
+    budget = _active.get()
+    if budget is not None and not budget.nested_backticks:
+        budget.nested_backticks = _ESCAPED_BACKTICK_RE.search(text) is not None
+
+
+def skip_known_clean(scan):
+    """Decorate a generator over one command text: a finished read that found nothing is not repeated in the
+    same detection call. The raw, normalized and carrier passes often read identical text, and charging each
+    of them would stop the scan of a long harmless script. Findings are not kept: they can hold overlapping
+    copies of the command."""
+    @functools.wraps(scan)
+    def findings(command: str):
+        budget = _active.get()
+        # A backtick flagged since then changes how far the bodies in the same text are read.
+        key = (scan, command, budget is not None and budget.nested_backticks)
+        if budget is not None and key in budget.memo:
+            budget.spend(1)
+            return
+        found = False
+        for finding in scan(command):
+            found = True
+            yield finding
+        if budget is not None and not found:
+            budget.memo[key] = ()
+    return findings
 
 
 def memo(fn, *args):

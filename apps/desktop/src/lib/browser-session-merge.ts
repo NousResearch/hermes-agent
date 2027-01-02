@@ -12,7 +12,7 @@ import {
   mergeProfileSessionWindow,
   tagRegistrySessionResponse
 } from '../../electron/profile-session-routing'
-import { LIST_SYNC_PARAM } from '../../electron/session-list-sync-mark'
+import { pagedByCursor } from '../../electron/session-list-sync-mark'
 
 /** Bound background secondary gateway list reads so an offline or slow relay
  *  never blocks the primary sidebar render. Matches Electron's 10s budget. */
@@ -507,7 +507,7 @@ async function deepenSidebarRecents(
   const recents = payload?.recents
 
   // A window read by cursor is already that deep.
-  if (want <= AGGREGATE_SESSION_PAGE_LIMIT || !recents || !Array.isArray(recents.sessions) || (searchParams.has(LIST_SYNC_PARAM) && recents.sessions.length >= want)) {
+  if (want <= AGGREGATE_SESSION_PAGE_LIMIT || !recents || !Array.isArray(recents.sessions) || pagedByCursor(payload)) {
     return payload
   }
 

@@ -88,3 +88,30 @@ it('starts overlapping reads of one list together in the Webapp transport', asyn
   await all
   expect(started).toBe(3)
 })
+
+it('reads on past the cap of a gateway without cursors when pins fill up the count', async () => {
+  const backend = fakeSessionBackend({ cursors: false })
+
+  for (let i = 0; i < 700; i++) {
+    backend.add({ id: `c${i}`, last_active: 100_000 - i, pinned: i >= 640 })
+  }
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: URL) =>
+      Response.json(
+        url.pathname.startsWith('/api/profiles/sessions') ? await backend.get(url.pathname + url.search) : {}
+      )
+    )
+  )
+  win.__HERMES_DASHBOARD_PROFILE__ = 'default'
+  seedWebappSession('served-token')
+  expect(installBrowserDesktopBridge()).toBe(true)
+
+  const { recents } = await win.hermesDesktop!.api<{ recents: { sessions: { id: string }[] } }>({
+    path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=550&cron_limit=50&messaging_limit=100&list_sync=more'
+  })
+
+  const shown = new Set(recents.sessions.map(row => row.id))
+  expect(Array.from({ length: 550 }, (_, i) => `c${i}`).filter(id => !shown.has(id))).toEqual([])
+})

@@ -33,6 +33,8 @@ const UNSUPPORTED_PARAMS = [
 
 const MAX_WINDOWS = 64
 const MAX_CHANGE_ROUNDS = 5
+/** More than any list needs: only a backend that never gets on reaches it. */
+const MAX_PAGES = 100
 const CHANGES_LIMIT = 200
 /** Fields the change journal leaves out (token counters, heartbeats) are picked up this often. */
 const FULL_READ_EVERY_MS = 30 * 60_000
@@ -125,11 +127,15 @@ function withParams(route: string, filters: URLSearchParams, extra: Record<strin
   return `${route}?${params}`
 }
 
+const isRecord = (value: unknown): value is Row => typeof value === 'object' && value !== null
+const isSortKey = (key: unknown): boolean =>
+  Array.isArray(key) && Number.isFinite(key[0]) && Number.isFinite(key[1]) && typeof key[2] === 'string'
+
 function heldOf(body: any): Held[] {
   const rows = rowsOf(body)
   const keys = body?.sort_keys
 
-  if (!Array.isArray(keys) || keys.length !== rows.length) {
+  if (!Array.isArray(keys) || keys.length !== rows.length || !rows.every(isRecord) || !keys.every(isSortKey)) {
     throw new Unusable()
   }
 
@@ -159,7 +165,13 @@ function place(lane: Lane, item: Held): void {
 function applyChanges(lane: Lane, delta: any): void {
   const gone: Array<{ id: string; profile?: string }> = Array.isArray(delta?.deleted)
     ? delta.deleted
-    : (delta?.deleted_ids ?? []).map((id: string) => ({ id }))
+    : Array.isArray(delta?.deleted_ids)
+      ? delta.deleted_ids.map((id: string) => ({ id }))
+      : [null]
+
+  if (!gone.every(isRecord)) {
+    throw new Unusable()
+  }
 
   for (const { id, profile } of gone) {
     if (profile !== undefined) {
@@ -190,6 +202,7 @@ function takePage(lane: Lane, page: any, limit: number): void {
   }
 
   for (const item of items.slice(inside.length)) {
+    forget(lane, rowId(item.row))
     lane.pins.set(rowId(item.row), item)
   }
 
@@ -198,6 +211,8 @@ function takePage(lane: Lane, page: any, limit: number): void {
   if (inside.length) {
     const last = inside[inside.length - 1].key
     lane.edge = lane.edge && compare(lane.edge, last) < 0 ? lane.edge : last
+  } else if (cursor !== null && !lane.edge) {
+    throw new Unusable()
   }
 
   // Later pages leave pins out: one the window has now passed takes its own place.
@@ -318,7 +333,13 @@ function shallowest(lanes: Lane[]): { have: number; lane: Lane } | null {
 }
 
 async function deepen(win: Window, lanes: Lane[], want: number, get: Get): Promise<void> {
+  let pages = 0
+
   for (let at = shallowest(lanes); at && at.have < want; at = shallowest(lanes)) {
+    if (++pages > MAX_PAGES) {
+      throw new Unusable()
+    }
+
     const open = lanes.filter(l => l.cursor !== null).length
     // Joined lanes share the missing rows, so neither reads far past the other's end.
     const share =
@@ -499,13 +520,15 @@ function truncatedFlags(win: Window, recents: Body, want: number): Record<string
   const shown = new Map<string, number>()
   const left = new Set<string>()
 
-  for (const row of rowsOf(recents)) {
+  // `profiles_usage` leaves archived chats out, and a pin brings them in.
+  for (const row of rowsOf(recents).filter(row => !row.archived)) {
     shown.set(profileOf(row), (shown.get(profileOf(row)) ?? 0) + 1)
   }
 
   ;[...lane.held.values()]
     .sort(newestFirst)
     .slice(want)
+    .filter(item => !item.row.archived)
     .forEach(item => left.add(profileOf(item.row)))
 
   return Object.fromEntries(
@@ -853,7 +876,8 @@ export function createSessionListSync() {
 
     // Each read works on a copy of its own, so none waits behind another for a machine that does not answer.
     const key = `${backend}\n${ask.route}?${ask.filters}`
-    const turn = ++reads
+    // A continuation belongs to the read from the top it continues, also when a reset makes it start over.
+    const turn = ask.offset === 0 ? ++reads : (stored.get(key) ?? 0)
 
     return (
       (await fromHeld(key, ask, turn)) ??

@@ -148,6 +148,34 @@ describe('session list sync limits', () => {
     expect((await read(500)).sessions[0].id).toBe('c499')
   })
 
+  it('keeps the refreshed page boundary when an older continuation restarts during a reset', async () => {
+    const b = many(600)
+    const sync = createSessionListSync()
+    const read = (offset: number, get = b.get) =>
+      sync.serve('a', `${flat(offset ? 50 : 500, offset)}&list_sync=sync`, get)
+    await read(0)
+    b.restore()
+    const restarting = gate()
+    const ready = restarting.pass()
+    const g = gate()
+    const fresh = read(0, async path => {
+      if (path.includes('cursor_paging=')) {
+        restarting.open()
+        await g.pass()
+      }
+
+      return b.get(path)
+    })
+    await ready
+    const tail = read(500)
+    await tick()
+    b.add({ id: 'new', last_active: 200_000 })
+    g.open()
+    await tail
+    expect((await fresh).sessions[499].id).toBe('c498')
+    expect((await read(500)).sessions[0].id).toBe('c499')
+  })
+
   it('gives overlapping reads whole answers', async () => {
     const b = many(40)
     const sync = createSessionListSync()
@@ -243,7 +271,7 @@ describe('session list sync under repetition and overlap', () => {
     expect(pages).toBeLessThan(5)
   })
 
-  it.each([1, 2, 3, 4, 5, 6])('keeps the newest window across row 500 after overlapping walks (seed %i)', async seed => {
+  it.each(Array.from({ length: 16 }, (_, i) => i + 1))('keeps the newest window across row 500 after overlapping walks (seed %i)', async seed => {
     let state = seed * 7919
     const rand = (n: number) => {
       state = (state * 48271) % 2147483647
@@ -283,20 +311,20 @@ describe('session list sync under repetition and overlap', () => {
       sync.serve('a', `${flat(offset ? 40 : 500, offset)}&list_sync=sync`, get)
     const ids = (body: any) => body.sessions.map((r: any) => r.id)
     const truth = async () => [...ids(await b.get(flat(500))), ...ids(await b.get(flat(40, 500)))]
-    const newest = async () => {
+    /** The newest read from the top, held at the request that brings its rows. */
+    const newest = (restored: boolean) => {
       const g = gate()
       let held = true
       const head = read(0, async p => {
-        if (held) {
+        if (held && (!restored || p.includes('cursor_paging='))) {
           held = false
           await g.pass()
         }
 
         return b.get(p)
       })
-      const want = await truth()
 
-      return { head, open: g.open, want }
+      return { head, open: g.open }
     }
     await read(0)
 
@@ -313,12 +341,106 @@ describe('session list sync under repetition and overlap', () => {
         await wait()
         await read(500, slow)
       })
-      const last = await newest()
+
+      const restored = rand(2) === 1
+
+      if (restored) {
+        b.restore() // every token is refused, so each read starts over
+      }
+
+      const last = newest(restored)
       await Promise.all(tails.slice(0, 1 + rand(tails.length)))
+      change() // the tails read before it, the newest head after it
+      const want = await truth()
       last.open()
       const head = ids(await last.head)
       await Promise.all(tails)
-      expect([...head, ...ids(await read(500))]).toEqual(last.want)
+      expect([...head, ...ids(await read(500))]).toEqual(want)
+    }
+  })
+
+  it.each(Array.from({ length: 12 }, (_, i) => i + 1))('answers as the plain read when a reply is malformed (seed %i)', async seed => {
+    let state = seed * 104_729
+    const rand = (n: number) => {
+      state = (state * 48271) % 2147483647
+
+      return state % n
+    }
+    const b = many(60, ['default', 'work'])
+    const broken: Array<(slice: any, body: any) => void> = [
+      slice => (slice.sort_keys = slice.sort_keys?.map(() => null)),
+      slice => (slice.sort_keys = slice.sort_keys?.map(() => [1])),
+      slice => (slice.sort_keys = undefined),
+      slice => (slice.sessions = slice.sessions.map(() => null)),
+      slice => (slice.deleted = [null]),
+      slice => Object.assign(slice, { deleted: undefined, deleted_ids: 7 }),
+      (slice, body) => {
+        slice.sessions = []
+        slice.sort_keys = []
+        slice.next_cursor = body.next_token ? undefined : `stuck${rand(1e6)}`
+        body.next_token = undefined
+      }
+    ]
+    const get = async (path: string) => {
+      const body = await b.get(path)
+
+      // Only the replies with cursor fields: a broken plain reply has nothing to fall back to.
+      if (/cursor_paging=|before_cursor=|since=/.test(path) && rand(2)) {
+        const slice = body.recents ?? body
+        broken[rand(broken.length)](slice, body)
+      }
+
+      return body
+    }
+    const sync = createSessionListSync()
+
+    for (let round = 0; round < 12; round++) {
+      b.edit(`c${2 * rand(30)}`, { title: `t${round}` })
+      const path = rand(2) ? flat(5 + rand(40)) : side(5 + rand(40))
+      expect(await sync.serve('a', `${path}&list_sync=sync`, get)).toMatchObject(await b.get(path))
+    }
+  })
+
+  it('stops after many pages when a backend never reaches the depth asked for', async () => {
+    const b = many(40)
+    let pages = 0
+    const get = async (path: string) => {
+      if (!path.includes('before_cursor=')) {
+        return b.get(path)
+      }
+
+      pages += 1
+      const at = 50_000 - pages
+
+      // One new row a page: progress, but no end to it.
+      return { next_cursor: `p${pages}`, sessions: [{ id: `x${pages}`, last_active: at }], sort_keys: [[at, at, `x${pages}`]] }
+    }
+    const sync = createSessionListSync()
+    await sync.serve('a', `${flat(10)}&list_sync=sync`, get)
+    expect(await sync.serve('a', `${flat(480)}&list_sync=more`, get)).toEqual(await b.get(flat(480)))
+    expect(pages).toBeLessThanOrEqual(200)
+  })
+
+  it('shows a pin once when a later page repeats it, and counts archived pins out of what is shown', async () => {
+    const b = many(40)
+    b.add({ id: 'old', archived: true, last_active: 10, pinned: true })
+    const pin = (await b.get(flat(5))).sessions.find((r: any) => r.id === 'old')
+    const sync = createSessionListSync()
+    const get = async (path: string) => {
+      const body = await b.get(path)
+
+      return path.includes('before_cursor=') && !path.includes('sidebar')
+        ? { ...body, sessions: [...body.sessions, pin], sort_keys: [...body.sort_keys, [10, 10, 'old']] }
+        : body
+    }
+    await sync.serve('a', `${flat(10)}&list_sync=sync`, get)
+    const { sessions } = await sync.serve('a', `${flat(20)}&list_sync=more`, get)
+    expect(sessions.filter((r: any) => r.id === 'old')).toHaveLength(1)
+
+    for (const n of [39, 40]) {
+      const path = side(n)
+      const { recents } = await sync.serve('a', `${path}&list_sync=sync`, get)
+      expect(recents.profiles_truncated).toEqual((await b.get(path)).recents.profiles_truncated)
     }
   })
 })

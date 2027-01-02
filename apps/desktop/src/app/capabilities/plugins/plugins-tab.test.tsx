@@ -336,7 +336,8 @@ describe('PluginsTab', () => {
         legacyHint: 'agent',
         profile: 'workbot',
         repo: 'https://github.com/NousResearch/hermes-media-studio.git',
-        sha: 'abc'
+        sha: 'abc',
+        stayAfterInstall: true
       })
     })
   })
@@ -401,7 +402,8 @@ describe('PluginsTab', () => {
       catalogName: weatherEntry.name,
       repo: weatherEntry.repo,
       profile: 'workbot',
-      sha: weatherEntry.sha
+      sha: weatherEntry.sha,
+      stayAfterInstall: true
     })
   })
 
@@ -631,7 +633,8 @@ describe('PluginsTab', () => {
       catalogName: entry.name,
       repo: `${entry.repo}#${entry.subdir}`,
       profile: null,
-      sha: entry.sha
+      sha: entry.sha,
+      stayAfterInstall: true
     })
   })
 

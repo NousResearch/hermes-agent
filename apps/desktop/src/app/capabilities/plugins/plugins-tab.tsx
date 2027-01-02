@@ -161,6 +161,9 @@ function installAgentHalfHere(record: PluginRecord, profile: null | string) {
     profile,
     repo: origin.repo,
     sha: origin.sha,
+    // This row already sits on the inventory the install lands in: the list updates in place, and
+    // `finishInstall`'s navigate would yank a drilled-down or another page away from the user.
+    stayAfterInstall: true,
     tier
   })
 }
@@ -1166,7 +1169,12 @@ export const PluginsTab = memo(function PluginsTab({
   )
 
   const handleInstall = useCallback(
-    (entry: CatalogEntry) => openCatalogPluginInstall(entry, scope, { tier: entry.source }),
+    // A pick from the Market installs INTO the page it was picked on (the catalog there refreshes in
+    // place): `finishInstall` must not navigate, or the dialog closing repaints the whole window and
+    // resets whatever the user was looking at — a category shelf, a search, or another page they
+    // opened while a long install ran.
+    (entry: CatalogEntry) =>
+      openCatalogPluginInstall(entry, scope, { stayAfterInstall: true, tier: entry.source }),
     [scope]
   )
 

@@ -42,3 +42,17 @@ export function dropLaunchSession(basePath: string = readBasePath()): void {
     /* blocked storage — nothing kept */
   }
 }
+
+/**
+ * True when this page holds no session token and is not in gated (OAuth)
+ * mode. In gated mode the server intentionally omits the session token —
+ * the dashboard API layer authenticates the WS via a single-use ticket —
+ * so a missing token there is expected, not an error.
+ */
+export function isSessionTokenMissing(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    !window.__HERMES_SESSION_TOKEN__ &&
+    !window.__HERMES_AUTH_REQUIRED__
+  );
+}

@@ -121,6 +121,13 @@ interface ChatSidebarProps {
   className?: string
   onDashboardNewSessionRequest?: () => void
   onSessionTitleChange?: (title: string | null) => void
+  /**
+   * Inject a slash command into the live PTY chat (host owns the socket).
+   * Returns false when the chat cannot accept input yet, so callers can
+   * fall back to a "next /new" notice instead of claiming the change is
+   * already live.
+   */
+  onSendPtyCommand?: (command: string) => boolean
 }
 
 /** Build the ``session.create`` params for the sidecar session.
@@ -143,7 +150,8 @@ export function ChatSidebar({
   profile,
   className,
   onDashboardNewSessionRequest,
-  onSessionTitleChange
+  onSessionTitleChange,
+  onSendPtyCommand
 }: ChatSidebarProps) {
   const navigate = useNavigate()
   // `version` bumps on reconnect (manual button, profile/channel switch) and
@@ -642,11 +650,19 @@ export function ChatSidebar({
             profile={profile}
             refreshKey={modelRefreshKey}
             persistentOffered={persistentOffered}
-            onChanged={effort =>
+            onChanged={effort => {
+              // The config write above is the default for NEW sessions. For
+              // the running chat, drive `/reasoning <level>` through the PTY
+              // so the live session adopts it immediately (same session the
+              // desktop mutates via config.set/session.mutate). When the chat
+              // cannot accept input yet, fall back to the /new-or-reload hint.
+              const appliedLive = onSendPtyCommand?.(`/reasoning ${effort}`) ?? false
               setModelNotice(
-                `Reasoning effort set to ${effort}. Run /new or refresh the page to apply it to this chat.`
+                appliedLive
+                  ? `Reasoning effort set to ${effort} for this chat.`
+                  : `Reasoning effort set to ${effort}. Run /new or refresh the page to apply it to this chat.`
               )
-            }
+            }}
           />
         </Card>
       )}

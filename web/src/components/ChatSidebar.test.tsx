@@ -42,6 +42,10 @@ const reloadMocks = vi.hoisted(() => ({
   maybeReloadForLoopbackWsAuthFailure: vi.fn(() => true)
 }))
 
+const reasoningPickerMocks = vi.hoisted(() => ({
+  props: null as { onChanged?: (effort: string) => void } | null
+}))
+
 const routerMocks = vi.hoisted(() => ({ navigate: vi.fn() }))
 
 vi.mock('react-router', () => ({
@@ -78,7 +82,10 @@ vi.mock('@/components/ModelReloadConfirm', () => ({
   ModelReloadConfirm: () => null
 }))
 vi.mock('@/components/ReasoningPicker', () => ({
-  ReasoningPicker: () => null
+  ReasoningPicker: (props: { onChanged?: (effort: string) => void }) => {
+    reasoningPickerMocks.props = props
+    return null
+  }
 }))
 vi.mock('@nous-research/ui/ui/components/button', () => ({
   Button: ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) => (
@@ -165,6 +172,7 @@ async function render(ui: ReactNode) {
 beforeEach(() => {
   FakeWebSocket.instances = []
   gatewayMocks.lastSocketClose = null
+  reasoningPickerMocks.props = null
   vi.clearAllMocks()
   apiMocks.buildWsUrl.mockReset()
   apiMocks.buildWsUrl.mockResolvedValue('ws://localhost/api/events?channel=chat-1')
@@ -924,5 +932,61 @@ describe('ChatSidebar sidecar session', () => {
       vi.useRealTimers()
       gatewayMocks.onState.mockImplementation(originalImpl!)
     }
+  })
+})
+
+describe('ChatSidebar reasoning effort live apply', () => {
+  beforeEach(() => {
+    apiMocks.getModelInfo.mockResolvedValue({
+      capabilities: { supports_reasoning: true },
+      model: 'test/model'
+    })
+  })
+
+  async function renderWithReasoningPicker() {
+    await render(<ChatSidebar channel="chat-1" />)
+    await vi.waitFor(() => expect(reasoningPickerMocks.props?.onChanged).toBeTypeOf('function'))
+    return reasoningPickerMocks.props!
+  }
+
+  it('drives /reasoning into the live chat when the host accepts PTY input', async () => {
+    const onSendPtyCommand = vi.fn(() => true)
+    await render(<ChatSidebar channel="chat-1" onSendPtyCommand={onSendPtyCommand} />)
+    await vi.waitFor(() => expect(reasoningPickerMocks.props?.onChanged).toBeTypeOf('function'))
+
+    await act(async () => {
+      reasoningPickerMocks.props!.onChanged!('none')
+    })
+
+    expect(onSendPtyCommand).toHaveBeenCalledWith('/reasoning none')
+    expect(container.textContent).toContain('Reasoning effort set to none for this chat.')
+    expect(container.textContent).not.toContain('Run /new or refresh')
+  })
+
+  it('falls back to the /new-or-reload hint when the chat cannot accept input', async () => {
+    const onSendPtyCommand = vi.fn(() => false)
+    await render(<ChatSidebar channel="chat-1" onSendPtyCommand={onSendPtyCommand} />)
+    await vi.waitFor(() => expect(reasoningPickerMocks.props?.onChanged).toBeTypeOf('function'))
+
+    await act(async () => {
+      reasoningPickerMocks.props!.onChanged!('low')
+    })
+
+    expect(onSendPtyCommand).toHaveBeenCalledWith('/reasoning low')
+    expect(container.textContent).toContain(
+      'Reasoning effort set to low. Run /new or refresh the page to apply it to this chat.'
+    )
+  })
+
+  it('keeps the /new-or-reload hint when no PTY command host is wired', async () => {
+    const props = await renderWithReasoningPicker()
+
+    await act(async () => {
+      props.onChanged!('medium')
+    })
+
+    expect(container.textContent).toContain(
+      'Reasoning effort set to medium. Run /new or refresh the page to apply it to this chat.'
+    )
   })
 })

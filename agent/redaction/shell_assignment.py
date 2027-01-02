@@ -80,7 +80,9 @@ def env_sub(pattern: "re.Pattern[str]", text: str, mask, *, command: bool) -> st
 
 _SEPARATORS = "\n;&|()"
 _WORD_END = " \t" + _SEPARATORS
-_WRAPPERS = frozenset({"command", "builtin", "env", "sudo"})
+# The shell's own words in front of a command (``do KEY= rm …``, ``if KEY= make``) lead to the program the same way.
+_WRAPPERS = frozenset({"command", "builtin", "env", "sudo", "time", "nohup", "exec",
+                       "if", "then", "elif", "else", "while", "until", "do", "{", "!"})
 # Wrapper options whose next word is their value, not the program: ``sudo -u root``, ``env -u OLD_VAR``.
 # An attached value (``--user=root``) is one word, so it needs no entry; ``--`` ends the wrapper's options.
 _WRAPPER_VALUE_OPTS = {

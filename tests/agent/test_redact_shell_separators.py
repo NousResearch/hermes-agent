@@ -443,3 +443,20 @@ def test_wrapper_or_separator_keeps_the_program_visible(prefix):
 ])
 def test_an_env_split_string_is_read_as_env_options(command):
     assert redact_approval_display(command, force=True, is_command=True) == command
+
+
+@pytest.mark.parametrize("command", [
+    "for f in a b; do API_KEY= rm -rf $f; done", "if API_KEY= make; then echo ok; fi",
+    "if true; then API_KEY= rm -rf build; else API_KEY= ./deploy.sh; fi",
+    "while ! API_KEY= curl -f localhost; do sleep 1; done", "{ API_KEY= rm -rf build; }",
+    "time API_KEY= make", "exec env API_KEY= ./deploy.sh",
+])
+def test_a_shell_keyword_keeps_the_program_visible(command):
+    assert redact_approval_display(command, force=True, is_command=True) == command
+
+
+@pytest.mark.parametrize("command", [
+    f"for f in a b; do echo API_KEY= {V}; done", f"if true; then DB_PASSWORD={V} ./run.sh; fi", f"echo do API_KEY= {V}",
+])
+def test_a_value_inside_a_loop_or_condition_is_still_hidden(command):
+    assert V not in redact_approval_display(command, force=True, is_command=True)

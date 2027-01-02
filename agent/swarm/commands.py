@@ -9,11 +9,40 @@ from agent.swarm.runtime import load_state, toggle_session
 _USAGE = "Usage: /swarm [on|off|status]"
 
 
+def _delegation_allowed_by_toolsets(enabled: Any, disabled: Any) -> bool:
+    if disabled and "delegation" in disabled:
+        return False
+    if enabled is not None:
+        return "delegation" in enabled or "all" in enabled or "hermes-cli" in enabled
+    return True
+
+
 def _delegation_available(agent: Any) -> bool:
-    if agent is None:
+    """Check whether ``delegate_task`` is reachable (direct OR deferred via ``tool_call``)."""
+    if agent is not None:
+        names = getattr(agent, "valid_tool_names", None)
+        deferred = getattr(agent, "_deferred_tool_names", None)
+        if (names and "delegate_task" in names) or (deferred and "delegate_task" in deferred):
+            return True
+        if names is not None:
+            return False
+        return _delegation_allowed_by_toolsets(
+            getattr(agent, "enabled_toolsets", None),
+            getattr(agent, "disabled_toolsets", None),
+        )
+    try:
+        from hermes_cli.config import load_config
+
+        cfg = load_config()
+        agent_cfg = cfg.get("agent") if isinstance(cfg, dict) else None
+        if isinstance(agent_cfg, dict):
+            return _delegation_allowed_by_toolsets(
+                agent_cfg.get("enabled_toolsets"),
+                agent_cfg.get("disabled_toolsets"),
+            )
+    except (OSError, ValueError, RuntimeError):
         return True
-    names = getattr(agent, "valid_tool_names", None)
-    return names is None or "delegate_task" in names
+    return True
 
 
 def handle_swarm_command(

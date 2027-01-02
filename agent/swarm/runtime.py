@@ -113,9 +113,17 @@ def _mutate_state(
             holder["next"] = nxt
             return nxt.to_stored()
 
-        if db is not None and hasattr(db, "update_conversation_model_config_value"):
-            db.update_conversation_model_config_value(tip, KEY, _update)
+        if (
+            raw_db := (
+                db
+                if db is not None and hasattr(db, "update_conversation_model_config_value")
+                else getattr(getattr(store, "sessions", None), "_db", None)
+            )
+        ) is not None and hasattr(raw_db, "update_conversation_model_config_value"):
+            written = raw_db.update_conversation_model_config_value(tip, KEY, _update)
             target = holder.get("next", SwarmState())
+            if written is None:
+                return current, False
         else:
             target = fn(current)
             patch = {KEY: target.to_stored()}

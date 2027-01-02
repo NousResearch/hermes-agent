@@ -1,0 +1,23 @@
+name: spendsense
+repo: https://github.com/WolfMark-Ltd/spendsense
+sha: 80a5cae7dcdd1663778d86175c3656ec50b0ab9b
+version: "0.8.0"
+title: SpendSense
+description: "Track Hermes usage, estimated API spending, membership fees and allowances by model, provider and project. Includes live Desktop session figures, local reports, budget alerts and offline pricing. Derived from token-cost-meter. SpendSense keeps separate local ledgers in the gateway profile and Desktop. No telemetry. Discovery uses Hermes slot metadata where available, otherwise counts entries from read_credential_pool without inspecting, logging, returning or storing credential values. Unseen providers remain unknown. User-requested account checks run hermes usage in a bounded subprocess and may contact providers. Optional model refresh and public HTTPS feed updates are off by default."
+maintainer: WolfMarkTools
+tier: community
+category: tools
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/WolfMark-Ltd/spendsense/blob/80a5cae7dcdd1663778d86175c3656ec50b0ab9b/README.md
+image: https://raw.githubusercontent.com/WolfMark-Ltd/spendsense/80a5cae7dcdd1663778d86175c3656ec50b0ab9b/assets/branding/spendsense-hermes-catalog-v4-1200x600.png
+screenshots:
+  - https://raw.githubusercontent.com/WolfMark-Ltd/spendsense/80a5cae7dcdd1663778d86175c3656ec50b0ab9b/docs/screenshots/overview-synthetic-1200-dark.png
+  - https://raw.githubusercontent.com/WolfMark-Ltd/spendsense/80a5cae7dcdd1663778d86175c3656ec50b0ab9b/docs/screenshots/projects-synthetic-1200-dark.png
+  - https://raw.githubusercontent.com/WolfMark-Ltd/spendsense/80a5cae7dcdd1663778d86175c3656ec50b0ab9b/docs/screenshots/sidebar-synthetic-500-dark.png
+known_issues:
+  - "Hermes 1.1.2 plugin validation passes 16/16 checks with one Rule 9 warning: three feature-detected imports of the proposed secret-free provider metadata APIs (configured_credential_slot_counts, supports_native_pricing, get_native_model_pricing, proposed in #163977) are not yet recognised as published plugin interfaces. They degrade gracefully when absent, falling back to public helpers and catalogue pricing."
+capabilities:
+  provides_tools: []
+  provides_hooks: [post_api_request, post_auxiliary_call, api_request_error]
+  provides_middleware: []
+  requires_env: []

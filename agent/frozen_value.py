@@ -12,6 +12,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from agent.compaction.scale_notes import ScaledUrl
+
 
 class Unfreezable(TypeError):
     """The value holds something other than plain JSON types."""
@@ -19,7 +21,7 @@ class Unfreezable(TypeError):
 
 def freeze(value: Any) -> Any:
     kind = type(value)
-    if kind is str or value is None:
+    if kind is str or kind is ScaledUrl or value is None:
         return value
     if kind is dict:
         flat: list[Any] = [dict]

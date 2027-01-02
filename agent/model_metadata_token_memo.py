@@ -27,6 +27,8 @@ import weakref
 from collections import OrderedDict
 from typing import Any
 
+from agent.compaction.scale_notes import ScaledUrl
+
 # fingerprint -> (pins, text tokens, image count). Order is recency: a hit moves its entry to the end, and an
 # OrderedDict evicts from the front in O(1) where a plain dict rescans its deleted slots on every eviction.
 _MSG_TOKENS_CACHE: OrderedDict[Any, tuple[MemoPins, int, int]] = OrderedDict()
@@ -65,7 +67,7 @@ def message_fingerprint(value: Any, pins: list) -> Any:
     if value is None or value is True or value is False:
         return value
     t = type(value)
-    if t is str:
+    if t is str or t is ScaledUrl:
         pins.append(value)
         return ("s", value)
     if t is int or t is float:  # floats by repr: 0.0 == -0.0 (same hash) yet they render apart
@@ -141,7 +143,7 @@ def _long_strings(messages: Any) -> set[str]:
             stack.extend(value.values())
         elif type(value) is list or type(value) is tuple:
             stack.extend(value)
-        elif type(value) is str and len(value) > 64:  # short values ("assistant", tool names) are shared
+        elif isinstance(value, str) and len(value) > 64:  # short values ("assistant", tool names) are shared
             strings.add(value)
     return strings
 

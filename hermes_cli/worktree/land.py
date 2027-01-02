@@ -111,6 +111,7 @@ class Lane:
             raise LandError(f"the check needs a folder outside the repository, and {self.cache} is inside it")
         self.tree = self.cache / f"land-{uuid.uuid4().hex[:12]}"
         self.includes = _worktreeinclude_entries(self.here)
+        self.local_files: list[str] = []  # the listed files to copy into every checkout (see choose_local_files)
         self.checks_run = self.checks_reused = 0
         self._seen: dict[str, CheckRun] = {}
         self._passed: list[str] = []  # trees, with those taken over
@@ -157,9 +158,11 @@ class Lane:
             return "", files, error
         when = f"{max(int(self.out('show', '-s', '--format=%ct', rev)) for rev in (ours, branch.tip))} +0000"
         # The user's own git identity, which the guarded environment hides; a machine without one still lands.
+        # Like the guarded one it must not follow an inherited GIT_DIR into another repository.
         args = ["commit-tree", "--no-gpg-sign", tree, "-p", ours, "-p", branch.tip, "-m", f"Land {branch.branch}"]
-        env = {**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+        from terminal_backends.local_env_policy import strip_git_repo_location_env
         from utils.git import run_git
+        env = {**strip_git_repo_location_env(dict(os.environ)), "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
         for identity in ([], ["-c", "user.name=Hermes", "-c", "user.email=hermes@localhost"]):
             res = run_git([*identity, *args], cwd=self.here, env=env, timeout=_GIT_TIMEOUT, git=self._git_path)
             if res.returncode == 0:
@@ -189,22 +192,30 @@ class Lane:
             self._remove_tree(self.tree)
             self.cache.mkdir(parents=True, exist_ok=True)
             self.git("worktree", "add", "--quiet", "--force", "--detach", tree, commit)
-        self._copy_listed_files()
+        self._copy_local_files()
 
-    def _copy_listed_files(self) -> None:
-        """Copy the single files ``.worktreeinclude`` lists. In a clean checkout whatever is there is tracked, and
-        the branch's own version is the one to test."""
+    def choose_local_files(self, base: str) -> None:
+        """Settle which single files of ``.worktreeinclude`` are copied: those git tracks neither in the user's
+        checkout nor in *base*. A tracked one comes from the branch, and where a branch deleted it, it stays gone."""
         from hermes_cli.worktree_ops import _path_is_within_root
         roots = [Path(root).resolve() for root in (self.here, self.main_root)]
         for entry in self.includes:
-            source, target = Path(self.here) / entry, self.tree / entry
-            if not source.is_file() or os.path.lexists(target) \
-                    or not any(_path_is_within_root(source.resolve(), root) for root in roots) \
-                    or not _path_is_within_root(target.resolve(), self.tree):
+            source = Path(self.here) / entry
+            if source.is_file() and any(_path_is_within_root(source.resolve(), root) for root in roots) \
+                    and not self.out("ls-files", f"--with-tree={base}", "--", f":(top,literal){Path(entry).as_posix()}"):
+                self.local_files.append(entry)
+
+    def _copy_local_files(self) -> None:
+        """Copy them into the clean checkout, except over a file the branch has started to track."""
+        from hermes_cli.worktree_ops import _path_is_within_root
+        for entry in self.local_files:
+            target = self.tree / entry
+            if os.path.lexists(target) or not _path_is_within_root(target.resolve(), self.tree):
                 continue
-            with suppress(FileExistsError, NotADirectoryError):  # the branch tracks a file where the folder would go
+            with suppress(FileExistsError, FileNotFoundError, NotADirectoryError):
+                # the branch tracks a file where the folder would go, or the user's file is gone by now
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
+                shutil.copy2(Path(self.here) / entry, target)
 
     def _remove_tree(self, tree: Path) -> None:
         self.git("worktree", "remove", "--force", "--force", str(tree), ok=None)
@@ -253,16 +264,22 @@ class Lane:
         return run
 
     def _run(self) -> CheckRun:
-        """The command in its own owned process group; output goes to a file, so a process it leaves behind
-        cannot stall the wait, and a timeout (or this process dying) kills the group."""
+        """The command in its own owned process group (Windows: its own job); output goes to a file, so a process
+        it leaves behind cannot stall the wait. Whatever is left when it ends, times out or this process dies is
+        killed: a server would hold this checkout and answer the next check."""
         from agent.verify.runner import project_command_env
-        from hermes_cli._subprocess_compat import kill_process_tree
+        from hermes_cli._subprocess_compat import IS_WINDOWS, _close_job, kill_process_tree
+        from hermes_cli.local_runtime.processes import spawn_server
         from hermes_cli.process_identity import spawn_owned, stop_owned_group_survivors
-        started, finished = time.monotonic(), False
+        started, finished, job = time.monotonic(), False, None
         with tempfile.TemporaryFile() as out:
-            proc = spawn_owned(  # noqa: S604 -- the check the user typed for their own repository, like a terminal command
-                self.command, purpose="worktree land check", shell=True, cwd=str(self.tree),
-                env=project_command_env(), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+            how: dict[str, Any] = dict(  # noqa: S604 -- the check the user typed for their own repository, like a terminal command
+                shell=True, cwd=str(self.tree), env=project_command_env(), stdin=subprocess.DEVNULL, stdout=out,
+                stderr=subprocess.STDOUT)
+            if IS_WINDOWS:
+                proc, job = spawn_server(self.command, **how)
+            else:
+                proc = spawn_owned(self.command, purpose="worktree land check", **how)
             try:
                 proc.wait(timeout=self.timeout)
                 finished = True
@@ -271,7 +288,8 @@ class Lane:
             finally:
                 if not finished:
                     kill_process_tree(proc)
-                stop_owned_group_survivors(proc.pid, proc=proc)  # a server the check left would hold this checkout
+                _close_job(job)
+                stop_owned_group_survivors(proc.pid, proc=proc)
             out.seek(max(0, out.seek(0, os.SEEK_END) - _TAIL_CHARS))
             tail = out.read().decode("utf-8", "replace").strip()
         code = proc.returncode if finished else None
@@ -363,6 +381,7 @@ def land(lane: Lane, base: str, branches: Sequence[Candidate], left_out: Sequenc
         raise LandError("another `hermes worktree land` is running in this repository") from exc
     try:
         lane.begin()
+        lane.choose_local_files(base_commit)
         lane.note_uncommitted(branches)
         _land_in_order(lane, report, branches)
     finally:

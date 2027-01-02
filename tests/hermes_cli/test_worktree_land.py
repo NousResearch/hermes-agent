@@ -217,6 +217,74 @@ def test_a_listed_local_file_never_replaces_the_branchs_own(project, capsys, tmp
     assert [(row["branch"], row["kind"]) for row in report["left_out"]] == [("ships-it", "red")]
 
 
+def test_a_file_a_branch_deleted_stays_deleted_for_its_check(project, capsys, tmp_path):
+    (project.root / ".git" / "info" / "exclude").write_text("local\n", encoding="utf-8")
+    project.commit("main", {".worktreeinclude": "settings\nlocal", "settings": "shared"})
+    (project.root / "local").write_text("mine", encoding="utf-8")
+    git(project.root, "switch", "-q", "-c", "drops-it")
+    git(project.root, "rm", "-q", "settings")
+    git(project.root, "commit", "-q", "-m", "drops it")
+    git(project.root, "switch", "-q", "main")
+    project.checking(tmp_path, "import os; assert os.path.exists('settings') and os.path.exists('local')")
+    report = project.land(capsys, "drops-it")[1]
+    assert [(row["branch"], row["kind"]) for row in report["left_out"]] == [("drops-it", "red")]
+
+
+def test_an_inherited_git_location_does_not_move_the_merge(project, capsys, tmp_path, monkeypatch):
+    project.commit("one", {"parts/one": "1"})
+    other = tmp_path / "other"
+    git(tmp_path, "init", "-q", str(other))
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "The User")
+    for name, value in (("GIT_DIR", ".git"), ("GIT_WORK_TREE", ""), ("GIT_INDEX_FILE", ".git/index"),
+                        ("GIT_OBJECT_DIRECTORY", ".git/objects")):
+        monkeypatch.setenv(name, str(other / value))
+    code, report = project.land(capsys, "one")
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"):
+        monkeypatch.delenv(name)
+    assert code == 0
+    assert git(project.root, "show", "-s", "--format=%an <%ae>", report["branch"]) == "The User <t@example.com>"
+
+
+@pytest.mark.platforms("posix")  # shell scripts as the tools
+def test_the_check_finds_tools_in_the_order_of_the_users_shell(project, capsys, tmp_path, monkeypatch):
+    from hermes_constants import get_default_hermes_root
+    from pm import environments
+    from pm.environments import venv_bin_dir
+
+    # As an agent's terminal hands it on: Hermes's own environment first, then the user's shell.
+    hermes = venv_bin_dir(get_default_hermes_root() / "installs" / "x" / "environments" / "1" / "venv")
+    venv, node = tmp_path / "venv", tmp_path / "node" / "bin"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    for folder, name in ((hermes, "hermes's"), (node, "the user's")):
+        folder.mkdir(parents=True)
+        (folder / "node").write_text(f'#!/bin/sh\necho "{name}"\n', encoding="utf-8")
+        (folder / "node").chmod(0o755)
+    shell = os.pathsep.join([str(hermes), str(venv_bin_dir(venv)), str(node), os.environ["PATH"]])
+    monkeypatch.setattr(environments, "_inherited_path", shell)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(hermes), shell]))
+    project.commit("one", {"parts/one": "1"})
+    project.checking(tmp_path, f"""import os, subprocess, sys
+assert os.path.samefile(sys.prefix, {str(venv)!r}) and os.path.samefile(os.environ["VIRTUAL_ENV"], sys.prefix), sys.prefix
+assert subprocess.check_output("node", shell=True, text=True).strip() == "the user's"
+""")
+    project.check = project.check.replace(f'"{sys.executable}"', "python", 1)
+    code, report = project.land(capsys, "one")
+    assert code == 0, report["base_output"]
+
+
+@pytest.mark.platforms("posix", "windows")  # a process group here, a job object there
+def test_a_server_a_check_leaves_is_gone_before_the_next(project, capsys, tmp_path):
+    project.commit("one", {"parts/one": "1"})
+    pid = tmp_path / "pid"
+    project.checking(tmp_path, f"""import pathlib, subprocess, sys, psutil
+pid = pathlib.Path({str(pid)!r})
+assert not (pid.exists() and psutil.pid_exists(int(pid.read_text()))), "the last check's server is still there"
+quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+pid.write_text(str(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **quiet).pid))
+""")
+    assert project.land(capsys, "one")[1]["status"] == "landed"
+
+
 def test_a_pair_is_named_only_when_it_fails_by_itself(project, capsys, tmp_path):
     for name in ("a", "b", "c", "d"):
         project.commit(name, {f"parts/{name}": name})

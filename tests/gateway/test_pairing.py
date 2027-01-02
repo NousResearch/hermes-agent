@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -537,6 +538,39 @@ class TestRevoke:
         assert revoke_result == [True]
         assert "alice" in final
         assert "carol" not in final
+
+    def test_revoke_pauses_only_the_revoked_users_cron_jobs(self, tmp_path):
+        """A revoked user's chat-scheduled jobs would otherwise keep running and delivering to them."""
+        from cron.jobs import create_job, list_jobs, pause_job, use_cron_store
+        from gateway.run import _command_origin_for_source
+
+        home = tmp_path / "home"
+        with patch("gateway.pairing.PAIRING_DIR", tmp_path / "pairing"), use_cron_store(home), \
+                patch("gateway.pairing.get_hermes_home", return_value=home):
+            store = PairingStore()
+            store.approve_code("telegram", store.generate_code("telegram", "555", "Mallory"))
+            create_job(prompt="digest", schedule="every 1h", name="legacy", origin="combined-digest")
+            for name, uid in (("mallory", "555"), ("held", "555"), ("owner", "999")):
+                source = SimpleNamespace(platform="telegram", chat_id=uid, user_id=uid)  # /blueprint, /suggestions
+                create_job(prompt="digest", schedule="every 1h", name=name, origin=_command_origin_for_source(source))
+            pause_job("held", reason="lost contact with its run")  # a pause the scheduler can lift by itself
+            assert store.revoke("telegram", "555") is True
+            states = {j["name"]: (j["enabled"], j.get("paused_reason")) for j in list_jobs(include_disabled=True)}
+        assert states["mallory"] == states["held"] == (False, "creator's telegram access was revoked")
+        assert states["owner"] == (True, None)
+
+    def test_revoke_succeeds_when_the_cron_jobs_file_is_corrupt(self, tmp_path, caplog):
+        """The access is already gone by then: an error would tell the operator the revoke failed."""
+        home = tmp_path / "home"
+        (home / "cron").mkdir(parents=True)
+        (home / "cron" / "jobs.json").write_text("{not json", encoding="utf-8")
+        with patch("gateway.pairing.PAIRING_DIR", tmp_path / "pairing"), \
+                patch("gateway.pairing.get_hermes_home", return_value=home):
+            store = PairingStore()
+            store.approve_code("whatsapp", store.generate_code("whatsapp", "15551234567", "Mallory"))
+            assert store.revoke("whatsapp", "15551234567") is True
+            assert store.is_approved("whatsapp", "15551234567") is False
+        assert "could not pause" in caplog.text and "15551234567" not in caplog.text
 
     def test_revoke_invalidates_same_user_pending_codes_only(self, tmp_path):
         with patch("gateway.pairing.PAIRING_DIR", tmp_path):

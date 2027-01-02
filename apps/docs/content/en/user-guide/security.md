@@ -875,6 +875,10 @@ hermes pairing revoke telegram 123456789
 hermes pairing clear-pending
 ```
 
+Revoking a user also pauses the cron jobs they scheduled from chat, so those jobs stop running and
+delivering to them. `hermes cron list` keeps showing the jobs as paused; `hermes cron resume <id>`
+restarts one if you still want it.
+
 :::tip[Docker users: run pairing commands as the `hermes` user]
 The official Docker image runs the gateway as the unprivileged `hermes` user
 (uid 10000) via `gosu`, but `docker exec` defaults to root. Approval files

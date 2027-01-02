@@ -47,4 +47,5 @@ def test_local_bare_read_and_messaging_chats_still_run_the_shared_handler(monkey
         "chat_id": "chat-1",
         "chat_name": None,
         "thread_id": None,
+        "user_id": None,
     }

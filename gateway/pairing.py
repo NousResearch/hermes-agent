@@ -437,6 +437,7 @@ class PairingStore:
         _migrate_split_pairing_dirs(home=profile_home, active=self._dir)
         self._lock = threading.RLock()  # adapters run concurrently in threads sharing one store
         self._profile = profile  # for diagnostics / log lines
+        self._home = profile_home  # None = the active context's HERMES_HOME
         self._approved_cache: dict = {}
 
     @property
@@ -569,7 +570,33 @@ class PairingStore:
             self._save_json(path, approved)
             # Keep the allowlist mirror in sync (no-op if added by other means).
             _sync_allowlist_remove(platform, user_id)
-            return True
+        self._pause_cron_jobs_of(platform, user_id)
+        return True
+
+    def _pause_cron_jobs_of(self, platform: str, user_id: str) -> None:
+        """Pause the scheduled jobs this user created from chat. Revoking access must also stop the
+        agent runs they scheduled, which would otherwise keep firing and delivering to them."""
+        from cron.jobs import list_jobs, pause_job, use_cron_store
+
+        home = self._home or get_hermes_home()
+        try:
+            with use_cron_store(home):
+                # Paused ones too: the scheduler lifts its own pause later, but only while that pause is unchanged.
+                for job in list_jobs(include_paused=True):
+                    origin = job.get("origin")
+                    if (not isinstance(origin, dict)  # older jobs can hold a plain provenance string
+                            or str(origin.get("platform") or "").lower() != platform.lower()
+                            or not _user_ids_match(platform, str(origin.get("user_id") or ""), user_id)):
+                        continue
+                    try:
+                        pause_job(job["id"], reason=f"creator's {platform} access was revoked")
+                    except ValueError:  # it finished since list_jobs(); the user's other jobs still need pausing
+                        logger.warning("Could not pause cron job %s of a revoked %s user", job["id"], platform, exc_info=True)
+                        continue
+                    logger.info("Paused cron job %s: its creator's %s access was revoked", job["id"], platform)
+        except (OSError, RuntimeError, ValueError):  # RuntimeError: the jobs file cannot be read
+            logger.warning("Revoked a %s user but could not pause their cron jobs; pause them with "
+                           "`hermes cron pause`", platform, exc_info=True)
 
     # ----- Pending codes -----
 

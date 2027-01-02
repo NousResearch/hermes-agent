@@ -2957,7 +2957,7 @@ def _command_origin_for_source(source: Any) -> Optional[dict]:
                 "platform": platform,
                 "chat_id": str(chat_id),
                 "chat_name": getattr(source, "chat_name", None),
-                "thread_id": getattr(source, "thread_id", None)}
+                "thread_id": getattr(source, "thread_id", None), "user_id": getattr(source, "user_id", None)}
     except Exception:
         pass
     return None

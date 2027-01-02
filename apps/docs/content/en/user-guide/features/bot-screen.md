@@ -13,9 +13,10 @@ browser act on, streamed live into Hermes Desktop. Watch what the agent does,
 to. The agent keeps working after you close the app or turn off your laptop; the
 screen lives on that machine, not on your laptop. If the gateway runs its
 `terminal` in a sandbox (`terminal.backend: docker`, `ssh`, or a streaming plugin backend such as `singularity`),
-the screen lives **inside that sandbox** instead, alongside the shell, so the
-agent's `computer_use` and browser never act outside the boundary you drew (see
-[Where the screen runs](#where-the-screen-runs)).
+the screen lives **inside that sandbox** by default, alongside the shell, and the
+agent's `computer_use` and the browser on that screen act there (see
+[Where the screen runs](#where-the-screen-runs), and
+[what stays on the gateway host](#what-stays-on-the-gateway-host)).
 
 Every Hermes agent has its own screen, its own browser profile and
 its own cookies. Screens are work surfaces, not security boundaries: the agents
@@ -240,7 +241,7 @@ hermes -p research computer-use screen start   # another bot's screen
 
 ## Where the screen runs
 
-`computer_use`, the agent's browser and the screen they act on always run in the
+`computer_use`, the browser on the screen and the screen itself always run in the
 same place. `bot_desktop.placement` decides where:
 
 | `terminal.backend` | `placement: auto` (default) | What that means |
@@ -265,6 +266,27 @@ lose the screen either: the host-side marker records which container owns
 it, so the restarted gateway re-attaches to a still-running sandbox, and
 `Stop` takes down the screen where it actually runs even if you changed
 `placement` in the meantime.
+
+### What stays on the gateway host
+
+Placement moves the screen and the Chromium on it. With a sandboxed terminal
+these still run on the gateway host, as the user Hermes runs as:
+
+- **The Python in every `browser_exec` call**, whichever browser the call drives. It
+  can read the host's files and start programs there.
+- **Your own browser profile**, when `browser.use_real_profile` is on.
+- **Lightpanda**, when `browser.engine: lightpanda` is set.
+
+To take all three away from the agent in chats and scheduled jobs, add `browser` to
+[`agent.disabled_toolsets`](../configuration.mdx#global-toolset-disable) in each
+profile's `config.yaml`. A few paths do not read that setting, such as an API server
+set to a toolset bundle, and `hermes tools` turns `browser` off only for the platforms
+you save ([details](./browser.md#how-browser_exec-works)). Hermes Desktop can still start the
+browser on your own profile, to sync sign-ins (local gateway only) or fill a saved
+password, until you turn `browser.use_real_profile` off.
+
+None of this confines the rest of the agent: if nothing it does may touch the host,
+run all of Hermes in a container.
 
 ### The sandbox image
 

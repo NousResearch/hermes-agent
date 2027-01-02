@@ -78,7 +78,9 @@ cannot reach paths the backend doesn't expose.
 What this confines: anything the agent does by issuing shell or
 file operations. What this does **not** confine: everything the
 agent does in its own Python process. That includes the
-code-execution tool (spawned as a host subprocess), MCP subprocesses
+code-execution tool (spawned as a host subprocess), the Python in
+`browser_exec` calls (also a host subprocess, even when the browser
+it drives is in the sandbox or in the cloud), MCP subprocesses
 (spawned from the agent's environment), plugin loading, hook
 dispatch, and skill loading (all imported into the agent
 interpreter).

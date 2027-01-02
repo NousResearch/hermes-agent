@@ -288,7 +288,10 @@ describe('Simple mode hides the redesign status bar', () => {
 
     expect(document.querySelector('[data-slot="portal-status-bar"]')).toBeNull()
     expect(document.querySelector('[data-slot="portal-status-bar-toggle"]')).toBeNull()
-    expect(document.documentElement.hasAttribute('data-portal-status-bar')).toBe(false)
+    const root = globalThis.document.documentElement
+
+    expect(root.hasAttribute('data-portal-status-bar')).toBe(false)
+    expect(root.hasAttribute('data-portal-status-bar-collapsed')).toBe(false)
   })
 
   it('surfaces bar readouts inside PortalSystemStatus while Simple mode hides the bar', () => {

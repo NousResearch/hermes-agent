@@ -37,6 +37,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { $browserShortViewport, $virtualKeyboardOpen } from '@/lib/browser-viewport'
 import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
+import { useRootAttribute } from '@/lib/root-attribute'
 import { $gateway } from '@/store/gateway'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
@@ -75,9 +76,6 @@ const TRAILING_STATUS_IDS: readonly string[] = ['version-client', 'version-backe
 /** Items the redesign's own chrome already carries: the popover's header opens the Command Center,
  *  the tool rail the terminal, and the popover's first card is the gateway's health. */
 const CARRIED_BY_CHROME = new Set(['command-center', 'gateway-health', 'terminal'])
-
-/** The frame makes room for the open bar off this attribute (portal-status-bar.css). */
-const OPEN_ATTRIBUTE = 'data-portal-status-bar'
 
 /** Must match the phone breakpoint in portal-status-bar.css, which takes the whole bar off screen. */
 const BAR_HIDDEN_QUERY = '(max-width: 639.98px), (max-height: 30rem)'
@@ -195,13 +193,9 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
 
   useCollapsedApprovalModeSync(portal, effectiveOpen)
 
-  useEffect(() => {
-    const root = document.documentElement
-
-    root.toggleAttribute(OPEN_ATTRIBUTE, effectiveOpen)
-
-    return () => root.removeAttribute(OPEN_ATTRIBUTE)
-  }, [effectiveOpen])
+  // Simple mode has neither a bar below the frame nor a floating toggle inside it.
+  useRootAttribute('data-portal-status-bar', effectiveOpen)
+  useRootAttribute('data-portal-status-bar-collapsed', shown && !open)
 
   if (!shown) {
     return null

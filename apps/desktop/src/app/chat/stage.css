@@ -31,7 +31,7 @@
   isolation: isolate;
   width: calc(var(--portal-conversation-column) + 10px);
   padding-top: var(--portal-composer-dock-fade);
-  padding-bottom: var(--portal-composer-dock-floor);
+  padding-bottom: max(var(--portal-composer-dock-floor), var(--portal-status-toggle-clearance, 0px));
 }
 
 /* The simplified composer (HADESK-378) sits closer to the floor: its 54px card

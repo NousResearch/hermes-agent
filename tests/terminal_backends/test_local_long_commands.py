@@ -10,6 +10,7 @@ import pytest
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
 from terminal_backends import local as local_env
 from terminal_backends.local import LocalEnvironment, _find_bash, _stage_bash_command
+from tools.builtin.files.operations import ShellFileOperations
 
 
 @pytest.fixture(name="local_shell")
@@ -67,6 +68,28 @@ def test_many_config_declared_keys_keep_terminal_and_file_reads_working(local_sh
     result = env.execute("printf 'terminal works\\n'; cat payload.txt")
     assert result["returncode"] == 0, result
     assert result["output"] == "terminal works\nfile contents\n"
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("key_count", [0, 20], ids=["argv", "staged"])
+def test_backslashes_reach_bash_unchanged_on_both_transports(local_shell, key_count):
+    """Enough ``key_env`` names push every wrapper over the ``-c`` limit, so the same search moves
+    from argv, where Git Bash folds ``\\\\`` to ``\\``, to a staged file, where it does not (#92260)."""
+    home = Path(os.environ["HERMES_HOME"])
+    home.mkdir(exist_ok=True)
+    (home / "config.yaml").write_text(json.dumps({
+        "providers": {f"provider{index}": {"key_env": f"CUSTOM_PROVIDER_{index:02d}_API_KEY"}
+                      for index in range(key_count)},
+    }), encoding="utf-8")
+    source = Path(local_shell.cwd) / "sample.txt"
+    source.write_text('release v1.2.3\nvalue = x"y\nC:\\Users\\x\n', encoding="utf-8", newline="\n")
+    ops = ShellFileOperations(local_shell)
+    for pattern in (r"v\d\.2\.3", r"\brelease\b", r"x\"y", r"C:\\Users\\x"):
+        found = ops.search(pattern, path=str(source))
+        assert (found.error, found.total_count) == (None, 1), (pattern, found)
+
+    ran = local_shell.execute(r"printf '%s\n' 'a\\d' '\\srv\share'")
+    assert ran["output"].splitlines() == [r"a\\d", r"\\srv\share"], ran
 
 
 def test_staged_command_that_bash_cannot_read_fails_instead_of_succeeding(tmp_path):

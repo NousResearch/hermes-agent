@@ -193,6 +193,50 @@ describe("SessionsPage per-row profile routing (#99387)", () => {
   });
 });
 
+describe("paging back through a long chat (#173342)", () => {
+  it("loads every earlier page above the ones already shown, then drops the button", async () => {
+    const page = (content: string, next_cursor: string | null) => ({
+      session_id: "sid-long",
+      messages: [{ role: "user", content }],
+      pagination: { limit: 500, offset: 0, order: "latest", returned: 1, has_more: next_cursor !== null, next_cursor },
+    });
+    apiMocks.getSessionMessages
+      .mockResolvedValueOnce(page("newest turn", "c1"))
+      .mockResolvedValueOnce(page("middle turn", "c2"))
+      .mockResolvedValueOnce(page("oldest turn", null));
+    await renderSessionsPage([
+      { id: "sid-long", profile: "worker", source: "telegram", model: null, title: "Long", started_at: 1,
+        ended_at: null, last_active: 1, is_active: false, message_count: 3, tool_call_count: 0,
+        input_tokens: 1, output_tokens: 1, preview: "long" },
+    ]);
+    await act(async () => click(button("Delete session")!.closest("div.cursor-pointer")));
+    const shown = () => [...document.querySelectorAll('[data-testid="markdown"]')].map((el) => el.textContent);
+    const earlier = () =>
+      [...document.querySelectorAll("button")].find((el) => el.textContent?.includes("Show earlier messages")) ?? null;
+
+    await waitFor(() => shown().length === 1);
+    await act(async () => click(earlier()));
+    await waitFor(() => shown().length === 2);
+    await act(async () => click(earlier()));
+    await waitFor(() => shown().length === 3);
+
+    expect(shown()).toEqual(["oldest turn", "middle turn", "newest turn"]);
+    expect(apiMocks.getSessionMessages.mock.calls).toEqual([
+      ["sid-long", "worker"], ["sid-long", "worker", "c1"], ["sid-long", "worker", "c2"],
+    ]);
+    expect(earlier()).toBeNull();
+  });
+});
+
+describe("SessionsPage lists internal runs (#172287)", () => {
+  it("asks /api/sessions for one-shot, kanban and tool runs, which the server hides by default", async () => {
+    await renderSessionsPage([{ id: "run-1", source: "oneshot", title: null, started_at: 1, message_count: 1 }]);
+    const calls = apiMocks.getSessions.mock.calls as [number, number, { includeInternal?: boolean }][];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call[2].includeInternal).toBe(true);
+  });
+});
+
 describe("structured reasoning rendering (#59957)", () => {
   const reasoningSession = () => {
     apiMocks.getSessionMessages.mockResolvedValue({

@@ -22,7 +22,10 @@
  * route.
  *
  * Session-scoped RPCs route to the backend that OWNS the session — never to
- * whatever is "active" (active is presentation only). The owner ladder is
+ * whatever is "active" (active is presentation only). A chat that is loaded was
+ * loaded from one backend, and its requests go there: a remembered owner or a
+ * listed row can name another machine's copy of the same id, whose "session not
+ * found" then reloads the tab as that other copy. For the rest the ladder is
  * resolveSessionRpcOwner (tile route → exact unique owner hint → the row's
  * owner: exact when connection-tagged, else its profile), then a
  * cross-profile REST probe for a hidden/unlisted session. A request with a
@@ -40,7 +43,7 @@ import { isSessionGoneForBackgroundPolling } from '@/store/runtime-gone'
 import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
-import { requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
+import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
 import { runtimeSessionOwner, sessionTileOwnerRoute, storedSessionIdForRuntimeId } from '@/store/session-states'
 
 import { findStoredIdForRuntimeId, resolveRoutingSessionId, resolveSessionRpcOwner } from './wiring-routing'
@@ -91,6 +94,22 @@ export function dispatchedSessionRpcOwner(pending: Promise<unknown>): Dispatched
   return dispatchedOwners.get(pending)
 }
 
+/** The exact machine and agent a loaded chat was loaded from. */
+function loadedChatOwner(
+  { runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef }: SessionRpcDispatcherDeps,
+  routingSessionId: null | string,
+  paramSessionId: string | undefined
+) {
+  const states = sessionStateByRuntimeIdRef.current
+
+  const { owner } =
+    states.get(paramSessionId ?? '') ??
+    states.get(runtimeIdByStoredSessionIdRef.current.get(routingSessionId ?? '') ?? '') ??
+    {}
+
+  return isSessionOwnerRoute(owner) ? owner : undefined
+}
+
 export function createSessionRpcDispatcher(deps: SessionRpcDispatcherDeps): AmbientGatewayRequest {
   const { ambientRequest, runtimeIdByStoredSessionIdRef, selectedStoredSessionIdRef, sessionStateByRuntimeIdRef } = deps
 
@@ -123,7 +142,7 @@ export function createSessionRpcDispatcher(deps: SessionRpcDispatcherDeps): Ambi
           undefined
       })
 
-      let owner = sessionRpcOwner(routingSessionId, paramSessionId)
+      let owner = loadedChatOwner(deps, routingSessionId, paramSessionId) ?? sessionRpcOwner(routingSessionId, paramSessionId)
 
       if (!owner && routingSessionId) {
         // Unknown owner for a REAL session: probe across profiles (REST, not the

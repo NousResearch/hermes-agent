@@ -5,9 +5,10 @@
 // relaunch waiter then waits for the paused gateways (packageGatewayPauseRecord) before the swap.
 
 import { runAppInstallerChecker } from '../appinstaller-checker'
-import { closeGatewayTicketBridges } from '../local-gateway-python'
+import { holdGatewayTicketBridges, releaseGatewayTicketBridges } from '../local-gateway-python'
 
 import { packageGatewayPauseRecord } from './relaunch-waiter'
+import { UpdateFailure } from './update-failure'
 
 export const PACKAGE_UPDATE_GATEWAYS_MODULE = 'hermes_cli.windows_package_update_gateways'
 // A Store update installs while the app still runs, so before the relaunch waiter can release the
@@ -15,6 +16,8 @@ export const PACKAGE_UPDATE_GATEWAYS_MODULE = 'hermes_cli.windows_package_update
 export const STORE_GATEWAY_EXIT_WAIT_SECONDS = 60
 // Cancel may also wait for a gateway whose stop had begun to exit and start it again.
 const PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS = { pause: 20_000, cancel: 90_000 } as const
+// Only for the user's information: an update never waits longer than this for it.
+const ACTIVE_WORK_TIMEOUT_MS = 5_000
 /** The longest a Store update's pause (with its wait for the gateways to exit) may take. */
 export const STORE_PAUSE_TIMEOUT_MS = PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS.pause + STORE_GATEWAY_EXIT_WAIT_SECONDS * 1000
 /** The longest the Microsoft Store download or install step may take. */
@@ -40,10 +43,21 @@ export interface PackageUpdateGatewaysDeps {
 }
 
 export interface PackageUpdateHandoff {
+  /** What the gateways this update will wait for are doing; empty when that cannot be told in time. */
+  activeWork: () => Promise<readonly unknown[]>
   /** The app's backends, then a best-effort pause: an unpaused gateway gets the waiter's short grace. */
   teardown: () => Promise<void>
   /** The update failed before the app quit: the paused gateways keep serving (or start again), the backends return. */
   restore: () => Promise<void>
+}
+
+interface PauseResult {
+  gateways?: { pid: number; paused: boolean }[]
+  remaining?: { pid: number }[]
+}
+
+function unconfirmedPause({ gateways = [], remaining = [] }: PauseResult): boolean {
+  return remaining.some(left => gateways.some(gateway => gateway.pid === left.pid && !gateway.paused))
 }
 
 export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageUpdateHandoff {
@@ -67,11 +81,33 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
   }
 
   return {
+    activeWork: async () => {
+      const result = await run(deps.python, PACKAGE_UPDATE_GATEWAYS_MODULE, {
+        args: ['active-work'],
+        env: { ...deps.env, PYTHONPATH: deps.pythonPath, HERMES_HOME: deps.hermesHome },
+        timeoutMs: ACTIVE_WORK_TIMEOUT_MS,
+        onStderr: stderr => deps.log(`[updates] gateway active-work stderr: ${stderr.slice(0, 400)}`)
+      })
+
+      try {
+        const work = JSON.parse(result.stdout)?.active_work
+
+        if (Array.isArray(work)) {
+          return work
+        }
+      } catch {
+        // Reported below, like any other answer that names no work.
+      }
+
+      deps.log(`[updates] could not tell what the package's gateways are doing: exit ${result.code}`)
+
+      return []
+    },
     teardown: async () => {
       await deps.teardown()
       // The app's ticket helper runs the payload's python.exe, so it holds the package like a gateway
-      // does, and nothing but this app ends it. After the backends: a reconnect could start it again.
-      closeGatewayTicketBridges()
+      // does, and nothing but this app ends it. Held until restore: a retried request could start it again.
+      holdGatewayTicketBridges()
 
       if (!wait) {
         await call('pause', ['--owner-pid', String(deps.ownerPid)])
@@ -82,28 +118,40 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       const stdout = await call('pause', ['--owner-pid', String(deps.ownerPid), '--wait-seconds', String(wait)], wait * 1000)
       let released: unknown
       let refusal: unknown
+      let unpaused = false
 
       try {
         const parsed = JSON.parse(stdout)
         released = parsed?.all_exited
         refusal = parsed?.error
+        // Nothing was looked at without a package name; a gateway still up never confirmed its pause.
+        unpaused = parsed?.package === null || unconfirmedPause(parsed)
       } catch {
         released = undefined
       }
 
       if (refusal === 'update_marker_unavailable') {
-        throw new Error('Another Hermes update is in progress. Retry the update once it has finished.')
+        // The helper answers this for an unwritable marker too, so it is no proof of a second update.
+        throw new UpdateFailure('gateway_pause_failed', 'Another Hermes update is in progress. Retry the update once it has finished.')
       }
 
       if (released === false) {
-        throw new Error('Hermes is still finishing background work. Retry the update once it is done.')
+        throw new UpdateFailure(
+          unpaused ? 'gateway_pause_failed' : 'background_work_running',
+          'Hermes is still finishing background work. Retry the update once it is done.'
+        )
       }
 
       if (released !== true) {
-        throw new Error('Hermes could not confirm its background work had stopped, so the update was not installed. Retry the update.')
+        throw new UpdateFailure(
+          'gateway_pause_failed',
+          'Hermes could not confirm its background work had stopped, so the update was not installed. Retry the update.'
+        )
       }
     },
     restore: async () => {
+      releaseGatewayTicketBridges()
+
       const parse = (stdout: string) => {
         try {
           return JSON.parse(stdout) as { gateways?: { restarted?: boolean }[]; marker_withdrawn?: boolean }

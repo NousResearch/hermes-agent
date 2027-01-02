@@ -7,8 +7,8 @@ description: "How to build a secret-manager backend plugin for Hermes Agent"
 # Building a Secret Source Plugin
 
 :::caution[Legacy native API]
-`ctx.register_secret_source` is deprecated for new Python plugins. Use `plugin.provider(...)` with [`SecretSource`](./plugins/sdk/providers.md#secret-source); start with the [Python SDK guide](./plugins/sdk-guide.md).
-Existing plugins keep loading, and this page documents their API.
+`ctx.register_secret_source` is deprecated for Python plugins. Use `plugin.provider(...)` with [`SecretSource`](./plugins/sdk/providers.md#secret-source); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin).
 :::
 
 Secret sources resolve provider credentials from an external secret manager (a vault, a password manager, an OS keystore, a custom script) into environment variables at process startup — after `~/.hermes/.env` loads, before Hermes reads credentials. Bitwarden, 1Password, and a generic command-helper source ship in-tree; **every other backend is a plugin**. This guide covers building one.

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -62,7 +62,11 @@ vi.mock('@hermes/plugin-sdk', async () => {
     host: { ...gateway.host, requestProfile: request, onEvent } }
 })
 
-import { CanonicalGroupWorkspace, roomLogPageAfter } from './canonical-group-workspace'
+import { clearCanonicalGroupDraft } from './canonical-group-draft'
+import { keepRoomLog, keptLogs, roomLogPageAfter } from './canonical-group-log'
+import { $groupOverviews, CanonicalGroupOverview } from './canonical-group-overview'
+import { canonicalGroupKey } from './canonical-group-registry'
+import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 
 const binding = { connectionId: 'local', profile: 'team', roomId: 'feed', roomName: 'Room' }
 const message = (seq: number, text = `m${seq}`) => ({ seq, kind: 'message.user', actor: { kind: 'user', id: 'u' }, payload: { text } })
@@ -97,8 +101,275 @@ beforeEach(() => { Object.defineProperty(window, 'hermesDesktop', { configurable
 const sdkHost = async () => (await import('@hermes/plugin-sdk')).host as { retainProfile?: unknown }
 const defaultRetain = sdkHost().then(host => host.retainProfile)
 afterEach(async () => {
-  cleanup(); request.mockReset(); listeners.clear(); localStorage.clear(); vi.useRealTimers()
+  cleanup(); clearCanonicalGroupDraft(canonicalGroupKey(binding, binding.roomId))
+  vi.restoreAllMocks(); keptLogs.clear(); request.mockReset(); listeners.clear(); localStorage.clear(); vi.useRealTimers()
   Object.assign(await sdkHost(), { retainProfile: await defaultRetain })
+})
+
+it('bounds mounted history and lets the reader reveal older messages', async () => {
+  const room = { log: Array.from({ length: 81 }, (_, i) => message(i + 1)), changeEvents: true }
+  serveRoom(room)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m81')
+  expect(screen.queryByText('m1')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  await screen.findByText('m1')
+  expect(screen.getByText('m81')).toBeTruthy()
+})
+
+it('keeps revealed history mounted as new events arrive', async () => {
+  const room = { log: Array.from({ length: 91 }, (_, i) => message(i + 1)), changeEvents: true }
+  serveRoom(room)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m91')
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(screen.queryByText('m1')).toBeNull()
+  expect(screen.getByText('m2')).toBeTruthy()
+
+  room.log.push(message(92), message(93))
+  emit('groups.changed')
+  await screen.findByText('m93')
+  expect(screen.getByText('m2')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(screen.getByText('m1')).toBeTruthy()
+})
+
+it('fills the mounted page with messages, not with bookkeeping events that draw nothing', async () => {
+  const log = Array.from({ length: 70 }, (_, i) => [
+    message(4 * i + 1, `said ${i + 1}`),
+    ...[2, 3, 4].map(offset => ({ ...message(4 * i + offset, ''), kind: 'turn.settled' }))
+  ]).flat()
+
+  serveRoom({ log, changeEvents: true })
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('said 70')
+  expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(30)
+})
+
+it('drops old rows only while the reader is at the bottom, never the rows being read', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const room = { log: Array.from({ length: 30 }, (_, i) => message(i + 1)), changeEvents: true }
+  serveRoom(room)
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await vi.waitFor(() => expect(screen.getByText('m30')).toBeTruthy())
+  const scroller = view.container.querySelector('[data-room-transcript]')!
+  let height = 2000
+  Object.defineProperties(scroller, { clientHeight: { get: () => 500 }, scrollHeight: { get: () => height } })
+  scroller.scrollTop = 100
+
+  room.log.push(...Array.from({ length: 70 }, (_, i) => message(31 + i)))
+  emit('groups.changed')
+  await vi.waitFor(() => expect(screen.getByText('m100')).toBeTruthy())
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(screen.getByText('m1')).toBeTruthy()
+
+  height = 600
+  room.log.push(message(101))
+  emit('groups.changed')
+  await vi.waitFor(() => expect(screen.getByText('m101')).toBeTruthy())
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(screen.queryByText('m1')).toBeNull()
+  expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(30)
+})
+
+it('keeps history out of draft edits but renders incoming events with the draft intact', async () => {
+  const room = { log: [message(1)], changeEvents: true }
+  const readText = vi.fn(() => 'm1')
+  Object.defineProperty(room.log[0]!.payload, 'text', { get: readText })
+  serveRoom(room)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m1')
+  const composer = screen.getByRole('textbox') as HTMLTextAreaElement
+
+  expect(readText).toHaveBeenCalled()
+  readText.mockClear()
+  fireEvent.change(composer, { target: { value: 'unsent' } })
+  expect(readText).not.toHaveBeenCalled()
+  room.log.push(message(2))
+  emit('groups.changed')
+  await screen.findByText('m2')
+  expect(composer.value).toBe('unsent')
+})
+
+/** A room of `total` events: member failures, a pause of the first discussion and its count need events before the tail. */
+function longRoom(total: number) {
+  const event = (seq: number) => ({ ...message(seq), event_id: `e${seq}` })
+  const log = Array.from({ length: total }, (_, i) => event(i + 1))
+  const from = (seq: number, kind: string, payload: Record<string, unknown>) => { log[seq - 1] = { ...event(seq), kind, payload: { thread_id: 'T', discussion_event_id: 'e1', ...payload } as never } }
+  log.forEach((_, i) => { if (i) {from(i + 1, 'turn.started', {})} })
+  log[0] = { ...event(1), payload: { text: 'first words', thread_id: 'T' } as never }
+
+  for (let i = 0; i < 40; i++) {from(total - 50 + i, 'message.member', { text: `reply ${i}`, member_id: 'ops' })}
+  from(total - 2, 'turn.failed', { member_id: 'ops', error: 'boom' })
+  from(total - 1, 'message.member', { text: 'newest words' })
+  from(total, 'room.activity', { status: 'bounded', reason_code: 'max_rounds' })
+
+  return log
+}
+
+/** Serves `log` with a held-back first page, so the view can be read while the rest is loading. */
+function serveLongRoom(log: ReturnType<typeof message>[]) {
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+
+  request.mockImplementation(async (_route, method, params: { since_seq: number; limit: number }) => {
+    if (method === 'groups.state') {
+      return { change_events: true, room: { authority_epoch: 1, latest_seq: log.at(-1)!.seq, members: [{ display_name: 'Ops', handle: 'ops', member_id: 'ops', profile: 'ops' }], name: 'Room' },
+        driver_status: { counts: {}, max_continues: 3, member_activity: [], pending_actions: [], working: false } }
+    }
+
+    if (method !== 'groups.log') {return {}}
+
+    if (params.since_seq < log.length - 210) {await held}
+    const after = log.filter(event => event.seq > params.since_seq)
+
+    return { events: after.slice(0, params.limit), has_more: after.length > params.limit }
+  })
+
+  return release
+}
+
+it('opens a long room on its newest events and claims nothing the unloaded part decides', async () => {
+  const release = serveLongRoom(longRoom(1200))
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('newest words')
+
+  const status = () => view.container.querySelector('[data-member-status]')?.getAttribute('data-member-status')
+  expect(logReads()).toEqual([998, 0])
+  expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(28)
+  expect(status()).toBe('unknown')
+  expect(view.container.querySelector('[data-room-cycle]')).toBeNull()
+  expect(screen.queryByTestId('room-paused')).toBeNull()
+
+  await act(async () => { release() })
+  await waitFor(() => expect(status()).toBe('failed'))
+  expect(view.container.querySelector('[data-room-cycle="bounded"]')).toBeTruthy()
+  expect(screen.getByTestId('room-paused').textContent).toContain('41')
+  expect(logReads()).toEqual([998, 0, 499])
+  expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(28)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(await screen.findByText('first words')).toBeTruthy()
+})
+
+it('shows a message that arrives while the older part of a long room is still loading', async () => {
+  const log = longRoom(1200)
+  const release = serveLongRoom(log)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('newest words')
+
+  log.push({ ...message(1201, 'just sent'), event_id: 'e1201' } as never)
+  emit('groups.changed')
+  await screen.findByText('just sent')
+
+  await act(async () => { release() })
+  await waitFor(() => expect(logReads()).toEqual([998, 0, 1199, 499]))
+  expect(screen.getByText('just sent')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(await screen.findByText('first words')).toBeTruthy()
+})
+
+/** Lays the transcript out like a browser without scroll anchoring: every row 80 px high, a pause with buttons 110. */
+function layOut(container: HTMLElement, clientHeight = 400) {
+  const scroller = container.querySelector<HTMLElement>('[data-room-transcript]')!
+  const column = scroller.firstElementChild!
+  const rows = () => [...column.children].flatMap(row => row.hasAttribute('data-room-earlier') ? [...row.children] : [row])
+  const size = (row: Element) => row.querySelector('[data-testid="room-continue"]') ? 110 : 80
+  const height = () => rows().reduce((sum, row) => sum + size(row), 0)
+  let top = 0
+  Object.defineProperties(scroller, {
+    clientHeight: { configurable: true, get: () => clientHeight },
+    scrollHeight: { configurable: true, get: () => Math.max(height(), clientHeight) },
+    scrollTop: { configurable: true, get: () => top, set: (value: number) => { top = Math.max(0, Math.min(value, height() - clientHeight)) } }
+  })
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const all = rows()
+    const at = all.findIndex(row => row.contains(this))
+    const y = at < 0 ? 0 : all.slice(0, at).reduce((sum, row) => sum + size(row), 0) - top
+
+    return { top: y, bottom: y + (at < 0 ? clientHeight : size(all[at])) } as DOMRect
+  })
+  const scrollTo = (value: number) => { scroller.scrollTop = value; fireEvent.scroll(scroller) }
+
+  return { scroller, scrollTo, places: () => new Map(rows().map(row => [row.textContent, row.getBoundingClientRect().top])) }
+}
+
+/** A busy room: a 1,200-event log whose newest events hold `shown` rows, a waiting pause before them and one in them. */
+function busyRoom(shown: number) {
+  const pause = (seq: number, discussion: number) => ({ ...message(seq, ''), kind: 'room.activity', event_id: `e${seq}`,
+    payload: { status: 'bounded', reason_code: 'max_rounds', discussion_event_id: `e${discussion}`, thread_id: `T${discussion}` } })
+
+  return Array.from({ length: 1200 }, (_, i) => {
+    const seq = i + 1
+
+    if (seq === 400) {return pause(seq, 100)}
+
+    if (seq === 1150) {return pause(seq, 300)}
+    const said = seq <= 900 ? seq % 20 === 0 : seq > 1200 - shown
+
+    return { ...message(seq, said ? `m${seq}` : ''), event_id: `e${seq}`, kind: said ? 'message.user' : 'turn.started', payload: { text: said ? `m${seq}` : '', thread_id: `T${seq}` } }
+  })
+}
+
+it.each([[8, 0], [25, 0], [28, 0], [25, 700], [40, 0]])('changes nothing on screen when the older part joins a tail of %i rows read at %i px', async (shown, at) => {
+  const log = busyRoom(shown) as ReturnType<typeof message>[]
+  const release = serveLongRoom(log)
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m1200')
+  const { places, scrollTo, scroller } = layOut(view.container)
+  scrollTo(at)
+
+  // The agents go on writing while the reader is up the log and the older part is on its way.
+  log.push(...Array.from({ length: 15 }, (_, i) => ({ ...message(1201 + i), event_id: `e${1201 + i}` }) as never))
+  emit('groups.changed')
+  await screen.findByText('m1215')
+  const before = places()
+
+  await act(async () => { release() })
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Show earlier messages' }) as HTMLButtonElement).disabled).toBe(false))
+  expect([...places()]).toEqual([...before])
+  expect(screen.queryByTestId('room-continue')).toBeNull()
+
+  // At the bottom it counts: the pauses that still wait are in reach, and the reader stays at the bottom.
+  scrollTo(scroller.scrollHeight)
+  expect(screen.getAllByTestId('room-continue')).toHaveLength(2)
+  expect(screen.getByText('m1201')).toBeTruthy()
+})
+
+it('keeps the messages in place when the reader asks for older ones, though a notice between them grows', async () => {
+  const release = serveLongRoom(busyRoom(25) as ReturnType<typeof message>[])
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m1200')
+  const { places, scrollTo } = layOut(view.container)
+  scrollTo(0)
+  await act(async () => { release() })
+  const button = screen.getByRole('button', { name: 'Show earlier messages' }) as HTMLButtonElement
+  await waitFor(() => expect(button.disabled).toBe(false))
+  const messages = () => [...places()].filter(([text]) => /m1(1[89]|200)/.test(text ?? ''))
+  const before = messages()
+  expect(before.length).toBeGreaterThan(10)
+  fireEvent.click(button)
+  expect(screen.getAllByTestId('room-continue')).toHaveLength(2)
+  expect(messages()).toEqual(before)
+})
+
+it('keeps the group details open to use while the older part loads, and marks what still needs it', async () => {
+  const release = serveLongRoom(longRoom(1200))
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('newest words')
+  const group = () => Object.values($groupOverviews.get())[0]
+  expect(group()?.room.name).toBe('Room')
+  const { container: panelView, rerender } = render(<CanonicalGroupOverview group={group()} />)
+  const panel = within(panelView.querySelector<HTMLElement>('[data-overview-kind="group"]')!)
+  expect(panel.getByText('Ops')).toBeTruthy()
+  expect(panel.getByRole('status').textContent).toBe('Loading…')
+  expect(panel.queryByText('Ready')).toBeNull()
+
+  await act(async () => { release() })
+  await waitFor(() => expect(group().events).toHaveLength(1200))
+  rerender(<CanonicalGroupOverview group={group()} />)
+  expect(panel.queryByRole('status')).toBeNull()
+  expect(panel.getByText('Failed')).toBeTruthy()
 })
 
 it('applies a page only from cursor+1, skipping events the view already holds', () => {
@@ -114,12 +385,12 @@ it('reads only what is new after the first refresh, across pages', async () => {
   serveRoom(room)
   render(<CanonicalGroupWorkspace binding={binding} />)
   await screen.findByText('m3')
-  expect(logReads()).toEqual([0, 2])
+  expect(logReads()).toEqual([0, 1])
 
   room.log.push(message(4))
   emit('groups.changed', { connectionId: 'local' })
   await screen.findByText('m4')
-  expect(logReads()).toEqual([0, 2, 3])
+  expect(logReads()).toEqual([0, 1, 2])
   expect(screen.getAllByText(/^m\d$/).map(node => node.textContent)).toEqual(['m1', 'm2', 'm3', 'm4'])
 })
 
@@ -947,6 +1218,67 @@ it('without a socket lease, its log request\'s own redial is not a reconnect, so
   emit('groups.changed', { connectionId: 'local' })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)) })
   expect(stateReads() - before).toBe(1)  // the push's read, not one more per redial
+})
+
+// Messages as a gateway stores them: each has its own id and time.
+const stored = (seq: number, text = `m${seq}`, created_at = seq) => ({ ...message(seq, text), event_id: `e${seq}`, created_at })
+const logLimits = () => request.mock.calls.filter(call => call[1] === 'groups.log').map(call => [call[2].since_seq, call[2].limit])
+
+it('reopens a room with what it had read and asks only for what is new', async () => {
+  const room = { log: Array.from({ length: 1200 }, (_, i) => stored(i + 1)), changeEvents: true, pageSize: 500 }
+  serveRoom(room)
+  const reopened = { ...binding, roomId: 'reopened' }
+  const view = render(<CanonicalGroupWorkspace binding={reopened} />)
+  await screen.findByText('m1200')
+  await waitFor(() => expect(logReads()).toEqual([998, 0, 499]))  // the newest events, then the rest
+  await act(async () => undefined)
+  request.mock.calls.length = 0
+
+  room.log.push(stored(1201), stored(1202))
+  // Choosing an open room in the sidebar mounts it anew in the same commit that drops its old view.
+  view.rerender(<CanonicalGroupWorkspace binding={reopened} key="again" />)
+  await screen.findByText('m1202')
+  expect(logLimits()).toEqual([[1199, 500]])
+  // Nothing missing or doubled where the kept log and the new events meet, and the old part is there to reveal.
+  expect(screen.getAllByText(/^m\d+$/).map(row => row.textContent)).toEqual(Array.from({ length: 30 }, (_, i) => `m${i + 1173}`))
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(screen.getAllByText(/^m\d+$/).map(row => row.textContent)).toEqual(Array.from({ length: 90 }, (_, i) => `m${i + 1113}`))
+})
+
+it('keeps the other rooms when one is too long to be kept, and drops the longest unused when they fill up together', () => {
+  const log = (length: number) => ({ log: Array.from({ length }, (_, i) => stored(i + 1)) })
+  keepRoomLog('small', log(200))
+  keepRoomLog('ordinary', log(5_000))
+  keepRoomLog('huge', log(19_999))
+  expect([...keptLogs.keys()]).toEqual(['huge'])
+  keepRoomLog('huge', log(20_000 - 5_200))
+  keepRoomLog('small', log(200))
+  keepRoomLog('ordinary', log(5_000))
+
+  // The long room grows over the limit and is read again and again.
+  for (const length of [20_001, 20_002]) {keepRoomLog('huge', log(length))}
+  expect([...keptLogs.keys()]).toEqual(['small', 'ordinary'])
+})
+
+it('drops a kept log the room no longer continues, even one just as long, and never shows it', async () => {
+  const room = { log: [stored(1), stored(2, 'lost'), stored(3, 'lost too')], changeEvents: true }
+  serveRoom(room)
+  const restored = { ...binding, roomId: 'restored' }
+  const first = render(<CanonicalGroupWorkspace binding={restored} />)
+  await screen.findByText('lost')
+  first.unmount()
+
+  // The gateway came back from a backup and the room went on differently, in the same epoch.
+  room.log = [stored(1), stored(2, 'other', 20), stored(3, 'other too', 30), stored(4)]
+  const shown: string[] = []
+  const { baseElement } = render(<div />)
+  const watch = new MutationObserver(() => { shown.push(baseElement.textContent ?? '') })
+  watch.observe(baseElement, { childList: true, subtree: true })
+  render(<CanonicalGroupWorkspace binding={restored} />)
+  await screen.findByText('m4')
+  watch.disconnect()
+  expect(screen.getByText('other')).toBeTruthy()
+  expect(shown.some(text => text.includes('lost'))).toBe(false)
 })
 
 it('stays on the fast poll while its route\'s socket lease is missing, since no push can reach it', async () => {

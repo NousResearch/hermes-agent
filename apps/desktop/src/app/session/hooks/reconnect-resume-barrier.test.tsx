@@ -275,6 +275,37 @@ it('shows the whole reply in a watch window when its message.complete lands whil
   }
 })
 
+// The resume leaves the oldest compacted rows out past its byte budget and flags the first
+// row it kept; only the paged history can reach the rest (#175033).
+it.each([
+  ['reads the paged history', false, ['U1 warm up', 'U2 across a drop']],
+  ['keeps the cut snapshot when that read fails', true, ['U2 across a drop']]
+] as const)('a watch window whose snapshot lost its oldest rows %s', async (_label, restFails, prompts) => {
+  const [first, ...rest] = committed.slice(2)
+  windowKind.watch = true
+  Object.assign(resumedIdle, { messages: [{ ...first, archived_truncated: true }, ...rest], messages_omitted: false })
+  setMessages([])
+  const read = vi.mocked(getLatestSessionMessages)
+  restFails
+    ? read.mockRejectedValue(new Error('rest unavailable'))
+    : read.mockResolvedValue({ session_id: storedId, messages: committed })
+
+  try {
+    const hook = mount()
+
+    await act(async () => {
+      await hook.result.current.resumeSession(storedId, true)
+    })
+
+    const shown = $messages.get()
+    expect(shown.filter(message => message.role === 'user').map(chatMessageText)).toEqual(prompts)
+    expect(answers(shown).at(-1)).toBe('A2inarratingA2answeracrossthedrop')
+  } finally {
+    windowKind.watch = false
+    Object.assign(resumedIdle, { messages: [], messages_omitted: true })
+  }
+})
+
 // The gateway attaches the viewer before its awaited reads, so a settle can land
 // while `session.resume` is still out. Its stale `running: true` snapshot must not
 // resurrect the finished chat (Greptile on #174420).

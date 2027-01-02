@@ -37,7 +37,7 @@ class TestExecuteToolCallsInterruptHook:
 
         with (
             patch("tools.calls.handle_function_call", side_effect=KeyboardInterrupt),
-            patch("run_agent._set_interrupt"),
+            patch("agent.tool_executor._set_interrupt"),
             patch("agent.interrupt_control._set_interrupt"),
             # The concurrent worker absorbs Ctrl-C into a cancelled result; sequential re-raises.
             contextlib.nullcontext() if concurrent else pytest.raises(KeyboardInterrupt),

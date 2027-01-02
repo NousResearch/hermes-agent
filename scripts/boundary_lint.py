@@ -147,7 +147,7 @@ def _scan_core(root: Path, modules: list[Path]) -> tuple[list[str], blindfold_li
         tree, shim = parsed
         imports |= _module_imports(rel, tree, root, modules)
         if not shim:
-            probes.add(tree, original_path(rel.as_posix()))
+            probes.add(tree, original_path(rel.as_posix()), rel.as_posix())
     return [f"{rel}:{line} {original_module(target)}" for rel, line, target in sorted(imports)], probes
 
 

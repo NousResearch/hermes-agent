@@ -186,9 +186,7 @@ class TestSpentShrinkFallsBack:
         )
         classified = classify_api_error(err, provider="custom")
         assert classified.reason == FailoverReason.image_too_large
-        with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None), patch(
-            "agent.conversation_loop._arm_fallback_restart", lambda agent, msgs, prompt, retry: prompt
-        ), patch("agent.turn_api_error.compute_error_backoff", lambda *a, **k: 0), patch(
+        with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None), patch("agent.turn_api_error.compute_error_backoff", lambda *a, **k: 0), patch(
             "agent.turn_api_error.interruptible_backoff_sleep", lambda *a, **k: None
         ):
             verdict = settle_unrecovered_error(
@@ -221,7 +219,7 @@ class TestImagePatchBudgetShrink:
 
         from PIL import Image
 
-        from agent.compaction.conversation_compression_image_shrink import try_shrink_image_parts_in_messages
+        from agent.compaction.media import try_shrink_image_parts_in_messages
 
         err = _FakeApiError(
             status_code=400,

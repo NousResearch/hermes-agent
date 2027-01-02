@@ -7,11 +7,12 @@ import { type SetURLSearchParams, useSearchParams } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { getElevenLabsVoices, getHermesConfigSchema } from '@/hermes'
+import { getElevenLabsVoices, getHermesConfigSchema, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { asText } from '@/lib/text'
+import type { LiveAuthMode, LiveCredentialKind } from '@/lib/voice-live'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import {
@@ -39,6 +40,7 @@ import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
 import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
 import { hermesConfigCacheWriter, hermesConfigKey, useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
+import { useSaveOnLeave } from '../hooks/use-save-on-leave'
 import { PanelEmpty } from '../overlays/panel'
 
 import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
@@ -47,6 +49,7 @@ import {
   type ConfigSettingsDraft,
   ConfigSettingsDraftContext,
   newConfigDraft,
+  rebaseOnFile,
   saveDraftSnapshot,
   withOwnedFrom
 } from './config-draft'
@@ -66,6 +69,7 @@ import {
   setConfigField,
   voiceFieldVisible
 } from './helpers'
+import { GPT_LIVE_VOICE_KEY, gptLiveVoiceIgnoredOn, gptLiveVoices } from './helpers/gpt-live-voices'
 import { HostGatedConfigField } from './host-gated-config-field'
 import { LiveVoiceAccess } from './live-voice-access'
 import { MemoryConnect } from './memory/connect'
@@ -81,9 +85,12 @@ import {
 import { OnboardingSettings } from './onboarding-settings'
 import { PersonalityField } from './personality-field'
 import { PortalSafetySettings } from './portal-safety-fields'
+import { PortalVoiceCards, splitLiveVoiceFields } from './portal-voice-engines'
 import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
 import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
 import { QuickEntrySettings } from './quick-entry-settings'
+import { backendImageField, useRareFields } from './rare-fields'
+import { RareFieldsNote } from './rare-fields-note'
 import { SettingsCard, SettingsOverview } from './settings-card'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
@@ -92,7 +99,7 @@ import { useSettingsPagesCopy } from './settings-pages-copy'
 import type { SettingsSearchEntry } from './settings-search'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { SharedMetricsSettings } from './shared-metrics-settings'
-import { SttProviderField } from './stt-provider-field'
+import { SttProviderField, useSttAutoProvider } from './stt-provider-field'
 import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -237,14 +244,63 @@ function agentPageShowsField(sectionId: string, key: string): boolean {
   return sectionId !== 'advanced' || AGENT_LIMIT_PAGES.has(configSubpageForField('advanced', key) ?? '')
 }
 
+/** The fields this page draws, less the rare ones nobody changed or asked for. */
+function useConfigPageFields({
+  activeSectionId,
+  agentLayout,
+  agentModel,
+  compactAgent,
+  config,
+  scope,
+  sectionFields = [],
+  subpage,
+  target,
+  targetPage
+}: {
+  activeSectionId: string
+  agentLayout?: boolean
+  agentModel?: boolean
+  compactAgent?: boolean
+  config: HermesConfigRecord | null
+  scope: ProfileScope | undefined
+  sectionFields?: [string, ConfigFieldSchema][]
+  subpage?: string
+  target: null | string
+  targetPage: null | string
+}) {
+  const owner = useSettingsOwner()
+  const activeConnection = useStore($activeConnectionId)
+
+  return useRareFields({
+    config,
+    connectionId: owner ? owner.connectionId : activeConnection,
+    enabled: usePortalShell(),
+    fields: sectionFields.filter(([key]) =>
+      compactAgent
+        ? agentPageShowsField(activeSectionId, key)
+        : agentModel || subpage === undefined || configSubpageForField(activeSectionId, key) === subpage
+    ),
+    scope,
+    // Only the global pages with tabs have siblings to drop.
+    sectionFields: agentLayout || owner ? undefined : sectionFields,
+    sectionId: activeSectionId,
+    subpage,
+    target,
+    targetPage
+  })
+}
+
 /** The hidden rail's sibling subpages, one click apart on redesigned global config pages. */
 function ConfigSubpageTabs({
   activeSectionId,
+  emptyPages,
   enabled,
   onChange,
   subpage
 }: {
   activeSectionId: string
+  /** Subpages with nothing to show right now: no tab. */
+  emptyPages: ReadonlySet<string>
   enabled: boolean
   onChange: (page: string) => void
   subpage?: string
@@ -262,11 +318,13 @@ function ConfigSubpageTabs({
     return null
   }
 
-  const pages = settingsSubpages(`config:${activeSectionId}` as Parameters<typeof settingsSubpages>[0])
+  const subpages = settingsSubpages(`config:${activeSectionId}` as Parameters<typeof settingsSubpages>[0])
 
-  if (pages.length < 2) {
+  if (subpages.length < 2) {
     return null
   }
+
+  const pages = subpages.filter(page => !emptyPages.has(page.id))
 
   return (
     <SettingsSubviewTabs
@@ -294,9 +352,11 @@ function filterConfigVisibleFields(
   fields: [string, ConfigFieldSchema][],
   config: HermesConfigRecord,
   agentModel: boolean | undefined,
-  unifiedGlobalModel: boolean
+  unifiedGlobalModel: boolean,
+  voice: Parameters<typeof voiceFieldVisible>[2]
 ): [string, ConfigFieldSchema][] {
-  const voiceFiltered = activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
+  const voiceFiltered =
+    activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config, voice)) : fields
 
   return voiceFiltered.filter(
     ([key]) =>
@@ -454,13 +514,10 @@ function modelPageFields(
   visibleFields: [string, ConfigFieldSchema][],
   agentModel: boolean | undefined
 ) {
-  const modelFields =
-    activeSectionId === 'model' ? visibleFields.filter(([key]) => !key.startsWith('delegation.')) : []
+  const modelFields = activeSectionId === 'model' ? visibleFields.filter(([key]) => !key.startsWith('delegation.')) : []
   const contextFields = agentModel ? modelFields.filter(([key]) => key === 'model_context_length') : []
   const mainFields = agentModel ? modelFields.filter(([key]) => key !== 'model_context_length') : modelFields
-  const trailingFields = visibleFields.filter(
-    field => !mainFields.includes(field) && !contextFields.includes(field)
-  )
+  const trailingFields = visibleFields.filter(field => !mainFields.includes(field) && !contextFields.includes(field))
 
   return { contextFields, mainFields, trailingFields }
 }
@@ -625,79 +682,105 @@ function ConfigSettingsInner({
     // scopeProfile is constant per mount (the inner component is keyed on it).
   }, [requestScope])
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- autosave bookkeeping refs, not an atom mirror
-  useEffect(() => {
+  /** Queue a save of the draft as it stands; nothing to do when every edit is already saved. */
+  const saveDraft = () => {
     const pending = draft.current
 
-    if (!config || !pending || saveVersion === 0) {
+    if (!pending || pending.version <= pending.savedVersion) {
       return
     }
 
-    const v = saveVersion
-    const snapshot = config
+    let v = pending.version
+    let snapshot = pending.config
 
-    const t = window.setTimeout(() => {
-      // Chained onto the queue (not fired directly) so an older save that's
-      // still awaiting its response can't land after this one and undo its
-      // baseline advance — each save's diff is computed once its predecessor
-      // has fully resolved.
-      pending.queue = pending.queue.then(async () => {
-        // A queued save still runs after the page closes (Esc mid-save): only
-        // a newer save of the same draft supersedes it.
-        if (pending.savedVersion >= v) {
-          return
-        }
+    // Chained onto the queue (not fired directly) so an older save that's
+    // still awaiting its response can't land after this one and undo its
+    // baseline advance — each save's diff is computed once its predecessor
+    // has fully resolved.
+    pending.queue = pending.queue.then(async () => {
+      // A queued save still runs after the page closes (Esc mid-save): only
+      // a newer save of the same draft supersedes it.
+      if (pending.savedVersion >= v) {
+        return
+      }
 
-        try {
-          const patch = await saveDraftSnapshot(pending, v, snapshot, c.autosaveFailed)
+      try {
+        if (pending.imported) {
+          await rebaseOnFile(pending)
+          v = pending.version
+          snapshot = pending.config
 
-          // A background GET that started before this PUT can resolve afterwards
-          // and paint the pre-save record over the draft (the resync effect
-          // adopts any clean loadedConfig). Drop it before caching our write.
-          await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
-
-          // Mirror the saved record into the shared cache so MCP/model surfaces
-          // reflect the edit without their own refetch.
-          hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
-          const savedScope = pending.writeScope
-
-          recordSettingsSaved(patch, schema ?? {}, typeof savedScope === 'string' ? savedScope : savedScope?.profile)
-
-          // The Memory summary's "active" provider is the saved one; reread it.
-          if ('memory' in patch) {
-            refreshMemoryStatus()
-          }
-
-          afterPlainSave(patch)
-
-          if (pending.version === v) {
-            // The repo-discovery scan reads the ACTIVE agent's workspace
-            // policy; skip it when this page is editing another one.
-            if (editsActiveAgent) {
-              const discoverySignature = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(snapshot))
-
-              if (savedDiscoverySignatureRef.current !== discoverySignature) {
-                savedDiscoverySignatureRef.current = discoverySignature
-                await scanAndRecordRepos(true)
-              }
-            }
-
-            // An agent page's callback belongs to that open page; the global page refreshes the
-            // live config and model stores even after it closed mid-save.
-            if (!owner || mounted.current) {
-              onConfigSaved?.()
-            }
-          }
-        } catch (err) {
-          if (pending.version === v) {
-            notifyError(err, c.autosaveFailed)
+          if (draft.current === pending) {
+            setConfig(snapshot)
           }
         }
-      })
-    }, 550)
+
+        const patch = await saveDraftSnapshot(pending, v, snapshot, c.autosaveFailed)
+
+        // A background GET that started before this PUT can resolve afterwards
+        // and paint the pre-save record over the draft (the resync effect
+        // adopts any clean loadedConfig). Drop it before caching our write.
+        await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
+
+        // Mirror the saved record into the shared cache so MCP/model surfaces
+        // reflect the edit without their own refetch.
+        hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
+        const savedScope = pending.writeScope
+
+        recordSettingsSaved(patch, schema ?? {}, typeof savedScope === 'string' ? savedScope : savedScope?.profile)
+
+        // The Memory summary's "active" provider is the saved one; reread it.
+        if ('memory' in patch) {
+          refreshMemoryStatus()
+        }
+
+        afterPlainSave(patch)
+
+        // A newer edit stays: the save only adds list entries it found in the file.
+        if (pending.version === v || draft.current === pending) {
+          setConfig(pending.config)
+        }
+
+        if (pending.version === v) {
+          // The repo-discovery scan reads the ACTIVE agent's workspace
+          // policy; skip it when this page is editing another one.
+          if (editsActiveAgent) {
+            const discoverySignature = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(snapshot))
+
+            if (savedDiscoverySignatureRef.current !== discoverySignature) {
+              savedDiscoverySignatureRef.current = discoverySignature
+              await scanAndRecordRepos(true)
+            }
+          }
+
+          // An agent page's callback belongs to that open page; the global page refreshes the
+          // live config and model stores even after it closed mid-save.
+          if (!owner || mounted.current) {
+            onConfigSaved?.()
+          }
+        }
+      } catch (err) {
+        if (pending.version === v) {
+          notifyError(err, c.autosaveFailed, { durationMs: 0 })
+        }
+      }
+    })
+
+    return pending.queue
+  }
+
+  // Leaving before the debounce below fires still saves the edit.
+  useSaveOnLeave(saveDraft)
+
+  useEffect(() => {
+    if (!config || saveVersion === 0) {
+      return
+    }
+
+    const t = window.setTimeout(saveDraft, 550)
 
     return () => window.clearTimeout(t)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; avoid re-scheduling autosave on locale change
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-arm per edit, not when copy or saveDraft's identity changes
   }, [config, draft, editsActiveAgent, onConfigSaved, owner, queryClient, saveVersion])
 
   /** *removed*: entries the user deleted in this edit (saved as `unset`, see saveDraftSnapshot). */
@@ -725,13 +808,18 @@ function ConfigSettingsInner({
     // Auto-save is debounced with no undo, so confirm a non-empty → empty
     // transition before applying it. Every other edit passes through untouched.
     if (config && clearsEnabledToolsets(config, next)) {
-      void confirm({ destructive: true, title: c.toolsetsWipeConfirm }).then(ok => {
+      return confirm({ destructive: true, title: c.toolsetsWipeConfirm }).then(ok => {
         if (ok) {
           applyConfig(next)
-        }
-      })
 
-      return
+          // Answered after the page closed: no autosave effect is left to pick this up.
+          if (!mounted.current) {
+            void saveDraft()
+          }
+        }
+
+        return ok
+      })
     }
 
     applyConfig(next, removed)
@@ -739,10 +827,15 @@ function ConfigSettingsInner({
 
   const { afterPlainSave, importFile, registerOwnedKeys, runBackendWrite, runOwnedSave } = ownedConfigWrites({
     applyConfig,
-    config,
     draft,
     failedMessage: c.autosaveFailed,
     queryClient,
+    // The debounced autosave would only repeat this save.
+    saveDraft: () => {
+      setSaveVersion(0)
+
+      return saveDraft()
+    },
     setConfig,
     wipeConfirmTitle: c.toolsetsWipeConfirm
   })
@@ -755,22 +848,34 @@ function ConfigSettingsInner({
     return sectionFieldEntries(schema, config)
   }, [schema, config])
 
-  const fields = (sectionFields.get(activeSectionId) ?? []).filter(([key]) =>
-    compactAgent
-      ? agentPageShowsField(activeSectionId, key)
-      : agentModel || subpage === undefined || configSubpageForField(activeSectionId, key) === subpage
-  )
-
   const { showModelSettings, showDesktopSettings, showAttachments, portalSafety, showSharedMetrics } =
     useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
+
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  const rare = useConfigPageFields({
+    activeSectionId,
+    agentLayout,
+    agentModel,
+    compactAgent,
+    config,
+    sectionFields: sectionFields.get(activeSectionId),
+    subpage,
+    target: searchParams.get('field'),
+    targetPage: searchParams.get('page'),
+    scope: requestScope
+  })
+
+  const fields = rare.visible
+  // The agent whose backend answers what a row can do (host probes, removals).
+  const hostScope = () => writeScope ?? requestScope
+  const sttAuto = useSttAutoProvider(hostScope(), config, fields)
 
   // Deep-link target from the command palette (?field=<key>): the row can be
   // inside a folded disclosure, on another sub-page the route is switching to,
   // or not mounted until the config record lands. The shared highlight hook
   // polls, opens every enclosing disclosure, scrolls, flashes, then drops the
   // param — so it no longer depends on the row existing in the first render.
-  const [searchParams, setSearchParams] = useSearchParams()
-
   useSettingDeepLink(
     `config:${activeSectionId}`,
     page => (compactAgent && activeSectionId !== 'advanced') || subpage === undefined || page === subpage
@@ -782,7 +887,7 @@ function ConfigSettingsInner({
   )
   const fieldReady = useCallback(
     (field: string) => {
-      if (!config || !schema) {
+      if (!config || !schema || !rare.settled) {
         return false
       }
 
@@ -790,7 +895,7 @@ function ConfigSettingsInner({
 
       return targetSubpage === undefined || subpage === undefined || targetSubpage === subpage
     },
-    [activeSectionId, config, schema, subpage]
+    [activeSectionId, config, rare.settled, schema, subpage]
   )
   useDeepLinkHighlight({ elementId: fieldElementId, param: 'field', ready: fieldReady })
 
@@ -810,7 +915,7 @@ function ConfigSettingsInner({
   )
 
   const handleImport = (e: ChangeEvent<HTMLInputElement>) =>
-    importFile(e, { imported: c.imported, invalidJson: c.invalidJson, saving: t.common.saving })
+    importFile(e, { imported: c.imported, invalidJson: c.invalidJson })
 
   const unifiedGlobalModel = isUnifiedGlobalModel(redesign, activeSectionId, agentModel, subpage)
   const { modelBadgeForProfile, openModelSubpage } = useModelSectionCallbacks({
@@ -850,6 +955,7 @@ function ConfigSettingsInner({
       </ModelSectionSlot>
       <ConfigSubpageTabs
         activeSectionId={activeSectionId}
+        emptyPages={rare.emptyPages}
         enabled={!agentLayout && !owner}
         onChange={page => {
           const next = new URLSearchParams(searchParams)
@@ -871,7 +977,7 @@ function ConfigSettingsInner({
     </SettingsContent>
   )
 
-  if (!config || !schema) {
+  if (!config || !schema || !rare.settled) {
     return (
       <ConfigLoading
         configFailed={configLoadFailed}
@@ -888,7 +994,9 @@ function ConfigSettingsInner({
     )
   }
 
-  const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel)
+  const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel, {
+    sttAuto
+  })
   if (portalSafety) {
     return renderPage(
       <PortalSafetySettings
@@ -906,15 +1014,36 @@ function ConfigSettingsInner({
       ? activeSectionId !== 'chat'
       : !showModelSettings && !showDesktopSettings && !showAttachments && !showSharedMetrics)
 
-  // The agent whose backend answers what a row can do (host probes, removals).
-  const hostScope = () => writeScope ?? requestScope
-
   // An agent page names its primary rows the way its design draws them.
   const agentRowCopy = (key: string) =>
     compactAgent ? { descriptionOverride: agentRows[key]?.[1], labelOverride: agentRows[key]?.[0] } : {}
 
-  const renderField = ([key, field]: [string, ConfigFieldSchema]) => (
-    <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`} key={key}>
+  const { engineFields, pageFields } = splitLiveVoiceFields(visibleFields, redesign, activeSectionId)
+
+  // Choices known only at run time: the account's ElevenLabs voices, the voices of the next call's sign-in.
+  const liveOptions = (key: string, route?: LiveCredentialKind | null): string[] | undefined => {
+    if (key === 'tts.elevenlabs.voice_id') {
+      return elevenLabsVoiceOptions ?? undefined
+    }
+
+    return key === GPT_LIVE_VOICE_KEY && route ? gptLiveVoices(route) : undefined
+  }
+
+  const ignoredVoiceNote = (key: string, route?: LiveCredentialKind | null): ReactNode => {
+    const ignoredOn = gptLiveVoiceIgnoredOn(key, getNested(config, key), route)
+    const { voiceAccessVoiceChatGptOnly, voiceAccessVoiceIgnored } = t.composer
+
+    return ignoredOn ? (
+      <span>{ignoredOn === 'subscription' ? voiceAccessVoiceIgnored : voiceAccessVoiceChatGptOnly}</span>
+    ) : undefined
+  }
+
+  const renderControl = (
+    [key, field]: [string, ConfigFieldSchema],
+    summary?: string,
+    route?: LiveCredentialKind | null
+  ) => (
+    <>
       {key === 'delegation.model' ? (
         <SubagentModelGate scope={writeScope ?? scopeProfile}>
           <DelegationRouteRow config={config} onConfigChange={updateConfig} scope={writeScope ?? scopeProfile} />
@@ -924,7 +1053,7 @@ function ConfigSettingsInner({
           config={config}
           {...agentRowCopy(key)}
           onCommandProvider={value =>
-            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed))
+            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed, { durationMs: 0 }))
           }
           onOwnedKeys={registerOwnedKeys}
           onSelect={(value, write) => runBackendWrite(write, { [key]: value })}
@@ -947,19 +1076,18 @@ function ConfigSettingsInner({
           descriptionExtra={
             key === 'memory.provider' && isExternalMemoryProvider(getNested(config, key)) ? (
               <MemoryConnect profile={scopeProfile} provider={String(getNested(config, key))} />
-            ) : undefined
+            ) : (
+              ignoredVoiceNote(key, route)
+            )
           }
           descriptionOverride={
-            compactAgent && key === 'voice.voice_chat_mode'
+            summary ??
+            (compactAgent && key === 'voice.voice_chat_mode'
               ? agentCopy.voiceModeDescription
-              : compactAgent
-                ? agentRows[key]?.[1]
-                : undefined
+              : agentRowCopy(key).descriptionOverride)
           }
           enumOptions={
-            key === 'tts.elevenlabs.voice_id'
-              ? enumOptionsFor(key, getNested(config, key), config, elevenLabsVoiceOptions ?? undefined)
-              : enumOptionsFor(key, getNested(config, key), config, undefined, field.options)
+            enumOptionsFor(key, getNested(config, key), config, liveOptions(key, route), field.options)
           }
           labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
           onChange={value => updateConfig(setConfigField(config, key, value))}
@@ -969,7 +1097,9 @@ function ConfigSettingsInner({
               ? elevenLabsVoiceLabels
               : key === 'voice.voice_chat_mode'
                 ? { ...VOICE_MODE_LABELS, auto: voiceKinds.autoOption, chained: voiceKinds.chatOption }
-                : undefined
+                : key === 'stt.local.model'
+                  ? { tinyasr: 'TinyASR' }
+                  : undefined
           }
           profile={hostScope()}
           schema={field}
@@ -977,13 +1107,6 @@ function ConfigSettingsInner({
           value={configFieldValue(config, key)}
         />
       )}
-      {key === 'voice.voice_chat_mode' ? (
-        <LiveVoiceAccess
-          authFor={authKey => getNested(config, authKey)}
-          onAuthChange={(authKey, value) => updateConfig(setConfigField(config, authKey, value))}
-          profile={scopeProfile}
-        />
-      ) : null}
       {key === 'memory.provider' && isExternalMemoryProvider(getNested(config, key)) ? (
         <ProviderConfigPanel
           key={String(getNested(config, key))}
@@ -991,8 +1114,46 @@ function ConfigSettingsInner({
           provider={String(getNested(config, key))}
         />
       ) : null}
+    </>
+  )
+
+  const authFor = (authKey: string) => getNested(config, authKey)
+
+  const onAuthChange = (authKey: string, value: LiveAuthMode) => updateConfig(setConfigField(config, authKey, value))
+
+  /** `route`: what the engine's next call runs on, for a field whose choices depend on it. */
+  const renderEngineField = (entry: [string, ConfigFieldSchema], route?: LiveCredentialKind | null): ReactNode => (
+    <div className="scroll-mt-6 rounded-lg" id={`setting-field-${entry[0]}`} key={entry[0]}>
+      {renderControl(entry, undefined, route)}
+      {entry[0] === 'voice.voice_chat_mode' && (
+        <LiveVoiceAccess authFor={authFor} onAuthChange={onAuthChange} profile={scopeProfile} />
+      )}
     </div>
   )
+
+  const renderField = (entry: [string, ConfigFieldSchema]): ReactNode => renderEngineField(entry)
+
+  // The redesign files a page's rows on one card (856:3439); classic keeps the plain list. Live
+  // voice engines are disclosures of their own beside the Call Type card, never cards inside it.
+  const renderCard = (list: [string, ConfigFieldSchema][], className?: string) =>
+    redesign && list.some(([key]) => key === 'voice.voice_chat_mode') ? (
+      <PortalVoiceCards
+        authFor={authFor}
+        className={className}
+        engineFields={engineFields}
+        fields={list}
+        onAuthChange={onAuthChange}
+        profile={scopeProfile}
+        renderEngineField={renderEngineField}
+        renderField={renderField}
+        renderPicker={renderControl}
+        saved={loadedConfig?.voice}
+      />
+    ) : (
+      <SettingsCard classicClassName="grid gap-1" className={className}>
+        {list.map(renderField)}
+      </SettingsCard>
+    )
 
   const memoryLayers = (
     <MemoryLayersSlot
@@ -1009,24 +1170,25 @@ function ConfigSettingsInner({
 
   // The routing section ends on the "Subagent defaults" heading, so only delegation.* rows may follow
   // it; the model section's other rows (the main model's context window) go above it.
-  const { contextFields: agentContextFields, mainFields: mainModelFields, trailingFields } = modelPageFields(
-    activeSectionId,
-    visibleFields,
-    agentModel
-  )
+  const {
+    contextFields: agentContextFields,
+    mainFields: mainModelFields,
+    trailingFields
+  } = modelPageFields(activeSectionId, pageFields, agentModel)
 
   const renderFields = (list: [string, ConfigFieldSchema][]) =>
     list.length === 0 ? null : compactAgent ? (
       <AgentConfigFields
         // The provider status card is reference, not a primary control: it files under Advanced.
         advancedExtra={activeSectionId === 'memory' ? memoryLayers : undefined}
+        backendImage={backendImageField(config)}
         fields={list}
+        renderCard={renderCard}
         renderField={renderField}
         sectionId={activeSectionId}
       />
     ) : (
-      // The redesign files a page's rows on one card (856:3439); classic keeps the plain list.
-      <SettingsCard classicClassName="grid gap-1">{list.map(renderField)}</SettingsCard>
+      renderCard(list)
     )
 
   const pageContent = (
@@ -1064,6 +1226,7 @@ function ConfigSettingsInner({
       />
       {activeSectionId === 'voice' && !compactAgent ? <VoiceDesktopRows subpage={subpage} /> : null}
       {showEmptyState ? <EmptyState description={c.emptyDesc} title={c.emptyTitle} /> : renderFields(trailingFields)}
+      <RareFieldsNote count={rare.hiddenCount} onShow={rare.show} />
     </>
   )
 
@@ -1175,6 +1338,7 @@ function DesktopDeviceSettings() {
         <ToggleRow
           checked={alwaysExternalLinks}
           description={c.alwaysExternalLinksDesc}
+          id={settingElementId(SETTING_IDS.advanced.alwaysExternalLinks)}
           label={c.alwaysExternalLinksTitle}
           onChange={setAlwaysExternalLinks}
         />

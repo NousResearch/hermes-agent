@@ -21,13 +21,13 @@ vi.hoisted(() => {
   })
 })
 
-import { defaultTranslucencyValues } from '@hermes/shared/translucency'
+import { defaultTranslucencyValues, windowOpacityFor } from '@hermes/shared/translucency'
 
-import { $translucency, GLASS_SUPPORTED, setAppearance } from './translucency'
+import { $translucency, GLASS_SUPPORTED, setAppearance, setTranslucency } from './translucency'
 
 // The Windows table must win on Win10, even when tint matches macOS.
-const WINDOWS_DARK = defaultTranslucencyValues('dark', true)
-const WINDOWS_LIGHT = defaultTranslucencyValues('light', true)
+const WINDOWS_DARK = defaultTranslucencyValues('dark', true, false)
+const WINDOWS_LIGHT = defaultTranslucencyValues('light', true, false)
 
 describe('Win10 translucency defaults (regression for #90824)', () => {
   it('runs its assertions for real in this environment', () => {
@@ -48,5 +48,16 @@ describe('Win10 translucency defaults (regression for #90824)', () => {
     setAppearance('light')
     expect($translucency.get()).toEqual({ ...WINDOWS_LIGHT, mode: 'clear' })
     expect($translucency.get().material).not.toBe(defaultTranslucencyValues('light', false).material)
+  })
+  // Without a glass material the lever fades the whole window, so the 29% glass
+  // tint must not become a see-through window nobody asked for (#173839).
+  it('keeps an untouched window solid and honours the slider once it moves', () => {
+    for (const appearance of ['dark', 'light'] as const) {
+      setAppearance(appearance)
+      expect(windowOpacityFor($translucency.get()), appearance).toBe(1)
+    }
+
+    setTranslucency(29)
+    expect(windowOpacityFor($translucency.get())).toBeLessThan(1)
   })
 })

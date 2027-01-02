@@ -1,5 +1,6 @@
 """Tests for agent/prompt_builder.py — context scanning, truncation, skills index."""
 
+import codecs
 import json
 import logging
 import os
@@ -466,6 +467,19 @@ class TestBuildContextFilesPrompt:
 
 
     # --- AGENTS.md directory chain (port of grok-cli instructions.ts) ---
+
+    def test_loads_utf16_agents_md(self, tmp_path):
+        # Windows PowerShell 5.1 `Out-File` writes UTF-16 LE with a BOM and CRLF line endings.
+        (tmp_path / "AGENTS.md").write_bytes("Use Ruff.\r\nNo tabs.\r\n".encode("utf-16"))
+        result = build_context_files_prompt(cwd=str(tmp_path))
+        assert "Use Ruff.\nNo tabs." in result
+
+    @pytest.mark.parametrize("encoding, bom", [("utf-32-le", codecs.BOM_UTF32_LE), ("utf-32-be", codecs.BOM_UTF32_BE)])
+    def test_utf32_agents_md_is_skipped_not_garbled(self, tmp_path, encoding, bom):
+        # The UTF-32 LE mark opens with the UTF-16 LE one: read as UTF-16 it gave the model text full of NULs.
+        (tmp_path / "AGENTS.md").write_bytes(bom + "Use Ruff.".encode(encoding))
+        result = build_context_files_prompt(cwd=str(tmp_path))
+        assert "\x00" not in result and "Ruff" not in result
 
     def test_agents_md_chain_merges_root_to_cwd(self, tmp_path):
         # git-root AGENTS.md + intermediate + cwd are all merged, root first
@@ -1065,6 +1079,41 @@ class TestBuildSkillsSystemPromptConditional:
         assert "openhue" not in result
 
 
+    @pytest.mark.parametrize(
+        "requirements, in_scope, listed",
+        [
+            ("requires_tools: [plugin_tool, skill_view]", {"plugin_tool"}, True),
+            ("requires_tools: [plugin_tool, skill_view]", set(), False),
+            ("requires_toolsets: [mcp-figma]", {"mcp__figma__probe"}, True),
+        ],
+    )
+    def test_skill_requirements_count_tools_deferred_behind_the_bridge(
+            self, monkeypatch, request, tmp_path, requirements, in_scope, listed):
+        """Skills may require either a deferred tool or its toolset."""
+        from types import SimpleNamespace
+
+        from agent import system_prompt, tool_executor
+        from tools.registry import registry
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        skill_dir = tmp_path / "skills" / "vault" / "vault-housekeeper"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: vault-housekeeper\ndescription: Housekeeping\nmetadata:\n  hermes:\n"
+            f"    {requirements}\n---\n"
+        )
+        registry.register(
+            name="mcp__figma__probe",
+            toolset="mcp-figma",
+            schema={},
+            handler=lambda args: "{}",
+        )
+        request.addfinalizer(lambda: registry.deregister("mcp__figma__probe"))
+        monkeypatch.setattr(tool_executor, "_tool_search_scoped_names", lambda agent: frozenset(in_scope))
+        agent = SimpleNamespace(valid_tool_names={"skill_view", "tool_search", "tool_call"}, platform="cli")
+
+        assert ("vault-housekeeper" in system_prompt._skills_prompt(agent)) is listed
+
     def test_no_args_shows_all_skills(self, monkeypatch, tmp_path):
         """Backward compat: calling with no args shows everything."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -1150,3 +1199,20 @@ class TestContextFileReadTimeout:
 
         with pytest.raises(FileNotFoundError):
             _read_text_with_timeout(tmp_path / "missing.md", timeout=1.0)
+
+    @pytest.mark.platforms("posix")
+    def test_named_pipe_agents_md_is_refused_without_a_stuck_reader(self, tmp_path):
+        """A FIFO at AGENTS.md must be skipped at once, not after the timeout with a reader parked on it forever."""
+        import threading
+        import time
+
+        (tmp_path / ".git").mkdir()
+        os.mkfifo(tmp_path / "AGENTS.md")
+        (tmp_path / "CLAUDE.md").write_text("Claude fallback rules.")
+
+        start = time.monotonic()
+        result = build_context_files_prompt(cwd=str(tmp_path))
+
+        assert time.monotonic() - start < 2.0
+        assert "Claude fallback rules" in result
+        assert not [t for t in threading.enumerate() if t.name == "context-read:AGENTS.md" and t.is_alive()]

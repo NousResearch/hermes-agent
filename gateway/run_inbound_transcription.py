@@ -6,8 +6,10 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import threading
 from collections import OrderedDict
+from pathlib import Path
 from typing import Optional
 
 from gateway.run_common import _UNSET
@@ -44,6 +46,36 @@ def _dedupe_audio_paths(audio_paths: list[str]) -> list[str]:
                 duplicates.add(path)
             seen.add(digest)
     return [path for path in paths if path not in duplicates]
+
+
+# A voice message as phone apps already installed submit it: the uploaded recording and this note, without
+# having asked ``/api/audio/transcribe``. An app that did ask sends ``Transcript:`` and the words instead.
+_APP_UNTRANSCRIBED_NOTE = "[voice message could not be transcribed automatically; the audio is attached above]"
+_APP_VOICE_NOTE = re.compile(
+    # A whole message: alone, or one of several queued inputs joined into this turn (``session_queue_batch``).
+    r"(?:\A|(?<=\n\n)|(?<=\[User message\]\n))"
+    r"Listen to this voice message and respond to it\.\nMEDIA:(?P<path>[^\n]*[/\\]voice-message-[\w-]+\.m4a)\n"
+    r"(?:@file:[^\n]+\n)?\n" + re.escape(_APP_UNTRANSCRIBED_NOTE) + r"(?=\n\n|\s*\Z)")
+
+
+def is_app_voice_note(text: str) -> bool:
+    return _APP_UNTRANSCRIBED_NOTE in text and _APP_VOICE_NOTE.search(text) is not None
+
+
+def _app_voice_clip(path: str, cwd, confined: bool) -> Path | None:
+    """The recording an app voice message names: a file in the profile's ``attachments/`` or where the upload
+    code itself would put one for this session, never another path."""
+    from hermes_constants import get_hermes_home
+    from tui_gateway import server  # the staging helpers are bound onto its globals
+    home = Path(get_hermes_home())
+    session = {"cwd": cwd, "profile_home": str(home), **({"attachment_own_home": home} if confined else {})}
+    try:
+        clip = Path(path).resolve()
+        store = server._session_home_dir(session, "attachments")  # ty: ignore[missing-attribute]  # bound at load
+        stores = (home / "attachments", store)
+        return clip if clip.is_file() and any(clip.parent == folder.resolve() for folder in stores) else None
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def stt_enabled_for_turn(runner) -> bool:
@@ -210,11 +242,12 @@ class GatewayInboundTranscriptionMixin:
 
     async def _enrich_inbound_voice(
         self, event, source, message_text: str, audio_paths: list[str]
-    ) -> str:
+    ) -> tuple[str, list[str]]:
+        """Transcribe the message's voice clips and echo them once → ``(enriched_text, transcripts)``."""
         handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)  # paid when it arrived busy
         shown = {path for path, (_transcript, was_shown) in handed.items() if was_shown}
         clips: dict = {path: (transcript, transcript_note(transcript, path)) for path, (transcript, _s) in handed.items()}
-        message_text, _ = await self._enrich_message_with_transcription(message_text, audio_paths, clips)
+        message_text, transcripts = await self._enrich_message_with_transcription(message_text, audio_paths, clips)
         # ``clips`` holds each clip once, in order (enrichment dedupes repeated paths and bytes).
         _successful_transcripts = [transcript for path, (transcript, _note) in clips.items()
                                    if transcript is not None and path not in shown]
@@ -226,7 +259,7 @@ class GatewayInboundTranscriptionMixin:
             if _echo_adapter:
                 _echo_meta = self._thread_metadata_for_source(source, self._reply_anchor_for_event(event))
                 await self._echo_stt_transcripts(_echo_adapter, source, _successful_transcripts, metadata=_echo_meta)
-        return message_text
+        return message_text, transcripts
 
     def _busy_interrupt_text(self, event) -> Optional[str]:
         """What ``agent.interrupt()`` carries for a busy follow-up: its caption, else the media
@@ -350,6 +383,41 @@ class GatewayInboundTranscriptionMixin:
         steps — persisted in history they make the model keep volunteering STT-setup advice."""
         return audio_marker(None, cls._agent_audio_path(path))
 
+    async def _transcribe_app_voice_note(self, source, sent: str, message_text: str) -> str:
+        """*message_text* with the words of each phone voice message in *sent*, in place of the app's note that
+        it has none. Runs after ``@`` expansion, so spoken words are never read as references. The note stays
+        when speech-to-text is off, fails or hears nothing."""
+        paths = [match["path"] for match in _APP_VOICE_NOTE.finditer(sent)]
+        if not paths:
+            return message_text
+        from gateway.config import Platform
+        from gateway.session_context_refs import _inbound_cwd
+        from gateway.session_ingress import viewer_turn
+        from gateway.session_policy import policy_for_source
+        from speech.transcription.transcriber import is_stt_enabled
+        from tools.session_search_tool import _cross_profile_reads_confined
+        # The app may also be writing into a messaging chat; someone typing this text in that chat is not the app.
+        if source.platform != Platform.LOCAL and viewer_turn.get() is None:
+            return message_text
+        try:
+            if not (stt_enabled_for_turn(self) and await asyncio.to_thread(is_stt_enabled)):
+                logger.info("Phone voice message not transcribed: speech-to-text is off")
+                return message_text
+            cwd, confined = _inbound_cwd(self, source), _cross_profile_reads_confined(policy_for_source(self, source))
+            for path in paths:
+                if (clip := await asyncio.to_thread(_app_voice_clip, path, cwd, confined)) is None:
+                    continue
+                transcript, _note = await transcribe_one_clip(str(clip))
+                before, media, after = message_text.partition(f"MEDIA:{path}\n")
+                if transcript is None or not media:
+                    continue
+                logger.info("Transcribed phone voice message %s (%d characters)", clip.name, len(transcript))
+                message_text = before + media + after.replace(
+                    _APP_UNTRANSCRIBED_NOTE, f"Transcript:\n{transcript.strip()}", 1)
+        except Exception as exc:
+            logger.warning("Phone voice message could not be transcribed: %s", exc, exc_info=True)
+        return message_text
+
     async def _transcribe_one_clip(self, path: str, transcribe_audio, transcribe_audio_local_fallback) -> tuple[Optional[str], str]:
         return await transcribe_one_clip(path, transcribe_audio, transcribe_audio_local_fallback)
 
@@ -360,23 +428,38 @@ async def transcribe_one_clip(path: str, transcribe_audio=None, transcribe_audio
     if transcribe_audio is None:
         from speech.transcription.transcriber import transcribe_audio, transcribe_audio_local_fallback
     result = await asyncio.to_thread(transcribe_audio, path, None, "gateway")
-    if not result.get("success"):
+    if not result.get("success") and not result.get("no_speech"):  # no words is an answer; Whisper would invent some
         fallback = await asyncio.to_thread(transcribe_audio_local_fallback, path)
         if fallback.get("success"):
             logger.info("Configured STT failed for %s; recovered with local STT", path)
             result = fallback
-    if not result["success"]:
+    if not result["success"] and not result.get("no_speech"):
         logger.info("Voice transcription failed for %s: %s", path, result.get("error", "unknown error"))
         return None, GatewayInboundTranscriptionMixin._untranscribed_audio_note(path)
     transcript = result["transcript"]
-    # STT may return success=True with an empty/whitespace transcript (silence, cut-off);
-    # empty quotes make the agent reply to nothing and can loop, so emit a sentinel note.
-    # See #41603.
+    # STT may answer with no words (silence, cut-off): ``success`` with empty text, or ``no_speech``. Empty quotes
+    # make the agent reply to nothing and can loop, so emit a sentinel note. See #41603.
     if not (transcript or "").strip():
-        return None, (
-            "[The user sent a voice message but it came through "
-            "empty or inaudible — speech-to-text returned no "
-            "words. Do not guess at the content; ask the user "
-            "to resend or type it out.]"
-        )
+        # health: allow PLC0415 -- the speech stack loads on the first voice note, not with the gateway
+        from speech.transcription.transcriber import second_opinion
+        if (transcript := await asyncio.to_thread(second_opinion, path, result)) is None:
+            return None, _no_words_note(path, result)
+        logger.info("Configured STT heard no words in %s; the local engine did", path)
     return transcript, transcript_note(transcript, path)
+
+
+def _no_words_note(path: str, result: dict) -> str:
+    """The note for a clip no engine heard words in. It names the file, as the failure note does. The warning says
+    what was sent, so a recording that did have speech can be told from a silent one afterwards."""
+    size = os.path.getsize(path) if os.path.exists(path) else 0
+    logger.warning("No words heard in voice message %s (%d bytes, speech-to-text: %s)", path, size,
+                   result.get("provider") or result.get("error") or "unknown")
+    note = (
+        "[The user sent a voice message but it came through "
+        "empty or inaudible — speech-to-text returned no "
+        "words. Do not guess at the content; ask the user "
+        "to resend or type it out.]"
+    )
+    visible = GatewayInboundTranscriptionMixin._agent_audio_path(path)
+    # On its own line, in a shape ``agent.image_replay`` shortens to the name the agent can open.
+    return f"{note}\n[The user sent that recording; it is saved at: {visible}]" if visible else note

@@ -31,9 +31,10 @@ export interface ConnectionsViewProps {
   cards: readonly ConnectorCardModel[]
   controller: McpServersController
   hosted: HostedConnectorsView
-  hostedFailed?: boolean
   loading?: boolean
   notices?: ReactNode
+  /** The page's machine, or this computer's internet, is out of reach. */
+  offline?: boolean
   onAddServer?: () => void
   onCloseCard: () => void
   onConnect: (card: ConnectorCardModel, alias?: string) => Promise<WriteOutcome | void>
@@ -80,9 +81,9 @@ export function ConnectionsView({
   cards,
   controller,
   hosted,
-  hostedFailed = false,
   loading = false,
   notices,
+  offline = false,
   onAddServer,
   onCloseCard,
   onConnect,
@@ -244,12 +245,16 @@ export function ConnectionsView({
           cards={cards}
           category={activeCategory}
           filter={filter}
+          loading={loading}
           mode={mode}
+          offline={offline}
           onBack={() => setActiveCategory(null)}
           onCtaClick={handleCta}
           onFilterChange={setFilter}
           onOpenCard={openSheet}
           onPrefetch={onPrefetch}
+          onRetryHosted={onRetryHosted}
+          phase={hosted.phase}
         />
       ) : (
         <ConnectionsDirectoryRedesign
@@ -258,10 +263,11 @@ export function ConnectionsView({
           cards={cards}
           filter={filter}
           hideHeader
-          hostedFailed={hostedFailed}
           loading={loading}
+          loadingApps={hosted.phase === 'loading' && hosted.rows.length === 0}
           mode={mode}
           notices={notices}
+          offline={offline}
           onAddServer={onAddServer}
           onCtaClick={handleCta}
           onFilterChange={setFilter}
@@ -269,6 +275,7 @@ export function ConnectionsView({
           onPrefetch={onPrefetch}
           onRetryHosted={onRetryHosted}
           onSelectCategory={setActiveCategory}
+          phase={hosted.phase}
         />
       )}
 

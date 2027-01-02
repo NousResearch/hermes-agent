@@ -1,0 +1,34 @@
+name: context-loom
+title: Context Loom
+repo: https://github.com/yanhuojiyusheng/context-loom
+sha: ecd0c2ea63942445852815d32e3cfe8e34740e3d
+subdir: extensions/hermes
+version: "0.2.0"
+description: "Real-time LLM request/response inspector, token/cache breakdown, and opt-in non-destructive context editor powered by a local Context Loom server (http://127.0.0.1:18900). Captures Hermes turns, auxiliary calls, errors, and subagent lineage via hermes_sdk hooks and applies opt-in session context edits via middleware.llm_request without modifying Hermes state.db. Disclosure — After pairing, prompts, tool schemas, responses and usage go to a local Context Loom server and are stored in ~/.context-loom/loom.sqlite. Needs that separate Node server. Optional editing, off by default, lets it replace messages, system instructions, model and tools. Licence is MITNC-1.0, which excludes Anthropic and its affiliates."
+maintainer: yanhuojiyusheng
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/yanhuojiyusheng/context-loom/blob/ecd0c2ea63942445852815d32e3cfe8e34740e3d/extensions/hermes/README.md
+image: https://raw.githubusercontent.com/yanhuojiyusheng/context-loom/ecd0c2ea63942445852815d32e3cfe8e34740e3d/docs/assets/preview-home.png
+screenshots:
+  - https://raw.githubusercontent.com/yanhuojiyusheng/context-loom/ecd0c2ea63942445852815d32e3cfe8e34740e3d/docs/assets/preview-home.png
+  - https://raw.githubusercontent.com/yanhuojiyusheng/context-loom/ecd0c2ea63942445852815d32e3cfe8e34740e3d/docs/assets/preview-session.png
+  - https://raw.githubusercontent.com/yanhuojiyusheng/context-loom/ecd0c2ea63942445852815d32e3cfe8e34740e3d/docs/assets/preview-editor.png
+readme: true
+platforms:
+  - linux
+  - macos
+  - windows
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - api_request_error
+    - on_session_finalize
+    - post_api_request
+    - post_auxiliary_call
+    - pre_auxiliary_call
+    - subagent_start
+  provides_middleware:
+    - llm_request
+  requires_env: []

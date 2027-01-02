@@ -8,6 +8,7 @@ import {
   getQueuedPrompts,
   MAX_AUTO_DRAIN_ATTEMPTS
 } from '@/store/composer-queue'
+import { _resetConnectionSocketsForTests, reportConnectionSocket } from '@/store/connection-sockets'
 import { clearNotifications } from '@/store/notifications'
 import { $sessions, forgetSessionOwnerHintsForSession, setSessionOwnerHint, setSessionsLoading } from '@/store/session'
 import { clearAllSessionStates } from '@/store/session-states'
@@ -25,6 +26,7 @@ afterEach(() => {
   setSessionsLoading(true)
   forgetSessionOwnerHintsForSession('hidden-bot-chat')
   clearNotifications()
+  _resetConnectionSocketsForTests()
   clearAllSessionStates()
 })
 
@@ -36,6 +38,7 @@ it.each(['rejection', 'transport error'])(
     setSessionsLoading(false)
     clearAllSessionStates()
     setSessionOwnerHint('hidden-bot-chat', { connectionId: 'remote-a', profile: 'bot' })
+    reportConnectionSocket({}, 'remote-a', 'open')
     const first = enqueueQueuedPrompt('hidden-bot-chat', { text: 'retry this later', attachments: [] })!
     const second = enqueueQueuedPrompt('hidden-bot-chat', { text: 'not attempted yet', attachments: [] })!
     const submitText = vi.fn<(text: string) => Promise<boolean>>()

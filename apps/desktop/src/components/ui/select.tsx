@@ -4,6 +4,7 @@ import * as React from 'react'
 import { Codicon } from '@/components/ui/codicon'
 import { type ControlVariantProps, controlVariants } from '@/components/ui/control'
 import { usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
+import { useFieldLabel } from '@/components/ui/field-label'
 import {
   menuItemClass,
   menuItemFocusClass,
@@ -24,6 +25,8 @@ function SelectTrigger({
   size,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Trigger> & ControlVariantProps) {
+  const labelledBy = useFieldLabel(props)
+
   return (
     <SelectPrimitive.Trigger
       className={cn(
@@ -34,6 +37,7 @@ function SelectTrigger({
       data-field-size={size ?? 'default'}
       data-slot="select-trigger"
       {...props}
+      aria-labelledby={labelledBy}
     >
       {children}
       <SelectPrimitive.Icon asChild>

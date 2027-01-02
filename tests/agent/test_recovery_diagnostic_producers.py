@@ -92,8 +92,7 @@ def test_retry_buffer_classification_survives_terminal_flush(policy, shape, monk
         approx_tokens=2000, compression_attempts=0, effective_task_id="offline",
         api_call_count=1, max_compression_attempts=3)
     retry = TurnRetryState()
-    monkeypatch.setattr("agent.conversation_compression.conversation_history_after_compression", lambda a, m, h: h)
-    monkeypatch.setattr("agent.turn_interrupt_exit.interruptible_backoff_sleep", lambda *a, **k: None)
+    monkeypatch.setattr("agent.compaction.transcript_anchors.conversation_history_after_compression", lambda a, m, h: h)
     if shape == "payload_bytes":
         _recover_payload_too_large(st, retry)
         assert retry.restart_with_compressed_messages

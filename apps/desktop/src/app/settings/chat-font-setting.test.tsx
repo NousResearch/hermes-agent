@@ -23,6 +23,7 @@ vi.mock('@/hermes', () => ({
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: {
+      common: { suggestions: 'Suggestions' },
       settings: {
         appearance: {
           chatFontDesc: 'Choose a font.',
@@ -94,6 +95,18 @@ describe('ChatFontSetting', () => {
       { connectionId: 'connection-a', profile: 'default' }
     )
     expect(mocks.cache).toHaveBeenCalledWith({ desktop: { font_family: 'OpenDyslexic', repo_scan_enabled: true } })
+  })
+
+  it('persists a family picked right before the page closes, once', async () => {
+    const view = render(<ChatFontSetting />)
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Chat Font' }), { target: { value: 'OpenDyslexic' } })
+    view.unmount()
+    await flushAutosave()
+
+    expect(mocks.save.mock.calls).toEqual([
+      [{ desktop: { font_family: 'OpenDyslexic' } }, { connectionId: 'connection-a', profile: 'default' }]
+    ])
   })
 
   it('rolls back the optimistic family when autosave fails', async () => {

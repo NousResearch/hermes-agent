@@ -193,3 +193,24 @@ class TestQuotedContainerValues:
             "plugins": {"enabled": ["a"]},
         })
         assert not [i for i in issues if "quoted string" in i.message]
+
+
+def test_hook_entries_that_will_not_run_are_named():
+    """A mistyped guard hook was only mentioned in a log file, so it looked installed and never ran."""
+    good = {"matcher": "terminal", "command": "/bin/true"}
+    assert not [i for i in validate_config_structure({"hooks": {"pre_tool_call": [good]}}) if "hook" in i.message]
+    broken = {"timezone": "Not/A_Zone", "hooks": {
+        "pre_tool_cal": [good],
+        "pre_tool_call": [{**good, "timeout": float("inf")}, {"matcher": "terminal", "comand": "/bin/true"},
+                          {**good, "matcher": "terminal("}],
+    }}
+    messages = [i.message for i in validate_config_structure(broken)]
+    for expected in ("did you mean 'pre_tool_call'", "hooks.pre_tool_call[1] is missing", "'terminal(' is not a valid regex",
+                     "hooks.pre_tool_call[0].timeout must be an int", "timezone 'Not/A_Zone'"):
+        assert sum(expected in m for m in messages) == 1, (expected, messages)
+
+
+def test_a_broken_hook_does_not_replace_the_unknown_provider_advice(monkeypatch):
+    from hermes_cli.auth_error_copy import unknown_provider_hint
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"hooks": {"pre_tool_cal": [{"command": "/bin/true"}]}})
+    assert unknown_provider_hint("no-such-provider") == ""

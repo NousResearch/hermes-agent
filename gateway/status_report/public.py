@@ -27,8 +27,9 @@ _PUBLIC_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _STATUS_KEY_PLATFORM_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 # Per-entry writer-identity stamps (added by gateway.status.write_runtime_status for the
 # aggregation ownership check) are process recon — the same class of detail as the
-# auth-gated top-level ``gateway_pid`` — and must not project onto public status endpoints.
-_PRIVATE_PLATFORM_ENTRY_KEYS = frozenset({"writer_pid", "writer_start_time"})
+# auth-gated top-level ``gateway_pid`` — and must not project onto public status endpoints. The writer's
+# config schema stays private with them.
+_PRIVATE_PLATFORM_ENTRY_KEYS = frozenset({"writer_pid", "writer_start_time", "config_version"})
 
 
 def is_profile_platform_status_key(key: object) -> bool:

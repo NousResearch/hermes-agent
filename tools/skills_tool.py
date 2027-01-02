@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_constants import get_hermes_home
+from home_retirement import per_home
 from hermes_platform.host.filesystems import MountTableWatch, filesystem_type
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
@@ -37,8 +38,10 @@ from tools.skills_tool_plugin import (
     _serve_plugin_skill, _serve_skill_file, _truncate_description)
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 from tools.gateway_skills import list_gateway_skills, resolve_gateway_skill_view
+from tools.skill_manager_guards import background_review_digest
 from tools.skill_provenance import is_background_review
 from hermes_cli.profile_env import load_env_file
+from utils.path_safety import validate_within_dir
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +50,7 @@ logger = logging.getLogger(__name__)
 # under an existing category such as ``mlops/training/`` moves only that dir's mtime) + the disabled
 # set (config-only change, no mtime) + platform; the TTL bounds staleness from in-place SKILL.md
 # edits, which no directory signature can see.
-_SKILLS_CACHE: dict = {}
+_SKILLS_CACHE: dict = per_home({})
 _SKILLS_CACHE_TTL_SECONDS = 30.0
 # Deepest directory the signature descends to below a root (a skill sits at <cat>/<sub>/<skill>/).
 _SIGNATURE_MAX_DEPTH = 6
@@ -127,7 +130,7 @@ def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
 # The memo is per-pass on purpose: it must not outlive the pass that opened it, or a change
 # between passes would be invisible. It also makes the pass CONSISTENT — every scope in one pass
 # sees the same snapshot of a shared root, where before they could straddle a change.
-_ROOT_SIG_MEMO: contextvars.ContextVar[Optional[dict[Any, tuple]]] = contextvars.ContextVar(
+_ROOT_SIG_MEMO: contextvars.ContextVar[Optional[dict[Any, Any]]] = contextvars.ContextVar(
     "skills_root_sig_memo", default=None)
 
 
@@ -167,7 +170,8 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
 
     Inside a :func:`root_signature_memo` block each root's tree is walked ONCE per physical
     directory (deduplicated by path string and ``(st_dev, st_ino)``) and reused for every scope
-    that references it. Outside one, every root is walked per call, exactly as before.
+    that references it, and its revoked installs are looked up once per home. Outside one, every
+    root is walked per call, exactly as before.
     """
     from agent import skill_utils as _skill_utils
     platform = getattr(getattr(_skill_utils, "sys", None), "platform", "")
@@ -198,8 +202,16 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
         sig.append((key, frozen))
     # A revoked install hides like a disabled skill, with no file under the roots changing.
     home = _skills_dir().parent
-    revoked = skill_revocation.revoked_skills(
-        (Path(root, rel, "SKILL.md") for root, rows in sig for rel, stamp, _names in rows if stamp), home)
+    revoked: dict[str, str] = {}
+    for root, rows in sig:
+        key = ("revoked", str(home), root)  # the answer depends on the home as well as the root
+        found = memo.get(key) if memo is not None else None
+        if found is None:
+            found = skill_revocation.revoked_skills(
+                (Path(root, rel, "SKILL.md") for rel, stamp, _names in rows if stamp), home)
+            if memo is not None:
+                memo[key] = found
+        revoked.update(found)
     lists = (("revoked-lists", skill_revocation.list_version(home)),)
     return (tuple(sig), frozenset(disabled).union(revoked.items(), lists), platform)
 
@@ -310,9 +322,9 @@ def _get_category_from_path(skill_path: Path, *, roots: list[Path] | None = None
 # catalog rescan re-parses every file it walks; YAML parsing was ~75% of a warm skill_view.
 # The file is still read on every call (fresh data); cache only the SHA-256 digest, not the skill body. ``parsers`` pins the parser
 # functions in effect so a monkeypatched parser never sees another parser's cached output.
-_PARSE_MEMO: dict = {}
-_PARSE_MEMO_MAX = 4096
 _PARSE_MEMO_LOCK = threading.Lock()
+_PARSE_MEMO: dict = per_home({}, _PARSE_MEMO_LOCK)
+_PARSE_MEMO_MAX = 4096
 _PARSE_MEMO_GEN = 0
 
 
@@ -839,16 +851,19 @@ _LINKED_FILE_SPECS = (
 
 
 def _skill_linked_files(skill_dir: Optional[Path]) -> dict:
-    """references/templates/assets/scripts of a directory skill (empty groups dropped)."""
+    """references/templates/assets/scripts of a directory skill (empty groups dropped). Only what
+    resolves inside the skill is listed: a support dir linked elsewhere would list that place's file
+    names, and ``skill_view`` refuses to read a file outside the skill anyway."""
     if skill_dir is None:
         return {}
     files: dict = {}
     for sub, globs, recursive, files_only in _LINKED_FILE_SPECS:
         base = skill_dir / sub
         found = [
-            f.relative_to(skill_dir).as_posix() for g in globs if base.exists()
+            f.relative_to(skill_dir).as_posix()
+            for g in globs if base.exists() and validate_within_dir(base, skill_dir) is None
             for f in (base.rglob(g) if recursive else base.glob(g))
-            if not files_only or f.is_file()]
+            if (not files_only or f.is_file()) and validate_within_dir(f, skill_dir) is None]
         if found:
             files[sub] = found
     return files
@@ -1036,6 +1051,7 @@ def skill_view(
         if error is not None:
             return error
         try:  # read once — reused for platform check and main content
+            read_digest = background_review_digest(skill_md)
             content = _read_skill_text(skill_md)
         except Exception as e:
             return _fail(f"Failed to read skill '{name}': {e}")
@@ -1105,7 +1121,7 @@ def skill_view(
             **readiness_extras}
         if deps_note:
             result["deps_note"] = deps_note
-        _mark_background_review_read(skill_md)
+        _mark_background_review_read(skill_md, read_digest)
         if frontmatter.get("compatibility"):  # agentskills.io optional fields
             result["compatibility"] = frontmatter["compatibility"]
         if isinstance(metadata, dict):
@@ -1172,7 +1188,9 @@ def _skill_view_with_bump(args, **kw):
         if isinstance(parsed, dict) and parsed.get("success"):
             if (stub := dedup_skill_view(dedup_task_id, name, args.get("file_path"), parsed, result)) is not None:
                 return stub
-            if resolved := parsed.get("name") or name:  # qualified forms return the canonical name
+            # A review opens a skill to judge or patch it. Counting that as use would keep unused skills
+            # fresh for the curator and make every edit look like the skill had been used again.
+            if not is_background_review() and (resolved := parsed.get("name") or name):  # canonical name
                 from tools.skill_usage import bump_use  # health: allow PLC0415 -- optional telemetry stays inside best-effort boundary
                 # Viewing is actively loading the skill to act on it — that counts as use
                 # (the curator's stale timer keys off last_used_at).

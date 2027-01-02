@@ -16,6 +16,10 @@ import {
 } from '../lib/platform.js'
 import { isTermuxTuiMode } from '../lib/termux.js'
 
+import { bindGhostApi, clipInlineGhost, type TextInputGhostApi } from './textInputGhost.js'
+
+export type { TextInputGhostApi }
+
 type InkExt = typeof Ink & {
   colorize: (str: string, color: string | undefined, type: 'foreground' | 'background') => string
   stringWidth: (s: string) => number
@@ -803,6 +807,8 @@ export function TextInput({
   cursorSnapshotRef,
   ignoreVerticalArrows = false,
   liveValueRef,
+  ghostApiRef,
+  ghostSuffix,
   voiceRecordKey = DEFAULT_VOICE_RECORD_KEY,
   placeholder = '',
   placeholderColor,
@@ -955,10 +961,22 @@ export function TextInput({
       return renderWithSelection(display, selected.start, selected.end, accentOpen, highlights)
     }
 
+    const clippedGhost = clipInlineGhost(display, ghostSuffix, columns, mask, cur, selected)
+
+    if (clippedGhost) {
+      const typed = paintHighlights(display, accentOpen, highlights)
+
+      return nativeCursor
+        ? typed + colorizeHint(clippedGhost, placeholderColor)
+        : typed +
+            hintCursorCell(clippedGhost[0] ?? ' ', placeholderColor) +
+            colorizeHint(clippedGhost.slice(1), placeholderColor)
+    }
+
     return nativeCursor
       ? paintHighlights(display, accentOpen, highlights) || ' '
       : renderWithCursor(display, cur, accentOpen, highlights)
-  }, [accentOpen, cur, display, focus, highlights, nativeCursor, placeholder, placeholderColor, selected])
+  }, [accentOpen, columns, cur, display, focus, ghostSuffix, highlights, mask, nativeCursor, placeholder, placeholderColor, selected])
 
   useEffect(() => {
     // `value === vRef.current` misses a deferred flush still in flight: the
@@ -1143,7 +1161,7 @@ export function TextInput({
   }
 
   const canFastEchoBase = () =>
-    supportsFastEchoTerminal() && focus && termFocus && !selected && !mask && !!stdout?.isTTY
+    supportsFastEchoTerminal() && focus && termFocus && !selected && !mask && !ghostSuffix && !!stdout?.isTTY
 
   const canFastAppend = (current: string, cursor: number, text: string) =>
     canFastEchoBase() &&
@@ -1435,6 +1453,11 @@ export function TextInput({
       startAtBeginning: () => startMouseSelection(0)
     }
   }
+
+  bindGhostApi(ghostApiRef, {
+    cbChange, columns, curRef, emittedValueRef, focus, lineWidthRef, liveValueTarget,
+    mask, parentChangeTimer, pendingParentValue, postSubmitKeys, selRef, self, setCur, setSel, vRef
+  })
 
   const submit = (text: string) => {
     postSubmitKeys.current = []
@@ -1903,6 +1926,10 @@ interface TextInputProps {
   ignoreVerticalArrows?: boolean
   /** Caller-owned mirror of TextInput's live buffer so global key handlers see mid-burst typing. */
   liveValueRef?: MutableRefObject<string>
+  /** Live caret / visibility / synchronous-accept bridge for inline next-prompt suggestions. */
+  ghostApiRef?: MutableRefObject<null | TextInputGhostApi>
+  /** Dim inline completion suffix painted after single-line text when the cursor is at the end. */
+  ghostSuffix?: string
   mask?: string
   mouseApiRef?: MutableRefObject<null | TextInputMouseApi>
   onChange: (v: string) => void

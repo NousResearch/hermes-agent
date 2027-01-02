@@ -119,6 +119,55 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('regression guards (no profile-completion memory or row-loop abort)', () => {
+  it('rechecks a profile when a pre-reconnect listing finishes after gateway open', async () => {
+    lastRoster.value = [{ name: 'alpha' } as RosterRow]
+    let release!: () => void
+    hostMock.listPersistedSessions
+      .mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => {
+          release = resolve
+        })
+
+        return { sessions: [] }
+      })
+      .mockResolvedValue({ sessions: [{ id: 'late', started_at: 1, title: 'Bot Chat' }] })
+
+    await runSweep()
+    expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(1)
+    const [onGateway] = hostMock.state.gateway.listen.mock.calls[0] as unknown as [(state: string) => void]
+    onGateway('closed')
+    onGateway('open')
+    release()
+
+    for (let turn = 0; turn < 5; turn += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+
+    expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(2)
+    expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['late'])
+  })
+
+  it('continues hiding remaining eligible rows when one hide rejects', async () => {
+    lastRoster.value = [{ name: 'alpha' } as RosterRow]
+    hostMock.listPersistedSessions.mockResolvedValue({
+      sessions: [
+        { id: 'bad', started_at: 1, title: 'Group: room' },
+        { id: 'ok-1', started_at: 1, title: 'Group: room' },
+        { id: 'ok-2', started_at: 1, title: 'Group: room' }
+      ]
+    })
+    hostMock.setPersistedSessionHidden
+      .mockRejectedValueOnce(new Error('HTTP 404'))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+
+    await runSweep()
+
+    expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['bad', 'ok-1', 'ok-2'])
+  })
+})
+
 describe('the id half: group room member sessions', () => {
   it('hides every room member session exactly once', async () => {
     groupChats.value = {

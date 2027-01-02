@@ -183,14 +183,18 @@ def _t_discord(key: str, limit: int, **kwargs: Any) -> str:
     return _truncate_discord_component_text(t(key, **kwargs), limit)
 
 
+def _command_registry() -> list:
+    from hermes_cli.commands import COMMAND_REGISTRY
+    return COMMAND_REGISTRY
+
+
 def _native_slash_command_specs() -> tuple:
     """``_NATIVE_SLASH_COMMAND_SPECS`` plus each messaging-only alias (``CommandDef.gateway_aliases``,
     ``/clear`` for ``/new``) as a copy of its canonical's row, so the registry decides which exist (#40123).
     Regular aliases stay typed-only: the 100-command cap is not spent on duplicate names."""
-    from hermes_cli.commands import COMMAND_REGISTRY
     by_name = {spec[0]: spec for spec in _NATIVE_SLASH_COMMAND_SPECS}
     return _NATIVE_SLASH_COMMAND_SPECS + tuple(
-        (alias, *by_name[cmd.name][1:]) for cmd in COMMAND_REGISTRY if cmd.name in by_name
+        (alias, *by_name[cmd.name][1:]) for cmd in _command_registry() if cmd.name in by_name
         for alias in cmd.gateway_aliases if alias not in by_name)
 
 
@@ -314,12 +318,12 @@ from gateway.config import Platform, PlatformConfig, discord_channel_id_from_lin
 from gateway.approval_actor import clarify_refusal, refusal_text, slash_confirm_refusal
 
 from gateway.platforms.helpers import (
-    MessageDeduplicator, ThreadParticipationTracker, convert_table_to_bullets, is_discord_channel_obfuscated,
-    numbered_clarify_choices, tag_safe_display_name,
-)
-from gateway.platforms.helpers import cancel_task, inline_document_text, skipped_attachment_notice
+    MessageDeduplicator, ThreadParticipationTracker, cancel_task, convert_table_to_bullets, inline_document_text,
+    is_discord_channel_obfuscated, numbered_clarify_choices, skipped_attachment_notice, tag_safe_display_name)
+from gateway.session import neutralize_untrusted_inline_text
 from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
+    build_auto_tts_output_path,
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice,
     cache_image_from_url, cache_image_from_bytes_async, cache_audio_from_url, cache_audio_from_bytes_async,
     cache_document_from_bytes_async, SUPPORTED_DOCUMENT_TYPES, _TEXT_INJECT_EXTENSIONS,
@@ -346,7 +350,7 @@ async def _read_url_image_with_redirect_guard(
     """Read an image URL while re-checking every redirect target for SSRF."""
     current_url = url
     for _ in range(_DISCORD_IMAGE_MAX_REDIRECTS + 1):
-        if not is_safe_url(current_url):
+        if not await asyncio.to_thread(is_safe_url, current_url):
             raise ValueError("Blocked unsafe image URL redirect")
         async with session.get(
             current_url, timeout=timeout, allow_redirects=False, **request_kwargs,
@@ -359,7 +363,7 @@ async def _read_url_image_with_redirect_guard(
                 if not location:
                     return status, b"", headers
                 next_url = urljoin(current_url, str(location))
-                if not is_safe_url(next_url):
+                if not await asyncio.to_thread(is_safe_url, next_url):
                     raise ValueError("Blocked redirect to private/internal address")
                 current_url = next_url
                 continue
@@ -624,36 +628,12 @@ def check_discord_requirements() -> bool:
 
 
 def _build_allowed_mentions(extra: Optional[dict] = None):
-    """Build Discord ``AllowedMentions`` denying @everyone/@here/roles by default (any LLM output
-    with ``@everyone`` would otherwise ping the server); user / replied-user pings stay on.
-
-    Override via ``discord.allow_mentions.*`` in config.yaml (``extra["allow_mentions"]``, per profile)
-    or env — a secondary multiplex profile never sees the default profile's env (#72348):
-
-        DISCORD_ALLOW_MENTION_EVERYONE      default false  — @everyone + @here
-        DISCORD_ALLOW_MENTION_ROLES         default false  — @role pings
-        DISCORD_ALLOW_MENTION_USERS         default true   — @user pings
-        DISCORD_ALLOW_MENTION_REPLIED_USER  default true   — reply-ping author
-    """
+    """Build Discord ``AllowedMentions`` for the live client, denying @everyone/@here/roles by
+    default (any LLM output with ``@everyone`` would otherwise ping the server); user /
+    replied-user pings stay on. Policy lives in ``allow_mentions_flags``."""
     if not DISCORD_AVAILABLE:
         return None
-    configured = (extra or {}).get("allow_mentions")
-    configured = configured if isinstance(configured, dict) else {}
-
-    def _b(name: str, key: str, default: bool) -> bool:
-        # Explicit (scoped) env → this profile's YAML → safe default; a scoped miss never reads
-        # another profile's bridged env, and an explicit ``=false`` beats ``everyone: true``.
-        raw = _extra_or_secret(configured, key, name, None)
-        if raw is None:
-            return default
-        return raw if isinstance(raw, bool) else str(raw).strip().lower() in {"true", "1", "yes", "on"}
-
-    return discord.AllowedMentions(
-        everyone=_b("DISCORD_ALLOW_MENTION_EVERYONE", "everyone", False),
-        roles=_b("DISCORD_ALLOW_MENTION_ROLES", "roles", False),
-        users=_b("DISCORD_ALLOW_MENTION_USERS", "users", True),
-        replied_user=_b("DISCORD_ALLOW_MENTION_REPLIED_USER", "replied_user", True),
-    )
+    return discord.AllowedMentions(**allow_mentions_flags(extra))
 
 
 def _discord_ready_timeout_seconds() -> float:
@@ -681,7 +661,9 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in {"true", "1", "yes", "on"}
 
 
-from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders, replied_files_for_turn
+from plugins.platforms.discord import adapter_message_text as _msg_text
+from plugins.platforms.discord.adapter_media import DiscordMediaMixin, collect_media_by_origin, files_not_the_senders, replied_files_for_turn
+from plugins.platforms.discord.mention_policy import allow_mentions_flags, allowed_mentions_payload
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
     attachment_warnings, forum_result, multipart as _multipart, post_paced as _post_paced,
@@ -3053,11 +3035,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             import random
             phrases = self._voice_fx_cfg.get("ack_phrases") or _default_voice_ack_phrases()
             phrase = random.choice(phrases)
-        import uuid as _uuid
-        audio_path = os.path.join(
-            tempfile.gettempdir(), "hermes_voice", f"ack_{_uuid.uuid4().hex[:12]}.mp3",
-        )
-        os.makedirs(os.path.dirname(audio_path), exist_ok=True)
+        audio_path = build_auto_tts_output_path(self.platform)
         try:
             from tools.tts_tool import text_to_speech_tool
             result_json = await asyncio.to_thread(
@@ -3328,6 +3306,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     # UDP keepalive interval; Discord drops the UDP route after ~60s of silence.
     _KEEPALIVE_INTERVAL = 15
+    _VOICE_INPUT_CONCURRENCY = 3  # utterances of one call transcribed at the same time
+    _VOICE_INPUT_MAX_PENDING = 12  # from here on speech stays in the receiver until one is delivered
 
     def discard_pending_voice_input(self, guild_id: int) -> None:
         """Drop speech the receiver holds but has not emitted, before the text binding moves: audio
@@ -3342,6 +3322,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if not receiver:
             return
         last_keepalive = time.monotonic()
+        slots = asyncio.Semaphore(self._VOICE_INPUT_CONCURRENCY)
+        pending: list[asyncio.Task] = []  # utterances not delivered yet, in the order they were spoken
         try:
             while receiver._running:
                 calls = getattr(self, "_voice_live_calls", None)
@@ -3368,38 +3350,62 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     self.voice_call_transport.feed(guild_id, receiver)
                     continue
 
+                pending = [task for task in pending if not task.done()]
+                if len(pending) >= self._VOICE_INPUT_MAX_PENDING:
+                    # Nobody is unheard: speech goes on being recorded, its sentences just run together.
+                    # People are waiting for an answer, so this is not inactivity either.
+                    self._reset_voice_timeout(guild_id)
+                    continue
                 completed = receiver.check_silence()
                 # Each utterance keeps the binding it was collected under, not one set during an earlier STT.
                 captured_for = self._voice_text_channels.get(guild_id)
                 # Pass guild so role checks stay guild-scoped.
                 _vc_guild = self._client.get_guild(guild_id) if self._client is not None else None
+                # Somebody still talking is activity too: a long speech completes no utterance for minutes.
+                # Not another bot: music never pauses and would hold this one in the channel.
+                if not completed and self._voice_timeout_limit() > 0 and any(
+                        self._is_allowed_user(str(uid), guild=_vc_guild, is_dm=False)
+                        and not getattr(_vc_guild and _vc_guild.get_member(uid), "bot", False)
+                        for uid in receiver.speaking_users()):
+                    self._reset_voice_timeout(guild_id)
                 for user_id, pcm_data in completed:
                     if not self._is_allowed_user(str(user_id), guild=_vc_guild, is_dm=False):
                         continue
                     # User speech is activity too; keeps active listeners connected.
                     self._reset_voice_timeout(guild_id)
-                    await self._process_voice_input(guild_id, user_id, pcm_data, captured_for)
+                    pending.append(asyncio.create_task(self._process_voice_input(
+                        guild_id, user_id, pcm_data, captured_for, slots, tuple(pending))))
+            if pending:
+                await asyncio.wait(pending)
         except asyncio.CancelledError:
             pass
         except Exception as e:
             logger.error("Voice listen loop error: %s", e, exc_info=True)
+        finally:
+            for task in pending:
+                task.cancel()
 
-    async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None):
-        """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT."""
+    async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None,
+                                   slots: asyncio.Semaphore | None = None, earlier: tuple[asyncio.Task, ...] = ()):
+        """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT.
+        *slots* limits parallel transcription; *earlier* utterances reach the callback first."""
         from speech.voice_mode_transcript import is_whisper_hallucination
         tmp_f = tempfile.NamedTemporaryFile(suffix=".wav", prefix="vc_listen_", delete=False)
         wav_path = tmp_f.name
         tmp_f.close()
         try:
-            await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
             from speech.transcription.transcriber import transcribe_audio
-            result = await asyncio.to_thread(transcribe_audio, wav_path)
+            async with slots or nullcontext():
+                await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
+                result = await asyncio.to_thread(transcribe_audio, wav_path, hands_free=True)
             if not result.get("success"):
                 return
             transcript = result.get("transcript", "").strip()
-            if not transcript or is_whisper_hallucination(transcript):
+            if not transcript or is_whisper_hallucination(transcript, result.get("model")):
                 return
             logger.info("Voice input from user %d (%d chars)", user_id, len(transcript))
+            if earlier:
+                await asyncio.wait(earlier)
             if getattr(self, "_voice_text_channels", {}).get(guild_id) != captured_for:
                 logger.info("Dropping voice input from user %d: binding moved during transcription", user_id)
                 return
@@ -3941,13 +3947,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 # e.g. name conflict with a subcommand group.
                 pass
         try:
-            from hermes_cli.commands import COMMAND_REGISTRY, _is_gateway_available, _resolve_config_gates
+            from hermes_cli.commands import _is_gateway_available, _resolve_config_gates
             try:
                 already_registered = {cmd.name for cmd in tree.get_commands()}
             except Exception:
                 pass
             config_overrides = _resolve_config_gates()
-            for cmd_def in COMMAND_REGISTRY:
+            for cmd_def in _command_registry():
                 if _is_gateway_available(cmd_def, config_overrides):
                     _auto_register(cmd_def.name, cmd_def.description, cmd_def.args_hint)
             logger.debug("Discord auto-registered %d commands from COMMAND_REGISTRY", len(already_registered))
@@ -4546,13 +4552,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         is_thread_channel = isinstance(channel, discord.Thread)
         has_unverified = False
         try:
-            def _keep(msg) -> Optional[str]:
+            def _keep(msg, starter: bool = False) -> Optional[str]:
                 """Format ``[name] content`` or None to skip; shared filter for both scans.
                 Does NOT enforce the self-message partition — callers decide where to stop."""
                 nonlocal has_unverified
                 if msg.type not in {discord.MessageType.default, discord.MessageType.reply}:
                     return None
-                content = getattr(msg, "clean_content", msg.content) or ""
+                # Our own embeds are pickers and prompts, not something we said.
+                content = _msg_text.message_text(msg, embeds=msg.author != self._client.user)
                 if (
                     str(getattr(msg, "id", "")) in self._nonconversational_messages
                     or _looks_like_nonconversational_history_message(content)
@@ -4560,7 +4567,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     return None
                 # DISCORD_ALLOW_BOTS: for history, "mentions" counts as "all" (context, not response).
                 is_bot_author = is_automated_message(msg)
-                if (is_bot_author and msg.author != self._client.user and not include_other_bots):
+                if (is_bot_author and msg.author != self._client.user and not include_other_bots and not starter):
                     return None
                 if not content and msg.attachments:
                     content = "(attachment)"
@@ -4587,10 +4594,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     if is_authorized is False:
                         trust_tag = "[unverified] "
                         has_unverified = True
-                return f"{trust_tag}[{name}] {content}"
+                # One line per message, uncut: a line break in it could otherwise pose as another author or a heading.
+                return f"{trust_tag}[{name}] {neutralize_untrusted_inline_text(content, max_chars=0)}"
             # ── Primary window: recent channel activity since the last bot turn ──
             collected: list[tuple[str, str]] = []  # (message_id, line)
             seen_ids: set = set()
+            warm = _after_obj is not None  # a cached window already starts after our last turn
             # oldest_first=False explicitly — discord.py 2.x flips the default to True when `after=`
             # is given, selecting the *earliest* N messages (see test_fetch_channel_context_cache_*).
             async for msg in channel.history(
@@ -4606,6 +4615,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     continue
                 # Partition point: our own conversational message (needed for cold start).
                 if msg.author == self._client.user:
+                    warm = True
                     break
                 line = _keep(msg)
                 if line is None:
@@ -4638,6 +4648,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     reply_collected.append((mid, line))
                     if mid:
                         seen_ids.add(mid)
+            # Newest-first here, so the thread starter lands on top after the reverse below.
+            collected.extend(await _msg_text.thread_starter_rows(
+                channel, _keep, is_thread=is_thread_channel, warm=warm, known=seen_ids | {str(before.id)}))
             if not collected and not reply_collected:
                 return ""
             # history is newest-first; reverse each window, reply context (older) first.
@@ -5300,15 +5313,17 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         raw_bytes = await self._read_attachment_bytes(att, media_type="document")
         if raw_bytes is not None:
             return raw_bytes
-        if not is_safe_url(att.url):
+        if not await asyncio.to_thread(is_safe_url, att.url):
             raise ValueError(f"Blocked unsafe attachment URL (SSRF protection): {att.url}")
         import aiohttp
         from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
+        from gateway.platforms.helpers import ssrf_checked_aiohttp_get
+        from utils.url_safety import create_ssrf_safe_aiohttp_session
         _proxy = resolve_proxy_url(platform_env_var="DISCORD_PROXY")
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
-        async with aiohttp.ClientSession(**_sess_kw) as session:
-            async with session.get(
-                att.url, timeout=aiohttp.ClientTimeout(total=30), **_req_kw,
+        async with create_ssrf_safe_aiohttp_session(**_sess_kw) as session:
+            async with ssrf_checked_aiohttp_get(
+                session, att.url, first_hop_vetted=True, timeout=aiohttp.ClientTimeout(total=30), **_req_kw,
             ) as resp:
                 if resp.status != 200:
                     raise Exception(f"HTTP {resp.status}")
@@ -5457,19 +5472,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             parent_channel_id = self._get_parent_channel_id(message.channel)
         is_voice_linked_channel = False
         # Save stripped text now: create_thread() can clobber message.content (breaks /command detection).
-        raw_content = message.content.strip()
+        # A forward's or an alert's text is someone else's: it never acts as a command or answers a prompt.
+        borrowed_text = _msg_text.borrowed_text(message)
+        raw_content = borrowed_text or message.content.strip()
         normalized_content = raw_content
         mention_prefix = False
-        snapshot_attachments = []
-        if hasattr(message, "message_snapshots") and message.message_snapshots:
-            snapshot_text_parts = []
-            for snap in message.message_snapshots:
-                if getattr(snap, "content", None):
-                    snapshot_text_parts.append(snap.content.strip())
-                snapshot_attachments.extend(getattr(snap, "attachments", []) or [])
-            if snapshot_text_parts and not raw_content:
-                raw_content = "\n".join(snapshot_text_parts)
-                normalized_content = raw_content
         if self._self_is_explicitly_mentioned(message):
             mention_prefix = True
             if self._client.user:
@@ -5550,12 +5557,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                             notify_error,
                         )
                     return False
-        reference = getattr(message, "reference", None)
-        resolved_reference = getattr(reference, "resolved", None) if reference else None
-        referenced_attachments, replied_to_self = replied_files_for_turn(self._client, resolved_reference)
-        others_files = files_not_the_senders(message, resolved_reference, snapshot_attachments, referenced_attachments)
-        all_attachments = list(message.attachments) + snapshot_attachments + referenced_attachments
-        if normalized_content.startswith("/"):
+        referenced = await _msg_text.replied_message(message)
+        referenced_attachments, replied_to_self = replied_files_for_turn(self._client, referenced)
+        forwarded_files, quoted_forward = _msg_text.snapshot_attachments(message), _msg_text.quoted_forward_files(referenced)
+        others_files = files_not_the_senders(message, referenced, forwarded_files + quoted_forward, referenced_attachments)
+        quoted_files = quoted_forward + referenced_attachments
+        all_attachments = list(message.attachments) + forwarded_files + quoted_files
+        if normalized_content.startswith("/") and not borrowed_text:
             msg_type = MessageType.COMMAND
         elif all_attachments:
             msg_type = self._attachment_message_type(all_attachments[0])
@@ -5595,8 +5603,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 or self._derive_auto_thread_name(message.content or "")
             ) if auto_threaded_channel is not None else None,
         )
-        media_urls, media_types, media_text_inlined, pending_text_injection = await self._collect_attachment_media(
-            all_attachments, others_files)
+        media_urls, media_types, media_text_inlined, pending_text_injection, media_origin = await collect_media_by_origin(
+            self._collect_attachment_media, message, forwarded_files, quoted_files, others_files)
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
         # ── History backfill ─────────────────────────────────────────
         # With require_mention, messages between bot turns never reach the transcript; fetch
@@ -5608,7 +5616,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             # Backfill on a gap: mention-gated channels, any thread (processing/restart gaps), any
             # reply (hydrate context around the referenced message). DMs/fresh auto-threads: nothing.
             _has_mention_gap = require_mention and not is_free_channel and not in_bot_thread
-            _is_reply = message.reference is not None
+            _is_reply = _msg_text.is_reply(message)
             if (_has_mention_gap or is_thread or _is_reply) and auto_threaded_channel is None:
                 _backfill_text = await self._fetch_channel_context(
                     message.channel, before=message,
@@ -5632,20 +5640,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         _chan_id = str(getattr(_chan, "id", ""))
         _skills = self._resolve_channel_skills(_chan_id, _parent_id or None)
         _channel_prompt = self._resolve_channel_prompt(_chan_id, _parent_id or None)
-        reply_to_id = None
-        reply_to_text = None
-        if message.reference:
-            reply_to_id = str(message.reference.message_id)
-            if message.reference.resolved:
-                reply_to_text = getattr(message.reference.resolved, "content", None) or None
+        reply_to_id = str(message.reference.message_id) if _msg_text.is_reply(message) else None
+        reply_to_text = _msg_text.message_text(referenced, clean=False) or None
         event = MessageEvent(
             text=event_text, message_type=msg_type, source=source, raw_message=message,
             message_id=str(message.id), media_urls=media_urls, media_types=media_types,
-            media_text_inlined=media_text_inlined,
+            media_text_inlined=media_text_inlined, media_origin=media_origin, typed_text="" if borrowed_text else normalized_content,
             reply_to_message_id=reply_to_id, reply_to_text=reply_to_text,
             reply_to_is_own_message=replied_to_self,
             timestamp=message.created_at, auto_skill=_skills, channel_prompt=_channel_prompt,
-            channel_context=_channel_context,
+            channel_context=_channel_context, allow_gateway_control=not (borrowed_text or _msg_text.snapshot_attachments(message)),
         )
         if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
             event._bot_tag_debounce = True  # type: ignore[attr-defined]
@@ -6355,6 +6359,9 @@ async def _standalone_send(
         json_headers = {**auth_headers, "Content-Type": "application/json"}
         media_files = media_files or []
         warnings = []
+        # Same mention policy as the live client (#115011): REST sends parse every mention when the
+        # key is absent, so a cron/hermes-send ``@everyone`` would ping the whole server.
+        mentions = allowed_mentions_payload(getattr(pconfig, "extra", None))
         if thread_id:
             url = _rest_url(f"channels/{thread_id}/messages")
         else:
@@ -6376,7 +6383,8 @@ async def _standalone_send(
                             {"id": str(idx), "filename": os.path.basename(path)}
                             for idx, path in enumerate(valid_media)
                         ]
-                        starter_message = {"content": (caption or message), "attachments": attachments_meta}
+                        starter_message = {"content": (caption or message), "attachments": attachments_meta,
+                                           "allowed_mentions": mentions}
                         try:
                             files = [(f"files[{idx}]", path, os.path.basename(path))
                                      for idx, path in enumerate(valid_media)]
@@ -6390,7 +6398,8 @@ async def _standalone_send(
                         # No media: JSON POST creates the thread with the text starter.
                         data, err = await _post_paced(
                             session, thread_url, _standalone_response_json_or_error, "Discord forum thread creation error",
-                            headers=json_headers, json={"name": thread_name, "message": {"content": message}}, **_req_kw)
+                            headers=json_headers, json={"name": thread_name, "message": {"content": message,
+                                                                                        "allowed_mentions": mentions}}, **_req_kw)
                     if err:  # paced: a 429 waits retry_after and retries instead of dropping the post
                         return err
                 return forum_result(data, chat_id, len(valid_media), warnings)
@@ -6398,7 +6407,8 @@ async def _standalone_send(
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), **_sess_kw) as session:
             if message.strip() or not media_files:
                 last_data, err = await _post_paced(session, url, _standalone_response_json_or_error, "Discord API error",
-                                                   headers=json_headers, json={"content": message}, **_req_kw)
+                                                   headers=json_headers, json={"content": message,
+                                                                               "allowed_mentions": mentions}, **_req_kw)
                 if err:  # paced: a 429 waits retry_after and retries, so a long split never floods (#152012)
                     return err
             # One multipart upload per file; a MEDIA:<path> caption rides as the attachment message's
@@ -6411,14 +6421,14 @@ async def _standalone_send(
                         try:
                             data, err = await _post_paced(session, url, _standalone_response_json_or_error,
                                                           "Discord API error", headers=json_headers,
-                                                          json={"content": caption}, **_req_kw)
+                                                          json={"content": caption, "allowed_mentions": mentions}, **_req_kw)
                             if not err:
                                 last_data, caption_pending = data, False
                         except Exception:
                             logger.warning("Discord caption-fallback send failed for missing media")
                     continue
                 try:
-                    payload = {"content": caption} if caption_pending else None
+                    payload = {"content": caption, "allowed_mentions": mentions} if caption_pending else None
                     caption_pending = False
                     files = [("files[0]", media_path, os.path.basename(media_path))]
                     data, err = await _post_paced(session, url, _standalone_response_json_or_error, "Discord API error",

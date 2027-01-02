@@ -94,7 +94,7 @@ const probe = (ref?: string) => call('hermes:plugin:probe', { ref })
 const install = () => call('hermes:plugin:installDesktop', { sha: SHA, catalogName: 'accent' })
 const installed = (...rel: string[]) => path.join(home, 'desktop-plugins', 'accent', ...rel)
 
-const register = (resolveGitBinary = () => 'git', unpackGit?: () => Promise<boolean>) =>
+const register = (resolveGitBinary = async () => 'git', unpackGit?: () => Promise<boolean>) =>
   registerFsIpc({
     directoryExists: value => fs.existsSync(value),
     expandUserPath: value => value,
@@ -210,7 +210,7 @@ describe('installing a plugin on a computer without git', () => {
     let current = 'git'
     const unpackGit = vi.fn(async () => Boolean((current = real)))
     vi.stubEnv('PATH', home)
-    register(() => current, unpackGit)
+    register(async () => current, unpackGit)
     serve(() => new Response(archive({ 'accent/desktop/plugin.js': 'x' })))
     expect(await probe(SHA)).toMatchObject({ ok: true })
     expect(unpackGit).not.toHaveBeenCalled()

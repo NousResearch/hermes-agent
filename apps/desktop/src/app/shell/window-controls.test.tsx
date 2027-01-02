@@ -108,6 +108,37 @@ describe('WindowControls', () => {
     expect(cluster.className).toContain('[-webkit-app-region:no-drag]')
   })
 
+  it('keeps the native caption order under a right-to-left document direction', () => {
+    desktopWindow.hermesDesktop = { windowControls } as unknown as Window['hermesDesktop']
+    const html = window.document.documentElement
+    const previousDir = html.getAttribute('dir')
+    html.setAttribute('dir', 'rtl')
+
+    try {
+      renderControls()
+
+      const cluster = screen.getByLabelText('Window controls')
+
+      // A flex row mirrors its main axis with the inherited direction, so under
+      // <html dir="rtl"> the self-drawn - □ × cluster would read close, maximize, minimize
+      // instead of the native minimize, maximize, close. jsdom does not compute flex layout,
+      // so the direction pin itself is the observable contract the visual order follows.
+      expect(cluster.getAttribute('dir')).toBe('ltr')
+
+      const readingOrder = Array.from(
+        window.document.body.querySelectorAll<HTMLButtonElement>('[data-window-controls] button')
+      ).map(button => button.getAttribute('aria-label'))
+
+      expect(readingOrder).toEqual(['Minimize window', 'Maximize window', 'Close window'])
+    } finally {
+      if (previousDir === null) {
+        html.removeAttribute('dir')
+      } else {
+        html.setAttribute('dir', previousDir)
+      }
+    }
+  })
+
   // The utility class above is the first line; this is the cascade contract. Windows/Linux
   // hit-test drag regions before the page, so the cluster and each button must declare
   // no-drag in plain CSS too — a future utility change must not reopen the dead - □ × bug.
@@ -123,6 +154,7 @@ describe('WindowControls', () => {
     const { container } = renderControls()
 
     expect(container.querySelector('[data-window-controls]')).toBeNull()
+    expect(window.document.body.querySelector('[data-window-controls]')).toBeNull()
   })
 
   it('keeps the caption buttons live over a modal Sheet after Radix installs its outside listener', async () => {
@@ -152,7 +184,7 @@ describe('WindowControls', () => {
 
     try {
       for (const name of ['Minimize window', 'Maximize window', 'Close window']) {
-        const button = container.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)
+        const button = window.document.body.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)
 
         expect(button).not.toBeNull()
         press(button!)
@@ -195,7 +227,7 @@ describe('WindowControls', () => {
     expect(window.document.body.style.pointerEvents).toBe('none')
 
     for (const name of ['Minimize window', 'Maximize window', 'Close window']) {
-      const button = container.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)
+      const button = window.document.body.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)
 
       expect(button).not.toBeNull()
       press(button!)

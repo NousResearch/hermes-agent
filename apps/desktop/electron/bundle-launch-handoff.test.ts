@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -22,7 +23,10 @@ import {
   rewriteSystemdBundlePayloadPaths
 } from './bundle-process-handoff'
 import type { InstallStamp } from './install-stamp'
+import { readLinuxProcessInstallStamp } from './linux-appimage-guard'
 import { bundledPayload } from './payload-backend'
+
+vi.mock('electron', () => ({ ipcMain: { once: () => undefined } }))
 
 const tempDirs: string[] = []
 
@@ -111,7 +115,7 @@ describe('shouldAttemptSecondaryBundleHandoff', () => {
     ).toBe(false)
   })
 
-  it('triggers on Linux Stable AppImage only when launched from a different AppImage than the lock owner', () => {
+  it('triggers on Linux Stable AppImage only when the running copy is a different build', () => {
     const base = {
       isPackaged: true,
       installStamp: makeStableStamp(),
@@ -124,19 +128,38 @@ describe('shouldAttemptSecondaryBundleHandoff', () => {
       readLockPid: () => 4242
     }
 
-    expect(
-      shouldAttemptSecondaryBundleHandoff({
-        ...base,
-        readProcessAppImage: () => '/home/u/Apps/Hermes.AppImage'
-      })
-    ).toBe(true)
+    const facing = (owner: InstallStamp | null) =>
+      shouldAttemptSecondaryBundleHandoff({ ...base, readProcessInstallStamp: () => owner })
 
-    expect(
-      shouldAttemptSecondaryBundleHandoff({
-        ...base,
-        readProcessAppImage: () => '/home/u/Downloads/Hermes-0.25.0.AppImage'
-      })
-    ).toBe(false)
+    expect(facing(makeStableStamp({ tag: 'v0.24.0', commit: 'fedcba0987654', baseVersion: '0.24.0' }))).toBe(true)
+    expect(facing(makeStableStamp({ tag: 'v0.26.0', commit: '0123456789abc', baseVersion: '0.26.0' }))).toBe(true)
+    expect(facing(makeStableStamp())).toBe(false)
+    expect(facing(makeStableStamp({ tag: null, commit: 'fedcba0987654', payload: 'bootstrap' }))).toBe(false)
+    expect(facing(makeStableStamp({ tag: 'v0.24.0', builtAt: null }))).toBe(false)
+    expect(facing(null)).toBe(false)
+  })
+})
+
+describe.skipIf(process.platform !== 'linux')('readLinuxProcessInstallStamp', () => {
+  it('names the build a live process runs even when its environment is blank', async () => {
+    const mount = makeTempDir()
+    const stamp = makeStableStamp({ tag: 'v0.24.0' })
+    fs.mkdirSync(path.join(mount, 'resources'))
+    fs.writeFileSync(path.join(mount, 'resources', 'install-stamp.json'), JSON.stringify(stamp))
+    fs.copyFileSync(process.execPath, path.join(mount, 'Hermes Agent'))
+    fs.chmodSync(path.join(mount, 'Hermes Agent'), 0o755)
+    const owner = spawn(path.join(mount, 'Hermes Agent'), ['-e', 'setInterval(() => {}, 1000)'], { env: {}, stdio: 'ignore' })
+    await once(owner, 'spawn')
+
+    try {
+      expect(readLinuxProcessInstallStamp(owner.pid!)).toEqual(stamp)
+    } finally {
+      owner.kill('SIGKILL')
+      await once(owner, 'exit')
+    }
+
+    expect(readLinuxProcessInstallStamp(process.pid)).toBeNull()
+    expect(readLinuxProcessInstallStamp(0)).toBeNull()
   })
 })
 
@@ -894,7 +917,10 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
         root: path.join(root, 'store', '0.25.0-b', 'agent-payload'),
         commands: { hermes: newCmd },
         shim: newCmd,
-        toolsDir: path.join(root, 'store', '0.25.0-b', 'agent-payload', 'tools')
+        repoDir: path.join(root, 'store', '0.25.0-b', 'agent-payload', 'hermes-agent'),
+        toolsDir: path.join(root, 'store', '0.25.0-b', 'agent-payload', 'tools'),
+        storePython: path.join(root, 'store', '0.25.0-b', 'agent-payload', 'tools', 'python3'),
+        sitePackages: path.join(root, 'store', '0.25.0-b', 'agent-payload', 'site-packages')
       }
       const logs: string[] = []
       const link = path.join(binDir, 'hermes')
@@ -1859,12 +1885,19 @@ esac
         profiles: [{ profile: 'default', home: path.join(home, '.hermes'), db_path: path.join(home, '.hermes', 'state.db'), status: 'compatible', compatible: true, blocking_features: [], reason: 'ok' }],
         reason: 'ok'
       })
-      for (const dir of [binDir, path.dirname(oldHermes), path.dirname(mountHermes), path.dirname(durableHermes)]) {
-        fs.mkdirSync(dir, { recursive: true })
+      const pythonIn = (resources: string) => path.join(resources, 'agent-payload', 'tools', 'python', 'bin', 'python3')
+      const mountPython = pythonIn(mountResources)
+      const durablePython = pythonIn(durableResources)
+      for (const file of [oldHermes, mountHermes, mountPython, durableHermes, durablePython]) {
+        fs.mkdirSync(path.dirname(file), { recursive: true })
       }
+      fs.mkdirSync(binDir, { recursive: true })
       fs.writeFileSync(oldHermes, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
       fs.writeFileSync(mountHermes, `#!/bin/sh\n: > "${mountCalled}"\nprintf '%s\\n' '${okJson}'\n`, { mode: 0o755 })
-      fs.writeFileSync(durableHermes, `#!/bin/sh\nprintf '%s\\n' '${okJson}'\n`, { mode: 0o644 })
+      fs.copyFileSync(mountHermes, mountPython)
+      fs.writeFileSync(durablePython, `#!/bin/sh\nprintf '%s\\n' '${okJson}'\n`, { mode: 0o755 })
+      fs.copyFileSync(durablePython, durableHermes)
+      fs.chmodSync(durableHermes, 0o644)
       fs.symlinkSync(oldHermes, path.join(binDir, 'hermes'))
       fs.writeFileSync(appImage, 'canary')
       fs.writeFileSync(backupPath, 'backup')

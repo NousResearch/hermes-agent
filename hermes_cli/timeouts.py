@@ -7,6 +7,11 @@ import os
 logger = logging.getLogger(__name__)
 
 
+class FloorTimeout(float):
+    """A timeout only a built-in floor chose (no caller or config set it): where a transport honors a
+    configured provider/model timeout (Bedrock's read timeout), a longer one still wins over it."""
+
+
 def _coerce_timeout(raw: object) -> float | None:
     try:
         timeout = float(raw)

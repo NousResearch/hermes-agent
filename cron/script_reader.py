@@ -9,9 +9,9 @@ kanban dispatcher's zombie reaper) can collect the child first, and then the sta
 Output is one tag byte, then a payload:
 
 - ``T`` + script bytes: text to scan.
-- ``S``: nothing to scan (missing, unreadable, a directory, a compiled binary).
-- ``U`` + a reason code: refuse. ``size`` is over the byte limit, ``special`` is a device, FIFO or
-  socket, ``cloud`` is a FileProvider path.
+- ``S``: nothing to scan (missing, unreadable, a directory, the null device, a compiled binary).
+- ``U`` + a reason code: refuse. ``size`` is over the byte limit, ``special`` is another device, a
+  FIFO or a socket, ``cloud`` is a FileProvider path.
 
 Every result ends with ``END`` (a NUL byte, which never occurs in a result: NULs are stripped from
 script text). Anything else, including empty or cut-off output, means the read failed and the guard
@@ -66,6 +66,14 @@ def on_cloud_path(path: str) -> bool:
     return _cloud_parts(path) or _cloud_parts(resolved)
 
 
+def _is_null_device(metadata: os.stat_result) -> bool:
+    """Whether *metadata* is ``os.devnull``: executing or sourcing it runs nothing."""
+    try:
+        return stat.S_ISCHR(metadata.st_mode) and os.path.samestat(metadata, os.stat(os.devnull))
+    except OSError:
+        return False
+
+
 def read_script(path: str, byte_limit: int) -> bytes:
     """Read *path* as one tagged result (see the module docstring)."""
     if on_cloud_path(path):
@@ -83,8 +91,9 @@ def read_script(path: str, byte_limit: int) -> bytes:
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode):
             # Directories are not scripts (`fpath=(~/.docker/completions ...)` in ~/.zshrc must not
-            # block `source ~/.zshrc`, #86753). Devices, FIFOs and sockets fail closed.
-            return SKIP if stat.S_ISDIR(metadata.st_mode) else UNSAFE + REASON_SPECIAL
+            # block `source ~/.zshrc`, #86753), and the null device reads empty (`diff <(...)
+            # /dev/null`). Other devices, FIFOs and sockets fail closed.
+            return SKIP if stat.S_ISDIR(metadata.st_mode) or _is_null_device(metadata) else UNSAFE + REASON_SPECIAL
         # Sniff a prefix first so a binary is skipped without reading the rest. Not keyed on a NUL
         # byte alone: bash runs a text script straight past one (#77927).
         data = os.read(descriptor, BINARY_SNIFF_BYTES)

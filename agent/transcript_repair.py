@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent.context_compressor import _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 from agent.message_metadata import CANONICAL_ROW, DB_ROW_SNAPSHOT, copy_identity_fields
 
 

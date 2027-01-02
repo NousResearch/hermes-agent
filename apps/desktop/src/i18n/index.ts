@@ -1,4 +1,4 @@
-export { BUNDLED_LOCALES, isBundledLocale, TRANSLATIONS } from './catalog'
+export { BUNDLED_LOCALES, EN_CATALOG, isBundledLocale } from './catalog'
 export {
   getConfigDisplayLanguage,
   type I18nConfigClient,
@@ -45,5 +45,5 @@ export {
   resolveTranslations,
   unregisterAppLocaleSource
 } from './registry'
-export { runtimeTranslations, setRuntimeI18nLocale, translateNow } from './runtime'
+export { currentRuntimeLocale, runtimeTranslations, setRuntimeI18nLocale, translateNow } from './runtime'
 export type { BundledLocale, Locale, ToolTitleKey, Translations } from './types'

@@ -21,6 +21,8 @@ class _FakePool:
     def entries(self):
         return list(self._entries)
 
+    candidates = entries
+
 
 def test_dead_only_pool_is_unconfigured_across_status_autodetect_and_picker(monkeypatch):
     """#134398: status, OpenRouter auto-detect, and picker all skip DEAD-only pools while keeping EXHAUSTED eligible."""

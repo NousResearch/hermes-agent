@@ -18,11 +18,13 @@ Fresh install, no configuration — these protections are active:
 
 **Approval prompts fail closed.** If you don't respond to an approval prompt within the timeout (default 300 seconds), the command is **denied**. Walking away from your desk never silently approves anything.
 
-**A hardline blocklist is the always-on floor.** Some commands — `rm -rf /`, fork bombs, zeroing a physical disk — are refused **regardless** of approval mode, `--yolo`, or an explicit "allow always". The blocklist trips before the approval layer even sees the command, and there is no override flag.
+**A hardline blocklist is the always-on floor.** Some commands — `rm -rf /`, fork bombs, shutting the machine down — are refused **regardless** of approval mode, `--yolo`, or an explicit "allow always". The blocklist trips before the approval layer even sees the command, and there is no override flag. Erasing or formatting a disk (`mkfs`, `dd of=/dev/sda`) asks a person every time instead, also under `--yolo`, and is refused where nobody can answer.
 
 **File writes to sensitive paths are blocked.** The `write_file` and `patch` tools cannot touch OS credential stores (`~/.ssh/`, `~/.aws/`, `~/.kube/`, `/etc/sudoers`, `~/.netrc`), Hermes credential stores (`auth.json`, `.env`, pairing data), or project secret files (`.env`, `.env.local`, `.envrc`) anywhere on disk. Blocked writes return an error immediately — there is no approval prompt and no way to override from the chat UI.
 
 **Secrets are redacted from output.** `security.redact_secrets` is on by default: patterns that look like API keys, tokens, and passwords in tool output are redacted before they enter the conversation context and logs.
+
+**Credentials stay out of the prompt history.** The interactive CLI and the TUI remember what you typed in `~/.hermes/.hermes_history` for Up-arrow recall. A prompt that the redaction layer would mask (a vendor-prefixed token, a bearer header, a private key, a credential inside a URL) is answered normally but is not written to that file, and the file itself is created owner-only (`0600`). Up-arrow still brings such a prompt back until you quit. This holds even with `redact_secrets: false`. Prompts saved by an older version stay in the file, so delete it if you once pasted a key. A TUI attached to another gateway with `HERMES_TUI_GATEWAY_URL` still saves every prompt.
 
 **Your data goes only where you point it.** API calls go **only to the LLM provider you configure**. Hermes Agent does not collect telemetry, usage data, or analytics. Your conversations, memory, and skills are stored locally in `~/.hermes/`. See the [FAQ](../reference/faq.md#is-my-data-sent-anywhere).
 

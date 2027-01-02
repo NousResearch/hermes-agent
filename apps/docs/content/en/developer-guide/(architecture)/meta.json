@@ -6,7 +6,6 @@
     "../agent-loop",
     "../prompt-assembly",
     "../context-compression-and-caching",
-    "../micro-compaction",
     "../gateway-internals",
     "../gateway-session-lifecycle",
     "../gateway-local-sessions",

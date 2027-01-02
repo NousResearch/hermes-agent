@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -38,7 +39,7 @@ import contextlib
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -106,12 +107,16 @@ def _main_scoped_cfg(cfg: Any, provider: str, model: str, requested_provider: st
     model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
     if not isinstance(model_cfg, dict) or not any(k in model_cfg for k in keys):
         return cfg
-    from hermes_cli.model_normalize import normalize_model_for_provider
+    from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
+    from hermes_cli.route_identity import configured_model_base_url
 
     main_model = str(model_cfg.get("default") or "").strip()
     main_provider = _canonical_provider(str(model_cfg.get("provider") or ""))
 
-    def _norm(name: str) -> str:  # compare as the runtime names it (``custom/x`` runs as ``x``)
+    main_url = configured_model_base_url(cfg)  # both names are judged there: the providers must match too
+
+    def _norm(name: str) -> str:  # compare as the runtime names it (``custom/x`` runs as ``x``, ``ollama/x`` on Ollama)
+        name = strip_ollama_prefix(name, main_url)
         return (normalize_model_for_provider(name, main_provider or provider) or name).strip().lower()
 
     same_model = not main_model or _norm(main_model) == _norm(model or "")
@@ -121,17 +126,26 @@ def _main_scoped_cfg(cfg: Any, provider: str, model: str, requested_provider: st
     return {**cfg, "model": {k: v for k, v in model_cfg.items() if k not in keys}}
 
 
-def lookup_supports_audio(provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *, requested_provider: str = "") -> Optional[bool]:
+def lookup_supports_audio(
+    provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *,
+    requested_provider: str = "", base_url: Optional[str] = None,
+) -> Optional[bool]:
     """True/False when audio-input capability is known for the route, None when unknown."""
-    return _lookup_supports("audio", provider, model, cfg, requested_provider)
+    return _lookup_supports("audio", provider, model, cfg, requested_provider, base_url)
 
 
-def lookup_supports_video(provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *, requested_provider: str = "") -> Optional[bool]:
+def lookup_supports_video(
+    provider: str, model: str, cfg: Optional[dict[str, Any]] = None, *,
+    requested_provider: str = "", base_url: Optional[str] = None,
+) -> Optional[bool]:
     """True/False when the route is known to take (or not take) a video file, None when unknown."""
-    return _lookup_supports("video", provider, model, cfg, requested_provider)
+    return _lookup_supports("video", provider, model, cfg, requested_provider, base_url)
 
 
-def _lookup_supports(kind: str, provider: str, model: str, cfg: Optional[dict[str, Any]], requested_provider: str) -> Optional[bool]:
+def _lookup_supports(
+    kind: str, provider: str, model: str, cfg: Optional[dict[str, Any]], requested_provider: str,
+    base_url: Optional[str] = None,
+) -> Optional[bool]:
     """Order: config ``supports_<kind>`` (``model.``, ``providers.<p>.models.<m>.``, legacy
     ``custom_providers``) → the Nous Portal catalog for ``nous`` → models.dev.
     """
@@ -139,7 +153,7 @@ def _lookup_supports(kind: str, provider: str, model: str, cfg: Optional[dict[st
 
     keys = (f"supports_{kind}", kind)
     override = ir._supports_vision_override(_main_scoped_cfg(cfg, provider, model, requested_provider, keys), provider, model,
-                                            requested_provider=requested_provider, keys=keys)
+                                            requested_provider=requested_provider, keys=keys, base_url=base_url)
     if override is not None:
         return override
     canonical = ir._canonical_provider(provider)
@@ -158,7 +172,7 @@ def _lookup_supports(kind: str, provider: str, model: str, cfg: Optional[dict[st
 
 def decide_media_input_mode(
     kind: str, provider: str, model: str, cfg: Optional[dict[str, Any]], *,
-    requested_provider: str = "", api_mode: str = "",
+    requested_provider: str = "", api_mode: str = "", base_url: Optional[str] = None,
 ) -> str:
     """``"native"`` or ``"text"`` for an ``audio`` or ``video`` attachment this turn.
 
@@ -178,9 +192,11 @@ def decide_media_input_mode(
         from agent.image_routing import _lookup_supports_vision
 
         extra = {"requested_provider": requested_provider} if requested_provider else {}
+        if base_url is not None:
+            extra["base_url"] = base_url
         return "native" if _lookup_supports_vision(provider, model, cfg, **extra) is True else "text"
     if kind == "audio":
-        verdict = lookup_supports_audio(provider, model, cfg, requested_provider=requested_provider)
+        verdict = lookup_supports_audio(provider, model, cfg, requested_provider=requested_provider, base_url=base_url)
         return "native" if verdict is True else "text"
     return "text"
 
@@ -262,7 +278,7 @@ def _fmt_duration(seconds: Optional[float]) -> str:
     if seconds is None:
         return "length unknown"
     s = round(seconds)
-    return f"{seconds:.1f}s" if seconds < 60 else f"{s // 60}m{s % 60:02d}s"
+    return f"{seconds:.1f}s" if round(seconds, 1) < 60 else f"{s // 60}m{s % 60:02d}s"
 
 
 def media_duration_label(path: str | Path) -> str:
@@ -542,10 +558,12 @@ def _hint_seconds(label: str) -> Optional[float]:
     return int(m.group(1) or 0) * 60 + float(m.group(2)) if m else None
 
 
-def audio_parts_seconds(parts: list) -> list[tuple[int, float, bool]]:
+def audio_parts_seconds(parts: list, digest_of: Optional[Callable[[Any], str]] = None) -> list[tuple[int, float, bool]]:
     """``(part index, seconds, known)`` for each audio part of one message, oldest first. ``known``
     means a probed duration: recorded when this process prepared the clip, else stated by the turn's
-    ``[Audio|Video attached at: <path> | 8m00s]`` hint. Otherwise a header-aware size estimate."""
+    ``[Audio|Video attached at: <path> | 8m00s]`` hint. Otherwise a header-aware size estimate.
+    ``digest_of`` is the caller's :func:`audio_payload_digest`, when it keeps the digests."""
+    digest_of = digest_of or audio_payload_digest
     hinted = {m.group(1): _hint_seconds(m.group(2)) for p in parts if (t := _part_text(p)) for m in _MEDIA_HINT_RE.finditer(t)}
     paths = iter(audio_part_paths(parts))
     out: list[tuple[int, float, bool]] = []
@@ -553,10 +571,11 @@ def audio_parts_seconds(parts: list) -> list[tuple[int, float, bool]]:
         if not _is_audio_part(part):
             continue
         path = next(paths)
-        seconds = known_audio_part_seconds(part)
+        digest = digest_of(part)
+        seconds = _KNOWN_DURATIONS.get(digest) if digest else None
         if seconds is None and path is not None:
             seconds = hinted.get(path)
-        out.append((j, seconds, True) if seconds is not None else (j, audio_part_seconds_estimate(part), False))
+        out.append((j, seconds, True) if seconds is not None else (j, _seconds_from_size(part), False))
     return out
 
 
@@ -582,10 +601,38 @@ _CACHE_SIZE = 256
 def audio_payload_digest(part: Any) -> str:
     """sha256 of the whole base64 payload (``file_id`` for an uploaded clip; "" for a non-audio
     part). Whole-payload, never sampled: two recordings with equal length and silent ends differ."""
-    data, _ = _audio_payload(part)
-    if not data:
-        data = str(part.get("file_id") or "") if isinstance(part, dict) else ""
+    data = _digested_text(part)
     return hashlib.sha256(data.encode("utf-8", "replace")).hexdigest() if data else ""
+
+
+def _digested_text(part: Any) -> str:
+    data, _ = _audio_payload(part)
+    return data or (str(part.get("file_id") or "") if isinstance(part, dict) else "")
+
+
+class MediaDigests:
+    """Media digests of one agent's latest request, looked up by the payload strings themselves (exact, and a
+    string caches its hash), so a clip every request repeats is hashed once. :meth:`next_request` lets go of
+    the payloads the request before did not carry."""
+
+    def __init__(self) -> None:
+        self._held: dict[Any, str] = {}
+        self._used: dict[Any, str] = {}
+
+    def next_request(self) -> None:
+        self._held, self._used = self._used, {}
+
+    def _digest(self, key: Any, compute: Callable[[], str]) -> str:
+        digest = self._used.get(key) or self._held.get(key) or compute()
+        self._used[key] = digest
+        return digest
+
+    def audio(self, part: Any) -> str:
+        return self._digest(_digested_text(part), lambda: audio_payload_digest(part))
+
+    def frames(self, parts: Iterable[Any]) -> str:
+        parts = list(itertools.takewhile(_is_frame, parts))
+        return self._digest(tuple(map(_frame_url, parts)), lambda: frames_digest(parts))
 
 
 def _remember_duration(part: dict[str, Any], seconds: Optional[float]) -> None:
@@ -600,15 +647,21 @@ def _remember_duration(part: dict[str, Any], seconds: Optional[float]) -> None:
 _BUILT_VIDEOS: OrderedDict[str, tuple[str, ...]] = OrderedDict()
 
 
+def _is_frame(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type") in ("image_url", "input_image")
+
+
+def _frame_url(part: dict) -> str:
+    image = part.get("image_url")
+    return str(image.get("url") if isinstance(image, dict) else image)
+
+
 def frames_digest(parts: Iterable[Any]) -> str:
     """Digest of the run of image parts opening *parts* ("" when there is none)."""
     digest = hashlib.sha256()
     count = 0
-    for part in parts:
-        if not isinstance(part, dict) or part.get("type") not in ("image_url", "input_image"):
-            break
-        image = part.get("image_url")
-        digest.update(str(image.get("url") if isinstance(image, dict) else image).encode("utf-8", "replace") + b"\n")
+    for part in itertools.takewhile(_is_frame, parts):
+        digest.update(_frame_url(part).encode("utf-8", "replace") + b"\n")
         count += 1
     return digest.hexdigest() if count else ""
 
@@ -620,9 +673,9 @@ def remember_video_frames(path: str | Path, frames: Iterable[Any]) -> None:
         _BUILT_VIDEOS.popitem(last=False)
 
 
-def frames_came_from(path: str, parts: Iterable[Any]) -> bool:
+def frames_came_from(path: str, parts: Iterable[Any], digest_of: Optional[Callable[[Any], str]] = None) -> bool:
     """Whether the frames opening *parts* were sampled here from *path* (or a hard link to it)."""
-    built = _BUILT_VIDEOS.get(frames_digest(parts), ())
+    built = _BUILT_VIDEOS.get((digest_of or frames_digest)(parts), ())
     if path in built:
         return True
     for known in built:
@@ -680,8 +733,10 @@ def _estimated_bytes_per_second(data: str, fmt: str) -> int:
 def audio_part_seconds_estimate(part: Any) -> float:
     """Clip length from its payload alone: recorded probe duration, else a header-aware size estimate."""
     known = known_audio_part_seconds(part)
-    if known is not None:
-        return known
+    return known if known is not None else _seconds_from_size(part)
+
+
+def _seconds_from_size(part: Any) -> float:
     data, fmt = _audio_payload(part)
     if not data:
         return 0.0

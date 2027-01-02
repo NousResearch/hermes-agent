@@ -1,5 +1,7 @@
 import { USER_STOP } from '@/api/pending-stops'
+import { measuredTurnSeconds } from '@/app/session/hooks/use-message-stream/turn-length'
 import type { ClientSessionState } from '@/app/types'
+import { type ChatMessage, isTurnPrompt } from '@/lib/chat-messages'
 import { clearClarifyRequest } from '@/store/clarify'
 import { setSessionCompacting } from '@/store/compaction'
 import { ownerHoldsQueueOf } from '@/store/composer-queue'
@@ -10,6 +12,20 @@ import { clearSessionTodos } from '@/store/todos'
 import { setSessionDraftingTool } from '@/store/tool-drafting'
 
 import { finalizeStoppedMessages } from './rewind'
+
+/** The stopped turn's last reply carries how long the turn ran, as a finished one's does. A turn stopped before it
+ *  wrote anything has no reply: with no prompt on screen either, the last one there is an earlier turn's. */
+function withStoppedTurnLength(state: ClientSessionState, messages: ChatMessage[]): ChatMessage[] {
+  const durationS = state.streamId || state.sawAssistantPayload ? measuredTurnSeconds(state) : undefined
+  const at = messages.findLastIndex(message => message.role === 'assistant' && !message.hidden)
+
+  const earlier = Math.max(
+    messages.findLastIndex(isTurnPrompt),
+    state.turnLive ? messages.findIndex(message => message.id === state.turnAnchorId) : -1
+  )
+
+  return durationS === undefined || at <= earlier ? messages : messages.with(at, { ...messages[at], durationS })
+}
 
 /**
  * Stop, shared by the main chat and every split-pane tile so the two can never drift apart again.
@@ -24,7 +40,7 @@ import { finalizeStoppedMessages } from './rewind'
 export function stoppedTurnState(state: ClientSessionState): ClientSessionState {
   return {
     ...state,
-    messages: finalizeStoppedMessages(state.messages, state.streamId),
+    messages: withStoppedTurnLength(state, finalizeStoppedMessages(state.messages, state.streamId)),
     busy: false,
     awaitingResponse: false,
     streamId: null,

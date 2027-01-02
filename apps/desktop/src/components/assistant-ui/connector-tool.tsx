@@ -549,6 +549,7 @@ export function ConnectorExecution(props: ToolCallMessagePartProps) {
             innerToolName={props.toolName === 'tool_call' ? label.name : props.toolName}
             isError={Boolean(result.error) || props.isError === true}
             key={`${props.toolCallId}:${index}`}
+            labelPreview={label.preview}
             result={item}
             toolCallId={`${props.toolCallId}:${index}`}
             toolName={toolLabelTitle(label)}

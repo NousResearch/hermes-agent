@@ -176,7 +176,7 @@ def _is_whole_call_admission_rejected(result: str) -> bool:
     return (
         isinstance(data, dict)
         and data.get("status") == "rejected"
-        and data.get("reason") == "admission_failed"
+        and data.get("reason") in ("admission_failed", "queue_full")
         and "delegation_id" not in data
         and "results" not in data
     )

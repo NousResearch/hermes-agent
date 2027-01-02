@@ -76,13 +76,16 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
             return f"No pending {subsystem} write with id '{target}'."
         targets = [rec]
 
+    sizes = _store_sizes() if memory_store is not None else {}
     applied, failed, overwritten, patched, removed = 0, [], [], [], []
-    warnings = []
+    warnings, touched = [], set()
     for rec in targets:
+        rec = wa.get_pending(subsystem, rec["id"]) or rec  # an approval just above may have updated it
         ok, msg, result = _apply_one(subsystem, rec, memory_store)
         if ok:
             wa.discard_pending(subsystem, rec["id"])
             applied += 1
+            touched.add(result.get("target"))
             if result.get("cron_warning"):
                 warnings.append(f"{rec['id']}: {result['cron_warning']}")
             overwritten.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "replaced"))
@@ -91,7 +94,11 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
         else:
             failed.append(f"{rec['id']}: {msg}")
 
+    # The summary comes first: Desktop folds a long answer to its first lines.
     out = [f"Approved {applied} {subsystem} write(s)."]
+    out.extend(_size_line(store, before, memory_store.size(store))
+               for store, before in sizes.items() if store in touched)
+    out.append(f"Still waiting for approval: {len(wa.list_pending(subsystem))}")
     out.extend(warnings)
     if overwritten:
         # A memory 'replace' overwrites the WHOLE matched entry (#117952); the approver
@@ -111,6 +118,23 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
     return "\n".join(out)
 
 
+_STORE_LABELS = {"memory": "Agent notes", "user": "User profile"}
+
+
+def _store_sizes() -> dict[str, int]:
+    """Characters each memory store holds on disk. Not the live store's count: that is as old as its
+    chat, and re-reading the live store here would change what that chat's prompt is built from."""
+    from tools.memory_tool import load_on_disk_store
+    store = load_on_disk_store()
+    return {target: store.size(target)[0] for target in _STORE_LABELS}
+
+
+def _size_line(target: str, before: int, now: tuple[int, int]) -> str:
+    used, limit = now
+    return (f"{_STORE_LABELS[target]}: {before:,} \u2192 {used:,} of {limit:,} characters "
+            f"({max(limit - used, 0):,} free)")
+
+
 def _changed_entries(result: dict, kind: str) -> list[str]:
     """Full text of every entry a memory write changed, single-op or batch shape."""
     single = result.get(f"{kind}_entry")
@@ -120,11 +144,18 @@ def _changed_entries(result: dict, kind: str) -> list[str]:
     return ([single] if single else []) + [batch[k] for k in sorted(batch, key=int)]
 
 
+_DESTRUCTIVE_VERBS = {"patch": "patches", "replace": "replaces", "remove": "removes"}
+
+
 def _matched_entries(payload) -> list[str]:
-    """The full entry each staged memory replace/remove is pinned to: the summary shows only
+    """The full entry each staged memory destructive op is pinned to: the summary names only
     the old_text search string, and approval applies to this entry, not to that search."""
     from tools.memory_tool import destructive_ops
-    return [f"{op['action']}s entry: {op['matched_entry']}" if op.get("matched_entry")
+
+    def verb(action: str) -> str:
+        return _DESTRUCTIVE_VERBS.get(action, f"{action}s")
+
+    return [f"{verb(op['action'])} entry: {op['matched_entry']}" if op.get("matched_entry")
             else f"{op['action']}: unpinned legacy target \u2014 reject and recreate before approving"
             for op in destructive_ops(payload)]
 

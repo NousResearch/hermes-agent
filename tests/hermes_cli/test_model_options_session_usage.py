@@ -68,6 +68,42 @@ def row(key, url, provider="openrouter"):
     return result.get("usage")
 
 
+def test_picker_keeps_primary_selection_but_reads_usage_on_the_serving_route(calls, bound_mirror, monkeypatch):
+    from hermes_cli import inventory
+    from tui_gateway.contracts.config_free_tier_control import ModelOptionsResult
+
+    primary = {"model": "picked", "provider": "custom", "requested_provider": "custom:mirror",
+               "base_url": MIRROR, "api_key": B}
+    agent = SimpleNamespace(provider="openrouter", model="backup", base_url=NATIVE, api_key=A,
+                            _provider_fallback_active=True, _primary_runtime=primary)
+    ctx = _model_picker_context(agent)
+    assert (ctx.current_model, ctx.current_provider, ctx.current_base_url) == ("picked", "custom:mirror", MIRROR)
+    assert (agent.model, agent.provider) == ("backup", "openrouter")
+    monkeypatch.setattr("hermes_cli.model_switch.list_authenticated_providers", lambda **kw: [])
+    monkeypatch.setattr(inventory, "_prewarm_pricing_async", lambda *a, **kw: None)
+    payload = inventory.build_model_options_payload(ctx)
+    ModelOptionsResult.model_validate(payload)
+    assert (payload["model"], payload["provider"]) == ("picked", "custom:mirror")
+    assert payload["serving_fallback"] == {"model": "backup", "provider": "openrouter"}
+    assert not any(secret in json.dumps(payload) for secret in (A, B))
+    _apply_usage([{"slug": "openrouter", "authenticated": True}], context=ctx)
+    join()
+    assert calls == [(NATIVE, A, "credits"), (NATIVE, A, "key")]
+
+
+def test_picker_only_uses_a_complete_provider_fallback_selection(calls):
+    agent = SimpleNamespace(provider="openrouter", model="current", base_url=NATIVE, api_key=A,
+                            _fallback_activated=True, _provider_fallback_active=False,
+                            _primary_runtime={"model": "old", "provider": "other"})
+    assert _model_picker_context(agent).current_model == "current"
+    agent._provider_fallback_active = True
+    agent._primary_runtime = {"model": "incomplete"}
+    assert _model_picker_context(agent).current_model == "current"
+    agent._primary_runtime = {"model": "current", "provider": "other", "base_url": None}
+    ctx = _model_picker_context(agent)
+    assert (ctx.current_model, ctx.current_provider, ctx.current_base_url) == ("current", "other", "")
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_session_switches_do_not_inherit_another_route_or_poll_ambient(calls, reverse, bound_mirror):
     routes = [(B, NATIVE, 23), (B, MIRROR, 55), (A, NATIVE, 92)]

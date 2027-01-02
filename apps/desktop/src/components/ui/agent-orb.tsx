@@ -78,6 +78,7 @@ export function AgentOrb({
       data-avatar-index={resolved.image ? undefined : resolved.index}
       data-inverted={resolved.inverted && !resolved.image ? 'true' : undefined}
       data-mask={resolved.mask.id}
+      data-photo={resolved.image ? '' : undefined}
       data-slot="agent-orb"
       style={style}
     >

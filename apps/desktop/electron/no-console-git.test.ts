@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { ChildProcess, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import { connect } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-import { expect, test, vi } from 'vitest'
+import { buildSync } from 'esbuild'
+import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 
 import { windowsGitCandidates, windowsGitEnv } from './git-binary-candidates'
+import { registerGitIpc } from './git-ipc'
 import {
   CREATE_NO_WINDOW,
   execGit,
@@ -19,15 +22,112 @@ import {
   setNoConsoleGitRoots,
   simpleGitBinary
 } from './no-console-git'
+import { binaryRuns } from './select-runnable-binary'
 
+const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => Promise<unknown>>())
+vi.mock('electron', () => ({
+  ipcMain: { handle: (name: string, handler: (...args: unknown[]) => Promise<unknown>) => handlers.set(name, handler) }
+}))
+
+const python =
+  process.env.HERMES_TEST_PYTHON || process.env.HERMES_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
 const gitArgs = ['-c', 'windows.appendAtomically=false', 'merge-base', '--is-ancestor', 'origin/main', 'HEAD']
 const gitBin = 'C:\\Program Files\\Git\\cmd\\git.exe'
+
+// Exercise the production worker, including the timeout, output cap and
+// app-quit tests below. It has its own Node module and child process state.
+let workerSource: string
+beforeAll(() => {
+  if (process.platform === 'win32') {
+    workerSource = buildSync({
+      entryPoints: [fileURLToPath(new URL('./git-worker.ts', import.meta.url))],
+      platform: 'node',
+      target: 'node20',
+      format: 'cjs',
+      bundle: true,
+      write: false,
+      minify: true
+    }).outputFiles[0].text
+    vi.stubGlobal('__HERMES_GIT_WORKER__', workerSource)
+  }
+})
+
+afterAll(() => {
+  killTimedGitChildren()
+  vi.unstubAllGlobals()
+})
+
+function registerReads(cwd: string) {
+  registerGitIpc({
+    resolveGitBinary: async () => 'git',
+    resolveGhBinary: async () => process.execPath,
+    root: cwd,
+    primaryProfileKey: () => 'default',
+    windowConnectionRoutes: new Map()
+  })
+  return (name: string, ...args: string[]) => handlers.get('hermes:git:' + name)!({}, cwd, ...args)
+}
+
+test.runIf(process.platform === 'win32')(
+  'Windows status and PR lookups return live results without starting children on the caller',
+  async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'git-worker-'))
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, windowsHide: true, stdio: 'pipe' })
+    const invoke = registerReads(cwd)
+
+    try {
+      git('init', '-b', 'main')
+      fs.writeFileSync(path.join(cwd, 'tracked.txt'), 'first\n')
+      // Node stands in for gh. No network or credentials are needed.
+      fs.writeFileSync(path.join(cwd, 'auth'), 'process.exit(0)')
+      fs.writeFileSync(path.join(cwd, 'pr'), 'console.log(JSON.stringify({url:"https://example.invalid/1",number:1}))')
+      git('add', '.')
+      git(
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '-m',
+        'initial'
+      )
+      const head = git('rev-parse', 'HEAD').toString().trim()
+      fs.appendFileSync(path.join(cwd, 'tracked.txt'), 'second\n')
+      const launches = vi.spyOn(ChildProcess.prototype, 'emit')
+      try {
+        expect(await binaryRuns(process.execPath)).toBe(true)
+        const [status, ship, diff] = await Promise.all([
+          invoke('repoStatus'),
+          invoke('review:shipInfo'),
+          invoke('fileDiff', 'tracked.txt')
+        ])
+        expect(status).toMatchObject({ branch: 'main', changed: 1, added: 1 })
+        expect(ship).toMatchObject({ ghReady: true, pr: { number: 1 } })
+        expect(diff).toContain('+second')
+        const current = await execGit('git', ['rev-parse', 'HEAD'], { cwd })
+        expect(current.code).toBe(0)
+        expect(current.stdout.trim()).toBe(head)
+        fs.writeFileSync(path.join(cwd, 'new.txt'), 'new\n')
+        expect(await invoke('repoStatus')).toMatchObject({ changed: 2, untracked: 1 })
+        expect(launches).not.toHaveBeenCalledWith('spawn')
+      } finally {
+        launches.mockRestore()
+      }
+    } finally {
+      handlers.clear()
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  },
+  60_000
+)
 
 // A node "git" that spawns a grandchild owning a TCP listener, then hangs:
 // the listener only goes away if the whole tree is killed.
 function hangingTreeFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-timeout-'))
-  const pids = path.join(dir, 'pids.json')
+  const ready = path.join(dir, 'ready.json')
   const fixture = path.join(dir, 'hang.cjs')
 
   fs.writeFileSync(
@@ -37,18 +137,21 @@ function hangingTreeFixture() {
     const worker = String.raw\`const fs = require('node:fs');
       const server = require('node:net').createServer(socket => socket.end());
       server.listen(0, '127.0.0.1', () => {
-        fs.writeFileSync(process.argv[1] + '.tmp',
-          JSON.stringify({ pids: [Number(process.argv[2]), process.pid], port: server.address().port }));
+        fs.writeFileSync(process.argv[1] + '.tmp', JSON.stringify({ port: server.address().port }));
         fs.renameSync(process.argv[1] + '.tmp', process.argv[1]);
+        // A failing test releases its own fixture by removing the marker.
+        setInterval(() => { if (!fs.existsSync(process.argv[1])) process.exit(0) }, 250).unref();
       });\`;
-    spawn(process.execPath, ['-e', worker, process.argv[2], String(process.pid)], { stdio: 'inherit' });
-    setInterval(() => {}, 1000);
+    spawn(process.execPath, ['-e', worker, process.argv[2]], { stdio: 'inherit', windowsHide: true });
   `
   )
 
   if (process.platform === 'win32') {
-    const python = execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim()
-    vi.stubEnv('HERMES_DESKTOP_PYTHON', python)
+    const exe = execFileSync(python, ['-c', 'import sys; print(sys.executable)'], {
+      encoding: 'utf8',
+      windowsHide: true
+    }).trim()
+    vi.stubEnv('HERMES_DESKTOP_PYTHON', exe)
   }
 
   const listening = (port: number): Promise<boolean> =>
@@ -66,27 +169,17 @@ function hangingTreeFixture() {
     })
 
   const port = async (): Promise<number> => {
-    await vi.waitFor(() => expect(fs.existsSync(pids)).toBe(true), { timeout: 5000 })
+    await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true), { timeout: 5000 })
 
-    return JSON.parse(fs.readFileSync(pids, 'utf8')).port
+    return JSON.parse(fs.readFileSync(ready, 'utf8')).port
   }
 
   const cleanup = () => {
-    if (fs.existsSync(pids)) {
-      for (const pid of JSON.parse(fs.readFileSync(pids, 'utf8')).pids) {
-        try {
-          process.kill(pid, 'SIGKILL')
-        } catch {
-          /* already reaped */
-        }
-      }
-    }
-
     vi.unstubAllEnvs()
     fs.rmSync(dir, { recursive: true, force: true })
   }
 
-  return { args: [fixture, pids], cleanup, listening, port }
+  return { args: [fixture, ready], dir, cleanup, listening, port }
 }
 
 test('a timed-out git command reaps descendants, including the Windows Python host', async () => {
@@ -149,6 +242,63 @@ test('app quit kills a timed git command still running, descendants included', a
     tree.cleanup()
   }
 }, 20_000)
+
+test.runIf(process.platform === 'win32')('quit reaps a pending gh read and its descendants', async () => {
+  const tree = hangingTreeFixture()
+  const invoke = registerReads(tree.dir)
+  try {
+    fs.writeFileSync(
+      path.join(tree.dir, 'auth'),
+      `process.argv[2] = ${JSON.stringify(tree.args[1])}; require('./hang.cjs')`
+    )
+    const pending = invoke('review:shipInfo').catch(error => error)
+    const port = await tree.port()
+    expect(await tree.listening(port)).toBe(true)
+    killTimedGitChildren()
+    await vi.waitFor(async () => expect(await tree.listening(port)).toBe(false), { timeout: 3000 })
+    expect(await pending).toBeInstanceOf(Error)
+  } finally {
+    handlers.clear()
+    tree.cleanup()
+  }
+})
+
+test.runIf(process.platform === 'win32')(
+  'a worker failure reaps its tree and the next read starts afresh',
+  async () => {
+    killTimedGitChildren()
+    const tree = hangingTreeFixture()
+    const trigger = path.join(tree.dir, 'fail')
+    try {
+      // Crash only once the grandchild is listening. This failure is outside
+      // the worker's request handler and never sends the normal quit message.
+      vi.stubGlobal(
+        '__HERMES_GIT_WORKER__',
+        workerSource +
+          `
+      ;setInterval(() => {
+        if (require('node:fs').existsSync(${JSON.stringify(trigger)})) throw new Error('worker fault')
+      }, 20)
+    `
+      )
+      const failed = expect(execGit(process.execPath, tree.args, { timeoutMs: 60_000 })).rejects.toThrow('worker fault')
+      const port = await tree.port()
+      expect(await tree.listening(port)).toBe(true)
+      fs.writeFileSync(trigger, '')
+      await failed
+      await vi.waitFor(async () => expect(await tree.listening(port)).toBe(false), { timeout: 3000 })
+      vi.stubGlobal('__HERMES_GIT_WORKER__', workerSource)
+      await expect(execGit('git', ['--version'])).resolves.toMatchObject({
+        code: 0,
+        stdout: expect.stringMatching(/^git version/)
+      })
+    } finally {
+      vi.stubGlobal('__HERMES_GIT_WORKER__', workerSource)
+      killTimedGitChildren()
+      tree.cleanup()
+    }
+  }
+)
 
 test('windows git spawn uses a CREATE_NO_WINDOW host and does not rewrite git argv', () => {
   const plan = planNoConsoleGitSpawn({
@@ -310,8 +460,9 @@ test('host script forwards git argv unchanged and sets CREATE_NO_WINDOW', () => 
 
     fs.writeFileSync(script, NO_CONSOLE_GIT_SCRIPT)
 
-    const out = execFileSync('python3', [script, ...gitArgs], {
+    const out = execFileSync(python, [script, ...gitArgs], {
       encoding: 'utf8',
+      windowsHide: true,
       env: {
         ...process.env,
         HERMES_GIT_ARGV0: JSON.stringify(gitBin),
@@ -328,3 +479,22 @@ test('host script forwards git argv unchanged and sets CREATE_NO_WINDOW', () => 
     fs.rmSync(dir, { force: true, recursive: true })
   }
 })
+
+test.runIf(process.platform === 'win32')(
+  'a git request at quit still reaches the promise rejection handler',
+  async () => {
+    const git = await import('./no-console-git')
+    vi.stubGlobal('__HERMES_GIT_WORKER__', workerSource)
+    try {
+      await git.stopGitWorkerForQuit()
+      await expect(
+        git.execGit('git', ['status']).then(
+          () => 'ok',
+          () => 'fallback'
+        )
+      ).resolves.toBe('fallback')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+)

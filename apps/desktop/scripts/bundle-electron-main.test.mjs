@@ -82,15 +82,22 @@ function launch(env, config, extraEnv = {}, args = ['.']) {
     writeFileSync(join(home, 'config.yaml'), config)
   }
 
+  // The preloaded Linux resolver expects POSIX paths. On Windows this
+  // fixture and its cwd share a drive, and os.homedir() uses USERPROFILE.
+  const homes = { HERMES_HOME: home, ...extraEnv }
+  if (process.platform === 'win32') {
+    homes.HERMES_HOME = homes.HERMES_HOME.replace(/^[a-z]:/i, '').replaceAll('\\', '/')
+    homes.USERPROFILE = homes.HOME || home
+  }
+
   const out = execFileSync(process.execPath, [bundle, ...args], {
     cwd: root,
     encoding: 'utf8',
     env: {
       PATH: process.env.PATH,
-      HERMES_HOME: home,
       NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
       ...env,
-      ...extraEnv
+      ...homes
     }
   })
 

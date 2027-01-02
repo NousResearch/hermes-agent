@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 
+import { gitWorker } from './no-console-git'
+
 export interface RunnableBinaryOptions {
   /** Ordered candidate absolute paths, highest preference first. */
   candidates: string[]
@@ -45,6 +47,11 @@ export async function selectRunnableBinary(opts: RunnableBinaryOptions): Promise
 // Keep the existing five-second budget without holding Electron's event loop.
 export async function binaryRuns(candidate: string): Promise<boolean> {
   try {
+    const background = gitWorker()
+    if (background) {
+      return await background.run('binaryRuns', candidate)
+    }
+
     const child = spawn(candidate, ['--version'], { stdio: 'ignore', timeout: 5000, windowsHide: true })
     const [code] = await once(child, 'close')
 

@@ -808,6 +808,7 @@ import {
   shouldSurfaceErrorForRendererStackCookieCrashLoop,
   writeGpuStackCookieMarker
 } from './windows-stack-cookie-fallback'
+import { workerQuitTask } from './worker-quit'
 import { firstWorkspaceDir, isPackagedInstallPath as isPackagedInstallPathUnderRoots } from './workspace-cwd'
 import { readWslWindowsClipboardImage } from './wsl-clipboard-image'
 import { resolvePickerDefaultPath, setActiveGatewayProfile, setWslBridgeProfileState } from './wsl-path-bridge'
@@ -10205,9 +10206,8 @@ function reapInstallRootedStragglers(excludePids: number[]): void {
   }
 }
 
-// Closing Desktop never stops the detached gateway: only processes this app
-// still owns are torn down, and the straggler reap protects every live Hermes
-// runtime tree (package-process-reap.ts).
+// Tear down only app-owned children. The detached gateway and other live
+// runtimes stay protected by package-process-reap.ts.
 const backendShutdown = createBackendShutdownCoordinator(async (): Promise<void> => {
   const ownedChildren = IS_WINDOWS ? collectOwnedBackendChildren() : []
   const localShutdown = localBackendLifecycle.shutdown()
@@ -10263,7 +10263,7 @@ async function exitAfterBackendShutdown(code) {
     // Already logged by backendShutdown; the exit must still happen.
   }
 
-  // app.exit() skips will-quit, and every in-app relaunch lands here.
+  await workerQuitTask(rememberLog).run() // app.exit() skips before-quit and will-quit.
   killTimedGitChildren()
   relauncher.exit(code)
 }
@@ -14988,8 +14988,7 @@ app.on('before-quit', () => {
   }
 })
 
-// Close the pooled keep-alive sockets on quit so lingering connections can't
-// hold the event loop open or leak FDs past app teardown.
+// Close pooled sockets so lingering connections cannot outlive app teardown.
 app.on('will-quit', () => {
   closeGatewayTicketBridges()
   killTimedGitChildren()
@@ -16533,7 +16532,8 @@ app.on('before-quit', event => {
     sshConnections.size > 0 || sshBootstrapCoordinator.promises().length > 0 || sshTeardowns.hasPending()
 
   const teardownTasks: QuitTeardownTask[] = [
-    { run: (): Promise<void> => backendShutdown.run(), waitForCompletion: backendNeedsWait }
+    { run: (): Promise<void> => backendShutdown.run(), waitForCompletion: backendNeedsWait },
+    workerQuitTask(rememberLog)
   ]
 
   if (sshNeedsWait) {

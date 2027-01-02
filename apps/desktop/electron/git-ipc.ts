@@ -7,7 +7,9 @@ import { ipcMain } from 'electron'
 
 import type * as GitRepoScan from './git-repo-scan'
 import type * as GitReviewOps from './git-review-ops'
+import type { GitOperations } from './git-worker'
 import type * as GitWorktreeOps from './git-worktree-ops'
+import { gitWorker } from './no-console-git'
 
 let gitReviewOpsPromise: Promise<typeof GitReviewOps> | undefined
 let gitWorktreeOpsPromise: Promise<typeof GitWorktreeOps> | undefined
@@ -42,6 +44,19 @@ export interface GitIpcDeps {
 
 export function registerGitIpc(deps: GitIpcDeps) {
   const { resolveGitBinary, resolveGhBinary } = deps
+
+  // simple-git creates its own child processes. Move the whole read,
+  // including the Git config probes and any gh calls, off Electron main.
+  async function read<K extends keyof GitOperations & keyof typeof GitReviewOps>(
+    method: K,
+    ...args: Parameters<GitOperations[K]>
+  ) {
+    const background = gitWorker()
+    if (background) {
+      return background.run(method, ...args)
+    }
+    return Reflect.apply((await loadReviewOps())[method], undefined, args)
+  }
 
   // Git-driven worktree management ("Start work" flow). Errors surface to the
   // renderer as rejected promises so it can toast a friendly message.
@@ -80,21 +95,21 @@ export function registerGitIpc(deps: GitIpcDeps) {
   // composer coding rail. Returns null on a non-repo / remote backend so the rail
   // hides cleanly rather than erroring.
   ipcMain.handle('hermes:git:repoStatus', async (_event, repoPath) =>
-    (await loadReviewOps()).repoStatus(repoPath, await resolveGitBinary())
+    read('repoStatus', repoPath, await resolveGitBinary())
   )
 
   // Codex-style review pane: list changed files for a scope, fetch one file's
   // unified diff, and stage / unstage / revert. Reads return empty on failure;
   // mutations reject so the renderer can toast.
   ipcMain.handle('hermes:git:review:list', async (_event, repoPath, scope, baseRef) =>
-    (await loadReviewOps()).reviewList(repoPath, scope, baseRef, await resolveGitBinary())
+    read('reviewList', repoPath, scope, baseRef, await resolveGitBinary())
   )
   ipcMain.handle('hermes:git:review:diff', async (_event, repoPath, filePath, scope, baseRef, staged) =>
-    (await loadReviewOps()).reviewDiff(repoPath, filePath, scope, baseRef, staged, await resolveGitBinary())
+    read('reviewDiff', repoPath, filePath, scope, baseRef, staged, await resolveGitBinary())
   )
   // Working-tree-vs-HEAD diff for one file (the preview's "show the diff" view).
   ipcMain.handle('hermes:git:fileDiff', async (_event, repoPath, filePath) =>
-    (await loadReviewOps()).fileDiffVsHead(repoPath, filePath, await resolveGitBinary())
+    read('fileDiffVsHead', repoPath, filePath, await resolveGitBinary())
   )
   ipcMain.handle('hermes:git:review:stage', async (_event, repoPath, filePath) =>
     (await loadReviewOps()).reviewStage(repoPath, filePath ?? null, await resolveGitBinary())
@@ -106,7 +121,7 @@ export function registerGitIpc(deps: GitIpcDeps) {
     (await loadReviewOps()).reviewRevert(repoPath, filePath ?? null, await resolveGitBinary())
   )
   ipcMain.handle('hermes:git:review:revParse', async (_event, repoPath, ref) =>
-    (await loadReviewOps()).reviewRevParse(repoPath, ref, await resolveGitBinary())
+    read('reviewRevParse', repoPath, ref, await resolveGitBinary())
   )
   ipcMain.handle('hermes:git:review:commit', async (_event, repoPath, message, push) =>
     (await loadReviewOps()).reviewCommit(repoPath, message, Boolean(push), await resolveGitBinary())
@@ -118,10 +133,10 @@ export function registerGitIpc(deps: GitIpcDeps) {
     (await loadReviewOps()).reviewPush(repoPath, await resolveGitBinary())
   )
   ipcMain.handle('hermes:git:review:shipInfo', async (_event, repoPath) =>
-    (await loadReviewOps()).reviewShipInfo(repoPath, await resolveGhBinary(), await resolveGitBinary())
+    read('reviewShipInfo', repoPath, await resolveGhBinary(), await resolveGitBinary())
   )
   ipcMain.handle('hermes:git:review:prList', async (_event, repoPath, branches, numbers) =>
-    (await loadReviewOps()).reviewPrList(repoPath, await resolveGhBinary(), branches, numbers, await resolveGitBinary())
+    read('reviewPrList', repoPath, await resolveGhBinary(), branches, numbers, await resolveGitBinary())
   )
   ipcMain.handle('hermes:git:review:createPr', async (_event, repoPath) =>
     (await loadReviewOps()).reviewCreatePr(repoPath, await resolveGitBinary(), await resolveGhBinary())

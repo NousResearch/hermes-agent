@@ -15,7 +15,11 @@ import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
 import { fileExists } from './fs-probes'
+import { GitWorker } from './git-worker-client'
 import type { PayloadInfo } from './payload-backend'
+import { waitForWorkerExit } from './worker-exit'
+
+declare const __HERMES_GIT_WORKER__: string
 
 export const CREATE_NO_WINDOW = 0x08000000
 
@@ -56,6 +60,8 @@ type GitPayload = Pick<PayloadInfo, 'toolsDir' | 'storePython'>
 
 let configuredRoots: string[] = []
 let configuredPayload: GitPayload | null = null
+let worker: GitWorker | undefined
+let shuttingDown = false
 
 export function setNoConsoleGitRoots(
   roots: Array<string | null | undefined | false>,
@@ -63,6 +69,30 @@ export function setNoConsoleGitRoots(
 ) {
   configuredRoots = roots.filter((root): root is string => Boolean(root))
   configuredPayload = payload
+}
+
+// Windows waits synchronously in CreateProcess even for asynchronous spawn().
+// The worker bundle has no such define, so calls within it run directly.
+export function gitWorker(): GitWorker | undefined {
+  if (process.platform !== 'win32' || typeof __HERMES_GIT_WORKER__ !== 'string') {
+    return undefined
+  }
+  if (shuttingDown) {
+    throw new Error('Git worker is shutting down')
+  }
+  if (!worker) {
+    const host = configuredPayload && {
+      toolsDir: configuredPayload.toolsDir,
+      storePython: configuredPayload.storePython
+    }
+    const current = new GitWorker(__HERMES_GIT_WORKER__, [configuredRoots, host], () => {
+      if (worker === current) {
+        worker = undefined
+      }
+    })
+    worker = current
+  }
+  return worker
 }
 
 // An external venv can see MSIX Git but fail to start it (WinError 5). Only the stamped
@@ -310,8 +340,22 @@ function killGroup(child: ChildProcess & { pid: number }): void {
   }
 }
 
-/** Kill every timed git command still running, with its descendants. For app quit. */
-export function killTimedGitChildren(): void {
+export const gitWorkerActive = () => worker !== undefined
+
+export async function stopGitWorkerForQuit(): Promise<void> {
+  shuttingDown = true
+  if (worker) {
+    await waitForWorkerExit(worker.stop(), 'Git worker failed to stop on quit')
+  }
+}
+
+/** Reap outstanding Git commands and Windows worker-owned reads, with their descendants, at quit. */
+export function killTimedGitChildren(workerChildren?: Iterable<ChildProcess>): void {
+  void worker?.stop()
+  worker = undefined
+  for (const child of workerChildren ?? []) {
+    timedChildren.add(child)
+  }
   const live = [...timedChildren].filter(hasTreeToKill)
   timedChildren.clear()
 
@@ -336,11 +380,16 @@ export function killTimedGitChildren(): void {
   }
 }
 
-export function execGit(
+export async function execGit(
   gitBin: string,
   args: string[],
   options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; maxOutputBytes?: number } = {}
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const background = gitWorker()
+  if (background) {
+    return background.run('execGit', gitBin, args, options)
+  }
+
   const bounded = Boolean(options.timeoutMs || options.maxOutputBytes)
 
   const spec = hiddenGitSpawnSpec(gitBin, args, {

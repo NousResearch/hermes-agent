@@ -6,6 +6,7 @@
 
 import { runAppInstallerChecker } from '../appinstaller-checker'
 import { holdGatewayTicketBridges, releaseGatewayTicketBridges } from '../local-gateway-python'
+import { WORKER_EXIT_MS } from '../worker-exit'
 
 import { packageGatewayPauseRecord } from './relaunch-waiter'
 import { UpdateFailure } from './update-failure'
@@ -22,8 +23,10 @@ const ACTIVE_WORK_TIMEOUT_MS = 5_000
 export const STORE_PAUSE_TIMEOUT_MS = PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS.pause + STORE_GATEWAY_EXIT_WAIT_SECONDS * 1000
 /** The longest the Microsoft Store download or install step may take. */
 export const STORE_INSTALL_TIMEOUT_MS = 1_830_000
-/** The relaunch waiter outlives the pause and the install, with a minute to spare for quitting. */
-export const STORE_RELAUNCH_WAITER_SECONDS = Math.ceil((STORE_PAUSE_TIMEOUT_MS + STORE_INSTALL_TIMEOUT_MS) / 1000) + 60
+// The waiter starts before ticket retirement. A separate Git launch may
+// still be finishing at quit, after the pause and the install have run.
+export const STORE_RELAUNCH_WAITER_SECONDS =
+  Math.ceil((2 * WORKER_EXIT_MS + STORE_PAUSE_TIMEOUT_MS + STORE_INSTALL_TIMEOUT_MS) / 1000) + 60
 
 export interface PackageUpdateGatewaysDeps {
   python: string
@@ -107,7 +110,7 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       await deps.teardown()
       // The app's ticket helper runs the payload's python.exe, so it holds the package like a gateway
       // does, and nothing but this app ends it. Held until restore: a retried request could start it again.
-      holdGatewayTicketBridges()
+      await holdGatewayTicketBridges()
 
       if (!wait) {
         await call('pause', ['--owner-pid', String(deps.ownerPid)])

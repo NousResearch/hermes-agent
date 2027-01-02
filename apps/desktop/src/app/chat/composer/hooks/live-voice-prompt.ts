@@ -59,34 +59,62 @@ const words = (text: string) =>
     .filter(Boolean)
 
 /** Openers skipped before a part's first real word ("And about how long…", "Remind me, what…"). */
-const OPENERS = new Set('about also and but cool hey me nice now oh ok okay remind so tell then um uh well'.split(' '))
+const OPENERS = new Set(
+  (
+    'about also and but cool hey me nice now oh ok okay remind so tell then um uh well ' +
+    'allora beh buongiorno buonasera ciao salve scusa senti'
+  ).split(' ')
+)
 const WH = /^(?:what|what's|whats|who|who's|whom|whose|where|where's|when|when's|why|how|how's|which)$/
 /** "Can you find a restaurant": a request phrased as a question, never the voice's to answer. */
 const ASKS_FOR_WORK = /^(?:can|could|would|will) (?:you|we)\b|^(?:please|do you mind)\b/
 const AUX = /^(?:is|isn't|are|aren't|was|were|do|does|did|can|could|will|would|should|shall|may|might|has|have|am)$/
+
+const ITALIAN_WH = /^(?:chi|che|cosa|cos'è|qual[ei]?|quando|dove|dov'è|perch[ée]|quant[oaie]|com'è)$/
+/** Bare "come" also starts English requests ("Come up with a plan"). */
+const ITALIAN_HOW = /^come (?:stai|sta|va|mai|si|ti|faccio|funziona|posso)\b/
+/** A trailing '?' can leave the request inside the same part ("Chi sei e puoi prenotare?"). */
+const ITALIAN_WORK = /(?:^| )(?:puoi|potresti|riesci|vorresti|per favore|ti dispiace)(?: |$)/
+const JOINED_COMMAND =
+  /(?:^| )(?:e|anche|poi) (?:prenota|cerca|trova|controlla|manda|scrivi|crea|imposta|ricordami)(?: |$)/
+
+function italianQuestion(first: string, phrase: string, marked: boolean): boolean {
+  // Without a question mark, "sei persone" (six people) and "è per due" can be booking details.
+  const auxiliary = first === 'hai' || first === "c'è" || (marked && (first === 'è' || first === 'sei'))
+
+  return (
+    (auxiliary || ITALIAN_WH.test(first) || ITALIAN_HOW.test(phrase)) &&
+    !ITALIAN_WORK.test(phrase) &&
+    !JOINED_COMMAND.test(phrase)
+  )
+}
 
 /** "Hi", "Thanks!", "Hey, quick one to start": words that ask nothing of anyone. */
 const REACTIONS = new Set(
   (
     'afternoon all alright awesome bye cheers cool evening first good goodbye got great hello hey hi ' +
     'hiya it later morning nice night no nope ok okay oh one perfect please question quick right see so ' +
-    'start sure thank thanks thing to well wow yeah yep yes you'
+    'start sure thank thanks thing to well wow yeah yep yes you ' +
+    'arrivederci buongiorno buonanotte buonasera ciao grazie salve'
   ).split(' ')
 )
 
 /** Sentences, each kept with its end mark. */
 const SENTENCE_RE = /[^.!?;:]+[.!?;:]*/g
-/** Parts of an unpunctuated sentence joined by "and" / "also" / "then" ("What's two plus two, and
- *  book a table at Nopa" is two): GPT-Live's input transcript drops the marks that would tell. */
-const JOIN_RE = /\b(?:and|also|then)\b/i
+/** Split only standalone joiners. In particular, the Italian "e" must leave "e-mail" intact. */
+const JOIN_RE = /(?<![\p{L}\p{N}'’-])(?:and|also|then|e|anche|poi)(?![\p{L}\p{N}'’-])/iu
 
 /** One thing said each: a sentence that ends in a question mark is one question ("What's the
  *  difference between TCP and UDP?"); any other sentence splits at its joining words. */
-function parts(text: string): string[][] {
-  return (clean(text).match(SENTENCE_RE) ?? [])
-    .flatMap(sentence => (sentence.trim().endsWith('?') ? [sentence] : sentence.split(JOIN_RE)))
-    .map(words)
-    .filter(part => part.length)
+function parts(text: string): { spoken: string[]; marked: boolean }[] {
+  return (clean(text).normalize('NFC').match(SENTENCE_RE) ?? [])
+    .flatMap(sentence => {
+      const marked = sentence.trim().endsWith('?')
+      const clauses = marked ? [sentence] : sentence.split(JOIN_RE)
+
+      return clauses.map(part => ({ spoken: words(part), marked }))
+    })
+    .filter(part => part.spoken.length)
 }
 
 /** Every part of the user's words is a question ("What's the tallest mountain in Japan", with or
@@ -97,12 +125,18 @@ function onlyAsks(text: string): boolean {
 
   return (
     said.length > 0 &&
-    said.every(spoken => {
+    said.every(({ spoken, marked }) => {
       const start = spoken.findIndex(word => !OPENERS.has(word))
       const first = spoken[start] ?? ''
-      const asked = (WH.test(first) || AUX.test(first)) && !ASKS_FOR_WORK.test(spoken.slice(start).join(' '))
+      const phrase = spoken.slice(start).join(' ')
+      const english = (WH.test(first) || AUX.test(first)) && !ASKS_FOR_WORK.test(phrase)
 
-      return asked || spoken.every(word => REACTIONS.has(word))
+      return (
+        english ||
+        italianQuestion(first, phrase, marked) ||
+        phrase === 'grazie mille' ||
+        spoken.every(word => REACTIONS.has(word))
+      )
     })
   )
 }
@@ -110,6 +144,14 @@ function onlyAsks(text: string): boolean {
 /** Words below which a voice line reads as an acknowledgement ("Go on.", "I'm all ears."). A
  *  shorter answer ("Mount Fuji.") is taken once the captions file it (`answeredByVoice`). */
 const ANSWER_MIN_WORDS = 5
+
+/** An Italian hold keeps the question pending here. Extending promisesWork itself would also
+ *  trigger automatic hand-offs on the transport. */
+const ITALIAN_HOLD = /^(?:(?:certo|ok|va bene|sì)[,.! ]+)?(?:un attimo|un momento|controllo|cerco|verifico|prenoto)\b/i
+
+function isAnswer(line: string): boolean {
+  return Boolean(line) && !line.endsWith('?') && !promisesWork(line) && !ITALIAN_HOLD.test(line)
+}
 
 /** The voice answered the user's question itself: they asked one and it replied with a full
  *  sentence that is not a question back or a promise to look it up (the work is the request's). */
@@ -119,8 +161,7 @@ function answered(question: Turn | undefined, reply: Turn): boolean {
   return (
     question?.speaker === 'user' &&
     onlyAsks(question.text) &&
-    !line.endsWith('?') &&
-    !promisesWork(line) &&
+    isAnswer(line) &&
     line.split(' ').length >= ANSWER_MIN_WORDS
   )
 }
@@ -147,13 +188,7 @@ export function answeredByVoice(context: LiveTranscriptFragment[], filed: LiveTr
   const text = (fragments: LiveTranscriptFragment[]) => clean(fragments.map(fragment => fragment.text).join(''))
   const reply = text(context.slice(at + 1, end))
 
-  return (
-    at >= 0 &&
-    onlyAsks(text(context.slice(start, at + 1))) &&
-    Boolean(reply) &&
-    !reply.endsWith('?') &&
-    !promisesWork(reply)
-  )
+  return at >= 0 && onlyAsks(text(context.slice(start, at + 1))) && isAnswer(reply)
 }
 
 /** Turn transcript fragments into the Hermes turn: `prompt` is what the user

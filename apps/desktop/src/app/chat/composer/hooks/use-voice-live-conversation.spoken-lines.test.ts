@@ -393,11 +393,16 @@ describe('Words filed as "You said" are the voice\'s', () => {
 
     expect(onSubmit.mock.calls.map(call => call[0])).toEqual(['Book a table Tomorrow'])
   })
-  it('Greptile: a greeting the voice answered never opens the next request', async () => {
+  it.each([
+    ['Hi', 'Hello!', "Check tomorrow's weather"],
+    ['Ciao', 'Ciao!', 'Prenota per due'],
+    ['Grazie', 'Figurati!', 'Prenota per due'],
+    ['Grazie mille', 'Prego!', 'Prenota per due']
+  ])('a voice reply to "%s" keeps it out of the next request', async (greeting, reply, request) => {
     const { handlers, onSubmit, wait } = await liveCall(() => () => {})
-    const hi = heard('Hi', 1, 0)
-    const hello = said('Hello!', { endMs: 1_200, startMs: 800 })
-    const ask = heard("Check tomorrow's weather", 2, 7_000)
+    const hi = heard(greeting, 1, 0)
+    const hello = said(reply, { endMs: 1_200, startMs: 800 })
+    const ask = heard(request, 2, 7_000)
 
     transport.context = [hi, hello]
     act(() => handlers.onTranscript?.(hi))
@@ -410,7 +415,7 @@ describe('Words filed as "You said" are the voice\'s', () => {
     })
     await wait(3_000)
 
-    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(["Check tomorrow's weather"])
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual([request])
   })
 
   it('a request the user goes on with right after a "Go on." is never filed, so it stays whole', async () => {

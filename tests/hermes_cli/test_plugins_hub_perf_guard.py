@@ -171,3 +171,177 @@ def test_plugin_install_endpoint_invalidates_hub_cache(monkeypatch):
 
     _web_server_dashboard._merged_plugins_hub()
     assert calls["discover"] == 2
+
+
+def test_plugins_hub_reuses_the_manifest_across_polling_clients(monkeypatch, tmp_path):
+    """The dashboard re-polls this payload on a timer; a 5 s TTL meant a client polling every 20 s
+    missed the cache every single time and paid a full hub rebuild on each poll."""
+    tools_registry.invalidate_check_fn_cache()
+    _web_server_dashboard._invalidate_plugins_hub_cache()
+
+    builds = {"n": 0}
+
+    def _discover():
+        builds["n"] += 1
+        return list(_PLUGIN_ROW)
+
+    _patch_minimal_hub_dependencies(monkeypatch, check_fn=lambda: False, discover_all_plugins=_discover)
+    monkeypatch.setattr(_cfg_mod, "get_hermes_home", lambda: tmp_path)
+
+    first = _web_server_dashboard._merged_plugins_hub()
+    second = _web_server_dashboard._merged_plugins_hub()
+    assert builds["n"] == 1, "a cache hit must not rebuild the manifest"
+    assert second["plugins"] == first["plugins"]
+
+    # force_refresh stays the escape hatch — the TTL must not turn into "never rebuild".
+    _web_server_dashboard._merged_plugins_hub(force_refresh=True)
+    assert builds["n"] == 2
+
+
+def test_plugins_hub_auth_hint_refreshes_inside_payload_ttl(monkeypatch, tmp_path):
+    """Ordinary polling must see a probe verdict as soon as it lands, even while the
+    long-lived discovery payload is served from cache; an expired registry verdict is
+    re-probed on the next poll instead of being hidden until the payload TTL lapses."""
+    tools_registry.invalidate_check_fn_cache()
+    _web_server_dashboard._invalidate_plugins_hub_cache()
+
+    builds = {"n": 0}
+    probes = {"n": 0}
+    probe_done = threading.Event()
+
+    def check_fn():
+        probes["n"] += 1
+        probe_done.set()
+        return False
+
+    def _discover():
+        builds["n"] += 1
+        return list(_PLUGIN_ROW)
+
+    _patch_minimal_hub_dependencies(monkeypatch, check_fn=check_fn, discover_all_plugins=_discover)
+    monkeypatch.setattr(_cfg_mod, "get_hermes_home", lambda: tmp_path)
+
+    clock = {"now": 1000.0}
+    fake_time = SimpleNamespace(monotonic=lambda: clock["now"])
+    monkeypatch.setattr(_web_server_dashboard, "time", fake_time)
+    monkeypatch.setattr(tools_registry, "time", fake_time)
+
+    scheduled: list = []
+    real_schedule = _web_server_dashboard._schedule_check_fn_probe
+
+    def tracking_schedule(fn):
+        probe_done.clear()
+        thread = real_schedule(fn)
+        scheduled.append(thread)
+        return thread
+
+    monkeypatch.setattr(_web_server_dashboard, "_schedule_check_fn_probe", tracking_schedule)
+
+    def wait_for_probe():
+        assert scheduled and scheduled[-1] is not None
+        scheduled[-1].join(timeout=5)
+        assert probe_done.wait(timeout=5)
+
+    first = _web_server_dashboard._merged_plugins_hub()
+    assert first["plugins"][0]["auth_required"] is False
+    wait_for_probe()
+
+    # Ordinary poll 20 s later: the discovery payload is still cached (120 s TTL), but the
+    # auth hint is recomputed from the registry verdict and now reflects the probe.
+    clock["now"] += 20.0
+    second = _web_server_dashboard._merged_plugins_hub()
+    assert second["plugins"][0]["auth_required"] is True
+    assert builds["n"] == 1
+
+    # 60 s in: the 30 s registry verdict has expired; the poll schedules a fresh probe
+    # rather than permanently serving the stale payload's answer.
+    clock["now"] += 40.0
+    third = _web_server_dashboard._merged_plugins_hub()
+    assert builds["n"] == 1
+    assert third["plugins"][0]["auth_required"] is False
+    wait_for_probe()
+    assert probes["n"] == 2
+
+    clock["now"] += 5.0
+    fourth = _web_server_dashboard._merged_plugins_hub()
+    assert fourth["plugins"][0]["auth_required"] is True
+    assert builds["n"] == 1
+
+
+def test_plugins_hub_cache_ttl_outlives_a_poll_interval():
+    """Guard the constant itself: the dashboard polls on a tens-of-seconds timer, so a TTL shorter
+    than a minute is a cache that never hits."""
+    assert _web_server_dashboard._PLUGINS_HUB_CACHE_TTL_SECONDS >= 60.0
+
+
+def test_plugins_hub_concurrent_cold_requests_single_flight(monkeypatch, tmp_path):
+    """Concurrent cold fetches share one rebuild (a rebuild takes seconds and runs outside the
+    cache lock); the waiter returns the fresh payload once the builder stores it."""
+    tools_registry.invalidate_check_fn_cache()
+    _web_server_dashboard._invalidate_plugins_hub_cache()
+
+    builds = {"n": 0}
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _discover():
+        builds["n"] += 1
+        entered.set()
+        assert release.wait(timeout=5)
+        return list(_PLUGIN_ROW)
+
+    _patch_minimal_hub_dependencies(monkeypatch, check_fn=lambda: False, discover_all_plugins=_discover)
+    monkeypatch.setattr(_cfg_mod, "get_hermes_home", lambda: tmp_path)
+
+    first: dict = {}
+    builder = threading.Thread(target=lambda: first.update(_web_server_dashboard._merged_plugins_hub()))
+    builder.start()
+    assert entered.wait(timeout=5)
+
+    second: dict = {}
+    waiter = threading.Thread(target=lambda: second.update(_web_server_dashboard._merged_plugins_hub()))
+    waiter.start()
+    # The second request blocks on the rebuild in flight instead of starting a second one.
+    waiter.join(timeout=0.5)
+    assert waiter.is_alive()
+    assert builds["n"] == 1
+
+    release.set()
+    builder.join(timeout=5)
+    waiter.join(timeout=5)
+    assert builds["n"] == 1, "a concurrent cold request must not rebuild"
+    assert second["plugins"] == first["plugins"]
+
+
+def test_plugins_hub_invalidation_during_rebuild_is_not_cached(monkeypatch, tmp_path):
+    """An invalidation that lands while a rebuild is running must not be papered over by that
+    rebuild's (pre-mutation) payload being written to the cache."""
+    tools_registry.invalidate_check_fn_cache()
+    _web_server_dashboard._invalidate_plugins_hub_cache()
+
+    builds = {"n": 0}
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _discover():
+        builds["n"] += 1
+        if builds["n"] == 1:
+            entered.set()
+            assert release.wait(timeout=5)
+        return list(_PLUGIN_ROW)
+
+    _patch_minimal_hub_dependencies(monkeypatch, check_fn=lambda: False, discover_all_plugins=_discover)
+    monkeypatch.setattr(_cfg_mod, "get_hermes_home", lambda: tmp_path)
+
+    result: dict = {}
+    builder = threading.Thread(target=lambda: result.update(_web_server_dashboard._merged_plugins_hub()))
+    builder.start()
+    assert entered.wait(timeout=5)
+
+    _web_server_dashboard._invalidate_plugins_hub_cache()
+    release.set()
+    builder.join(timeout=5)
+    assert result["plugins"][0]["name"] == "demo"
+
+    _web_server_dashboard._merged_plugins_hub()
+    assert builds["n"] == 2, "the mid-rebuild invalidation must force a fresh rebuild"

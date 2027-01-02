@@ -17,7 +17,7 @@ import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, List, Optional, Tuple, TYPE_CHECKING
+from typing import Callable, List, Optional, TYPE_CHECKING
 
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_sdk import memory_registration
@@ -79,14 +79,59 @@ def _is_memory_provider_dir(path: Path) -> bool:
         return False
 
 
+_DEFINES_MEMO: dict[tuple[str, Optional[tuple[tuple[str, str], ...]]], bool] = {}
+_DEFINES_MEMO_MAX = 256
+
+
+def _load_provider_modules(path: Path) -> Optional[tuple[tuple[str, bytes], ...]]:
+    """Read each top-level module's bytes once; ``None`` when any read fails.
+
+    Hashing and AST-parsing the same bytes means a transient read error can never
+    produce a hash that was computed from complete input while the scan saw an
+    incomplete package (which would memoize a false negative).
+    """
+    try:
+        return tuple((p.name, p.read_bytes()) for p in sorted(path.glob("*.py")))
+    except OSError:
+        return None
+
+
+def _provider_dir_signature(modules: tuple[tuple[str, bytes], ...]) -> tuple[tuple[str, str], ...]:
+    """``(name, sha256(bytes))`` per top-level module — the exact input :func:`_scan_provider_modules`
+    parses. Content hashes (not mtimes) so a rewritten package can never reuse an old verdict.
+    """
+    return tuple((name, hashlib.sha256(data).hexdigest()) for name, data in modules)
+
+
 def _defines_memory_provider(path: Path) -> bool:
     """Parse (never import) the package's top-level modules for what ``_load_provider_from_dir`` can load:
     a ``register_memory_provider(...)`` call or a ``MemoryProvider`` subclass. Unlike the discovery
-    heuristic, a docstring or comment naming the contract does not count."""
-    for module in sorted(path.glob("*.py")):
+    heuristic, a docstring or comment naming the contract does not count.
+
+    Memoized per process on the package's ``*.py`` signature: the AST scan costs ~20-30 ms per 35 KB
+    package and discovery re-walks every candidate on each dashboard plugins-hub rebuild, so the
+    unmemoized version paid it over and over for packages that had not changed. An unreadable
+    package is scanned on a best-effort basis and never memoized.
+    """
+    modules = _load_provider_modules(path)
+    if modules is None:
+        return _scan_for_memory_provider(path)
+    key = (str(path), _provider_dir_signature(modules))
+    cached = _DEFINES_MEMO.get(key)
+    if cached is not None:
+        return cached
+    result = _scan_provider_modules(modules)
+    if len(_DEFINES_MEMO) >= _DEFINES_MEMO_MAX:
+        _DEFINES_MEMO.clear()
+    _DEFINES_MEMO[key] = result
+    return result
+
+
+def _scan_provider_modules(modules: tuple[tuple[str, bytes], ...]) -> bool:
+    for _name, data in modules:
         try:
-            tree = ast.parse(module.read_text(errors="replace", encoding="utf-8-sig"))
-        except (OSError, SyntaxError, ValueError):
+            tree = ast.parse(data.decode("utf-8-sig", errors="replace"))
+        except (SyntaxError, ValueError):
             continue
         bases = {"MemoryProvider"} | {a.asname for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
                                       for a in n.names if a.name == "MemoryProvider" and a.asname}
@@ -98,6 +143,22 @@ def _defines_memory_provider(path: Path) -> bool:
                     (getattr(b, "attr", None) or getattr(b, "id", None)) in bases for b in node.bases):
                 return True
     return False
+
+
+def _scan_for_memory_provider(path: Path, modules: Optional[tuple[tuple[str, bytes], ...]] = None) -> bool:
+    """Best-effort scan from disk (used only when the package could not be read in one pass)."""
+    if modules is not None:
+        return _scan_provider_modules(modules)
+    read: list[tuple[str, bytes]] = []
+    for module in sorted(path.glob("*.py")):
+        try:
+            read.append((module.name, module.read_bytes()))
+        except OSError:
+            try:
+                read.append((module.name, module.read_text(errors="replace", encoding="utf-8-sig").encode()))
+            except OSError:
+                continue
+    return _scan_provider_modules(tuple(read))
 
 
 def _is_bundled(provider_dir: Path) -> bool:

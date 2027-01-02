@@ -827,16 +827,32 @@ def _strip_dashboard_manifest(p: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in p.items() if not k.startswith("_")}
 
 
-_PLUGINS_HUB_CACHE_TTL_SECONDS = 5.0
+# A hub rebuild is expensive (plugin manifests + memory-provider/context-engine probes + catalog
+# resolution: seconds, not milliseconds). At 5 s the mobile app's ~20 s polling loop found the cache
+# cold nearly every time and sat on "Connecting to Hermes…" for the whole rebuild. Mutations call
+# _invalidate_plugins_hub_cache(), so a longer TTL costs freshness only for out-of-band changes.
+_PLUGINS_HUB_CACHE_TTL_SECONDS = 120.0
 _plugins_hub_cache: dict[str, dict[str, Any]] = {}
 _plugins_hub_cache_expires_at: dict[str, float] = {}
 _plugins_hub_cache_lock = threading.Lock()
+# Concurrent cold requests are single-flighted per profile (a rebuild runs outside the cache lock
+# and takes seconds): one worker builds while the rest wait, then take the fresh cache entry.
+# Invalidations bump the generation so a rebuild that raced one is not cached.
+_plugins_hub_cache_generation = 0
+_plugins_hub_rebuild_locks: dict[str, threading.Lock] = {}
+
+
+def _plugins_hub_rebuild_lock_for(cache_key: str) -> threading.Lock:
+    with _plugins_hub_cache_lock:
+        return _plugins_hub_rebuild_locks.setdefault(cache_key, threading.Lock())
 
 
 def _invalidate_plugins_hub_cache() -> None:
+    global _plugins_hub_cache_generation
     with _plugins_hub_cache_lock:
         _plugins_hub_cache.clear()
         _plugins_hub_cache_expires_at.clear()
+        _plugins_hub_cache_generation += 1
 
 
 _plugins_hub_probe_inflight: set = set()
@@ -901,6 +917,33 @@ def _plugin_auth_hint(name: str, provides_tools: list) -> tuple:
     return False, ""
 
 
+def _apply_fresh_auth_hints(payload: dict[str, Any]) -> dict[str, Any]:
+    """Overlay auth hints on a cached payload from the live check_fn cache.
+
+    The discovery payload is cached for _PLUGINS_HUB_CACHE_TTL_SECONDS (120 s), but a
+    check_fn verdict only lives _CHECK_FN_TTL_SECONDS (30 s) in the registry cache. Baking
+    auth_required into the long-lived payload meant a probe that finished a moment after the
+    rebuild stayed invisible for the rest of the TTL, and each rebuild could land on an
+    expired verdict and schedule yet another probe. Hints are therefore recomputed per read
+    (dict lookups, plus a deduplicated background probe when a verdict is missing); the
+    expensive discovery stays cached.
+    """
+    rows = []
+    for row in payload.get("plugins", ()):
+        provides_tools = row.get("_provides_tools") or []
+        if provides_tools:
+            auth_required, auth_command = _plugin_auth_hint(str(row.get("name", "")), provides_tools)
+        else:
+            auth_required, auth_command = False, ""
+        clean = {k: v for k, v in row.items() if k != "_provides_tools"}
+        clean["auth_required"] = auth_required
+        clean["auth_command"] = auth_command
+        rows.append(clean)
+    result = dict(payload)
+    result["plugins"] = rows
+    return result
+
+
 def _plugin_runtime_status(aliases: set, enabled_set: set, disabled_set: set) -> str:
     """enabled / disabled / inactive for a plugin's name+key alias set (disabled wins)."""
     return "disabled" if aliases & disabled_set else "enabled" if aliases & enabled_set else "inactive"
@@ -914,18 +957,37 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     event loop). Only cached availability is consumed and the payload is memoized briefly to
     collapse the dashboard's bursty duplicate fetches.
     """
-    from hermes_cli.web_server_memory import _discover_memory_provider_statuses, _normalize_memory_provider_name
-    from hermes_cli.web_server import _get_dashboard_plugins
-    from hermes_cli.config import get_hermes_home, load_config
+    from hermes_cli.config import get_hermes_home
     from hermes_constants import hermes_home_key
 
     cache_key = hermes_home_key(get_hermes_home())
-    now = time.monotonic()
     if not force_refresh:
         with _plugins_hub_cache_lock:
             cached = _plugins_hub_cache.get(cache_key)
-            if cached is not None and now < _plugins_hub_cache_expires_at.get(cache_key, 0.0):
-                return cached
+            if cached is not None and time.monotonic() < _plugins_hub_cache_expires_at.get(cache_key, 0.0):
+                return _apply_fresh_auth_hints(cached)
+
+    with _plugins_hub_rebuild_lock_for(cache_key):
+        with _plugins_hub_cache_lock:
+            if not force_refresh:
+                cached = _plugins_hub_cache.get(cache_key)
+                if cached is not None and time.monotonic() < _plugins_hub_cache_expires_at.get(cache_key, 0.0):
+                    return _apply_fresh_auth_hints(cached)
+            generation = _plugins_hub_cache_generation
+        payload = _rebuild_plugins_hub_payload()
+        with _plugins_hub_cache_lock:
+            # A mutation that invalidated mid-rebuild must not be overwritten by this payload.
+            if _plugins_hub_cache_generation == generation:
+                _plugins_hub_cache[cache_key] = payload
+                _plugins_hub_cache_expires_at[cache_key] = time.monotonic() + _PLUGINS_HUB_CACHE_TTL_SECONDS
+        return _apply_fresh_auth_hints(payload)
+
+
+def _rebuild_plugins_hub_payload() -> dict[str, Any]:
+    """Build one hub payload from live state; the caller owns caching and single-flight."""
+    from hermes_cli.web_server_memory import _discover_memory_provider_statuses, _normalize_memory_provider_name
+    from hermes_cli.web_server import _get_dashboard_plugins
+    from hermes_cli.config import get_hermes_home, load_config
 
     started_at = time.monotonic()
     from hermes_cli.plugins_cmd import (
@@ -976,7 +1038,6 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
         can_remove_update = source in {"user", "git"} and under_user_tree and dir_path.is_dir()
 
         provides_tools = _read_plugin_manifest_at(dir_path).get("provides_tools") or []
-        auth_required, auth_command = _plugin_auth_hint(name, provides_tools) if provides_tools else (False, "")
 
         rows.append({
             "name": name,
@@ -989,8 +1050,11 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
             "path": dir_str,
             "can_remove": can_remove_update,
             "can_update_git": can_remove_update and (dir_path / ".git").exists(),
-            "auth_required": auth_required,
-            "auth_command": auth_command,
+            # Auth hints are overlaid per read from the live check_fn cache; see
+            # _apply_fresh_auth_hints. Only the discovery part is cached long-term.
+            "auth_required": False,
+            "auth_command": "",
+            "_provides_tools": provides_tools,
             "user_hidden": name in hidden_plugins,
             "removed_reason": removed_annotation(name, dir_str, removed_entries),
         })
@@ -1000,7 +1064,7 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     memory_providers = _discover_memory_provider_statuses()
     try:
         context_engines = [{"name": n, "description": desc} for n, desc in _discover_context_engines()]
-    except Exception:
+    except Exception:  # health: allow BLE001 -- context-engine discovery is optional; a broken engine must not fail the whole hub
         context_engines = []
 
     payload = {
@@ -1018,9 +1082,6 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
         _log.info(
             "plugins/hub rebuilt in %.3fs (plugins=%d memory_options=%d)", duration, len(rows), len(memory_providers)
         )
-    with _plugins_hub_cache_lock:
-        _plugins_hub_cache[cache_key] = payload
-        _plugins_hub_cache_expires_at[cache_key] = time.monotonic() + _PLUGINS_HUB_CACHE_TTL_SECONDS
     return payload
 
 

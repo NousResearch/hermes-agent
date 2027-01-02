@@ -102,6 +102,19 @@ def same_nous_grant(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return sid not in (None, "") and sid == _decode_jwt_claims(b.get("access_token")).get("sid")
 
 
+def _nous_identity(state: dict[str, Any]) -> tuple[str, Any]:
+    """Who a Nous state is: the guest's ``anon_`` credential, else the account's JWT subject (which,
+    unlike the refresh token, survives a refresh). A login the Portal refused has no token left: it is
+    still the account recorded at that point, so the profile never goes on as (and bills) another one."""
+    from hermes_cli.anon_auth import is_guest_state
+    if is_guest_state(state):
+        return "guest", state.get("anon_token")
+    refused = state.get("last_auth_error")
+    if not state.get("access_token") and isinstance(refused, dict):
+        return "account", refused.get("account")
+    return "account", _decode_jwt_claims(state.get("access_token")).get("sub")
+
+
 def may_use_shared_nous_login(shared: dict[str, Any], own: Optional[dict[str, Any]], *, publishing: bool = False) -> bool:
     """Whether this profile may read *shared*, the cross-profile Nous store. A profile that does not
     inherit the default profile's logins may only while its *own* login is the same grant, imported
@@ -131,19 +144,20 @@ def _default_profile_holds(own: dict[str, Any]) -> bool:
 
 
 def clear_shared_nous_login(path: Path, rejected: Optional[dict[str, Any]]) -> None:
-    """Remove the shared Nous store at *path*. A profile on its own logins takes only *rejected* out, a grant the
-    Portal refused, and leaves every other login and a newer rotation of that grant. Caller holds the shared lock."""
+    """Remove the shared Nous store at *path* (a logout, which a profile on its own logins does not extend to it).
+    With *rejected*, a login the Portal refused, take only that one out and leave every other login and a newer
+    rotation of it. Caller holds the shared lock."""
     from hermes_cli.auth import _save_private_json
-    if inherits_default_logins():
-        path.unlink(missing_ok=True)
+    if rejected is None:
+        if inherits_default_logins():
+            path.unlink(missing_ok=True)
         return
-    if rejected is None or not path.is_file():
+    if not path.is_file():
         return
-    shared = json.loads(read_store_text(path))
+    shared, token = json.loads(read_store_text(path)), rejected.get("refresh_token")
 
     def dead(copy: Any) -> bool:
-        return (isinstance(copy, dict) and same_nous_grant(copy, rejected)
-                and copy.get("refresh_token") == rejected.get("refresh_token"))
+        return isinstance(copy, dict) and bool(token) and copy.get("refresh_token") == token
     renewal = shared.get(_SHARED_RENEWAL_KEY)
     if dead(shared):
         # An account kept beside it takes its place, as that account's next refresh would do in an empty store.

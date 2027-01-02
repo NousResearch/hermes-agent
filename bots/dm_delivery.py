@@ -82,7 +82,8 @@ def _resolve_local_name(target: str, roster: list[str], root: Path | None = None
 
 def _resolve_teammate(target: str, sender: Any) -> Optional[str]:
     """``_resolve_local_name``, then a local bot whose name only matches with accents folded ("gozcu" for
-    "Gözcü"). That last step yields to every name a local bot or a relay row answers to as spelled."""
+    "Gözcü"). That last step takes a handle only, never free text ("Jose Bot" may be a remote agent's title),
+    and yields to every name a local bot or a relay row answers to as spelled."""
     # health: allow PLC0415 -- this module also runs as a script and stays stdlib-only at import
     from bots.relay import read_remote_roster, remote_target_matches
     # health: allow PLC0415 -- as above
@@ -90,7 +91,7 @@ def _resolve_teammate(target: str, sender: Any) -> Optional[str]:
 
     roster = list(sender.roster_homes)
     local = _resolve_local_name(target, roster, sender.root)
-    if local is not None or _local_claims(target, roster, sender.root):
+    if local is not None or not _LOCAL_TARGET_RE.match(target) or _local_claims(target, roster, sender.root):
         return local
     aliases = local_alias_map(sender.root, folded_alias_forms)
     hits = set().union(*(aliases.get(form, set()) for form in folded_alias_forms(target)))

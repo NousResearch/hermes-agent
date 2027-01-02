@@ -444,13 +444,19 @@ def test_a_name_with_accents_reaches_its_own_bot(tmp_path):
     expected = {"jose": "alpha", "José": "beta", "jos": "beta", "gozcu": "gamma", "g-zc": "gamma", "herm-s": "zeta"}
     sender = Sender(str(home), home, "default", {name: home for name in titles}, [], [], None, None)
     assert {t: _resolve_teammate(t, sender) for t in expected} == expected
+    # Free text is a title somebody has, maybe on another machine: it never folds to a local look-alike.
+    relay.write_remote_roster(home, [{"handle": "r", "profile": "r", "connection_id": "mac", "title": "Gozcu Bot"}])
+    (home / "profiles" / "gamma" / "profile.yaml").write_text(
+        "ui_meta:\n  hermes-bots:\n    title: Gözcü Bot\n", encoding="utf-8")
+    assert {t: _resolve_teammate(t, sender) for t in ("Gozcu Bot", "Gözcü Bot")} == {"Gozcu Bot": None, "Gözcü Bot": "gamma"}
+    (home / "profiles" / "gamma" / "profile.yaml").write_text("ui_meta:\n  hermes-bots:\n    title: Gözcü\n", encoding="utf-8")
     # A name another machine's bot or a registered peer has as spelled still goes there.
     assert _local_claims("gozcu", list(titles), home) == set()
     relay.write_remote_roster(home, [{"handle": "g", "profile": "g", "connection_id": "mac", "title": "Gozcu"}])
     assert _resolve_teammate("gozcu", sender) is None and _resolve_teammate("g-zc", sender) == "gamma"
 
     rows = [{"handle": name, "profile": name, "connection_id": "mac", "title": title}
-            for name, title in {**titles, "default": "Şirket", "ivan": "Иван Bot"}.items()]
+            for name, title in {**titles, "default": "Şirket ✈️", "ivan": "Иван Bot"}.items()]
     forms = relay.remote_target_forms(rows, frozenset(titles) | {"default", "ivan"})
     assert forms[-2:] == ["sirket", "ivan@mac"]
     assert [relay.resolve_remote_target(form, rows) for form in forms] == rows

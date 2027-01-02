@@ -95,7 +95,7 @@ describe('renamed bots stay taggable', () => {
       row({ name: 'alpha', title: 'Jose' }),
       row({ name: 'beta', title: 'José' }),
       row({ name: 'gamma', title: 'Gözcü' }),
-      row({ name: 'delta', title: 'Şirket Takibi' }),
+      row({ name: 'delta', title: 'Şirket Takibi ✈️' }),
       row({ name: 'ivan', title: 'Иван Bot' }),
       row({ name: 'maria', title: 'Мария Bot' }),
       row({ name: 'eleni', title: 'Ελένη' }),

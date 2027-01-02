@@ -79,5 +79,8 @@ export function mentionNameTag(value: null | string | undefined): string {
       .toLowerCase()
   )
 
-  return /(?!\p{ASCII})[\p{L}\p{M}\p{N}]/u.test(name) ? '' : (charsetForms(name)[0] ?? '')
+  // An emoji's invisible variation selector or keycap ("Scout ✈️") is a mark too, but no lost letter.
+  const letters = name.replace(/[\ufe0e\ufe0f\u20e3]/g, '')
+
+  return /(?!\p{ASCII})[\p{L}\p{M}\p{N}]/u.test(letters) ? '' : (charsetForms(name)[0] ?? '')
 }

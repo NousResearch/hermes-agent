@@ -102,6 +102,15 @@ describe('routing', () => {
     expect(parsed.mentioned.size).toBe(1)
   })
 
+  it('reaches the accented member at the end of a sentence, not the whole group', async () => {
+    const { rounds } = await loadRoom()
+    const members: GroupMember[] = [{ name: 'gamma', title: 'Gözcü' }, { name: 'builder' }]
+
+    for (const typed of ['@gozcu', '@gozcu.', '@gozcu...', '@g-zc.']) {
+      expect([...rounds.parseGroupChatMentions(`over to ${typed}`, members).mentioned]).toEqual(['gamma'])
+    }
+  })
+
   it('resolves @hermes to the default member', async () => {
     const { rounds } = await loadRoom()
 

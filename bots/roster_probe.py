@@ -229,7 +229,8 @@ def mention_tag(value: str) -> str:
     """The form the Desktop picker inserts for a friendly name; "" when letters would be lost
     ("Иван Bot" is not ``bot``) or nothing usable is left."""
     name = _fold_mention_name(str(value or "").strip().lower())
-    if any(unicodedata.category(ch)[0] in "LMN" and not ch.isascii() for ch in name):
+    # An emoji's invisible variation selector or keycap ("Scout ✈️") is a mark too, but no lost letter.
+    if any(unicodedata.category(ch)[0] in "LMN" and not ch.isascii() and ch not in "\ufe0e\ufe0f\u20e3" for ch in name):
         return ""
     return next(iter(_charset_forms(name)), "")
 

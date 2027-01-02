@@ -49,7 +49,8 @@ import type { Attachment, GroupMember, GroupMessage } from './types'
 // turn in its OWN persistent per-group Hermes session and is fed only the
 // room messages that are NEW since it last saw the room.
 
-/** The member `@handle` names: as spelled, without separators, and last with accents folded. */
+/** The member `@handle` names: as spelled, without separators, and last with accents folded. The handle
+ *  can carry the punctuation of its sentence ("ask @gozcu."). */
 function mentionedMemberKey(handle: string, handles: Map<string, string>, members: GroupMember[]): string | undefined {
   const spelled = handles.get(handle) || handles.get(handle.replace(/[._-]+/g, ''))
 
@@ -57,7 +58,7 @@ function mentionedMemberKey(handle: string, handles: Map<string, string>, member
     return spelled
   }
 
-  const member = foldedMentionOwner(handle, members, row => [row.title, ...botFriendlyNames(row)])
+  const member = foldedMentionOwner(handle.replace(/[._-]+$/, ''), members, row => [row.title, ...botFriendlyNames(row)])
 
   return member && groupMemberKey(member)
 }

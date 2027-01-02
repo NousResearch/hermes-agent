@@ -197,18 +197,95 @@ def test_exact_accept_does_not_inflate_raw_count_while_extension_learns_new_phra
     habits.record_user_prompt("check CI", hermes_home=tmp_path, now=t0)
     habits.record_user_prompt("check CI", hermes_home=tmp_path, now=t0 + 1)
 
-    habits.record_turn_outcome(user_text="check CI", offered="check CI", hermes_home=tmp_path, now=t0 + 2)
+    habits.record_turn_outcome(user_text="check CI", offered="check CI", accepted=True, hermes_home=tmp_path, now=t0 + 2)
     entry = habits.list_habits(hermes_home=tmp_path, now=t0 + 3)[0]
     assert entry.count == 2
     assert entry.accepts == 1
 
     # Extending the suggestion accepts the base and records the extended phrase.
     habits.record_turn_outcome(
-        user_text="check CI on netcup", offered="check CI", hermes_home=tmp_path, now=t0 + 4
+        user_text="check CI on netcup", offered="check CI", accepted=True, hermes_home=tmp_path, now=t0 + 4
     )
     habits.record_user_prompt("check CI on netcup", hermes_home=tmp_path, now=t0 + 5)
     top = habits.top_habits(hermes_home=tmp_path, now=t0 + 6)
     assert "check CI" in top and "check CI on netcup" in top
+
+
+def test_hand_typed_match_increments_count_and_rehabilitates_after_dismiss(tmp_path):
+    t0 = 1_700_000_000.0
+    # Typing the phrase by hand while it is offered (accepted=False) still promotes it.
+    habits.record_turn_outcome(user_text="check CI", offered="check CI", accepted=False, hermes_home=tmp_path, now=t0)
+    habits.record_turn_outcome(user_text="check CI", offered="check CI", accepted=False, hermes_home=tmp_path, now=t0 + 1)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 2) == ["check CI"]
+
+    # After Esc dismiss, two hand-typed sends rehabilitate it even if offered again.
+    habits.record_suggestion_dismissed("check CI", hermes_home=tmp_path, now=t0 + 3)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 4) == []
+    habits.record_turn_outcome(user_text="check CI", offered="check CI", accepted=False, hermes_home=tmp_path, now=t0 + 5)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 6) == []
+    habits.record_turn_outcome(user_text="check CI", offered="check CI", accepted=False, hermes_home=tmp_path, now=t0 + 7)
+    assert habits.top_habits(hermes_home=tmp_path, now=t0 + 8) == ["check CI"]
+
+
+def test_dismissed_unseen_phrase_binds_to_first_workspace_not_global(tmp_path):
+    t0 = 1_700_000_000.0
+    habits.record_suggestion_dismissed("deploy prod", scope="aaa000000001", hermes_home=tmp_path, now=t0)
+    habits.record_user_prompt("deploy prod", scope="aaa000000001", hermes_home=tmp_path, now=t0 + 1)
+    habits.record_user_prompt("deploy prod", scope="aaa000000001", hermes_home=tmp_path, now=t0 + 2)
+    assert habits.top_habits(scope="aaa000000001", hermes_home=tmp_path, now=t0 + 3) == ["deploy prod"]
+    assert habits.top_habits(scope="bbb000000002", hermes_home=tmp_path, now=t0 + 3) == []
+
+
+def test_ignoring_old_habit_does_not_boost_its_recency_rank(tmp_path):
+    now = 1_800_000_000.0
+    old = now - 14 * 86400
+    for step in range(3):
+        habits.record_user_prompt("run tests", hermes_home=tmp_path, now=old + step)
+    for step in range(2):
+        habits.record_user_prompt("check CI", hermes_home=tmp_path, now=now - 60 + step)
+    assert habits.top_habits(hermes_home=tmp_path, now=now) == ["check CI", "run tests"]
+
+    # One ignore on the old habit must keep its old last_seen so it never jumps ahead of fresh habits.
+    habits.record_suggestion_ignored("run tests", hermes_home=tmp_path, now=now + 1)
+    assert habits.top_habits(hermes_home=tmp_path, now=now + 2) == ["check CI", "run tests"]
+
+
+def test_cross_workspace_ignore_and_dismiss_do_not_clobber_other_repo_habit(tmp_path):
+    habits.record_user_prompt("deploy staging", scope="repoaaaaaaaa", hermes_home=tmp_path)
+    habits.record_user_prompt("deploy staging", scope="repoaaaaaaaa", hermes_home=tmp_path)
+    habits.record_suggestion_ignored("deploy staging", scope="repobbbbbbbb", hermes_home=tmp_path)
+    habits.record_suggestion_ignored("deploy staging", scope="repobbbbbbbb", hermes_home=tmp_path)
+    habits.record_suggestion_dismissed("deploy staging", scope="repobbbbbbbb", hermes_home=tmp_path)
+    assert habits.top_habits(scope="repoaaaaaaaa", hermes_home=tmp_path) == ["deploy staging"]
+
+
+def test_full_suppressed_pool_never_starves_new_habit_candidates(tmp_path):
+    t0 = 1_700_000_000.0
+    # Fill all 192 promoted slots + 80 suppressed entries (> MAX_SUPPRESSED).
+    for i in range(habits.MAX_PROMOTED):
+        habits.record_user_prompt(f"promoted phrase {i}", hermes_home=tmp_path, now=t0 + i)
+        habits.record_user_prompt(f"promoted phrase {i}", hermes_home=tmp_path, now=t0 + i + 0.5)
+    for i in range(80):
+        habits.record_suggestion_dismissed(f"dismissed phrase {i}", hermes_home=tmp_path, now=t0 + 500 + i)
+
+    # A brand new phrase must still survive its 1st send and promote on its 2nd send.
+    habits.record_user_prompt("brand new habit", hermes_home=tmp_path, now=t0 + 1000)
+    habits.record_user_prompt("brand new habit", hermes_home=tmp_path, now=t0 + 1001)
+    assert "brand new habit" in habits.top_habits(limit=20, hermes_home=tmp_path, now=t0 + 1002)
+
+
+@pytest.mark.platforms("posix")
+def test_readonly_hermes_home_degrades_cleanly_without_breaking_predictions(tmp_path, monkeypatch):
+    ro_home = tmp_path / "readonly-home"
+    ro_home.mkdir()
+    os.chmod(ro_home, 0o500)
+    try:
+        monkeypatch.setenv("HERMES_HOME", str(ro_home))
+        assert habits.top_habits(hermes_home=ro_home) == []
+        assert habits.list_habits(hermes_home=ro_home) == []
+        assert prompt_suggestion.build_prediction_prompt() == prompt_suggestion.PROMPT
+    finally:
+        os.chmod(ro_home, 0o700)
 
 
 def test_workspace_scoping_promotes_to_global_across_two_repos(tmp_path):
@@ -301,9 +378,9 @@ def test_prompt_suggestion_records_eligible_turns_and_enriches_tail(tmp_path, mo
     prompt_suggestion.capture_after_turn(agent, messages, "t1")
     assert prompt_suggestion.build_prediction_prompt() == prompt_suggestion.PROMPT
 
-    # Second occurrence promotes it into the trailing prediction prompt.
+    # Second occurrence promotes it into the trailing prediction prompt for this workspace.
     prompt_suggestion.capture_after_turn(agent, messages, "t2")
-    built = prompt_suggestion.build_prediction_prompt()
+    built = prompt_suggestion.build_prediction_prompt(scope=prompt_suggestion._agent_scope(agent))
     assert built.startswith(prompt_suggestion.PROMPT)
     assert "run targeted tests" in built
 
@@ -328,7 +405,7 @@ def test_capture_after_turn_settles_ignored_and_scoped_offers(tmp_path, monkeypa
     repo_b.mkdir()
     agent = SimpleNamespace(
         platform="tui",
-        cwd=str(repo_a),
+        session_cwd=str(repo_a),
         _last_turn_usage={"cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 10},
     )
 
@@ -343,6 +420,8 @@ def test_capture_after_turn_settles_ignored_and_scoped_offers(tmp_path, monkeypa
     scope_b = habits.workspace_scope(repo_b)
     assert "run targeted tests" in prompt_suggestion.build_prediction_prompt(scope=scope_a)
     assert "run targeted tests" not in prompt_suggestion.build_prediction_prompt(scope=scope_b)
+    # Unknown scope (e.g. GC'd agent) must only expose global habits, never repo-A local ones.
+    assert "run targeted tests" not in prompt_suggestion.build_prediction_prompt(scope=None)
 
     # Publish the habit as a suggestion twice and ignore it both times -> auto-demoted.
     capture = SimpleNamespace(parent_ref=lambda: agent)
@@ -354,3 +433,46 @@ def test_capture_after_turn_settles_ignored_and_scoped_offers(tmp_path, monkeypa
             turn,
         )
     assert "run targeted tests" not in prompt_suggestion.build_prediction_prompt(scope=scope_a)
+
+
+def test_note_feedback_and_edit_after_accept_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(prompt_suggestion, "enabled", lambda: True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    agent = SimpleNamespace(
+        platform="tui",
+        session_cwd=str(repo),
+        _last_turn_usage={"cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 10},
+    )
+    scope = habits.workspace_scope(repo)
+
+    for turn in ("t1", "t2"):
+        prompt_suggestion.capture_after_turn(
+            agent,
+            [{"role": "user", "content": "run tests"}, {"role": "assistant", "content": "Done."}],
+            turn,
+        )
+    assert "run tests" in habits.top_habits(scope=scope)
+
+    # Composer reports Tab accept, user rewrites to "run desktop e2e" and sends -> suppresses "run tests".
+    capture = SimpleNamespace(parent_ref=lambda: agent)
+    prompt_suggestion.note_published(capture, "run tests")
+    assert prompt_suggestion.note_feedback(agent, action="accept", text="run tests") is True
+    prompt_suggestion.capture_after_turn(
+        agent,
+        [{"role": "user", "content": "run desktop e2e"}, {"role": "assistant", "content": "Done."}],
+        "t3",
+    )
+    assert "run tests" not in habits.top_habits(scope=scope)
+
+    # Composer reports Esc dismiss -> immediately suppresses and voids pending offer.
+    prompt_suggestion.capture_after_turn(
+        agent,
+        [{"role": "user", "content": "run desktop e2e"}, {"role": "assistant", "content": "Done."}],
+        "t4",
+    )
+    assert "run desktop e2e" in habits.top_habits(scope=scope)
+    prompt_suggestion.note_published(capture, "run desktop e2e")
+    assert prompt_suggestion.note_feedback(agent, action="dismiss", text="run desktop e2e") is True
+    assert "run desktop e2e" not in habits.top_habits(scope=scope)

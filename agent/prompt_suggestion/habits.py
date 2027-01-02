@@ -10,8 +10,9 @@ Learning rules:
 - **Rehabilitation:** a suppressed phrase recovers after two fresh unprompted user sends.
 - **Workspace scoping:** a phrase seen in one workspace stays local to that workspace (stored as a
   short hash, never a raw path) and becomes global once used across two distinct workspaces.
-- **Durability:** unreadable/corrupt stores fail closed without overwriting disk, and a
-  cross-process file lock serializes read-modify-write across concurrent sessions.
+- **Durability:** unreadable/corrupt stores fail closed on writes without overwriting disk,
+  read-only homes degrade cleanly to empty habit lists, and a bounded cross-process file lock
+  serializes read-modify-write across concurrent sessions.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import re
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -35,7 +36,8 @@ _FILENAME = "prompt_suggestion_habits.json"
 _LOCK_SUFFIX = ".lock"
 _SCHEMA_VERSION = 2
 MAX_ENTRIES = 256
-MAX_PROMOTED = 192  # Reserves 64 slots for one-hit candidates and suppressed tombstones.
+MAX_PROMOTED = 192  # Up to 192 promoted habits; remaining 64 split between suppressed & candidates.
+MAX_SUPPRESSED = 32  # Reserves at least 32 slots for one-hit candidates so learning never stalls.
 PROMOTE_MIN_COUNT = 2
 IGNORE_SUPPRESS_THRESHOLD = 2
 REHAB_MIN_COUNT = 2
@@ -45,6 +47,8 @@ _MAX_CHARS = 80
 _MAX_WORDS = 10
 _HALF_LIFE_DAYS = 7.0
 _SCOPE_HEX_LEN = 12
+_LOCK_TIMEOUT_SECONDS = 0.5
+_LOCK_POLL_SECONDS = 0.01
 
 # Reject URLs, emails/at-refs, filesystem paths, assignments, bracketed notifications,
 # and credential/token-shaped runs (in addition to the shared prompt-history classifier).
@@ -90,7 +94,7 @@ def _merge_scopes(prev: Optional[HabitEntry], scope: Optional[str]) -> tuple[str
     """One workspace stays local; two distinct workspaces (or any unscoped record) become global."""
     if not scope:
         return ()
-    if prev is None:
+    if prev is None or (prev.count == 0 and prev.accepts == 0):
         return (scope,)
     if not prev.scopes:
         return ()
@@ -195,15 +199,31 @@ def _lock_for(path: Path) -> threading.Lock:
         return lock
 
 
-def _acquire_file_lock(fd: int) -> None:
+def _try_lock_nonblocking(fd: int) -> bool:
     if os.name == "nt":
         import msvcrt
 
-        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-    else:
-        import fcntl
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    import fcntl
 
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def _acquire_file_lock(fd: int, *, timeout: float = _LOCK_TIMEOUT_SECONDS) -> None:
+    deadline = time.monotonic() + max(0.0, timeout)
+    while not _try_lock_nonblocking(fd):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("prompt suggestion habits lock timed out")
+        time.sleep(_LOCK_POLL_SECONDS)
 
 
 def _release_file_lock(fd: int) -> None:
@@ -223,7 +243,7 @@ def _release_file_lock(fd: int) -> None:
 
 @contextlib.contextmanager
 def _locked_store(path: Path) -> Iterator[None]:
-    """Serialize read-modify-write across both threads and separate processes."""
+    """Serialize read-modify-write across both threads and separate processes with a bounded wait."""
     lock_path = path.parent / f".{path.name}{_LOCK_SUFFIX}"
     with _lock_for(path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -308,6 +328,16 @@ def _load_entries(path: Path) -> Optional[dict[str, HabitEntry]]:
     return cleaned
 
 
+def _read_entries_locked(path: Path) -> Optional[dict[str, HabitEntry]]:
+    """Read entries under the store lock; degrade cleanly to None when the lock/home is unwritable."""
+    try:
+        with _locked_store(path):
+            return _load_entries(path)
+    except (OSError, TimeoutError):
+        logger.debug("prompt suggestion habits: lock/read unavailable for %s", path, exc_info=True)
+        return None
+
+
 def _is_promoted(entry: HabitEntry) -> bool:
     return (
         entry.count >= PROMOTE_MIN_COUNT
@@ -316,8 +346,12 @@ def _is_promoted(entry: HabitEntry) -> bool:
     )
 
 
-def _matches_scope(entry: HabitEntry, scope: Optional[str]) -> bool:
-    return not entry.scopes or scope is None or scope in entry.scopes
+def _matches_scope(entry: HabitEntry, scope: Optional[str], *, include_all_when_none: bool = False) -> bool:
+    if not entry.scopes:
+        return True
+    if scope is None:
+        return include_all_when_none
+    return scope in entry.scopes
 
 
 def _score(entry: HabitEntry, now: float) -> float:
@@ -330,13 +364,16 @@ def _prune(entries: dict[str, HabitEntry], now: float) -> dict[str, HabitEntry]:
     if len(entries) <= MAX_ENTRIES:
         return entries
     promoted = [(k, e) for k, e in entries.items() if _is_promoted(e)]
-    others = [(k, e) for k, e in entries.items() if not _is_promoted(e)]
+    suppressed = [(k, e) for k, e in entries.items() if e.suppressed]
+    candidates = [(k, e) for k, e in entries.items() if not _is_promoted(e) and not e.suppressed]
     promoted.sort(key=lambda item: (_score(item[1], now), item[1].last_seen, item[1].count), reverse=True)
     kept_promoted = promoted[:MAX_PROMOTED]
-    other_budget = MAX_ENTRIES - len(kept_promoted)
-    others.sort(key=lambda item: (item[1].suppressed, item[1].last_seen), reverse=True)
-    kept_others = others[:other_budget]
-    return dict(kept_promoted + kept_others)
+    suppressed.sort(key=lambda item: item[1].last_seen, reverse=True)
+    kept_suppressed = suppressed[:MAX_SUPPRESSED]
+    candidate_budget = MAX_ENTRIES - len(kept_promoted) - len(kept_suppressed)
+    candidates.sort(key=lambda item: item[1].last_seen, reverse=True)
+    kept_candidates = candidates[:candidate_budget]
+    return dict(kept_promoted + kept_suppressed + kept_candidates)
 
 
 def _write_entries(path: Path, entries: dict[str, HabitEntry]) -> None:
@@ -387,15 +424,18 @@ def _apply_user_send(entries: dict[str, HabitEntry], phrase: str, ts: float, sco
     key = phrase.casefold()
     prev = entries.get(key)
     scopes = _merge_scopes(prev, scope)
-    last_seen = max(ts, prev.last_seen) if prev is not None else ts
-    if prev is not None and prev.suppressed:
+    if prev is None:
+        entries[key] = HabitEntry(text=phrase, count=1, last_seen=ts, scopes=scopes)
+        return True
+    last_seen = max(ts, prev.last_seen)
+    if prev.suppressed:
         next_rehab = prev.rehab + 1
         rehabilitated = next_rehab >= REHAB_MIN_COUNT
-        entries[key] = HabitEntry(
+        entries[key] = replace(
+            prev,
             text=phrase,
             count=max(prev.count + 1, PROMOTE_MIN_COUNT) if rehabilitated else prev.count + 1,
             last_seen=last_seen,
-            accepts=prev.accepts,
             dismisses=0 if rehabilitated else prev.dismisses,
             ignores=0,
             suppressed=not rehabilitated,
@@ -403,12 +443,11 @@ def _apply_user_send(entries: dict[str, HabitEntry], phrase: str, ts: float, sco
             scopes=scopes,
         )
         return True
-    entries[key] = HabitEntry(
+    entries[key] = replace(
+        prev,
         text=phrase,
-        count=(prev.count if prev is not None else 0) + 1,
+        count=prev.count + 1,
         last_seen=last_seen,
-        accepts=prev.accepts if prev is not None else 0,
-        dismisses=prev.dismisses if prev is not None else 0,
         ignores=0,
         suppressed=False,
         rehab=0,
@@ -424,55 +463,45 @@ def _apply_accept(entries: dict[str, HabitEntry], phrase: str, ts: float, scope:
     if prev is None:
         entries[key] = HabitEntry(text=phrase, count=1, last_seen=ts, accepts=1, scopes=scopes)
         return True
-    entries[key] = HabitEntry(
-        text=prev.text,
-        count=prev.count,
+    entries[key] = replace(
+        prev,
         last_seen=max(ts, prev.last_seen),
         accepts=prev.accepts + 1,
-        dismisses=prev.dismisses,
         ignores=0,
-        suppressed=prev.suppressed,
-        rehab=prev.rehab,
         scopes=scopes,
     )
     return True
 
 
-def _apply_ignore(entries: dict[str, HabitEntry], phrase: str, ts: float) -> bool:
+def _apply_ignore(entries: dict[str, HabitEntry], phrase: str, scope: Optional[str]) -> bool:
     key = phrase.casefold()
     prev = entries.get(key)
     if prev is None or prev.suppressed:
         return False
+    if scope is not None and prev.scopes and scope not in prev.scopes:
+        return False
     next_ignores = min(IGNORE_SUPPRESS_THRESHOLD, prev.ignores + 1)
     if next_ignores == prev.ignores:
         return False
-    entries[key] = HabitEntry(
-        text=prev.text,
-        count=prev.count,
-        last_seen=max(ts, prev.last_seen),
-        accepts=prev.accepts,
-        dismisses=prev.dismisses,
-        ignores=next_ignores,
-        suppressed=prev.suppressed,
-        rehab=prev.rehab,
-        scopes=prev.scopes,
-    )
+    # Keep prev.last_seen intact so ignoring an old habit never boosts its recency score.
+    entries[key] = replace(prev, ignores=next_ignores)
     return True
 
 
-def _apply_dismiss(entries: dict[str, HabitEntry], phrase: str, ts: float) -> bool:
+def _apply_dismiss(entries: dict[str, HabitEntry], phrase: str, ts: float, scope: Optional[str]) -> bool:
     key = phrase.casefold()
     prev = entries.get(key)
-    entries[key] = HabitEntry(
-        text=prev.text if prev is not None else phrase,
-        count=prev.count if prev is not None else 0,
-        last_seen=max(ts, prev.last_seen) if prev is not None else ts,
-        accepts=prev.accepts if prev is not None else 0,
-        dismisses=(prev.dismisses if prev is not None else 0) + 1,
-        ignores=prev.ignores if prev is not None else 0,
+    if prev is None:
+        entries[key] = HabitEntry(text=phrase, count=0, last_seen=ts, dismisses=1, suppressed=True)
+        return True
+    if scope is not None and prev.scopes and scope not in prev.scopes:
+        return False
+    entries[key] = replace(
+        prev,
+        last_seen=max(ts, prev.last_seen),
+        dismisses=prev.dismisses + 1,
         suppressed=True,
         rehab=0,
-        scopes=prev.scopes if prev is not None else (),
     )
     return True
 
@@ -501,28 +530,36 @@ def record_user_prompt(
 
 
 def record_suggestion_dismissed(
-    text: Optional[str], *, hermes_home: Optional[Path] = None, now: Optional[float] = None
+    text: Optional[str],
+    *,
+    scope: Optional[str] = None,
+    hermes_home: Optional[Path] = None,
+    now: Optional[float] = None,
 ) -> bool:
     """Fast negative feedback (Esc / edit-away): immediately suppress ``text`` from top habits."""
     phrase = clean_habit_phrase(text)
     if phrase is None:
         return False
     return _mutate_store(
-        lambda entries, ts: _apply_dismiss(entries, phrase, ts),
+        lambda entries, ts: _apply_dismiss(entries, phrase, ts, scope),
         hermes_home=hermes_home,
         now=now,
     )
 
 
 def record_suggestion_ignored(
-    text: Optional[str], *, hermes_home: Optional[Path] = None, now: Optional[float] = None
+    text: Optional[str],
+    *,
+    scope: Optional[str] = None,
+    hermes_home: Optional[Path] = None,
+    now: Optional[float] = None,
 ) -> bool:
     """Soft negative feedback: increment ignore streak on an existing habit entry."""
     phrase = clean_habit_phrase(text)
     if phrase is None:
         return False
     return _mutate_store(
-        lambda entries, ts: _apply_ignore(entries, phrase, ts),
+        lambda entries, _ts: _apply_ignore(entries, phrase, scope),
         hermes_home=hermes_home,
         now=now,
     )
@@ -555,7 +592,12 @@ def record_turn_outcome(
     hermes_home: Optional[Path] = None,
     now: Optional[float] = None,
 ) -> bool:
-    """Atomically settle one turn's user message against the prior suggestion (if any)."""
+    """Atomically settle one turn's user message against the prior suggestion (if any).
+
+    ``accepted=True`` means a composer reported an explicit Tab/Right acceptance for ``offered``.
+    When ``accepted=False``, even a hand-typed message matching ``offered`` is recorded as a genuine
+    user send so typed phrases still gain count and can rehabilitate after dismissal.
+    """
     sent = clean_habit_phrase(user_text)
     guess = clean_habit_phrase(offered)
     if sent is None and guess is None:
@@ -566,16 +608,16 @@ def record_turn_outcome(
         if guess is not None:
             raw_sent = (user_text or "").strip()
             taken = bool(raw_sent) and _matches_offer(raw_sent, guess)
-            if taken:
-                changed |= _apply_accept(entries, guess, ts, scope)
-                if sent is not None and sent.casefold() != guess.casefold():
-                    changed |= _apply_user_send(entries, sent, ts, scope)
-                return changed
             if accepted:
-                # Accepted with Tab/Right, then rewritten before sending: fast suppress + learn sent.
-                changed |= _apply_dismiss(entries, guess, ts)
-            else:
-                changed |= _apply_ignore(entries, guess, ts)
+                if taken:
+                    changed |= _apply_accept(entries, guess, ts, scope)
+                    if sent is not None and sent.casefold() != guess.casefold():
+                        changed |= _apply_user_send(entries, sent, ts, scope)
+                    return changed
+                # Accepted with Tab/Right, then rewritten before sending: suppress + learn sent.
+                changed |= _apply_dismiss(entries, guess, ts, scope)
+            elif not taken:
+                changed |= _apply_ignore(entries, guess, scope)
         if sent is not None:
             changed |= _apply_user_send(entries, sent, ts, scope)
         return changed
@@ -590,13 +632,11 @@ def top_habits(
     hermes_home: Optional[Path] = None,
     now: Optional[float] = None,
 ) -> list[str]:
-    """Promoted, non-suppressed habits matching ``scope``, ranked by recency-weighted score."""
+    """Promoted, non-suppressed habits matching ``scope`` (or global-only when ``scope`` is None)."""
     if limit <= 0:
         return []
     ts = time.time() if now is None else float(now)
-    path = habits_path(hermes_home)
-    with _locked_store(path):
-        entries = _load_entries(path)
+    entries = _read_entries_locked(habits_path(hermes_home))
     if not entries:
         return []
     promoted = [row for row in entries.values() if _is_promoted(row) and _matches_scope(row, scope)]
@@ -611,16 +651,15 @@ def list_habits(
     hermes_home: Optional[Path] = None,
     now: Optional[float] = None,
 ) -> list[HabitEntry]:
-    """Inspect stored habit entries (promoted first, optionally including suppressed entries)."""
+    """Inspect stored habit entries (all scopes when ``scope`` is None)."""
     ts = time.time() if now is None else float(now)
-    path = habits_path(hermes_home)
-    with _locked_store(path):
-        entries = _load_entries(path)
+    entries = _read_entries_locked(habits_path(hermes_home))
     if not entries:
         return []
     rows = [
         row for row in entries.values()
-        if (include_suppressed or not row.suppressed) and _matches_scope(row, scope)
+        if (include_suppressed or not row.suppressed)
+        and _matches_scope(row, scope, include_all_when_none=True)
     ]
     rows.sort(key=lambda row: (_is_promoted(row), _score(row, ts), row.last_seen), reverse=True)
     return rows

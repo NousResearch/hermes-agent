@@ -76,6 +76,24 @@ class _Batch:
             "owner_session_record": self.origin_owner_session_record,
         }
 
+    def visible_live_path(self, index: Any) -> Optional[str]:
+        """The transcript path an OUTWARD-FACING locator may name for task ``index`` (a result entry's
+        ``live_transcript``, a detached unit's early failure notice, a group's ``live_transcripts``).
+
+        Read from the index-aligned ``live_writers``, never from ``live_paths``: that list is compressed
+        (a task whose writer failed to initialize is dropped), so indexing it by task index names a
+        sibling's log or nothing. An empty ``live_paths`` is the visibility decision made before the run
+        (``show_transcript_paths()`` false, e.g. a nonpersistent Docker session whose parent cannot read
+        the host files): the writers stay for the host-owned finalize and manifest, but no path leaves
+        the host — so the gate is checked here rather than at each caller."""
+        if not self.live_paths:
+            return None
+        if isinstance(index, int) and 0 <= index < len(self.live_writers):
+            writer = self.live_writers[index]
+            if writer is not None and writer.path is not None:
+                return str(writer.path)
+        return None
+
     def run_child(self, i: int, task: dict[str, Any], child: Any) -> dict[str, Any]:
         from agent.subagents.spawn import _run_single_child
         return _run_single_child(task_index=i, goal=task["goal"], child=child, parent_agent=self.parent_agent, **self.owner_kwargs())
@@ -221,7 +239,7 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
             with _quiet("task failure notice failed", exc_info=True):
                 from agent.subagents.background import push_task_failure_notice
                 _i = entry.get("task_index", -1)
-                _live = batch.live_paths[_i] if isinstance(_i, int) and 0 <= _i < len(batch.live_paths) else None
+                _live = batch.visible_live_path(_i)
                 push_task_failure_notice(
                     batch.unit_id, {**entry, **({"live_transcript": _live} if _live else {})}, n_tasks=n_tasks)
 
@@ -280,8 +298,11 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
         if isinstance(_idx, int) and 0 <= _idx < len(batch.live_writers) and batch.live_writers[_idx] is not None:
             with _quiet("Live transcript finalize failed", exc_info=True):
                 batch.live_writers[_idx].finalize(entry)
-            if _idx < len(batch.live_paths):
-                entry["live_transcript"] = batch.live_paths[_idx]
+            # Label from the index-aligned writer (via the visibility gate), not live_paths: that list is
+            # compressed whenever a sibling's writer init failed, which shifts or drops these locators.
+            _path = batch.visible_live_path(_idx)
+            if _path:
+                entry["live_transcript"] = _path
     if batch.refused:
         results.extend(batch.refused)
         results.sort(key=lambda r: r["task_index"])
@@ -299,7 +320,9 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     process_notes = [line for entry in results for line in _process_accounting_lines(entry)]
     if process_notes:
         combined["process_notes"] = process_notes
-    unit_paths = [batch.live_paths[i] for (i, _, _) in batch.children if i < len(batch.live_paths)]
+    # A per-group unit carries a subset of the call's children, so this list must be looked up by task
+    # index (compressed live_paths would shift/drop a member's locator).
+    unit_paths = [p for (i, _, _) in batch.children if (p := batch.visible_live_path(i))]
     if unit_paths:
         combined["live_transcripts"] = unit_paths
     if batch.group is not None:

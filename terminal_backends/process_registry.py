@@ -248,7 +248,7 @@ _CHECKPOINT_FIELDS = (
     "started_at", "task_id", "owner_task_id", "owner_home", "session_key",
     *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
     "parent_session_id", "notify_on_complete", "completion_output_chars", "watch_patterns",
-    "heartbeat_seconds", "persist_on_release", "output_log")
+    "heartbeat_seconds", "persist_on_release", "output_log", "_until_mark")
 _CHECKPOINT_DEFAULTS = {
     f.name: ([] if f.name == "watch_patterns" else f.default)
     for f in ProcessSession.__dataclass_fields__.values()
@@ -1589,6 +1589,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 result = self._exit_snapshot(session, "exited")
             elif until and (shown := until_match(session, until)) is not None:
                 result = {"status": "matched", "command": session.command, "output": shown, "process_running": True}
+                self._write_checkpoint()  # the next turn's worker reads the output log from the start again
             elif _is_interrupted():
                 result = {
                     "status": "interrupted", "command": session.command, "output": output_tail(session, 1000),

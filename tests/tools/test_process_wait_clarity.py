@@ -1,8 +1,16 @@
 """Tests for process wait timeout-result clarity (not-an-error semantics)."""
 
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
 import pytest
 
 from terminal_backends.process_registry import ProcessRegistry
+
+ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture
 def registry(tmp_path, monkeypatch):
@@ -171,3 +179,28 @@ class TestWaitUntil:
             assert registry.wait(session.id, timeout=20, until="listening")["status"] == "matched"
         finally:
             registry.kill_process(session.id)
+
+    @pytest.mark.platforms("posix")
+    def test_the_next_turns_worker_does_not_match_the_same_line_again(self, tmp_path):
+        """Each managed turn is a new process that reads the output log from the start."""
+        home, rebuild = tmp_path / "home", tmp_path / "rebuild"
+        home.mkdir()
+        env = {k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "PYTHONPATH")}
+        env.update(HERMES_HOME=str(home), PYTHONPATH=str(ROOT))
+
+        def turn(body):
+            code = ("import json, os, pathlib\nfrom agent import runtime_session_store\n"
+                    "runtime_session_store._worker_process = True\n"
+                    f"from terminal_backends.process_registry import process_registry as r\n{body}\nos._exit(0)\n")
+            out = subprocess.run([sys.executable, "-c", code], env=env, cwd=ROOT, capture_output=True, text=True,
+                                 encoding="utf-8", timeout=90, check=False)
+            return json.loads(out.stdout.strip().splitlines()[-1])
+
+        command = f"echo Compiled; until [ -e {rebuild} ]; do sleep 0.1; done; echo Compiled; sleep 60"
+        sid, first = turn(f"s = r.spawn_local({command!r}, cwd={str(tmp_path)!r})\n"
+                          "print(json.dumps([s.id, r.wait(s.id, timeout=30, until='Compiled')['status']]), flush=True)")
+        again, rebuilt = turn(
+            f"r.recover_from_checkpoint()\nold = r.wait({sid!r}, timeout=3, until='Compiled')['status']\n"
+            f"pathlib.Path({str(rebuild)!r}).touch()\nnew = r.wait({sid!r}, timeout=30, until='Compiled')['status']\n"
+            f"r.kill_process({sid!r})\nprint(json.dumps([old, new]), flush=True)")
+        assert (first, again, rebuilt) == ("matched", "timeout", "matched")

@@ -6,7 +6,7 @@ from typing import Any
 
 from hermes_cli.config import load_config, save_config
 from hermes_cli.inventory import build_models_payload, load_picker_context
-from hermes_cli.moa_config import DEFAULT_MOA_PRESET_NAME, normalize_moa_config
+from hermes_cli.moa_config import DEFAULT_MOA_PRESET_NAME, dropped_slot_notices, normalize_moa_config
 
 
 def _prompt_choice(title: str, rows: list[str], default: int = 0) -> int:
@@ -108,6 +108,8 @@ def _print_config(config: dict[str, Any]) -> None:
         notice = _provider_mismatch_notice(config, agg_slot)
         if notice:
             print(f"    note: {notice}")
+        for dropped in dropped_slot_notices(config.get("moa"), name):
+            print(f"  {dropped}")
 
 
 def _moa_section(cfg: Any) -> dict[str, Any]:

@@ -194,6 +194,48 @@ def test_billing_notice_silent_when_providers_match_or_main_unknown(cfg, capsys)
     assert "Aggregator is on" not in out
 
 
+def test_print_config_names_the_hand_edited_slots_it_dropped(capsys):
+    """#175315: the list showed the substituted defaults as if they were what config.yaml says."""
+    from hermes_cli import moa_cmd
+
+    good = {"provider": "openrouter", "model": "test/actor"}
+    moa_cmd._print_config({"moa": {"presets": {
+        "unset": {}, "complete": {"reference_models": [good], "aggregator": good},
+        "partial": {"reference_models": [good, {"model": "test/lost"}], "aggregator": {"provider": "moa", "model": "x"}},
+        "refs": {"reference_models": [{"model": "test/lost"}], "aggregator": good}}}})
+
+    dropped = [line for line in capsys.readouterr().out.splitlines() if "ignores" in line]
+    assert len(dropped) == 3
+    assert "'partial'" in dropped[0] and "aggregator" in dropped[0] and "recursive MoA" in dropped[0]
+    assert "'partial'" in dropped[1] and "reference model 2" in dropped[1] and "runs without it" in dropped[1]
+    assert "'refs'" in dropped[2] and "uses the default reference models" in dropped[2]
+    assert all(slot["model"] in dropped[2] for slot in DEFAULT_MOA_REFERENCE_MODELS)
+
+
+@pytest.mark.parametrize("name, field, value", [
+    *(("default", "aggregator", value) for value in ({}, [], "")),
+    *(("default", "reference_models", value) for value in ("not json", 5, {})),
+    (" review ", "aggregator", {"model": "test/judge"})])
+def test_print_config_warns_about_every_malformed_value_the_runtime_replaces(name, field, value, capsys):
+    from hermes_cli import moa_cmd
+
+    good = {"provider": "openrouter", "model": "test/actor"}
+    raw = {"presets": {name: {"reference_models": [good], "aggregator": good, field: value}}}
+    assert resolve_moa_preset(raw)[field] == resolve_moa_preset({})[field]
+
+    moa_cmd._print_config({"moa": raw})
+    dropped = [line for line in capsys.readouterr().out.splitlines() if "ignores" in line]
+    assert len(dropped) == 1 and f"'{name.strip()}'" in dropped[0]
+
+
+@pytest.mark.parametrize("unset", [{}, {"aggregator": None, "reference_models": None}, {"reference_models": []}])
+def test_print_config_does_not_warn_about_slots_nobody_configured(unset, capsys):
+    from hermes_cli import moa_cmd
+
+    moa_cmd._print_config({"moa": {"presets": {"default": unset}}})
+    assert "ignores" not in capsys.readouterr().out
+
+
 # ── Per-slot max_tokens ────────────────────────────────────────────────────
 
 

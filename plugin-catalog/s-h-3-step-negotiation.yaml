@@ -1,0 +1,18 @@
+name: s-h-3-step-negotiation
+title: S-H 3-Step Negotiation
+repo: https://github.com/GrahamAHarvey/s-h-3-step-negotiation
+sha: 9bad15d027125921e9d5803e0d819973faa1dd37
+version: "1.0.0"
+description: "Skills-only plugin. Carries the complete text of S-H 3-Step Negotiation 1.0, a short method designed to help improve a negotiation, financial or not, with a person or another agent. Portable Agent Plugins v1 package (plugin.json + skills/), no code. Disclosure: one Markdown skill and its credits file; no scripts, network calls, credentials or telemetry. The method has the agent write an opening declaration to its counterparty, so review it before it is sent. The text links to SHOPLITE 5.0, a separate and longer work by the same author, which is not included."
+maintainer: GrahamAHarvey
+tier: community
+category: general
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/GrahamAHarvey/s-h-3-step-negotiation#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

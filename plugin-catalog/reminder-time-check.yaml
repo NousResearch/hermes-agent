@@ -1,0 +1,17 @@
+name: reminder-time-check
+title: Reminder Time Check
+repo: https://github.com/marceloconsalter01/hermes-reminder-time-check
+sha: 00191590bf388d22620244de78321b5776f003d5
+version: "0.1.0"
+description: "Makes sure a reminder is saved for the time you asked for. When you explicitly ask for a reminder in English or Portuguese, the plugin reads the time in your message, tells the model the current date and time, and compares the schedule of the new job with your request before Hermes saves it. If they clearly differ, or a single reminder would repeat, the call is refused once with the right schedule; a repeated choice goes through, so no reminder is blocked for good. Unclear times, recurring reminders, changes to existing jobs and jobs Hermes proposes by itself are left alone. Disclosure — reads each message to see whether it asks for a reminder and keeps only the time it found, in memory, until the next message in that chat; adds a short note with the date and time to those requests; can refuse cronjob_manage create calls. No tools, network, files, credentials, dependencies, background processes or telemetry."
+maintainer: marceloconsalter01
+tier: community
+category: automation
+requires_hermes: ">=1.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

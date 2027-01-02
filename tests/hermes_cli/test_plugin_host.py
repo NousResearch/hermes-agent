@@ -17,6 +17,95 @@ from tests.hermes_cli.plugin_host_support import (
 )
 
 
+def test_on_demand_host_start_respects_the_crash_window(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from hermes_cli import plugin_host
+
+    _home_with_plugins(tmp_path, monkeypatch, {})
+    host = PluginManager()._plugin_host()
+    now = time.monotonic()
+    monkeypatch.setattr(plugin_host, "time", SimpleNamespace(monotonic=lambda: now))
+    try:
+        # A child that exits before hello. No plugins to reload, so only callers drive restarts.
+        with monkeypatch.context() as failed:
+            failed.setattr(plugin_host, "_HOST_MODULE", "missing_plugin_host_for_test")
+            for _ in range(plugin_host._RESTART_BUDGET + 1):
+                with pytest.raises(plugin_host.PluginHostUnavailable, match="failed to start"):
+                    host.ensure_started()
+        with pytest.raises(plugin_host.PluginHostUnavailable, match="restart"):
+            host.ensure_started()
+        assert host.pid is None
+        now += plugin_host._RESTART_WINDOW_SECS
+        host.ensure_started()
+        assert host.alive
+    finally:
+        host.shutdown()
+
+
+@pytest.mark.platforms("posix")
+def test_demand_replacement_before_close_reloads_the_hosted_tool(tmp_path, monkeypatch):
+    from queue import Queue
+
+    from tools.registry import registry
+
+    _home_with_plugins(tmp_path, monkeypatch, {"hostprobe": PROBE_PLUGIN})
+    manager = PluginManager()
+    host = manager._plugin_host()
+    closed = Queue()
+    # Deliver the reader's notification only after the replacement has answered hello.
+    with monkeypatch.context() as delayed:
+        delayed.setattr(host, "_on_channel_close", lambda *args: closed.put(args))
+        manager.discover_and_load()
+    try:
+        assert "plugin host" in registry.dispatch("hostprobe_crash", {}, scope=manager.scope_key)
+        notice = closed.get(timeout=5)
+        host.ensure_started()
+        replacement = host.pid
+        host._on_channel_close(*notice)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            result = registry.dispatch("hostprobe_pid", {}, scope=manager.scope_key)
+            if '"pid"' in result:
+                break
+            time.sleep(0.1)
+        assert '"pid"' in result, result
+        assert json.loads(result)["pid"] == replacement
+        assert len(host._deaths) == 1
+    finally:
+        manager.unload()
+        host.shutdown()
+
+
+def test_late_hello_failure_does_not_stop_the_replacement(tmp_path, monkeypatch):
+    from hermes_cli import plugin_host
+
+    _home_with_plugins(tmp_path, monkeypatch, {})
+    host = PluginManager()._plugin_host()
+    call = plugin_host.Channel.call
+    replacement = None
+
+    def fail_first_hello(channel, method, *args, **kwargs):
+        nonlocal replacement
+        if method == "hello":
+            monkeypatch.setattr(plugin_host.Channel, "call", call)
+            host._proc.kill()
+            host._proc.wait(timeout=5)
+            # A second caller finishes its start before the first handles the error.
+            host.ensure_started()
+            replacement = host.pid
+            raise OSError("late hello failure")
+        return call(channel, method, *args, **kwargs)
+
+    monkeypatch.setattr(plugin_host.Channel, "call", fail_first_hello)
+    try:
+        with pytest.raises(plugin_host.PluginHostUnavailable, match="late hello failure"):
+            host.ensure_started()
+        assert host.alive and host.pid == replacement
+        assert len(host._deaths) == 1
+    finally:
+        host.shutdown()
+
+
 def test_post_api_hook_survives_non_record_model_dumps(tmp_path, monkeypatch):
     from pydantic import BaseModel, RootModel
 

@@ -126,7 +126,8 @@ class PluginHost:
         self._context_stale = home_moved_refusal(self._home) is not None
         self._loading: Optional[str] = None
         self._stopping = False
-        self._deaths: list = []
+        self._deaths: list[float] = []
+        self._last_failure = 0
         # Bumped per host process: a proxy made for an earlier process must not address this one
         # (object ids restart at 1, so a stale id would silently land on a different object).
         self._generation = 0
@@ -234,6 +235,11 @@ class PluginHost:
         with self._lock:
             if self.alive and self._channel is not None:
                 return self._channel
+            # A demand load can beat the reader thread to noticing a dead host.
+            if self._channel is not None and not self._stopping:
+                self._handle_exit(self._generation)
+            if self._over_budget():
+                raise PluginHostUnavailable("plugin host restart limit reached; retry after the crash window")
             self._stopping = False
             home = Path(self._manager.owner_home)  # at each start: a renamed link's old name leads nowhere
             if home != self._home or self._context_stale:
@@ -260,6 +266,7 @@ class PluginHost:
             threading.Thread(target=_pump_stderr, args=(proc, self._home.name), daemon=True,
                              name=f"plugin-host-{proc.pid}-stderr").start()
             self._generation += 1
+            generation = self._generation
             assert proc.stdout is not None and proc.stdin is not None
             channel = Channel(proc.stdout, proc.stdin, self._handle,
                               name=f"plugin-host[{proc.pid}]",
@@ -272,7 +279,7 @@ class PluginHost:
         try:
             self.info = channel.call("hello", {}, timeout=_START_TIMEOUT_SECS)
         except Exception as exc:
-            self.shutdown()
+            self._shutdown(failed_generation=generation)
             raise PluginHostUnavailable(f"plugin host failed to start ({' '.join(argv)}): {exc}") from exc
         logger.info("Plugin host started for %s (pid %s)", self._home, proc.pid)
         return channel
@@ -291,29 +298,53 @@ class PluginHost:
     def _on_channel_close(self, generation: int, reason: str) -> None:
         if (wake := self._wake) is not None:
             wake.put(None)
-        if self._stopping or generation != self._generation:
-            return  # a deliberate shutdown, or a late close from a host already replaced
+        with self._lock:
+            if self._stopping or generation != self._generation:
+                return  # a deliberate shutdown, or a late close from a host already replaced
+            self._handle_exit(generation)
+
+    def _handle_exit(self, generation: int) -> None:
+        # Under _lock, the first observer owns the reload as well as the count.
+        # A demand start may replace the process before its reader reports EOF.
+        if generation <= self._last_failure:
+            return
+        self._record_failure(generation)
         culprit = self._loading
         keys = [k for k in self._contexts.copy() if k != culprit and k in self._manager._plugins]
-        logger.warning("Plugin host for %s exited (%s)%s", self._home, self._exit_reason(),
+        # Do not wait for an exit status while holding the lifecycle lock.
+        code = self._proc.poll() if self._proc is not None else None
+        logger.warning("Plugin host for %s exited%s%s", self._home, f" (code {code})" if code is not None else "",
                        f" while loading plugin '{culprit}'" if culprit else "")
-        now = time.monotonic()
-        self._deaths = [t for t in self._deaths if now - t < _RESTART_WINDOW_SECS] + [now]
         if keys:
             threading.Thread(target=self._restart, args=(keys,), daemon=True,
                              name="plugin-host-restart").start()
 
+    def _record_failure(self, generation: int) -> None:
+        # Under _lock: EOF, a failed hello and the next caller can all see the same exit.
+        if generation > self._last_failure:
+            self._last_failure = generation
+            now = time.monotonic()
+            self._deaths = [t for t in self._deaths if now - t < _RESTART_WINDOW_SECS] + [now]
+
+    def _over_budget(self) -> bool:
+        # No new exit will prune the history while starts are blocked.
+        deaths = self._deaths
+        return (len(deaths) > _RESTART_BUDGET
+                and time.monotonic() - deaths[-_RESTART_BUDGET - 1] < _RESTART_WINDOW_SECS)
+
     def _restart_refused(self, what: str) -> bool:
-        if len(self._deaths) <= _RESTART_BUDGET:
+        if not self._over_budget():
             return False
         logger.error("Plugin host for %s died %d times in %.0fs; not restarting it again (%s)",
                      self._home, len(self._deaths), _RESTART_WINDOW_SECS, what)
         return True
 
     def _restart(self, keys: list) -> None:
-        if self._restart_refused("plugins: " + ", ".join(keys)):
-            return
-        time.sleep(0.5 * len(self._deaths))
+        with self._lock:
+            if self._stopping or self._restart_refused("plugins: " + ", ".join(keys)):
+                return
+            delay = 0.5 * len(self._deaths)
+        time.sleep(delay)
         manager = self._manager
         for key in keys:
             loaded = manager._plugins.get(key)
@@ -326,8 +357,16 @@ class PluginHost:
                 logger.error("Not reloading plugin '%s' after its host exited: %s", key, exc)
 
     def shutdown(self) -> None:
-        self._stopping = True
+        self._shutdown()
+
+    def _shutdown(self, failed_generation: Optional[int] = None) -> None:
         with self._lock:
+            if failed_generation is not None:
+                # Hello runs outside the lock. Never tear down a newer caller's host.
+                if self._stopping or failed_generation != self._generation:
+                    return
+                self._record_failure(failed_generation)
+            self._stopping = True
             proc, channel = self._proc, self._channel
             self._proc = self._channel = None
         if channel is not None:
@@ -335,7 +374,7 @@ class PluginHost:
                 try:
                     channel.call("shutdown", {}, timeout=_SHUTDOWN_GRACE_SECS)
                 except Exception:
-                    pass
+                    logger.debug("Plugin host shutdown RPC failed; closing the channel", exc_info=True)
             # A read error marks the channel closed without closing its pipes. EOF on stdin
             # lets the interpreter exit even when we can no longer send it a shutdown RPC.
             channel.close("shutdown")

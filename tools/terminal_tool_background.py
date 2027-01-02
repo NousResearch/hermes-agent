@@ -305,6 +305,22 @@ _YIELDED_NOTE = (
 )
 
 
+_YIELDED_POLL_NOTE = (
+    "The user sent a message while this command was running, so it was moved to the "
+    "background WITHOUT being killed and is still running. No completion notification is "
+    "available for this session (notify_on_complete is off), so use "
+    "process_manage(action='poll'|'wait'|'log', session_id=...) to check on this command "
+    "and collect its result. Read the user's message and respond to it now."
+)
+
+
+def yielded_note(result: dict) -> str:
+    """Handoff guidance must match the adopted session's effective notify flag. A capability
+    probe that failed closed withdraws the notification promise at the spawn, so the model is
+    told to poll instead of waiting for a notice that will never arrive."""
+    return _YIELDED_NOTE if result.get("notify_on_complete", True) else _YIELDED_POLL_NOTE
+
+
 def yield_to_background_handler(
     *, command: str, env_type: str, cwd: Optional[str], effective_task_id: str,
     task_id: Optional[str], session_key: str,
@@ -327,6 +343,7 @@ def yield_to_background_handler(
         logger.info("foreground command yielded to background as %s (pid %s)", session.id, session.pid)
         return {
             "output": output_so_far, "returncode": None, "yielded_session_id": session.id, "pid": session.pid,
+            "notify_on_complete": session.notify_on_complete,  # effective after capability gating
         }
     # Hides *output_so_far*: its cuts are cleared of secrets while their other side is still known.
     from agent.redact import redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module

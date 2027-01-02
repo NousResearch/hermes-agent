@@ -128,14 +128,15 @@ def _local_delivery_notice(job: dict[str, Any], user_deliver: Optional[str]) -> 
         from cron.scheduler import _resolve_delivery_targets
         targets = _resolve_delivery_targets(job)
         if targets:
-            # _origin_from_env() dropped a non-push origin (api_server) and the job rerouted to a
-            # home channel: tell the creating client where the report goes (#69304).
+            # _origin_from_env() dropped an origin whose delivery capability could not be
+            # established and the job rerouted to a home channel: tell the creating client
+            # where the report goes (#69304). The failed probe case is not api_server-only.
             from gateway.session_context import async_delivery_supported_or_false, get_session_env
             fallback = [t for t in targets if t.get("_resolved_from") == "origin_fallback"]
             if fallback and get_session_env("HERMES_SESSION_PLATFORM") and not async_delivery_supported_or_false():
-                return ("Note: this stateless HTTP API session cannot receive cron delivery, so this "
-                        f"job will report to the home channel {fallback[0]['platform']}:"
-                        f"{fallback[0]['chat_id']} instead of back here.")
+                return ("Note: this session has no live async-delivery capability, so it cannot "
+                        "receive cron delivery; this job will report to the home channel "
+                        f"{fallback[0]['platform']}:{fallback[0]['chat_id']} instead of back here.")
             return None
     except Exception:  # resolution unavailable — fall back to the origin signal
         if job.get("origin"):

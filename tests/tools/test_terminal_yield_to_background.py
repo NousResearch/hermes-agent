@@ -122,6 +122,46 @@ def test_yielded_output_gets_the_completed_result_processing(tmp_path, monkeypat
     process_registry.completion_queue.get(timeout=5)
 
 
+@pytest.mark.live_system_guard_bypass
+def test_probe_failure_yields_without_a_notification_promise(tmp_path, monkeypatch):
+    """A probe that raises disables notify on the adopted session; the tool's final response
+    must carry the effective flag and offer polling instead of promising a notification."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        "gateway.session_context.async_delivery_supported",
+        lambda: (_ for _ in ()).throw(RuntimeError("broken binding")))
+    agent = _Agent()
+    res = {}
+    started = threading.Event()
+
+    def worker():
+        with agent._tool_worker_threads_lock:
+            agent._tool_worker_threads.add(threading.current_thread().ident)
+        started.set()
+        res["result"] = json.loads(terminal_tool("echo started; sleep 60; echo done",
+                                                 task_id="yield-probe", timeout=90))
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    assert started.wait(timeout=10), "terminal tool worker never registered"
+    assert agent.redirect("also, check the session ids") is True
+    t.join(timeout=15)
+    assert not t.is_alive(), "terminal tool still blocked on the command after redirect()"
+    r = res["result"]
+    try:
+        assert r["status"] == "yielded_to_background"
+        assert r["notify_on_complete"] is False
+        assert "You will be notified" not in r["note"], r["note"]
+        assert "poll" in r["note"], r["note"]
+        assert process_registry.get(r["session_id"]).notify_on_complete is False
+        assert process_registry.poll(r["session_id"])["status"] == "running"
+    finally:
+        killed = process_registry.kill_process(r["session_id"])
+    assert killed["status"] == "killed", killed
+    while not process_registry.completion_queue.empty():
+        process_registry.completion_queue.get_nowait()
+
+
 def test_yield_request_without_steer_leaves_foreground_wait_alone():
     """No yield handler (internal env.execute consumers) -> the request is ignored and the
     command runs to completion; an unrelated stale yield bit must not leak into it either."""

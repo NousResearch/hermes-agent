@@ -7,22 +7,22 @@
  * tapbacks on message rows.
  */
 
-import { atom } from 'nanostores'
+import { persistentAtom } from '@/lib/persisted'
 
-import { persistString, storedString } from '@/lib/storage'
+import { recordFeatureToggle } from './desktop-metrics'
 
 const KEY = 'hermes.desktop.vibeHearts.v1'
 
 // Absent key and anything other than "off" keep hearts on, matching the
 // pre-toggle always-on default for existing installs.
-export const $vibeHeartsEnabled = atom<boolean>(typeof window === 'undefined' ? true : storedString(KEY) !== 'off')
+export const $vibeHeartsEnabled = persistentAtom<boolean>(
+  KEY,
+  true,
+  { decode: raw => raw !== 'off', encode: enabled => (enabled ? 'on' : 'off') },
+  { follow: true }
+)
 
 export function setVibeHeartsEnabled(enabled: boolean): void {
+  recordFeatureToggle('vibe_hearts', $vibeHeartsEnabled.get(), enabled)
   $vibeHeartsEnabled.set(enabled)
-}
-
-if (typeof window !== 'undefined') {
-  $vibeHeartsEnabled.listen(enabled => {
-    persistString(KEY, enabled ? 'on' : 'off')
-  })
 }

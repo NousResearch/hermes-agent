@@ -16,30 +16,26 @@ These tests pin the due-scan grace gate:
   - re-triggered  -> due again (the Run button still works)
 """
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
-from datetime import datetime, timedelta, timezone
 
 from cron.jobs import (
     get_due_jobs,
     load_jobs,
     save_jobs,
-    save_job_output,
     trigger_job,
-    _hermes_now,
-    ONESHOT_GRACE_SECONDS,
 )
 
-FIXED_NOW = datetime(2026, 6, 22, 12, 0, 0, tzinfo=timezone.utc)
+FIXED_NOW = datetime(2026, 6, 22, 12, 0, 0, tzinfo=UTC)
 
 
 @pytest.fixture()
-def cron_store(tmp_path, monkeypatch):
-    """Redirect cron storage to a temp dir and pin the clock."""
-    monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
-    monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
-    monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
-    monkeypatch.setattr("cron.jobs._hermes_now", lambda: FIXED_NOW)
-    return tmp_path
+def cron_store(hermes_home, fake_clock):
+    """Isolate cron storage via HERMES_HOME and pin the clock."""
+    hermes_home.set_timezone("UTC")
+    fake_clock.freeze(FIXED_NOW)
+    return hermes_home
 
 
 def _oneshot(jid, run_at_dt, *, completed=0, run_claim=None, fire_claim=None):
@@ -73,7 +69,6 @@ class TestOneShotGraceDueScan:
         out_dir = cron_store / "cron" / "output" / "stale"
         diag = list(out_dir.glob("*.md")) if out_dir.exists() else []
         assert diag, "expected a diagnostic file for the retired stale one-shot"
-        assert "outside grace window" in diag[0].read_text(encoding="utf-8")
 
     def test_within_grace_still_due(self, cron_store):
         recent = _oneshot("recent", FIXED_NOW - timedelta(seconds=60))

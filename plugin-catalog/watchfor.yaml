@@ -1,0 +1,23 @@
+name: watchfor
+title: WatchFor
+repo: https://github.com/watchfor-io/agent-toolkit
+sha: 10406d58740095b28174109f0cd1a709160144cd
+subdir: plugins/watchfor
+description: "Uptime and infrastructure monitoring: create and tune monitors for websites, APIs, SSL certificates, DNS, cron jobs, MCP servers, game servers and Playwright journeys (35 monitor types), triage incidents with evidence from several locations, run live diagnostics from 20 locations, and manage maintenance windows, status pages, alert routing and reliability reports on watchfor.io. Portable Agent Plugins v1 package (plugin.json, Streamable HTTP mcp.json, eleven skills), submitted by WatchFor, which runs the service. Disclosure — no local executable code; every tool call goes to WatchFor's hosted MCP server at https://watchfor.io/api/mcp, run by the submitter, and needs a WatchFor account; sign-in is Hermes native MCP OAuth through an `mcp_servers.watchfor` entry with `auth: oauth`, or a WatchFor API key sent as a Bearer header; most tools create, change or delete monitors, alert rules, contacts, maintenance windows, status pages and announcements, acknowledge or resolve incidents, and start live diagnostics and Playwright runs; the package marks the server `trust: untrusted` so Hermes asks before every call not annotated readOnlyHint, and a user-written `mcp_servers.watchfor` entry must keep `trust: untrusted` to keep that prompt; live diagnostics make WatchFor's probe fleet send real network traffic to the target the user names; monitoring data returned by the tools reaches the user's model provider; the remote tool list can change without a new pin; no telemetry, no background process, no self-update."
+maintainer: WatchFor
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://watchfor.io/docs/api/mcp
+version: "1.2.0"
+readme: true
+platforms: []
+known_issues:
+  - "The portable mcp.json cannot complete OAuth: WatchFor lists its tools without sign-in, but every tool call answers 401. Add mcp_servers.watchfor with url https://watchfor.io/api/mcp, auth: oauth and trust: untrusted to config.yaml, then run hermes mcp login watchfor. A config.yaml entry replaces the package's, so keep trust: untrusted in it to keep the approval prompt."
+  - "Hosts without a browser can use an API key instead of OAuth: headers Authorization: Bearer ${WATCHFOR_API_KEY}, with the key (Settings -> API keys in the WatchFor dashboard) in ~/.hermes/.env."
+  - "Features and limits follow the WatchFor plan; live diagnostic runs share the plan's allowance with the dashboard Toolbox."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

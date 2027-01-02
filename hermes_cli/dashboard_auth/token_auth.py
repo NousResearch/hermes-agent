@@ -16,11 +16,11 @@ from typing import Awaitable, Callable, Optional, Tuple
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
-from hermes_cli.dashboard_auth import list_token_providers
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.base import ProviderError, TokenPrincipal
+from hermes_cli.dashboard_auth.registry import list_token_entries
 from hermes_cli.dashboard_auth.request_utils import (
-    client_ip as _client_ip, extract_bearer as extract_bearer_token, unreachable_response)
+    client_ip as _client_ip, extract_bearer as extract_bearer_token, keyed_identity, unreachable_response)
 
 _log = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ def clear_token_routes() -> None:
         _token_routes.clear()
 
 
-def authenticate_token(request: Request) -> Tuple[Optional[TokenPrincipal], Optional[str]]:
+def authenticate_token(request: Request) -> tuple[Optional[TokenPrincipal], Optional[str]]:
     """Try every token provider against the request's bearer token. Returns ``(principal, None)``
     on success; ``(None, None)`` for no token or no recogniser (401); ``(None, name)`` when no
     provider accepted it AND at least one was unreachable (caller surfaces 503). Never raises."""
@@ -54,21 +54,19 @@ def authenticate_token(request: Request) -> Tuple[Optional[TokenPrincipal], Opti
     if not token:
         return None, None
     unreachable: Optional[str] = None
-    for provider in list_token_providers():
+    for name, provider in list_token_entries():  # named by registry key, never a re-read of ``name``
         try:
             principal = provider.verify_token(token=token)
         except ProviderError as e:
-            _log.warning("dashboard-auth: token provider %r unreachable during verify: %s",
-                         provider.name, e)
+            _log.warning("dashboard-auth: token provider %r unreachable during verify: %s", name, e)
             if unreachable is None:
-                unreachable = provider.name
+                unreachable = name
             continue
-        except Exception as e:  # noqa: BLE001 — a buggy provider must not 500 the gate
-            _log.warning("dashboard-auth: token provider %r raised during verify: %s",
-                         provider.name, e)
+        except Exception as e:
+            _log.warning("dashboard-auth: token provider %r raised during verify: %s", name, e)
             continue
         if principal is not None:
-            return principal, None
+            return keyed_identity(principal, name), None
     return None, unreachable
 
 

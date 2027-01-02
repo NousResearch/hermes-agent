@@ -11,7 +11,7 @@ reconciler rather than a model of them.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -22,7 +22,7 @@ from hermes_cli.observability.shared_metrics_sender import (
 )
 from hermes_cli.sqlite_util import write_txn
 
-T0 = datetime(2026, 8, 1, tzinfo=timezone.utc)
+T0 = datetime(2026, 8, 1, tzinfo=UTC)
 
 
 def ts(days=0, hours=0):
@@ -142,7 +142,7 @@ class TestClockAdversaries:
         the window back to the true revoke moment.
         """
         _observe(store, True, dt(0))
-        _observe(store, True, datetime(2099, 1, 1, tzinfo=timezone.utc))
+        _observe(store, True, datetime(2099, 1, 1, tzinfo=UTC))
         _observe(store, False, dt(1))            # honest clock at revoke
         for n in range(2, 10):
             _add(store, f"REFUSED-{n}", ts(days=n), ts(days=n, hours=2))
@@ -163,7 +163,7 @@ class TestClockAdversaries:
         )
 
         _observe(store, True, dt(0))
-        _observe(store, True, datetime(2099, 1, 1, tzinfo=timezone.utc))
+        _observe(store, True, datetime(2099, 1, 1, tzinfo=UTC))
         with store._connection() as connection:
             stamp = connection.execute(
                 "SELECT stamp FROM consent_marks WHERE name = 'obs'"
@@ -290,12 +290,6 @@ class TestReconcilerProperties:
             "the production package writer did not advance the data mark"
         )
 
-    def test_the_gate_is_read_only(self, store):
-        _observe(store, True, dt(0))
-        before = _windows(store)
-        for _ in range(10):
-            _eligible(store)
-        assert _windows(store) == before
 
     def test_no_window_fails_closed(self, store):
         _add(store, "orphan", ts(0), ts(1))

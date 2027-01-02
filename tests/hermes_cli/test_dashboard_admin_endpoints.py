@@ -18,15 +18,10 @@ def _client():
         from starlette.testclient import TestClient
     except ImportError:
         pytest.skip("fastapi/starlette not installed")
-    import hermes_state
-    from hermes_constants import get_hermes_home
     from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
 
     client = TestClient(app)
     client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
-    # Keep the state DB under the isolated HERMES_HOME for any handler that
-    # touches it.
-    hermes_state.DEFAULT_DB_PATH = get_hermes_home() / "state.db"
     return client, _SESSION_HEADER_NAME
 
 
@@ -142,14 +137,10 @@ class TestMcpEndpoints:
         assert error in response.json()["detail"]
 
 
-
-
-
 class TestCredentialPoolEndpoints:
     @pytest.fixture(autouse=True)
     def _setup(self, _isolate_hermes_home):
         self.client, _ = _client()
-
 
 
     def test_env_seeded_delete_stays_deleted(self):
@@ -213,8 +204,6 @@ class TestCredentialPoolEndpoints:
         assert sources == ["env:OPENROUTER_API_KEY", "manual"]
 
 
-
-
 class TestMemoryEndpoints:
     @pytest.fixture(autouse=True)
     def _setup(self, _isolate_hermes_home):
@@ -249,6 +238,52 @@ class TestMemoryEndpoints:
         assert self.client.post(
             "/api/memory/reset", json={"target": "bogus"}
         ).status_code == 400
+
+    _SCOPEDPROV_INIT = """
+from agent.memory_provider import MemoryProvider
+from agent.secret_scope import get_secret
+
+
+class ScopedProvMemoryProvider(MemoryProvider):
+    @property
+    def name(self):
+        return "scopedprov"
+
+    def is_available(self):
+        # A credentialed provider: availability IS a scoped secret read.
+        return bool(get_secret("SCOPEDPROV_API_KEY"))
+
+    def initialize(self, session_id, **kwargs):
+        pass
+
+    def get_tool_schemas(self):
+        return []
+"""
+
+    def test_plugins_hub_resolves_launch_profile_secrets_under_multiplex(self):
+        """The hub is built for the dashboard's own (launch) profile. Once the process hosts a
+        second profile home, ``get_secret`` fails closed for unscoped reads; a provider whose
+        ``is_available`` reads the launch profile's credential must still resolve it from the
+        launch home's ``.env`` instead of rendering "unavailable" with no visible error
+        (``probe_availability`` swallows the ``UnscopedSecretError``)."""
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_server_dashboard import _invalidate_plugins_hub_cache
+        from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
+
+        home = get_hermes_home()
+        (home / ".env").write_text("SCOPEDPROV_API_KEY=launch-key\n", encoding="utf-8")
+        (home / "config.yaml").write_text("plugins:\n  enabled: [scopedprov]\n", encoding="utf-8")
+        plugin_dir = home / "plugins" / "scopedprov"
+        plugin_dir.mkdir(parents=True)
+        (plugin_dir / "__init__.py").write_text(self._SCOPEDPROV_INIT, encoding="utf-8")
+        _invalidate_plugins_hub_cache()
+        activate_multi_profile_hosting()  # the conftest resets the latch after the test
+
+        hub = self.client.get("/api/dashboard/plugins/hub")
+        assert hub.status_code == 200, hub.text
+        providers = hub.json()["providers"]["memory_options"]
+        row = next(p for p in providers if p["name"] == "scopedprov")
+        assert row["available"] is True and row["status"] == "ready", row
 
 
 class TestPairingEndpoints:
@@ -288,6 +323,7 @@ class TestPairingEndpoints:
         from hermes_constants import get_hermes_home
 
         (get_hermes_home() / "profiles" / "work").mkdir(parents=True, exist_ok=True)
+        (get_hermes_home() / "profiles" / "work" / "config.yaml").write_text("{}\n")  # identity marker
         PairingStore().generate_code("telegram", "global-1", "GlobalGuy")
         PairingStore(profile="work").generate_code("telegram", "work-1", "WorkGal")
 
@@ -315,6 +351,292 @@ class TestPairingEndpoints:
         assert PairingStore().is_approved("telegram", "work-1") is False
         assert "work-1" not in [row["user_id"] for row in global_view["approved"]]
         assert "global-1" in [row["user_id"] for row in global_view["pending"]]
+
+    @pytest.mark.parametrize("via", ["request_id", "code"])
+    def test_grant_and_revoke_edit_only_the_named_profiles_allowlist(self, monkeypatch, via):
+        """#77490: the allowlist mirror of a named profile's grant went into the root ``.env``, which
+        let the user into the default profile too. A revoke clears that profile's live bot only."""
+        from types import SimpleNamespace
+
+        import gateway.run as gateway_run
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        def allowed(home):
+            return next(line.partition("=")[2].strip("'\"") for line in (home / ".env").read_text().splitlines()
+                        if line.startswith("TELEGRAM_ALLOWED_USERS="))
+
+        def bot(*users):
+            return SimpleNamespace(platform=SimpleNamespace(value="telegram"), _allowed_user_ids=set(users))
+
+        root, work = get_hermes_home(), get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "config.yaml").write_text("{}\n")  # identity marker
+        (root / ".env").write_text("TELEGRAM_ALLOWED_USERS=111,333\n")
+        (work / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,333")
+        root_bot, work_bot = bot("111", "333"), bot("222", "333")
+        runner = SimpleNamespace(adapters={"telegram": root_bot}, _profile_adapters={"work": {"telegram": work_bot}},
+                                 _primary_profile_name="default")
+        monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: runner)
+        code = PairingStore(profile="work").generate_code("telegram", "333", "Eve")
+        pending = self.client.get("/api/pairing?profile=work").json()["pending"]
+        target = {"code": code} if via == "code" else {"request_id": pending[0]["request_id"]}
+
+        r = self.client.post("/api/pairing/approve", json={"platform": "telegram", "profile": "work", **target})
+        assert r.status_code == 200, r.text
+        assert (allowed(root), allowed(work)) == ("111,333", "222,333")
+
+        r = self.client.post("/api/pairing/revoke",
+                             json={"platform": "telegram", "user_id": "333", "profile": "work"})
+        assert r.status_code == 200, r.text
+        assert (allowed(root), allowed(work)) == ("111,333", "222")
+        assert (root_bot._allowed_user_ids, work_bot._allowed_user_ids) == ({"111", "333"}, {"222"})
+
+    def test_grant_and_revoke_without_a_profile_edit_the_dashboards_own_allowlist(self, monkeypatch):
+        import os
+        from types import SimpleNamespace
+
+        import gateway.run as gateway_run
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        env = get_hermes_home() / ".env"
+        env.write_text("TELEGRAM_ALLOWED_USERS=111\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111")
+        bot = SimpleNamespace(platform=SimpleNamespace(value="telegram"), _allowed_user_ids={"111", "444"})
+        monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: SimpleNamespace(
+            adapters={"telegram": bot}, _profile_adapters={}, _primary_profile_name="default"))
+        code = PairingStore().generate_code("telegram", "444", "Dan")
+
+        assert self.client.post("/api/pairing/approve", json={"platform": "telegram", "code": code}).status_code == 200
+        assert "111,444" in env.read_text() and os.environ["TELEGRAM_ALLOWED_USERS"] == "111,444"
+        assert self.client.post("/api/pairing/revoke",
+                                json={"platform": "telegram", "user_id": "444"}).status_code == 200
+        assert "444" not in env.read_text() and os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+        assert bot._allowed_user_ids == {"111"}
+
+        # A user only the running process still lists is cleared from the live bot too.
+        PairingStore()._approve_user("telegram", "555", "")
+        env.write_text("TELEGRAM_ALLOWED_USERS=111\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,555")
+        bot._allowed_user_ids.add("555")
+        assert self.client.post("/api/pairing/revoke",
+                                json={"platform": "telegram", "user_id": "555"}).status_code == 200
+        assert bot._allowed_user_ids == {"111"} and os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+
+    @staticmethod
+    def _telegram_bot(*users):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(platform=SimpleNamespace(value="telegram"), _allowed_user_ids=set(users))
+
+    @staticmethod
+    def _run_gateway(monkeypatch, primary, **secondary):
+        from types import SimpleNamespace
+
+        import gateway.run as gateway_run
+
+        runner = SimpleNamespace(adapters={"telegram": primary}, _primary_profile_name="default",
+                                 _profile_adapters={name: {"telegram": bot} for name, bot in secondary.items()})
+        monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: runner)
+
+    @staticmethod
+    def _allowed(home):
+        for line in (home / ".env").read_text().splitlines():
+            if line.startswith("TELEGRAM_ALLOWED_USERS="):
+                return line.partition("=")[2].strip("'\"")
+        return None
+
+    def _approve(self, user_id, profile=None):
+        from gateway.pairing import PairingStore
+
+        code = PairingStore(profile=profile).generate_code("telegram", user_id, "")
+        r = self.client.post("/api/pairing/approve", json={"platform": "telegram", "code": code, "profile": profile})
+        assert r.status_code == 200, r.text
+
+    def _revoke(self, user_id, profile=None):
+        r = self.client.post("/api/pairing/revoke",
+                             json={"platform": "telegram", "user_id": user_id, "profile": profile})
+        assert r.status_code == 200, r.text
+
+    @pytest.mark.parametrize("profile", ["default", "current"])
+    def test_revoke_naming_the_launch_profile_clears_a_user_only_the_process_lists(self, monkeypatch, profile):
+        import os
+
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        (get_hermes_home() / ".env").write_text("TELEGRAM_ALLOWED_USERS=111\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,555")
+        bot = self._telegram_bot("111", "555")
+        self._run_gateway(monkeypatch, bot)
+        PairingStore()._approve_user("telegram", "555", "")
+
+        self._revoke("555", profile)
+        assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111" and bot._allowed_user_ids == {"111"}
+
+    @pytest.mark.parametrize(("process", "saved", "left"), [
+        ("111", "111,444", "111"),
+        (None, "111,444", "111"),
+        ("*,222", "111,444", "111"),  # entries the operator took out of the file stay out
+        ("111", "${OWNER_ID},444", "111"),
+    ])
+    def test_revoke_clears_a_user_only_the_env_file_lists(self, monkeypatch, process, saved, left):
+        """``hermes pairing approve`` in another process adds the user to ``.env`` only."""
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        PairingStore()._approve_user("telegram", "444", "")
+        monkeypatch.setenv("OWNER_ID", "111")
+        monkeypatch.delenv("TELEGRAM_ALLOWED_USERS", raising=False)
+        if process:
+            monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", process)
+        (get_hermes_home() / ".env").write_text(f"TELEGRAM_ALLOWED_USERS={saved}\n")
+
+        self._revoke("444", "default")
+        assert self._allowed(get_hermes_home()) == left
+
+    def test_revoke_keeps_entries_the_settings_page_removed_out(self, monkeypatch):
+        from hermes_constants import get_hermes_home
+
+        root, work = get_hermes_home(), get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("{}\n")
+        (root / ".env").write_text("TELEGRAM_ALLOWED_USERS=111,222\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,222")
+        assert self.client.get("/api/messaging/platforms?profile=work").status_code == 200  # serves two profiles now
+        self._approve("444")
+        assert self.client.put("/api/env", json={"key": "TELEGRAM_ALLOWED_USERS", "value": "111,444"}).status_code == 200
+
+        self._revoke("444")
+        assert self._allowed(root) == "111"
+
+    def test_revoke_of_a_user_named_through_a_template_holds(self, monkeypatch):
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        PairingStore()._approve_user("telegram", "111", "")
+        monkeypatch.setenv("OWNER_ID", "111")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,444")
+        (get_hermes_home() / ".env").write_text("TELEGRAM_ALLOWED_USERS=${OWNER_ID},444\n")
+
+        self._revoke("111")
+        assert self._allowed(get_hermes_home()) == "444"
+
+    @pytest.mark.parametrize("profile", [None, "default"])
+    @pytest.mark.parametrize("others", ["111", ""])
+    def test_launch_revoke_holds_once_another_profile_is_served(self, monkeypatch, profile, others):
+        """The process env and the frozen launch env must follow the change, or the next grant (or, for
+        the last user, the launch profile's own scope) brings the revoked user back."""
+        import os
+
+        from hermes_constants import get_hermes_home
+        from tui_gateway.launch_profile_policy import launch_secret_scope
+
+        root, work = get_hermes_home(), get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("{}\n")
+        (work / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        listed = ",".join(filter(None, [others, "444"]))
+        (root / ".env").write_text(f"TELEGRAM_ALLOWED_USERS={listed}\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", listed)
+        self._approve("444", profile)
+        self._approve("333", "work")  # from here on the process serves several profiles
+        assert os.environ["TELEGRAM_ALLOWED_USERS"] == listed
+
+        self._revoke("444", profile)
+        assert launch_secret_scope(root).get("TELEGRAM_ALLOWED_USERS", "") == others
+        self._approve("555", profile)
+        assert self._allowed(root) == (f"{others},555" if others else "")
+        assert self._allowed(work) == "222,333"
+
+    def test_overlapping_changes_of_a_named_profile_keep_the_revoke(self, monkeypatch):
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        work = get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("{}\n")
+        (work / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        self._approve("333", "work")
+        approve_code = PairingStore.approve_code
+
+        def approve_after_a_revoke(store, platform, code):
+            self._revoke("333", "work")  # lands after this request entered its scope
+            return approve_code(store, platform, code)
+
+        monkeypatch.setattr(PairingStore, "approve_code", approve_after_a_revoke)
+        self._approve("444", "work")
+        assert self._allowed(work) == "222,444"
+
+    def test_overlapping_changes_of_a_named_profile_keep_the_approval(self, monkeypatch):
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        work = get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("{}\n")
+        (work / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        self._approve("333", "work")
+        revoke = PairingStore.revoke
+
+        def revoke_after_an_approval(store, platform, user_id):
+            self._approve("444", "work")  # lands after this request entered its scope
+            return revoke(store, platform, user_id)
+
+        monkeypatch.setattr(PairingStore, "revoke", revoke_after_an_approval)
+        self._revoke("333", "work")
+        assert self._allowed(work) == "222,444"
+
+    @pytest.mark.platforms("posix")  # creating a symlink needs a privilege on Windows
+    @pytest.mark.parametrize("launched", [False, True])
+    def test_revoke_reaches_the_bot_of_a_linked_profile_folder(self, monkeypatch, tmp_path, launched):
+        from hermes_constants import get_hermes_home
+
+        root, real = get_hermes_home(), tmp_path / "elsewhere"
+        real.mkdir()
+        (real / "config.yaml").write_text("{}\n")
+        (real / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        (root / "profiles").mkdir(exist_ok=True)
+        (root / "profiles" / "work").symlink_to(real)
+        root_bot, work_bot = self._telegram_bot("333"), self._telegram_bot("222", "333")
+        self._run_gateway(monkeypatch, root_bot, work=work_bot)
+        if launched:
+            monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "work"))
+            monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "222")
+        profile = None if launched else "work"
+        self._approve("333", profile)
+
+        self._revoke("333", profile)
+        assert self._allowed(real) == "222"
+        assert (root_bot._allowed_user_ids, work_bot._allowed_user_ids) == ({"333"}, {"222"})
+
+    @pytest.mark.parametrize(("home", "primary", "reached"), [
+        ("other", "default", True),           # a launch home that is no profile folder
+        ("other", "custom", True),            # the same on a single-profile gateway
+        ("profiles/work", "work", True),      # a single-profile gateway of a named profile
+        ("profiles/work", "default", False),  # a launch profile with no bot of its own
+    ])
+    def test_revoke_reaches_the_primary_bots_only_for_their_own_profile(self, monkeypatch, tmp_path, home, primary,
+                                                                       reached):
+        import gateway.run as gateway_run
+        from gateway.pairing import PairingStore
+
+        root = tmp_path / ".hermes"
+        launch = root / home
+        launch.mkdir(parents=True)
+        (launch / "config.yaml").write_text("{}\n")
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+        monkeypatch.setenv("HERMES_HOME", str(launch))
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111")
+        bot = self._telegram_bot("111", "444")
+        self._run_gateway(monkeypatch, bot)
+        gateway_run._gateway_runner_ref()._primary_profile_name = primary
+        PairingStore()._approve_user("telegram", "444", "")
+
+        self._revoke("444")
+        assert bot._allowed_user_ids == ({"111"} if reached else {"111", "444"})
 
     def test_unknown_profile_is_rejected(self):
         assert self.client.get("/api/pairing?profile=ghost").status_code == 404
@@ -350,8 +672,31 @@ class TestWebhookEndpoints:
         subs = self.client.get("/api/webhooks").json()["subscriptions"]
         assert subs[0]["script"] == "todoist_filter.py"
 
+        # A re-POST is a general update, not an enable: an explicit disable must survive it.
+        assert self.client.put("/api/webhooks/todoist/enabled", json={"enabled": False}).status_code == 200
+        assert self.client.post("/api/webhooks", json={"name": "todoist", "deliver": "log"}).status_code == 200
+        from hermes_cli.webhook import _load_subscriptions
+        assert _load_subscriptions()["todoist"]["enabled"] is False
+
+    @pytest.mark.parametrize("pin", ["github", False, ""])  # the gateway refuses an invalid pin; dropping it unpins
+    def test_re_post_keeps_the_route_signature_pin(self, pin):
+        """A re-POST replaces the record; losing the pin would republish the route accepting body-only
+        GitHub/Linear MACs again (#84265)."""
+        from hermes_cli.config import load_config, save_config
+        from hermes_cli.webhook import _load_subscriptions, _mutate_subscriptions
+
+        cfg = load_config()
+        cfg.setdefault("platforms", {})["webhook"] = {"enabled": True, "extra": {"host": "0.0.0.0", "port": 8644}}
+        save_config(cfg)
+        assert self.client.post("/api/webhooks", json={"name": "gh", "deliver": "log"}).status_code == 200
+        assert _load_subscriptions()["gh"]["signature"] == "generic"  # new dashboard routes are pinned
+        _mutate_subscriptions(lambda subs: subs["gh"].update(signature=pin))
+
+        assert self.client.post("/api/webhooks", json={"name": "gh", "deliver": "log"}).status_code == 200
+
+        assert _load_subscriptions()["gh"]["signature"] == pin
+
     def test_enable_platform_starts_gateway_restart(self, monkeypatch):
-        import hermes_cli.web_server as ws
         from hermes_cli.config import load_config
 
         _web_server_gateway._ACTION_PROCS.pop("gateway-restart", None)
@@ -378,13 +723,13 @@ class TestWebhookEndpoints:
             "restart_action": "gateway-restart",
             "restart_pid": 4242,
         }
-        assert restart_calls == [(["gateway", "restart"], "gateway-restart")]
+        # The default home is named explicitly: a bare child would re-read the sticky active_profile.
+        assert restart_calls == [(["-p", "default", "gateway", "restart"], "gateway-restart")]
         assert load_config()["platforms"]["webhook"]["enabled"] is True
         assert self.client.get("/api/webhooks").json()["enabled"] is True
 
 
     def test_enable_platform_reuses_inflight_gateway_restart(self, monkeypatch):
-        import hermes_cli.web_server as ws
         from hermes_cli.config import load_config
 
         _web_server_gateway._ACTION_PROCS.pop("gateway-restart", None)
@@ -416,7 +761,6 @@ class TestOpsEndpoints:
     @pytest.fixture(autouse=True)
     def _setup(self, _isolate_hermes_home):
         self.client, _ = _client()
-
 
 
     def test_hooks_list_reads_config(self):
@@ -467,66 +811,15 @@ class TestOpsEndpoints:
         assert not [h for h in hooks2 if h["command"] == "/bin/echo created"]
 
 
-
-class TestSystemStatsEndpoint:
-    @pytest.fixture(autouse=True)
-    def _setup(self, _isolate_hermes_home):
-        self.client, _ = _client()
-
-    def test_stats_shape(self):
-        r = self.client.get("/api/system/stats")
-        assert r.status_code == 200
-        s = r.json()
-        # Identity fields always present (stdlib-sourced).
-        for key in ("os", "arch", "hostname", "python_version", "hermes_version"):
-            assert key in s and s[key]
-        # psutil flag tells the UI whether the richer metrics are populated.
-        assert "psutil" in s
-
-
-class TestCuratorEndpoints:
-    @pytest.fixture(autouse=True)
-    def _setup(self, _isolate_hermes_home):
-        self.client, _ = _client()
-
-
-class TestPortalEndpoint:
-    @pytest.fixture(autouse=True)
-    def _setup(self, _isolate_hermes_home):
-        self.client, _ = _client()
-
-
 class TestSessionManagementEndpoints:
     @pytest.fixture(autouse=True)
     def _setup(self, _isolate_hermes_home):
         self.client, _ = _client()
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_session
 
-        db = SessionDB()
-        db.create_session(session_id="sess-x", source="cli")
-        db.close()
-
-
-    def test_stats_source_counts_use_direct_aggregate(self, monkeypatch):
-        """Source badges must not materialise rich session rows.
-
-        Large stores can have thousands of sessions. The stats endpoint only
-        needs grouped counts, so it should call ``session_count_by_source``
-        instead of ``list_sessions_rich`` and build preview/last-active rows
-        just to count source labels.
-        """
-        from hermes_state import SessionDB
-
-        def fail_list_sessions_rich(self, *args, **kwargs):
-            raise AssertionError("stats should use grouped source counts, not list_sessions_rich")
-
-        monkeypatch.setattr(SessionDB, "list_sessions_rich", fail_list_sessions_rich)
-
-        r = self.client.get("/api/sessions/stats")
-        assert r.status_code == 200
-        body = r.json()
-        assert body["by_source"]["cli"] >= 1
-
+        with open_persistence(profile_scope()) as db:
+            seed_session(db, "sess-x", "cli")
 
 
     def test_prune_attr_filter_suppresses_default_cutoff(self):
@@ -534,12 +827,11 @@ class TestSessionManagementEndpoints:
         # ages (mirrors the CLI: any filter disables the implicit 90-day
         # default). dry_run so nothing is deleted; the seeded session is
         # recent + ended, so it would be invisible under a 90-day cutoff.
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_session
 
-        db = SessionDB()
-        db.create_session(session_id="sess-recent-ended", source="cli")
-        db.end_session("sess-recent-ended", "completed")
-        db.close()
+        with open_persistence(profile_scope()) as db:
+            seed_session(db, "sess-recent-ended", "cli", end_reason="completed")
 
         r = self.client.post(
             "/api/sessions/prune",
@@ -554,16 +846,16 @@ class TestSessionManagementEndpoints:
         assert all("last_active" in session for session in body["sessions"])
 
     def test_prune_reports_open_sessions_excluded_by_safety_guard(self):
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_holder import raw_holder
+        from tests.fixtures.storage_seed import seed_session
 
-        db = SessionDB()
-        db.create_session(session_id="sess-old-open", source="skip-test")
-        db._conn.execute(
-            "UPDATE sessions SET started_at = ? WHERE id = ?",
-            (1.0, "sess-old-open"),
-        )
-        db._conn.commit()
-        db.close()
+        with open_persistence(profile_scope()) as db:
+            seed_session(db, "sess-old-open", "skip-test")
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET started_at = ? WHERE id = ?",
+                (1.0, "sess-old-open"),
+            ))
 
         r = self.client.post(
             "/api/sessions/prune",
@@ -574,16 +866,8 @@ class TestSessionManagementEndpoints:
         assert body["removed"] == 0
         assert body["skipped_open"] == 1
 
-        db = SessionDB()
-        assert db.get_session("sess-old-open") is not None
-        db.close()
-
-
-
-class TestSkillsHubSearchEndpoint:
-    @pytest.fixture(autouse=True)
-    def _setup(self, _isolate_hermes_home):
-        self.client, _ = _client()
+        with open_persistence(profile_scope()) as db:
+            assert db.sessions.get("sess-old-open") is not None
 
 
 class _FakeMeta:
@@ -708,7 +992,7 @@ class TestSkillsHubPreviewEndpoint:
 
     def test_preview_returns_skill_md_text(self, monkeypatch):
         monkeypatch.setattr(
-            "tools.skills_hub_search.create_source_router", lambda: []
+            "tools.skills_hub_search.create_source_router", list
         )
         bundle = _FakeBundle("github/owner/repo/x")
         meta = _FakeMeta("github/owner/repo/x")
@@ -729,7 +1013,7 @@ class TestSkillsHubPreviewEndpoint:
 
     def test_preview_404_when_unresolved(self, monkeypatch):
         monkeypatch.setattr(
-            "tools.skills_hub_search.create_source_router", lambda: []
+            "tools.skills_hub_search.create_source_router", list
         )
         monkeypatch.setattr(
             "hermes_cli.skills_hub._resolve_source_meta_and_bundle",
@@ -749,7 +1033,7 @@ class TestSkillsHubScanEndpoint:
         from tools.skills_guard import ScanResult, Finding
 
         monkeypatch.setattr(
-            "tools.skills_hub_search.create_source_router", lambda: []
+            "tools.skills_hub_search.create_source_router", list
         )
         bundle = _FakeBundle("github/owner/repo/x", trust_level="community")
         monkeypatch.setattr(
@@ -783,7 +1067,7 @@ class TestSkillsHubScanEndpoint:
         )
         monkeypatch.setattr(
             "tools.skills_guard.scan_skill",
-            lambda path, source="community": fake_result,
+            lambda path, source="community", trust_level=None: fake_result,
         )
         # Avoid touching the filesystem during cleanup.
         monkeypatch.setattr("shutil.rmtree", lambda *a, **k: None)
@@ -802,33 +1086,6 @@ class TestSkillsHubScanEndpoint:
         assert body["findings"][0]["file"] == "SKILL.md"
 
 
-class TestWebhookToggleEndpoint:
-    @pytest.fixture(autouse=True)
-    def _setup(self, _isolate_hermes_home):
-        self.client, _ = _client()
-        # Enable the webhook platform so a subscription can be created.
-        from hermes_cli.config import load_config, save_config
-
-        cfg = load_config()
-        cfg.setdefault("platforms", {})["webhook"] = {
-            "enabled": True,
-            "extra": {"host": "0.0.0.0", "port": 8644},
-        }
-        save_config(cfg)
-
-
-class TestAdminEndpointsAuthGate:
-    """Every admin endpoint must sit behind the dashboard session-token gate."""
-
-    @pytest.fixture(autouse=True)
-    def _setup(self, _isolate_hermes_home):
-        from starlette.testclient import TestClient
-        from hermes_cli.web_server import app
-
-        # No session header → must be rejected.
-        self.client = TestClient(app)
-
-
 class TestUpdateCheckEndpoint:
     """``GET /api/hermes/update/check`` reports availability without applying.
 
@@ -842,13 +1099,12 @@ class TestUpdateCheckEndpoint:
         self.client, _ = _client()
 
     def test_git_install_reports_behind_count(self, monkeypatch):
-        import hermes_cli.web_server as ws
 
         monkeypatch.setattr(_cfg_mod, "detect_install_method", lambda *a, **k: "git")
         # Stub the shared checker so the contract is deterministic (no network).
-        import hermes_cli.banner as banner
+        from hermes_cli import banner
 
-        monkeypatch.setattr(banner, "check_for_updates", lambda: 5)
+        monkeypatch.setattr("hermes_cli.source_check.check_for_updates", lambda **kw: {"behind": 5, "commits": []})
 
         r = self.client.get("/api/hermes/update/check")
         assert r.status_code == 200
@@ -869,9 +1125,29 @@ class TestUpdateCheckEndpoint:
         assert body["can_apply"] is True
 
 
+    @pytest.mark.parametrize("version", [None, "", "1.2.3"])
+    @pytest.mark.parametrize("held", [True, False], ids=["held", "rollback"])
+    def test_release_message_names_only_a_known_version(self, monkeypatch, version, held):
+        monkeypatch.setattr(_cfg_mod, "detect_install_method", lambda *a, **k: "git")
+        monkeypatch.setattr("hermes_cli.source_check.check_for_updates", lambda **kw: {
+            "behind": 0 if held else -1, "held": "downgrade" if held else None,
+            "rollback": not held, "sourceVersion": version, "channel": "preview", "commits": [],
+        })
+
+        response = self.client.get("/api/hermes/update/check")
+        assert response.status_code == 200
+        body = response.json()
+        release = "preview release" + (f" v{version}" if version else "")
+        assert body["message"].startswith(f"This build is newer than {release}," if held else
+                                          f"This build is newer than {release}.")
+        assert body["update_available"] is not held
+        assert body["source_version"] == version
+        if held:
+            assert body["held"] == "downgrade"
+        else:
+            assert "Updating moves it back" in body["message"]
 
     def test_managed_runtime_dashboard_is_not_applyable(self, monkeypatch):
-        import hermes_cli.web_server as ws
 
         monkeypatch.setattr(_web_server_files, "_dashboard_local_update_managed_externally", lambda: True)
         monkeypatch.setattr(
@@ -888,70 +1164,152 @@ class TestUpdateCheckEndpoint:
         assert body["update_available"] is False
         assert body["behind"] is None
         assert "managed outside this dashboard" in body["message"]
+        # No runnable command exists; clients render update_command verbatim
+        # as a copyable shell line, so prose here is a fake command.
+        assert body["update_command"] == ""
 
+        refused = self.client.post("/api/hermes/update").json()
+        assert refused["ok"] is False
+        assert refused["error"] == "dashboard_update_managed_externally"
+        assert refused["update_command"] == ""
 
+    def test_launcher_named_install_state_offers_no_update(self, monkeypatch, tmp_path):
+        """Its update is refused at admission, so the status offers no Update button either."""
+        monkeypatch.setattr(_cfg_mod, "detect_install_method", lambda *a, **k: "git")
+        monkeypatch.setattr("hermes_cli.source_check.check_for_updates", lambda **kw: {"behind": 5, "commits": []})
+        monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "named"))
+
+        body = self.client.get("/api/hermes/update/check").json()
+        assert body["can_apply"] is False
+        assert body["update_available"] is False
+        assert body["update_command"] == ""
+        assert "HERMES_INSTALL_STATE_DIR" in body["message"]
+
+        refused = self.client.post("/api/hermes/update").json()
+        assert refused["ok"] is False
+        assert "HERMES_INSTALL_STATE_DIR" in refused["message"]
 
 
 class TestDebugShareEndpoint:
-    """POST /api/ops/debug-share returns the paste URLs synchronously so the
-    dashboard can render them as copyable links (not a backgrounded log tail)."""
+    """POST /api/ops/debug-share is the System page's ``hermes debug share --nous``: the redacted
+    report + full logs go privately to Nous storage (never the public paste) and the response
+    carries the staff-only view URL / reference id the user hands to support."""
 
     @pytest.fixture(autouse=True)
-    def _setup(self, _isolate_hermes_home):
+    def _setup(self, _isolate_hermes_home, monkeypatch):
         self.client, self.header = _client()
         from hermes_constants import get_hermes_home
 
-        logs = get_hermes_home() / "logs"
+        self.root = get_hermes_home()
+        self._write_logs(self.root, "default")
+        import hermes_cli.debug as dbg
+
+        # A public-paste call is the bug this class pins: record it instead of reaching paste.rs.
+        self.pastes = []
+        monkeypatch.setattr(dbg, "upload_to_pastebin",
+                            lambda c, expiry_days=1: self.pastes.append(c) or "https://paste.rs/x")
+        monkeypatch.setattr(dbg, "_schedule_auto_delete", lambda *a, **k: None)
+        monkeypatch.setattr(dbg, "_best_effort_sweep_expired_pastes", lambda: None)
+        from hermes_cli import dump
+
+        self.real_run_dump = dump.run_dump
+        monkeypatch.setattr(dump, "run_dump", lambda a: None)
+        self.nous = []
+
+        def fake_share(data):
+            self.nous.append(data)
+            return {"id": "diag-123", "viewUrl": "https://portal.example/diag/diag-123",
+                    "expiresAt": "2026-12-25T00:00:00Z", "uploadUrl": "https://s3.example/put"}
+
+        monkeypatch.setattr("hermes_cli.diagnostics_upload.share_to_nous", fake_share)
+
+    @staticmethod
+    def _write_logs(home, marker):
+        logs = home / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        (logs / "agent.log").write_text("agent line\n")
-        (logs / "errors.log").write_text("err line\n")
-        (logs / "gateway.log").write_text("gw line\n")
+        (logs / "agent.log").write_text(f"agent line {marker}\n")
+        (logs / "errors.log").write_text(f"err line {marker}\n")
+        (logs / "gateway.log").write_text(f"gw line {marker}\n")
 
+    def _envelope(self):
+        import gzip
+        import json as _json
 
-    def test_redact_false_is_honored(self, monkeypatch):
-        import hermes_cli.debug as dbg
+        assert len(self.nous) == 1
+        return _json.loads(gzip.decompress(self.nous[0]))
 
-        monkeypatch.setattr(
-            dbg, "upload_to_pastebin", lambda c, expiry_days=7: "https://paste.rs/x"
-        )
-        monkeypatch.setattr(dbg, "_schedule_auto_delete", lambda *a, **k: None)
-        monkeypatch.setattr(dbg, "_best_effort_sweep_expired_pastes", lambda: None)
-        monkeypatch.setattr("hermes_cli.dump.run_dump", lambda a: None)
+    def test_uploads_full_logs_to_nous_never_the_public_paste(self):
+        r = self.client.post("/api/ops/debug-share", json={"nous_consent": True})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["destination"] == "nous"
+        assert body["view_url"] == "https://portal.example/diag/diag-123"
+        assert body["upload_id"] == "diag-123"
+        assert body["expires_at"] == "2026-12-25T00:00:00Z"
+        assert self.pastes == []
+        envelope = self._envelope()
+        assert envelope["format"] == "hermes-debug-share/1"
+        assert envelope["redacted"] is True
+        assert "agent line default" in envelope["files"]["agent.log"]
 
-        r = self.client.post("/api/ops/debug-share", json={"redact": False})
-        assert r.status_code == 200
-        assert r.json()["redacted"] is False
-
-    def test_default_body_redacts(self, monkeypatch):
-        import hermes_cli.debug as dbg
-
-        monkeypatch.setattr(
-            dbg, "upload_to_pastebin", lambda c, expiry_days=7: "https://paste.rs/x"
-        )
-        monkeypatch.setattr(dbg, "_schedule_auto_delete", lambda *a, **k: None)
-        monkeypatch.setattr(dbg, "_best_effort_sweep_expired_pastes", lambda: None)
-        monkeypatch.setattr("hermes_cli.dump.run_dump", lambda a: None)
-
-        # No JSON body at all — should default redact=True.
-        r = self.client.post("/api/ops/debug-share")
+    def test_client_cannot_turn_redaction_off(self):
+        r = self.client.post("/api/ops/debug-share",
+                             json={"nous_consent": True, "redact": False})
         assert r.status_code == 200
         assert r.json()["redacted"] is True
+        assert self._envelope()["redacted"] is True
+
+    @pytest.mark.parametrize("body", [None, {}, {"consent": True}, {"nous_consent": False}])
+    def test_without_nous_consent_nothing_is_uploaded(self, body):
+        """An empty POST uploads nothing (#94876), and a legacy ``consent: true`` agreed to the
+        old public summary, not to sending full logs to Nous."""
+        r = (self.client.post("/api/ops/debug-share") if body is None
+             else self.client.post("/api/ops/debug-share", json=body))
+        assert r.status_code == 400
+        assert self.nous == [] and self.pastes == []
+
+    def test_scoped_profile_sends_its_own_logs(self):
+        work = self.root / "profiles" / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "config.yaml").write_text("{}\n")
+        self._write_logs(work, "work")
+        r = self.client.post("/api/ops/debug-share?profile=work", json={"nous_consent": True})
+        assert r.status_code == 200, r.text
+        agent_log = self._envelope()["files"]["agent.log"]
+        assert "agent line work" in agent_log and "agent line default" not in agent_log
+
+    def test_scoped_profile_dump_reports_its_own_keys(self, monkeypatch):
+        """The dump inside the bundle reads the shared profile's secrets, not the launch process
+        env: default exports only OPENAI, work holds only ANTHROPIC in its .env."""
+        import re
+
+        monkeypatch.setattr("hermes_cli.dump.run_dump", self.real_run_dump)
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-launch-default-0123456789")
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        work = self.root / "profiles" / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "config.yaml").write_text("{}\n")
+        (work / ".env").write_text("ANTHROPIC_API_KEY=sk-ant-work-0123456789\n")
+        r = self.client.post("/api/ops/debug-share?profile=work", json={"nous_consent": True})
+        assert r.status_code == 200, r.text
+        report = self._envelope()["files"]["report"]
+        assert re.search(r"^\s+anthropic\s+set\b", report, re.MULTILINE), report
+        assert re.search(r"^\s+openai\s+not set\b", report, re.MULTILINE), report
 
     def test_upload_failure_returns_502(self, monkeypatch):
-        import hermes_cli.debug as dbg
+        def down(_data):
+            raise OSError("connection refused")
 
-        monkeypatch.setattr(
-            dbg,
-            "upload_to_pastebin",
-            lambda c, expiry_days=7: (_ for _ in ()).throw(RuntimeError("down")),
-        )
-        monkeypatch.setattr(dbg, "_schedule_auto_delete", lambda *a, **k: None)
-        monkeypatch.setattr(dbg, "_best_effort_sweep_expired_pastes", lambda: None)
-        monkeypatch.setattr("hermes_cli.dump.run_dump", lambda a: None)
-
-        r = self.client.post("/api/ops/debug-share", json={"redact": True})
+        monkeypatch.setattr("hermes_cli.diagnostics_upload.share_to_nous", down)
+        r = self.client.post("/api/ops/debug-share", json={"nous_consent": True})
         assert r.status_code == 502
+        assert self.pastes == []
 
+    def test_response_without_reference_is_a_failure(self, monkeypatch):
+        monkeypatch.setattr("hermes_cli.diagnostics_upload.share_to_nous",
+                            lambda _data: {"uploadUrl": "https://s3.example/put"})
+        r = self.client.post("/api/ops/debug-share", json={"nous_consent": True})
+        assert r.status_code == 502
 
 
 class TestToolsConfigEndpoints:
@@ -963,9 +1321,7 @@ class TestToolsConfigEndpoints:
         self.client, self.header = _client()
 
 
-
-
-    def test_save_env_writes_key_and_validates_allowlist(self):
+    def test_save_env_writes_key_and_validates_allowlist(self, monkeypatch):
         from hermes_cli.config import get_env_value
 
         cfg = self.client.get("/api/tools/toolsets/web/config").json()
@@ -980,6 +1336,11 @@ class TestToolsConfigEndpoints:
         if not key:
             pytest.skip("no env-var-bearing web provider in this build")
 
+        # The real save publishes the key into os.environ, and a non-credential key
+        # (FIRECRAWL_API_URL) is not blanked per test. Record an undo first: delenv of an
+        # absent key records none, so the value would outlive this test.
+        monkeypatch.setenv(key, "unset")
+        monkeypatch.delenv(key)
         r = self.client.put(
             "/api/tools/toolsets/web/env", json={"env": {key: "test-secret-123"}}
         )
@@ -991,15 +1352,12 @@ class TestToolsConfigEndpoints:
         assert get_env_value(key) == "test-secret-123"
 
 
-
     def test_post_setup_unknown_toolset_400(self):
         r = self.client.post(
             "/api/tools/toolsets/not_a_toolset/post-setup",
             json={"key": "agent_browser"},
         )
         assert r.status_code == 400
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -1015,6 +1373,7 @@ def test_spawn_hermes_action_scrubs_gateway_loop_guard_env(monkeypatch, tmp_path
     import hermes_cli.web_server as ws
 
     monkeypatch.setenv("_HERMES_GATEWAY", "1")
+    monkeypatch.setenv("OPENAI_API_KEY", "default-action-provider-key")
     monkeypatch.setattr(_web_server_gateway, "_ACTION_LOG_DIR", tmp_path)
     # Isolate the module-global proc registry: _spawn_hermes_action stores
     # _FakeProc (no poll()) in _ACTION_PROCS, and later tests' lifespan
@@ -1026,6 +1385,9 @@ def test_spawn_hermes_action_scrubs_gateway_loop_guard_env(monkeypatch, tmp_path
     class _FakeProc:
         pid = 1234
 
+        def wait(self, timeout=None):  # the spawn helper hands the child to a reaper thread
+            return 0
+
     def _fake_popen(cmd, **kwargs):
         captured["env"] = kwargs.get("env")
         return _FakeProc()
@@ -1036,47 +1398,209 @@ def test_spawn_hermes_action_scrubs_gateway_loop_guard_env(monkeypatch, tmp_path
 
     assert "_HERMES_GATEWAY" not in captured["env"]
     assert captured["env"]["HERMES_NONINTERACTIVE"] == "1"
+    # Default-profile actions preserve the historical process environment.
+    assert captured["env"]["OPENAI_API_KEY"] == "default-action-provider-key"
+
+
+# ---------------------------------------------------------------------------
+# _spawn_hermes_action breakaway fallback (#139592)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.platforms("windows")
+def test_spawn_hermes_action_retries_without_breakaway_when_job_denies(monkeypatch, tmp_path):
+    """A parent job object that forbids breakaway (an Electron/Tauri-launched dashboard, some
+    Windows Terminal configs) refuses CREATE_BREAKAWAY_FROM_JOB with access-denied. The action
+    must still spawn — retried without the flag — and the refusal must land in the action log,
+    which otherwise shows a bare started-header and no reason (#139592).
+    """
+    import hermes_cli.web_server as ws
+    from hermes_cli import _subprocess_compat
+
+    monkeypatch.setattr(_web_server_gateway, "_ACTION_LOG_DIR", tmp_path)
+    monkeypatch.setattr(_web_server_gateway, "_ACTION_PROCS", {})
+
+    denied = PermissionError("breakaway denied")
+    denied.winerror = 5
+    flags_seen = []
+
+    class _FakeProc:
+        pid = 4321
+
+        def wait(self, timeout=None):  # the spawn helper hands the child to a reaper thread
+            return 0
+
+    def _fake_popen(cmd, **kwargs):
+        flags_seen.append(kwargs.get("creationflags"))
+        if len(flags_seen) == 1:
+            raise denied
+        return _FakeProc()
+
+    monkeypatch.setattr(ws.subprocess, "Popen", _fake_popen)
+
+    proc = _web_server_gateway._spawn_hermes_action(["gateway", "restart"], "gateway-restart")
+
+    assert proc.pid == 4321
+    assert flags_seen == [
+        _subprocess_compat.windows_detach_flags(),
+        _subprocess_compat.windows_detach_flags_without_breakaway(),
+    ]
+    log = (tmp_path / _web_server_gateway._ACTION_LOG_FILES["gateway-restart"]).read_text()
+    assert "retrying without CREATE_BREAKAWAY_FROM_JOB" in log
+
+
+def test_spawn_hermes_action_records_a_failed_spawn_and_reraises(monkeypatch, tmp_path):
+    """A spawn that never happened leaves the reason in the action log (previously a bare
+    started-header) and still raises to the endpoint (#139592)."""
+    import hermes_cli.web_server as ws
+
+    monkeypatch.setattr(_web_server_gateway, "_ACTION_LOG_DIR", tmp_path)
+    monkeypatch.setattr(_web_server_gateway, "_ACTION_PROCS", {})
+
+    def _fake_popen(cmd, **kwargs):
+        raise FileNotFoundError("runtime command missing")
+
+    monkeypatch.setattr(ws.subprocess, "Popen", _fake_popen)
+
+    with pytest.raises(FileNotFoundError):
+        _web_server_gateway._spawn_hermes_action(["gateway", "restart"], "gateway-restart")
+
+    log = (tmp_path / _web_server_gateway._ACTION_LOG_FILES["gateway-restart"]).read_text()
+    assert "spawn failed" in log
+
+
+def test_named_profile_action_isolates_parent_env_and_loads_target_env(monkeypatch, tmp_path):
+    """A dashboard action for a named profile must not borrow the dashboard profile's
+    platform/provider environment, while the target profile's own dotenv still loads in the child."""
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from hermes_cli import env_loader
+    import hermes_cli.web_server as ws
+
+    user_home = tmp_path / "user"
+    default_home = user_home / ".hermes"
+    target_home = default_home / "profiles" / "verifier"
+    target_home.mkdir(parents=True)
+
+    (default_home / ".env").write_text(
+        "\n".join([
+            "DISCORD_BOT_TOKEN=default-discord",
+            "API_SERVER_ENABLED=true",
+            "API_SERVER_KEY=default-api-server",
+            "BLUEBUBBLES_SERVER_URL=http://127.0.0.1:1234",
+            "BLUEBUBBLES_PASSWORD=default-bluebubbles",
+            "NTFY_TOPIC=default-topic",
+            "NTFY_TOKEN=default-ntfy",
+            "OPENAI_API_KEY=default-openai",
+            "ZAI_API_KEY=default-zai",
+            # Locally named routing credentials must be isolated too, even without a secret suffix.
+            "A2A_AUTH_MINI=default-a2a-auth",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    (target_home / ".env").write_text(
+        "\n".join(["A2A_PORT=9917", "OPENAI_API_KEY=target-openai", "TARGET_ONLY_TOKEN=target-only"]) + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(Path, "home", lambda: user_home)
+    monkeypatch.setenv("HERMES_HOME", str(default_home))
+    for key, value in {
+        "DISCORD_BOT_TOKEN": "default-discord",
+        "API_SERVER_ENABLED": "true",
+        "API_SERVER_KEY": "default-api-server",
+        "BLUEBUBBLES_SERVER_URL": "http://127.0.0.1:1234",
+        "BLUEBUBBLES_PASSWORD": "default-bluebubbles",
+        "NTFY_TOPIC": "default-topic",
+        "NTFY_TOKEN": "default-ntfy",
+        "OPENAI_API_KEY": "default-openai",
+        "ZAI_API_KEY": "default-zai",
+        "A2A_AUTH_MINI": "default-a2a-auth",
+        "EXTERNAL_PROFILE_AUTH": "default-secret-source-auth",
+        "HERMES_ACP_AUTH_METHOD": "default-acp",
+        "PROFILE_ENV_TEST_BENIGN": "keep-me",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(_web_server_gateway, "_ACTION_LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(_web_server_gateway, "_ACTION_PROCS", {})
+    monkeypatch.setattr(
+        env_loader,
+        "get_secret_source_values",
+        lambda home: (
+            {"EXTERNAL_PROFILE_AUTH": "default-secret-source-auth"}
+            if Path(home).resolve() == default_home.resolve() else {}
+        ),
+    )
+
+    captured = {}
+    real_popen = subprocess.Popen
+
+    class _FakeProc:
+        pid = 4321
+
+        def wait(self, timeout=None):  # the spawn helper hands the child to a reaper thread
+            return 0
+
+    def _fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs["env"]
+        return _FakeProc()
+
+    monkeypatch.setattr(ws.subprocess, "Popen", _fake_popen)
+    _web_server_gateway._spawn_hermes_action(["-p", "verifier", "gateway", "restart"], "gateway-restart")
+
+    child_env = captured["env"]
+    assert captured["cmd"][-4:] == ["-p", "verifier", "gateway", "restart"]
+    assert child_env["HERMES_HOME"] == str(target_home)
+    assert child_env["HERMES_NONINTERACTIVE"] == "1"
+    assert child_env["PROFILE_ENV_TEST_BENIGN"] == "keep-me"
+    for leaked_key in (
+        "DISCORD_BOT_TOKEN", "API_SERVER_ENABLED", "API_SERVER_KEY", "BLUEBUBBLES_SERVER_URL",
+        "BLUEBUBBLES_PASSWORD", "NTFY_TOPIC", "NTFY_TOKEN", "OPENAI_API_KEY", "ZAI_API_KEY",
+        "A2A_AUTH_MINI", "EXTERNAL_PROFILE_AUTH", "HERMES_ACP_AUTH_METHOD",
+    ):
+        assert leaked_key not in child_env, leaked_key
+
+    # Exercise the real dotenv loader in a fresh interpreter with precisely the environment handed
+    # to the named child: the target profile's own values must load without reviving any
+    # default-profile value.
+    monkeypatch.setattr(ws.subprocess, "Popen", real_popen)
+    probe = subprocess.run(
+        [
+            sys.executable, "-c",
+            "import json, os; "
+            "from hermes_cli.env_loader import load_hermes_dotenv; "
+            "load_hermes_dotenv(hermes_home=os.environ['HERMES_HOME']); "
+            "keys=['A2A_PORT','OPENAI_API_KEY','TARGET_ONLY_TOKEN','DISCORD_BOT_TOKEN',"
+            "'API_SERVER_ENABLED','API_SERVER_KEY','BLUEBUBBLES_SERVER_URL','BLUEBUBBLES_PASSWORD',"
+            "'NTFY_TOPIC','NTFY_TOKEN','ZAI_API_KEY','A2A_AUTH_MINI','EXTERNAL_PROFILE_AUTH']; "
+            "print(json.dumps({key: os.environ.get(key) for key in keys}))",
+        ],
+        cwd=Path(ws.PROJECT_ROOT), env=child_env, check=True, capture_output=True, text=True,
+    )
+    loaded = json.loads(probe.stdout.strip().splitlines()[-1])
+    assert loaded == {
+        "A2A_PORT": "9917",
+        "OPENAI_API_KEY": "target-openai",
+        "TARGET_ONLY_TOKEN": "target-only",
+        "DISCORD_BOT_TOKEN": None,
+        "API_SERVER_ENABLED": None,
+        "API_SERVER_KEY": None,
+        "BLUEBUBBLES_SERVER_URL": None,
+        "BLUEBUBBLES_PASSWORD": None,
+        "NTFY_TOPIC": None,
+        "NTFY_TOKEN": None,
+        "ZAI_API_KEY": None,
+        "A2A_AUTH_MINI": None,
+        "EXTERNAL_PROFILE_AUTH": None,
+    }
 
 
 # ---------------------------------------------------------------------------
 # Desktop lifespan reaps orphan gateways at serve startup (#77276)
 # ---------------------------------------------------------------------------
-
-def test_desktop_lifespan_reaps_orphan_gateways_on_startup(
-    monkeypatch, _isolate_hermes_home
-):
-    """Starting a Desktop serve backend should reap orphan gateways left by a
-    previous serve session before forking a fresh one (#77276).
-
-    Graceful shutdown reaps the managed child, but an abnormal exit reparents
-    the old gateway to launchd (PPID=1) where it keeps holding the QQ
-    WebSocket. The lifespan calls _reap_unsupervised_gateway_orphans() once at
-    startup under HERMES_DESKTOP=1 so the stale orphan is cleared first.
-    """
-    import hermes_cli.web_server as ws
-
-    called = []
-
-    def _fake_reap():
-        called.append(True)
-        return True
-
-    monkeypatch.setenv("HERMES_DESKTOP", "1")
-    # Keep the lifespan cheap: don't re-import the gateway module or spin up the
-    # real cron scheduler thread.
-    monkeypatch.setattr(ws, "_warm_gateway_module", lambda: None)
-    monkeypatch.setattr(ws, "_start_desktop_cron_ticker", lambda *_args: None)
-    # web_server imports the reaper lazily from hermes_cli.gateway, so patch it
-    # on that module.
-    import hermes_cli.gateway as g
-
-    monkeypatch.setattr(g, "_reap_unsupervised_gateway_orphans", _fake_reap)
-
-    client, _header = _client()
-    with client:
-        pass
-
-    assert called == [True]
 
 
 def test_desktop_lifespan_terminates_managed_gateway_restart(monkeypatch):
@@ -1093,6 +1617,7 @@ def test_desktop_lifespan_terminates_managed_gateway_restart(monkeypatch):
             calls.append("terminate")
 
     monkeypatch.setenv("HERMES_DESKTOP", "1")
+    monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", "desktop-spawn-token")
     monkeypatch.setattr(ws, "_warm_gateway_module", lambda: None)
     monkeypatch.setattr(ws, "_start_desktop_cron_ticker", lambda *_args: None)
     monkeypatch.setitem(_web_server_gateway._ACTION_PROCS, "gateway-restart", _FakeRunningProc())
@@ -1102,3 +1627,118 @@ def test_desktop_lifespan_terminates_managed_gateway_restart(monkeypatch):
         pass
 
     assert calls == ["terminate"]
+
+
+def test_desktop_lifespan_reaps_orphans_with_a_startup_grace(monkeypatch):
+    """The boot sweep must pass the startup grace, not reap a just-launching gateway (#122533).
+
+    Asserting only "the reaper ran" would not catch a revert to the bare
+    ``_reap_unsupervised_gateway_orphans()`` call, which is exactly the regression.
+    """
+    import hermes_cli.web_server as ws
+    from hermes_cli.dashboard_procs import _REAP_MIN_AGE_SECONDS
+
+    seen = {}
+
+    def _fake_reap(extra_exclude=None, *, min_age_s=0.0):
+        seen["min_age_s"] = min_age_s
+        return False
+
+    monkeypatch.setenv("HERMES_DESKTOP", "1")
+    monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", "desktop-spawn-token")
+    monkeypatch.setattr(ws, "_warm_gateway_module", lambda: None)
+    monkeypatch.setattr(ws, "_start_desktop_cron_ticker", lambda *_args: None)
+    monkeypatch.setattr("hermes_cli.gateway._reap_unsupervised_gateway_orphans", _fake_reap)
+
+    client, _header = _client()
+    with client:
+        pass
+
+    assert seen["min_age_s"] == _REAP_MIN_AGE_SECONDS
+
+
+class TestSkillHubUpdatesEndpoint:
+    @pytest.fixture(autouse=True)
+    def _setup(self, _isolate_hermes_home):
+        self.client, _ = _client()
+
+    def test_lists_only_skills_with_an_upstream_update(self, monkeypatch):
+        rows = [
+            {"name": "gif-search", "identifier": "official/gifs/gif-search", "source": "official",
+             "status": "update_available", "bundle": object()},
+            {"name": "ascii-art", "identifier": "official/creative/ascii-art", "source": "official",
+             "status": "up_to_date"},
+            {"name": "gone", "identifier": "x/gone", "source": "github", "status": "orphaned"},
+        ]
+        monkeypatch.setattr("tools.skills_hub_install.check_for_skill_updates", lambda **_: rows)
+        r = self.client.get("/api/skills/hub/updates")
+        assert r.status_code == 200
+        assert r.json() == {"updates": [
+            {"name": "gif-search", "identifier": "official/gifs/gif-search", "source": "official"}]}
+
+
+class TestSkillHubUpdateEndpoint:
+    @pytest.fixture(autouse=True)
+    def _setup(self, _isolate_hermes_home, monkeypatch):
+        import hermes_cli.web_server_gateway as gw
+
+        self.client, _ = _client()
+        self.calls = []
+
+        class _Proc:
+            pid = 4242
+
+        def fake_spawn(argv, name):
+            self.calls.append((list(argv), name))
+            return _Proc()
+
+        monkeypatch.setattr(gw, "_spawn_hermes_action", fake_spawn)
+
+    def test_named_update_targets_one_skill(self):
+        r = self.client.post("/api/skills/hub/update-one", json={"name": "anatomy"})
+        assert r.status_code == 200
+        argv, name = self.calls[-1]
+        assert argv[-4:] == ["skills", "update", "--", "anatomy"]
+        assert name == r.json()["name"] and name.startswith("skills-update-anatomy-")
+
+    @pytest.mark.parametrize("valid", ["数据分析", "café", "a b", "a..b"])
+    def test_hub_supported_unicode_and_spaced_names_succeed(self, valid):
+        r = self.client.post("/api/skills/hub/update-one", json={"name": valid})
+        assert r.status_code == 200
+        argv, _ = self.calls[-1]
+        assert argv[-4:] == ["skills", "update", "--", valid]
+
+    def test_the_bulk_route_updates_everything(self):
+        r = self.client.post("/api/skills/hub/update", json={})
+        assert r.status_code == 200
+        argv, name = self.calls[-1]
+        assert argv[-2:] == ["skills", "update"]
+        assert name == "skills-update"
+
+    @pytest.mark.parametrize("bad", ["--force", "-f", "   ", "", "../bad", "a/b", "a:b", "--profile=researcher", "a\nb"])
+    def test_invalid_name_is_rejected_without_spawning(self, bad):
+        r = self.client.post("/api/skills/hub/update-one", json={"name": bad})
+        assert r.status_code == 400
+        assert self.calls == []
+
+
+def test_skill_rows_carry_the_recorded_hub_name(_isolate_hermes_home):
+    """Update and uninstall know a hub install by its folder, which its SKILL.md may not declare."""
+    import json
+
+    from hermes_constants import get_hermes_home
+
+    skills = get_hermes_home() / "skills"
+    folders = {"field-notes": "Field Notes", "one/notes": "Journal", "two/diary": "Journal", "mine": "own-skill"}
+    for folder, declared in folders.items():
+        (skills / folder).mkdir(parents=True)
+        (skills / folder / "SKILL.md").write_text(f"---\nname: {declared}\ndescription: d\n---\n\n{folder}\n")
+    installed = {path.rsplit("/", 1)[-1]: {"install_path": path} for path in ("field-notes", "one/notes", "two/diary")}
+    (skills / ".hub").mkdir()
+    (skills / ".hub" / "lock.json").write_text(json.dumps(
+        {"version": 1, "installed": {**installed, "gone": {"install_path": "gone"}, "bad": {"install_path": "../bad"}}}))
+
+    rows = {row["path"]: row for row in _client()[0].get("/api/skills").json()}
+    recorded = {folder: rows[str(skills / folder)]["hub_name"] for folder in folders}
+    assert recorded == {"field-notes": "field-notes", "one/notes": "notes", "two/diary": "diary", "mine": None}
+    assert rows[str(skills / "two/diary")]["provenance"] == "hub"

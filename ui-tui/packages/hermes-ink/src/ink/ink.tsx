@@ -87,17 +87,16 @@ import {
   CURSOR_HOME,
   cursorMove,
   cursorPosition,
-  DISABLE_KITTY_KEYBOARD,
   DISABLE_MODIFY_OTHER_KEYS,
-  ENABLE_KITTY_KEYBOARD,
   ENABLE_MODIFY_OTHER_KEYS,
   ERASE_SCREEN,
   ERASE_SCROLLBACK
 } from './termio/csi.js'
 import {
   DBP,
-  DFE,
+  DISABLE_FOCUS_AND_SCHEME_REPORTS,
   DISABLE_MOUSE_TRACKING,
+  ENABLE_FOCUS_AND_SCHEME_REPORTS,
   enableMouseTrackingFor,
   ENTER_ALT_SCREEN,
   EXIT_ALT_SCREEN,
@@ -105,6 +104,7 @@ import {
   SHOW_CURSOR
 } from './termio/dec.js'
 import { isDashboardHosted } from './termio/host.js'
+import * as kittyKeyboard from './termio/kitty-keyboard.js'
 import {
   CLEAR_ITERM2_PROGRESS,
   CLEAR_TAB_STATUS,
@@ -680,14 +680,13 @@ export default class Ink {
       // Disable extended key reporting first — editors that don't speak
       // CSI-u (e.g. nano) show "Unknown sequence" for every Ctrl-<key> if
       // kitty/modifyOtherKeys stays active. exitAlternateScreen re-enables.
-      DISABLE_KITTY_KEYBOARD +
+      kittyKeyboard.handoff(this.altScreenActive) +
         DISABLE_MODIFY_OTHER_KEYS +
         (this.altScreenMouseTracking !== 'off' ? DISABLE_MOUSE_TRACKING : '') +
         // disable mouse (no-op if off)
         (this.altScreenActive ? '' : '\x1b[?1049h') +
         // enter alt (already in alt if fullscreen)
-        '\x1b[?1004l' +
-        // disable focus reporting
+        DISABLE_FOCUS_AND_SCHEME_REPORTS +
         '\x1b[0m' +
         // reset attributes
         '\x1b[?25h' +
@@ -723,8 +722,8 @@ export default class Ink {
         // setAltScreenMouseTracking / reenterAltScreen.
         DISABLE_MOUSE_TRACKING +
         enableMouseTrackingFor(this.altScreenMouseTracking) +
-        (this.altScreenActive ? '' : '\x1b[?1049l') +
-        // exit alt (non-fullscreen only)
+        kittyKeyboard.resume(this.altScreenActive) +
+        // exit alt (non-fullscreen only), popping what we pushed there first
         '\x1b[?25l' // hide cursor (Ink manages)
     )
     this.resumeStdin()
@@ -740,15 +739,10 @@ export default class Ink {
     // editors (vim, nano, etc.) write their own modifyOtherKeys level on
     // entry and reset it on exit, leaving us unable to distinguish
     // ctrl+shift+<letter> from ctrl+<letter>. Pop-before-push keeps the
-    // Kitty stack balanced (a well-behaved editor restores our entry, so
-    // without the pop we'd accumulate depth on each editor round-trip).
+    // Kitty stack balanced; the pop is a no-op unless we still hold an entry.
     this.options.stdout.write(
-      '\x1b[?1004h' +
-        (supportsExtendedKeys()
-          ? DISABLE_KITTY_KEYBOARD +
-            (skipKittyKeyboardProtocol() ? '' : ENABLE_KITTY_KEYBOARD) +
-            ENABLE_MODIFY_OTHER_KEYS
-          : '')
+      ENABLE_FOCUS_AND_SCHEME_REPORTS +
+        (supportsExtendedKeys() ? kittyKeyboard.reassert(skipKittyKeyboardProtocol()) + ENABLE_MODIFY_OTHER_KEYS : '')
     )
   }
   onRender() {
@@ -1083,7 +1077,7 @@ export default class Ink {
 
       optimized.push(this.altScreenParkPatch)
     } else if (this.needsEraseBeforePaint) {
-      // Main screen (INLINE_MODE / Termux). Same atomicity contract as the
+      // Main screen (INLINE_MODE). Same atomicity contract as the
       // alt-screen branch above: fold the clear into this frame's patch list
       // so clear+paint land in one write instead of a bare
       // stdout.write(ERASE_SCREEN) followed by the frame. No cursor park —
@@ -1488,7 +1482,7 @@ export default class Ink {
     // on each call.
     if (supportsExtendedKeys()) {
       this.options.stdout.write(
-        DISABLE_KITTY_KEYBOARD + (skipKittyKeyboardProtocol() ? '' : ENABLE_KITTY_KEYBOARD) + ENABLE_MODIFY_OTHER_KEYS
+        kittyKeyboard.reassert(skipKittyKeyboardProtocol()) + ENABLE_MODIFY_OTHER_KEYS
       )
     }
 
@@ -1556,6 +1550,7 @@ export default class Ink {
    * stays true. ENTER_ALT_SCREEN is a terminal-side no-op if already in alt.
    */
   private reenterAltScreen(): void {
+    kittyKeyboard.enterAlt()
     // DISABLE_MOUSE_TRACKING before enableMouseTrackingFor — same as
     // setAltScreenMouseTracking / AlternateScreen mount / handleResize.
     // DEC private modes have no atomic "set this bitmask" sequence, only
@@ -2542,7 +2537,7 @@ export default class Ink {
       if (this.altScreenActive) {
         // <AlternateScreen>'s unmount effect won't run during signal-exit.
         // Exit alt screen FIRST so other cleanup sequences go to the main screen.
-        writeSync(1, EXIT_ALT_SCREEN)
+        writeSync(1, kittyKeyboard.leaveAlt() + EXIT_ALT_SCREEN)
       }
 
       // Disable mouse tracking — unconditional because altScreenActive can be
@@ -2553,9 +2548,9 @@ export default class Ink {
       this.drainStdin()
       // Disable extended key reporting (both kitty and modifyOtherKeys)
       writeSync(1, DISABLE_MODIFY_OTHER_KEYS)
-      writeSync(1, DISABLE_KITTY_KEYBOARD)
-      // Disable focus events (DECSET 1004)
-      writeSync(1, DFE)
+      writeSync(1, kittyKeyboard.popAll()) // only entries we pushed: a blind pop clears the shell's mode
+      // Disable focus events (DECSET 1004) and theme-change notices (DEC 2031)
+      writeSync(1, DISABLE_FOCUS_AND_SCHEME_REPORTS)
       // Disable bracketed paste mode
       writeSync(1, DBP)
       // Show cursor

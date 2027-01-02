@@ -91,9 +91,18 @@ export const zh: Translations = {
     webUi: "管理面板",
   },
 
+  // ── System page: Memory section ──
+  systemMemory: {
+    activeProvider: "当前记忆提供方",
+    noProvider: "无 — 仅内置",
+    builtinLayer: "内置层",
+    builtinNote: "MEMORY.md 和 USER.md 是 Hermes 自己的记忆，独立于任何外部提供方。两者默认都会载入会话；配置开关 (memory.memory_enabled / memory.user_profile_enabled) 可分别关闭。外部提供方是对它们的补充，绝不会取代它们。",
+  },
+
   status: {
     actionFailed: "操作失败",
     actionFinished: "已完成",
+    actionFinishedOwed: "已更新，但仍有待完成的步骤（重新运行 `hermes update` 以完成）",
     actions: "操作",
     agent: "代理",
     activeSessions: "活跃会话",
@@ -139,6 +148,7 @@ export const zh: Translations = {
     noMatch: "没有匹配的会话",
     startConversation: "开始对话后将显示在此处",
     noMessages: "暂无消息",
+    showEarlier: "显示更早的消息",
     untitledSession: "无标题会话",
     deleteSession: "删除会话",
     confirmDeleteTitle: "删除会话？",
@@ -160,9 +170,14 @@ export const zh: Translations = {
     deleteSelectedConfirmMessage:
       "此操作将永久删除所选的 {count} 个会话及其所有消息。无法撤销。",
     selectedSessionsDeleted: "已删除 {count} 个会话",
+    selectedSessionsSkippedActive: "已删除 {deleted} 个；{count} 个因仍有回合运行中而保留",
     failedToDeleteSelected: "删除所选会话失败",
     resumeInChat: "在对话中继续",
     newChat: "新对话",
+    workspace: "工作区",
+    workspaceDefault: "默认",
+    workspaceRescan: "重新扫描仓库",
+    workspaceCustom: "其他路径…",
     previousPage: "上一页",
     nextPage: "下一页",
     roles: {
@@ -201,7 +216,6 @@ export const zh: Translations = {
 
   models: {
     modelsUsed: "使用模型数",
-    estimatedCost: "预估费用",
     tokens: "Token",
     sessions: "会话",
     avgPerSession: "平均/会话",
@@ -320,6 +334,8 @@ export const zh: Translations = {
     disableRuntime: "禁用",
     enableAfterInstall: "安装后启用",
     enableRuntime: "启用",
+    toggleTakesEffectAfterRestart:
+      "已保存 — 重启网关以应用更改。",
     forceReinstall: "强制重装（先删除已有目录）",
     headline: "发现、安装、启用和更新 Hermes 插件（对齐 `hermes plugins` CLI）。",
     identifierLabel: "Git 地址或 owner/repo",
@@ -349,6 +365,13 @@ export const zh: Translations = {
     authRequired: "需要认证",
     authRequiredHint: "运行此命令以完成认证：",
     updateGit: "git pull",
+    updateAll: "全部更新",
+    updatingAll: "正在更新插件…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `已更新 ${updated}，需审核 ${needsReview}，失败 ${failed}`,
+    autoUpdate: "自动更新",
+    autoUpdateDesc: (hours: number) =>
+      `网关检查时（每 ${hours} 小时）自动应用插件更新。更新后的代码在新会话中加载。`,
     versionBadge: "版本",
     showInSidebar: "在侧边栏显示",
     hideFromSidebar: "从侧边栏隐藏",
@@ -770,5 +793,26 @@ export const zh: Translations = {
       "工作区路径（可选，留空则根据负责人推导）",
     logTruncated: "（显示最后 100 KB — 完整日志位于 ",
     logAt: "）",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `仍在使用之前登录 ${name} 的账户。`,
+    keep: "保留",
+    signOut: "退出登录",
+    signedOut: (name: string) => `已退出 ${name}。`,
+  },
+  channelsCatalog: {
+    title: "可安装",
+    hint: "来自 Hermes 插件目录的消息平台。安装后会添加并启用其插件，然后打开设置。",
+    badgeOfficial: "官方",
+    badgeVerified: "已验证",
+    disclosure: "披露：",
+    lazyInstallsOff: "自动安装插件已关闭（security.allow_lazy_installs）。",
+    pluginNeedsPackage: (module: string) => `此插件需要 Python 包 ${module}，但尚未安装。请更新或重新安装插件，然后重启网关。`,
+    pluginNotLoaded: "无法加载此插件。原因请查看网关日志。",
+    run: "运行：",
+    install: "安装",
+    installing: "正在安装…",
+    installed: (title: string) => `${title} 已安装。输入其凭据以完成连接。`,
+    installFailed: (title: string) => `无法安装 ${title}`,
   },
 };

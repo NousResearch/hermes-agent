@@ -14,11 +14,11 @@ import time
 import pytest
 
 from agent.interrupt_control import InterruptControlMixin
-from tools import interrupt as interrupt_mod
-from tools.process_registry import process_registry
+from tools import context as interrupt_mod
+from terminal_backends.process_registry import process_registry
 from tools.terminal_tool import terminal_tool
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 
 class _Agent(InterruptControlMixin):
@@ -36,7 +36,13 @@ class _Agent(InterruptControlMixin):
         self._execution_thread_id = None
 
 
+@pytest.mark.live_system_guard_bypass
 def test_redirect_mid_command_yields_it_to_background_without_killing_it(tmp_path, monkeypatch):
+    """Real signal delivery is required: the registry SIGTERMs the shell first, so its
+    ``sleep`` child is reparented to init before the registry reaps it from the descendant
+    snapshot — the conftest guard's parent-chain walk can no longer see it under the test PID."""
+    import psutil
+
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     agent = _Agent()
     res = {}
@@ -64,18 +70,62 @@ def test_redirect_mid_command_yields_it_to_background_without_killing_it(tmp_pat
         # The process is alive and tracked: poll/wait/kill and the completion notification work.
         assert os.path.exists(f"/proc/{r['pid']}")
         assert process_registry.poll(r["session_id"])["status"] == "running"
-        assert not interrupt_mod.is_thread_yield_requested(t.ident)
+        assert not interrupt_mod.consume_yield(t.ident)
+        descendants = psutil.Process(r["pid"]).children(recursive=True)
+        assert descendants, "the yielded shell should still own its sleep child"
     finally:
         killed = process_registry.kill_process(r["session_id"])
-    assert killed["status"] == "killed"
+    assert killed["status"] == "killed", killed
+    # The shell exits on SIGTERM before its child does; the orphaned child must still be reaped.
+    assert not any(process_registry._proc_alive(p) for p in descendants), "orphaned descendant survived kill"
     evt = process_registry.completion_queue.get(timeout=5)
     assert evt["session_id"] == r["session_id"]
+
+
+@pytest.mark.live_system_guard_bypass
+def test_yielded_output_gets_the_completed_result_processing(tmp_path, monkeypatch):
+    """Output printed before the yield reaches the model ANSI-stripped and redacted, exactly as
+    in a completed result: the early return used to hand back the raw capture (#160036)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    from terminal_backends import environment_output
+
+    secret = "sk-proj-" + "Zq8xR2vT9mW4nB7kL1pS6dF3hJ0cY5gA"
+    captured = threading.Event()
+    real_append = environment_output._BoundedOutputCollector.append
+
+    def append(self, text):  # the real collector, plus a signal once the secret is in its buffer
+        real_append(self, text)
+        if secret in text:
+            captured.set()
+
+    monkeypatch.setattr(environment_output._BoundedOutputCollector, "append", append)
+    res = {}
+
+    def worker():
+        res["result"] = json.loads(terminal_tool(
+            f"printf '\\033[31mkey {secret}\\033[0m\\n'; sleep 60", task_id="yield-redact", timeout=90))
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    assert captured.wait(timeout=15), "the output collector never received the secret"
+    interrupt_mod.request_yield(t.ident)
+    t.join(timeout=15)
+    assert not t.is_alive(), "terminal tool still blocked on the command after the yield request"
+    r = res["result"]
+    try:
+        assert r["status"] == "yielded_to_background"
+        assert r["output"].startswith("key ") and secret not in r["output"], r["output"]
+        assert "\x1b" not in r["output"], r["output"]
+    finally:
+        assert process_registry.kill_process(r["session_id"])["status"] == "killed"
+    process_registry.completion_queue.get(timeout=5)
 
 
 def test_yield_request_without_steer_leaves_foreground_wait_alone():
     """No yield handler (internal env.execute consumers) -> the request is ignored and the
     command runs to completion; an unrelated stale yield bit must not leak into it either."""
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     env = LocalEnvironment()
     try:
@@ -86,3 +136,23 @@ def test_yield_request_without_steer_leaves_foreground_wait_alone():
     finally:
         interrupt_mod.consume_yield(threading.current_thread().ident)
         env.cleanup()
+
+
+def test_carried_over_yield_lets_a_quick_command_finish(tmp_path, monkeypatch):
+    """A redirect's yield now carries to later tools in the batch, so it is already pending when a
+    command starts. A sub-second command must still return its output, not a background handle."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    res = {}
+
+    def worker():
+        interrupt_mod.request_yield(threading.current_thread().ident)
+        try:
+            res["result"] = json.loads(terminal_tool("sleep 0.3; echo quick", task_id="yield-grace", timeout=30))
+        finally:
+            interrupt_mod.consume_yield(threading.current_thread().ident)
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    t.join(timeout=30)
+    assert res["result"].get("status") != "yielded_to_background", res["result"]
+    assert res["result"]["exit_code"] == 0 and "quick" in res["result"]["output"]

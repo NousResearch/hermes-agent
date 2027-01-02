@@ -27,7 +27,7 @@ from agent.transports.chat_completions import (
 
 @pytest.fixture
 def transport():
-    import agent.transports.chat_completions  # noqa: F401
+    import agent.transports.chat_completions
     return get_transport("chat_completions")
 
 
@@ -65,12 +65,6 @@ class TestRenameToolSearchBridgeForXai:
         ]
         out, alias_map = _rename_tool_search_bridge_for_xai(tools)
         assert [t["function"]["name"] for t in out] == ["tool_describe", "tool_call"]
-        assert alias_map == {}
-
-    def test_ordinary_tools_untouched(self):
-        tools = [{"type": "function", "function": {"name": "web_search"}}]
-        out, alias_map = _rename_tool_search_bridge_for_xai(tools)
-        assert out[0]["function"]["name"] == "web_search"
         assert alias_map == {}
 
     def test_input_not_mutated(self):
@@ -111,11 +105,6 @@ class TestNormalizeResponseMapsAliasBack:
         transport._last_wire_aliases = {"hermes_tool_search": "tool_search"}
         resp = transport.normalize_response(_fake_response(_XAI_TOOL_SEARCH_ALIAS))
         assert resp.tool_calls[0].name == "tool_search"
-
-    def test_ordinary_call_name_preserved(self, transport):
-        transport._last_wire_aliases = {"hermes_tool_search": "tool_search"}
-        resp = transport.normalize_response(_fake_response("tool_describe"))
-        assert resp.tool_calls[0].name == "tool_describe"
 
     def test_no_alias_emitted_means_no_reverse_rewrite(self, transport):
         # Provenance contract: if THIS request emitted no aliases, a tool

@@ -8,15 +8,16 @@
 
 const DEDUPE_INTERVAL_MS = 1000
 
-// Returns true when `key` was already claimed within the interval (caller drops
-// this one). Self-evicting: stale keys are pruned on every call, so the map
-// can't grow unbounded.
+// Returns true when `key` was already claimed within its window (caller drops
+// this one). Each claim may name its own TTL: a repeat-every-second cue uses
+// the tick window, while a shared coalesce key can hold for longer. Self-
+// evicting: stale keys are pruned on every call, so the map can't grow.
 export function createEventDeduper(intervalMs = DEDUPE_INTERVAL_MS) {
-  const lastSeenAt = new Map<string, number>()
+  const lastSeenAt = new Map<string, { at: number; ttl: number }>()
 
-  return function isDuplicate(key: string, now = Date.now()): boolean {
-    for (const [k, at] of lastSeenAt) {
-      if (now - at >= intervalMs) {
+  return function isDuplicate(key: string, now = Date.now(), ttlMs = intervalMs): boolean {
+    for (const [k, entry] of lastSeenAt) {
+      if (now - entry.at >= entry.ttl) {
         lastSeenAt.delete(k)
       }
     }
@@ -25,8 +26,26 @@ export function createEventDeduper(intervalMs = DEDUPE_INTERVAL_MS) {
       return true
     }
 
-    lastSeenAt.set(key, now)
+    lastSeenAt.set(key, { at: now, ttl: ttlMs })
 
     return false
+  }
+}
+
+// A `speak:<messageId>` cue is seconds of audio keyed by a durable backend
+// message id, not an instant beep: the peer's claim can arrive well past the
+// 1 s window (the app window hidden under an open HUD is throttled by Chromium
+// and its transcript subscription fires late), and the reply was read twice
+// (#99717). One reply is one claim for as long as a reply can plausibly play.
+export const SPEECH_CLAIM_TTL_MS = 10 * 60_000
+
+// Cross-window arbiter for every ambient cue: `speak:*` keys hold for the
+// speech TTL, everything else keeps the tick-sized window.
+export function createAmbientClaimArbiter(intervalMs = DEDUPE_INTERVAL_MS, speechTtlMs = SPEECH_CLAIM_TTL_MS) {
+  const cues = createEventDeduper(intervalMs)
+  const speech = createEventDeduper(speechTtlMs)
+
+  return function owns(key: string, now = Date.now()): boolean {
+    return !(key.startsWith('speak:') ? speech(key, now) : cues(key, now))
   }
 }

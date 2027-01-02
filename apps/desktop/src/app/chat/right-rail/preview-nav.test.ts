@@ -1,8 +1,9 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { commandFocusedPreview, PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 
-const nav = () => ({ back: vi.fn(), forward: vi.fn(), reload: vi.fn() })
+const nav = () => ({ back: vi.fn(), forward: vi.fn(), reload: vi.fn(), reloadCached: vi.fn() })
 
 /** A focusable stand-in for a browser pane, marked the way PreviewPane marks it. */
 function mountPane(tabId: string) {
@@ -23,6 +24,17 @@ afterEach(() => {
 // inside the guest page never reaches this renderer at all — main handles that
 // against the focused webContents (see `commandFocusedGuest` in main.ts).
 describe('commandFocusedPreview', () => {
+  it('never routes host keyboard commands to a hidden guest with stale native focus', () => {
+    const handle = nav()
+    const host = mountPane('url:hidden')
+    const unregister = registerPreviewNav('url:hidden', handle)
+    host.focus()
+    host.setAttribute('data-pane-hidden', '')
+    expect(commandFocusedPreview('reload')).toBe(false)
+    expect(handle.reloadCached).not.toHaveBeenCalled()
+    unregister()
+  })
+
   it('reports no handler when focus is elsewhere, so ⌘R falls back to the window', () => {
     const handle = nav()
 
@@ -30,17 +42,6 @@ describe('commandFocusedPreview', () => {
 
     expect(commandFocusedPreview('reload')).toBe(false)
     expect(handle.reload).not.toHaveBeenCalled()
-  })
-
-  it.each(['back', 'forward', 'reload'] as const)('routes %s to the focused pane', command => {
-    const handle = nav()
-    const host = mountPane('url:browser')
-
-    registerPreviewNav('url:browser', handle)
-    host.focus()
-
-    expect(commandFocusedPreview(command)).toBe(true)
-    expect(handle[command]).toHaveBeenCalledOnce()
   })
 
   // The common chrome case: focus is in the address field, not the page.
@@ -54,6 +55,10 @@ describe('commandFocusedPreview', () => {
     input.focus()
 
     expect(commandFocusedPreview('reload')).toBe(true)
+    expect(handle.reloadCached).toHaveBeenCalledOnce()
+    expect(handle.reload).not.toHaveBeenCalled()
+
+    expect(commandFocusedPreview('hard-reload')).toBe(true)
     expect(handle.reload).toHaveBeenCalledOnce()
   })
 
@@ -99,7 +104,7 @@ describe('commandFocusedPreview', () => {
     host.focus()
 
     expect(commandFocusedPreview('reload')).toBe(true)
-    expect(live.reload).toHaveBeenCalledOnce()
-    expect(stale.reload).not.toHaveBeenCalled()
+    expect(live.reloadCached).toHaveBeenCalledOnce()
+    expect(stale.reloadCached).not.toHaveBeenCalled()
   })
 })

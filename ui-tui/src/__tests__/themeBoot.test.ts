@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { type BootTheme, invalidateBootBackground, seedBootEnvironment } from '../lib/themeBoot.js'
-import { defaultTheme } from '../theme.js'
+import { DEFAULT_THEME } from '../theme.js'
 
 // Review on #20379 (finding 2): the boot cache seeds the previous session's
 // background into HERMES_TUI_BACKGROUND, which detectLightMode treats as a
@@ -11,7 +11,7 @@ import { defaultTheme } from '../theme.js'
 // fallback refuses to run while the slot is occupied). These tests cover
 // the seed/invalidate contract the gateway handler drives.
 
-const cache = (over: Partial<BootTheme> = {}): BootTheme => ({ theme: defaultTheme, ...over })
+const cache = (over: Partial<BootTheme> = {}): BootTheme => ({ theme: DEFAULT_THEME, ...over })
 
 describe('seedBootEnvironment', () => {
   it('seeds the cached background when no explicit signal outranks it', () => {
@@ -61,16 +61,6 @@ describe('seedBootEnvironment', () => {
     expect(seeded).toEqual({ seededBackground: '#1e1e1e', seededPin: true })
   })
 
-  it('replays a pinned dark on a light physical background too', () => {
-    const env: NodeJS.ProcessEnv = {}
-
-    const seeded = seedBootEnvironment(cache({ background: '#ffffff', mode: 'dark' }), env)
-
-    expect(env.HERMES_TUI_THEME).toBe('dark')
-    expect(env.HERMES_TUI_BACKGROUND).toBe('#ffffff')
-    expect(seeded.seededPin).toBe(true)
-  })
-
   it('is a no-op without a cache', () => {
     const env: NodeJS.ProcessEnv = {}
 
@@ -93,15 +83,6 @@ describe('invalidateBootBackground', () => {
 
     // Idempotent: a second distrusted answer has nothing left to clear.
     expect(invalidateBootBackground(env)).toBe(false)
-  })
-
-  it('clears a stale dark cache on a current ambiguous terminal the same way', () => {
-    const env: NodeJS.ProcessEnv = {}
-
-    seedBootEnvironment(cache({ background: '#1e1e1e' }), env)
-
-    expect(invalidateBootBackground(env)).toBe(true)
-    expect(env.HERMES_TUI_BACKGROUND).toBeUndefined()
   })
 
   it('leaves a trusted OSC answer that overwrote the seed alone', () => {

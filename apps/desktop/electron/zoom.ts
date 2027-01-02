@@ -4,10 +4,11 @@
  * through this one clamped scale. Percent is the user-facing unit (100 = the
  * Chromium actual-size baseline); Chromium's internal unit is the zoom level,
  * where factor = 1.2 ^ level.
- *
- * Our shipped default is the Appearance 90% preset — tight enough to feel
- * denser than Chromium 100%, and selected in the UI Scale control on first run.
  */
+
+import type { WebContents } from 'electron'
+
+import { windowAcceleratorAction } from './window-accelerator'
 
 export const ZOOM_STORAGE_KEY = 'hermes:desktop:zoomLevel'
 
@@ -18,8 +19,8 @@ const MAX_ZOOM_LEVEL = 9
 /** Half Chromium's default step; matching the shortcuts and View menu. */
 export const ZOOM_STEP = 0.1
 
-/** Appearance 90% preset. Fresh installs + Actual Size / Ctrl+0. */
-export const DEFAULT_ZOOM_LEVEL = Math.log(0.9) / Math.log(ZOOM_FACTOR_BASE)
+/** 100%: Chromium actual size, so View → Actual Size (Ctrl/Cmd+0) means it. */
+export const DEFAULT_ZOOM_LEVEL = 0
 
 export function clampZoomLevel(value) {
   if (!Number.isFinite(value)) {
@@ -39,6 +40,37 @@ export function percentToZoomLevel(percent) {
   }
 
   return clampZoomLevel(Math.log(percent / 100) / Math.log(ZOOM_FACTOR_BASE))
+}
+
+export type ZoomAction = 'zoom-in' | 'zoom-out' | 'zoom-reset'
+
+/**
+ * Answer the zoom chords typed in `webContents`, and Ctrl/Cmd + mouse wheel
+ * over it, with `run`. Installed on every chat window (the app's UI scale) and
+ * on every Browser page (that page's own zoom).
+ *
+ * The menu items cover macOS, but on Linux/Windows the menu is null and
+ * Chromium's default handler would use its own step, so the keys are claimed
+ * here. The wheel (#40295) surfaces only as the 'zoom-changed' event: wheel
+ * events are DOM-side, so before-input-event never sees them.
+ */
+export function installZoomShortcuts(
+  webContents: Pick<WebContents, 'on'>,
+  isMac: boolean,
+  run: (action: ZoomAction) => void
+): void {
+  webContents.on('before-input-event', (event, input) => {
+    const action = windowAcceleratorAction(input, isMac)
+
+    if (action === 'zoom-in' || action === 'zoom-out' || action === 'zoom-reset') {
+      event.preventDefault()
+      run(action)
+    }
+  })
+  webContents.on('zoom-changed', (event, direction) => {
+    event.preventDefault()
+    run(direction === 'in' ? 'zoom-in' : 'zoom-out')
+  })
 }
 
 /**
@@ -78,9 +110,15 @@ export const ZOOM_REASSERT_SETTLE_DELAY_MS = 300
 export const ZOOM_REASSERT_MAX_SETTLE_CHECKS = 3
 
 export function zoomReassertWindowEvents(platform = process.platform) {
-  return platform === 'linux'
-    ? ['show', 'restore', 'focus', 'resize', 'move']
-    : ['show', 'restore', 'focus', 'resized', 'moved']
+  if (platform === 'linux') {
+    return ['show', 'restore', 'focus', 'resize', 'move']
+  }
+
+  if (platform === 'win32') {
+    return ['show', 'restore', 'focus', 'maximize', 'unmaximize', 'resized', 'moved']
+  }
+
+  return ['show', 'restore', 'focus', 'resized', 'moved']
 }
 
 // Linux/Wayland fires `focus` on intra-app focus shifts (sidebar clicks,

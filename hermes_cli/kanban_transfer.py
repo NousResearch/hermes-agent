@@ -39,6 +39,7 @@ from hermes_cli.archive_safe import (
     make_targz,
     safe_extract_targz,
 )
+from hermes_cli.kanban_constants import task_path_segment
 
 ARCHIVE_FORMAT = "hermes-kanban-board"
 ARCHIVE_FORMAT_VERSION = 1
@@ -155,10 +156,7 @@ def export_board(
         attachments = copy_regular_files(kb.attachments_root(slug), staged / "attachments") if include_attachments else 0
         logs = copy_regular_files(kb.worker_logs_dir(slug), staged / "logs") if include_logs else 0
 
-        try:
-            from hermes_cli import __version__ as hermes_version
-        except Exception:
-            hermes_version = ""
+        from hermes_cli.version_info import get_version_info
 
         manifest = {
             "format": ARCHIVE_FORMAT,
@@ -166,7 +164,7 @@ def export_board(
             "board": slug,
             "board_name": meta.get("name") or slug,
             "exported_at": int(time.time()),
-            "hermes_version": str(hermes_version),
+            "hermes_version": get_version_info().base_version,
             "includes": {"attachments": bool(include_attachments), "logs": bool(include_logs)},
             "counts": {**counts, "attachment_files": attachments, "log_files": logs},
         }
@@ -189,12 +187,14 @@ def export_board(
 def _available_slug(preferred: str) -> str:
     """``preferred`` or the first free ``<preferred>-N``. ``default`` always
     exists, so a default-board export lands as ``default-2``."""
-    if not kb.board_exists(preferred):
+    # Discovery ignores directories without board.json, but init_db would
+    # reopen a kanban.db left there by an interrupted import.
+    if preferred != kb.DEFAULT_BOARD and not kb.board_dir(preferred).exists():
         return preferred
     # Leave headroom for the suffix inside the 64-char slug limit.
     stem = preferred[:58].rstrip("-_") or "board"
     n = 2
-    while kb.board_exists(f"{stem}-{n}"):
+    while kb.board_dir(f"{stem}-{n}").exists():
         n += 1
     return f"{stem}-{n}"
 
@@ -204,7 +204,7 @@ def _read_manifest(root: Path) -> dict[str, Any]:
     if not path.exists():
         raise ValueError("archive is not a Hermes kanban board export (no manifest.json)")
     try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest = json.loads(path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as exc:
         raise ValueError(f"archive manifest is not valid JSON: {exc}") from exc
     if not isinstance(manifest, dict) or manifest.get("format") != ARCHIVE_FORMAT:
@@ -224,14 +224,51 @@ def _read_manifest(root: Path) -> dict[str, Any]:
 def _read_board_metadata(path: Path) -> dict[str, Any]:
     """Read an archive's ``board.json``, tolerating a missing/broken file."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
         return {}
     return raw if isinstance(raw, dict) else {}
 
 
+def _copy_archive_rows(conn: sqlite3.Connection) -> None:
+    """Copy the attached ``archive`` DB's rows into this board's fresh tables,
+    columns this schema knows only. Rows, never schema: a trigger or table
+    definition shipped in the archive would otherwise run on every later
+    write, the relocation pass below included."""
+    for table in _COUNTED_TABLES:
+        shipped = {r["name"] for r in conn.execute(f"PRAGMA archive.table_info({table})")}
+        cols = ", ".join(r["name"] for r in conn.execute(f"PRAGMA main.table_info({table})") if r["name"] in shipped)
+        if cols:
+            conn.execute(f"INSERT INTO main.{table} ({cols}) SELECT {cols} FROM archive.{table}")
+
+
+def _validate_imported_task_ids(conn: sqlite3.Connection) -> None:
+    """Validate copied task ids in ``main`` before any per-task path join."""
+    for row in conn.execute(
+        "SELECT id FROM main.tasks UNION SELECT task_id FROM main.task_attachments"
+    ).fetchall():
+        task_path_segment(row[0])
+
+
+def _stage_validated_db(staged_db: Path, validated_dir: Path) -> Path:
+    """Copy archive rows into a fresh private database outside the extraction
+    directory and validate task ids before claiming any public board slug."""
+    validated_db = validated_dir / "validated.db"
+    kb.init_db(db_path=validated_db)
+    with kbc.connect_closing(db_path=validated_db) as conn:
+        conn.execute("ATTACH DATABASE ? AS archive", (str(staged_db),))
+        try:
+            with kb.write_txn(conn):
+                _copy_archive_rows(conn)
+                _validate_imported_task_ids(conn)
+        finally:
+            conn.execute("DETACH DATABASE archive")
+    return validated_db
+
+
 def _relocate_imported_rows(conn: sqlite3.Connection, slug: str) -> tuple[dict[str, int], list[str]]:
-    """Re-anchor an imported board's rows to this machine; returns ``(stats, warnings)``.
+    """Fill an imported board from the attached ``archive`` DB and re-anchor
+    its rows to this machine, in one transaction; returns ``(stats, warnings)``.
 
     * Attachment rows are repointed at this board's tree; rows whose blob
       did not travel (``--no-attachments``) are dropped, since a dangling row
@@ -245,14 +282,18 @@ def _relocate_imported_rows(conn: sqlite3.Connection, slug: str) -> tuple[dict[s
     warnings: list[str] = []
     now = int(time.time())
     attachments_dir = kb.attachments_root(slug)
+    contained_root = attachments_dir.resolve()
 
     with kb.write_txn(conn):
+        _copy_archive_rows(conn)
         _scrub_local_state(conn)
 
         dropped = rehomed = 0
         for row in conn.execute("SELECT id, task_id, stored_path FROM task_attachments").fetchall():
             landed = attachments_dir / row["task_id"] / Path(row["stored_path"]).name
-            if landed.is_file():
+            # task_id comes from the untrusted archive: '../..' would re-home the row onto any
+            # existing host file, which "remove attachment" then unlinks. Only this board's tree.
+            if landed.is_file() and landed.resolve().is_relative_to(contained_root):
                 conn.execute("UPDATE task_attachments SET stored_path = ? WHERE id = ?", (str(landed), row["id"]))
                 rehomed += 1
             else:
@@ -304,7 +345,7 @@ def import_board(
         raise ValueError("a kanban board archive must contain exactly one top-level directory")
     archive_root = roots.pop()
 
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as validated_tmpdir:
         staging = Path(tmpdir)
         safe_extract_targz(archive, staging)
         extracted = staging / archive_root
@@ -320,36 +361,44 @@ def import_board(
                 "cannot determine a board name from the archive — pass one "
                 "explicitly with --as <slug>"
             )
-        target = _available_slug(requested)
 
         staged_meta = _read_board_metadata(extracted / "board.json")
+        # Bring the archive's schema up to this install's version, in staging,
+        # so its rows can be copied across column by column.
+        kb.init_db(db_path=staged_db)
+        validated_db = _stage_validated_db(staged_db, Path(validated_tmpdir))
 
+        target = _available_slug(requested)
         board_root = kb.board_dir(target)
+        if kb.kanban_db_path(board=target) != board_root / "kanban.db":
+            raise ValueError("cannot import a new board while the database is pinned elsewhere")
         board_root.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(staged_db), str(board_root / "kanban.db"))
         for tree in ("attachments", "logs"):
             src = extracted / tree
             if src.is_dir():
                 shutil.move(str(src), str(board_root / tree))
 
-    # Rewritten rather than moved across: the archive's copy names a slug
-    # and a workdir that belong to the exporting machine.
-    name = str(staged_meta.get("name") or manifest.get("board_name") or target)
-    kb.write_board_metadata(
-        target,
-        name=name,
-        description=str(staged_meta.get("description") or ""),
-        icon=str(staged_meta.get("icon") or ""),
-        color=str(staged_meta.get("color") or ""),
-        archived=False,
-    )
-    # Bring the imported schema up to this install's version before the
-    # relocation pass writes to it.
-    kb.init_db(board=target)
+        # Rewritten rather than moved across: the archive's copy names a slug
+        # and a workdir that belong to the exporting machine.
+        name = str(staged_meta.get("name") or manifest.get("board_name") or target)
+        kb.write_board_metadata(
+            target,
+            name=name,
+            description=str(staged_meta.get("description") or ""),
+            icon=str(staged_meta.get("icon") or ""),
+            color=str(staged_meta.get("color") or ""),
+            archived=False,
+        )
+        # A fresh DB with this install's schema, not the archive's file.
+        kb.init_db(board=target)
 
-    with kbc.connect_closing(board=target) as conn:
-        stats, warnings = _relocate_imported_rows(conn, target)
-        counts = _count_rows(conn)
+        with kbc.connect_closing(board=target) as conn:
+            conn.execute("ATTACH DATABASE ? AS archive", (str(validated_db),))
+            try:
+                stats, warnings = _relocate_imported_rows(conn, target)
+            finally:
+                conn.execute("DETACH DATABASE archive")
+            counts = _count_rows(conn)
 
     if activate:
         kb.set_current_board(target)

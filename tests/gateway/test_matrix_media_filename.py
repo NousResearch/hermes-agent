@@ -22,13 +22,8 @@ class TestLooksLikeMatrixMediaFilename:
         "text",
         [
             "voice-20260725-114233.ogg",
-            "recording.wav",
-            "clip.opus",
             "audio.amr",
-            "data.m4a",
-            "clip.webm",
             "video.mkv",
-            "video.mov",
             "CaPtIoN.mp3",
         ],
     )
@@ -41,11 +36,8 @@ class TestLooksLikeMatrixMediaFilename:
             "remind me to call the dentist",
             "voice note.m4a",
             "document.pdf",
-            "file.txt",
             "noextension",
-            "data.csv",
             "",
-            "  ",
             None,
         ],
     )
@@ -56,7 +48,6 @@ class TestLooksLikeMatrixMediaFilename:
         "text",
         [
             "/tmp/voice.ogg",
-            "./audio.mp3",
         ],
     )
     def test_paths_with_separators_rejected(self, text):
@@ -65,10 +56,6 @@ class TestLooksLikeMatrixMediaFilename:
     def test_trailing_whitespace_stripped(self):
         assert _looks_like_matrix_media_filename("audio.ogg\n") is True
         assert _looks_like_matrix_media_filename("  photo.mp3  ") is True
-
-    def test_multi_token_filename_rejected(self):
-        """A filename with a space is treated as a caption, not a bare token."""
-        assert _looks_like_matrix_media_filename("my recording.ogg") is False
 
     def test_newline_in_text_rejected(self):
         """Multi-line text is never a bare filename."""

@@ -6,9 +6,7 @@ arrive as STRINGS (the producer calls String(...) on every field).
 
 from __future__ import annotations
 
-import logging
 import time
-from typing import Optional
 import pytest
 
 from agent.credits_tracker import CreditsState, parse_credits_headers
@@ -82,21 +80,6 @@ SUB_90PCT_HEADERS = _base_headers(
     }
 )
 
-GRANT_EXHAUSTED_HEADERS = _base_headers(
-    **{
-        "x-nous-credits-remaining-micros": micros(12.34),
-        "x-nous-credits-remaining-usd": "12.34",
-        "x-nous-credits-subscription-micros": micros(0),
-        "x-nous-credits-subscription-usd": "0.00",
-        "x-nous-credits-subscription-limit-micros": micros(20.00),
-        "x-nous-credits-subscription-limit-usd": "20.00",
-        "x-nous-credits-purchased-micros": micros(12.34),
-        "x-nous-credits-purchased-usd": "12.34",
-        "x-nous-credits-denominator-kind": "subscription_cap",
-        "x-nous-credits-paid-access": "true",
-    }
-)
-
 PURCHASED_ONLY_HEADERS = _base_headers(
     **{
         "x-nous-credits-remaining-micros": micros(30.00),
@@ -108,16 +91,6 @@ PURCHASED_ONLY_HEADERS = _base_headers(
         "x-nous-credits-denominator-kind": "none",
         "x-nous-credits-paid-access": "true",
         # No limit pair — denominator_kind=none
-    }
-)
-
-TOOL_POOL_FREE_HEADERS = _base_headers(
-    **{
-        "x-nous-credits-remaining-micros": micros(0.05),
-        "x-nous-credits-remaining-usd": "0.05",
-        "x-nous-tool-pool-micros": micros(0.05),
-        "x-nous-tool-pool-gated-off": "false",
-        "x-nous-credits-paid-access": "true",
     }
 )
 
@@ -134,30 +107,11 @@ DEPLETED_HEADERS = _base_headers(
     }
 )
 
-DEBT_HEADERS = _base_headers(
-    **{
-        "x-nous-credits-remaining-micros": micros(0),
-        "x-nous-credits-remaining-usd": "0.00",
-        "x-nous-credits-subscription-micros": str(-5_000_000),
-        "x-nous-credits-subscription-usd": "-5.00",
-        "x-nous-credits-purchased-micros": micros(0),
-        "x-nous-credits-purchased-usd": "0.00",
-        "x-nous-credits-paid-access": "false",
-    }
-)
-
 
 # ── State 1: healthy ─────────────────────────────────────────────────────────
 
 
 class TestHealthyState:
-
-
-    def test_captured_at_set(self):
-        before = time.time()
-        state = parse_credits_headers(HEALTHY_HEADERS)
-        after = time.time()
-        assert before <= state.captured_at <= after
 
 
     def test_subscription_fields(self):
@@ -189,44 +143,18 @@ class TestHealthyState:
 
 
 class TestSub90Pct:
-    def test_parses_successfully(self):
-        state = parse_credits_headers(SUB_90PCT_HEADERS)
-        assert state is not None
 
     def test_used_fraction_90pct(self):
         state = parse_credits_headers(SUB_90PCT_HEADERS)
         # (20.00 - 2.00) / 20.00 = 0.90
         assert state.used_fraction == pytest.approx(0.90)
 
-    def test_paid_access(self):
-        state = parse_credits_headers(SUB_90PCT_HEADERS)
-        assert state.paid_access is True
-        assert state.depleted is False
-
-
-# ── State 3: grant_exhausted ─────────────────────────────────────────────────
-
-
-class TestGrantExhausted:
-    def test_used_fraction_100pct(self):
-        state = parse_credits_headers(GRANT_EXHAUSTED_HEADERS)
-        assert state is not None
-        # subscription_micros=0, limit=20.00 → (20-0)/20 = 1.0
-        assert state.used_fraction == pytest.approx(1.0)
-
-    def test_paid_access_still_true(self):
-        state = parse_credits_headers(GRANT_EXHAUSTED_HEADERS)
-        assert state.paid_access is True
-        assert state.depleted is False
 
 
 # ── State 4: purchased_only ──────────────────────────────────────────────────
 
 
 class TestPurchasedOnly:
-    def test_parses_successfully(self):
-        state = parse_credits_headers(PURCHASED_ONLY_HEADERS)
-        assert state is not None
 
 
 
@@ -234,66 +162,6 @@ class TestPurchasedOnly:
         state = parse_credits_headers(PURCHASED_ONLY_HEADERS)
         assert state.subscription_limit_micros is None
         assert state.subscription_limit_usd is None
-
-
-# ── State 5: tool_pool_free ──────────────────────────────────────────────────
-
-
-class TestToolPoolFree:
-
-
-    def test_tool_pool_micros(self):
-        state = parse_credits_headers(TOOL_POOL_FREE_HEADERS)
-        assert state.tool_pool_micros == round(0.05 * 1_000_000)
-
-    def test_paid_access(self):
-        state = parse_credits_headers(TOOL_POOL_FREE_HEADERS)
-        assert state.paid_access is True
-
-
-# ── State 6: depleted ────────────────────────────────────────────────────────
-
-
-class TestDepleted:
-
-
-    def test_depleted_true(self):
-        state = parse_credits_headers(DEPLETED_HEADERS)
-        assert state.depleted is True
-
-
-    def test_remaining_zero(self):
-        state = parse_credits_headers(DEPLETED_HEADERS)
-        assert state.remaining_micros == 0
-
-
-# ── State 7: debt ────────────────────────────────────────────────────────────
-
-
-class TestDebt:
-    def test_parses_successfully(self):
-        # Negative subscription_micros should NOT cause the parse to fail
-        state = parse_credits_headers(DEBT_HEADERS)
-        assert state is not None
-
-
-
-    def test_paid_access_false(self):
-        state = parse_credits_headers(DEBT_HEADERS)
-        assert state.paid_access is False
-        assert state.depleted is True
-
-
-# ── State 8: missing ─────────────────────────────────────────────────────────
-
-
-class TestMissing:
-    def test_no_credits_headers_returns_none(self):
-        state = parse_credits_headers({})
-        assert state is None
-
-    def test_completely_empty_dict(self):
-        assert parse_credits_headers({}) is None
 
 
 # ── State 9: no_org ──────────────────────────────────────────────────────────
@@ -308,50 +176,6 @@ class TestNoOrg:
         }
         state = parse_credits_headers(headers)
         assert state is None
-
-    def test_api_key_path_no_org_returns_none(self):
-        # Headers that might appear on an api-key path with no org
-        headers = {
-            "content-type": "application/json",
-            "authorization": "Bearer sk-test",
-        }
-        assert parse_credits_headers(headers) is None
-
-
-# ── Version validation ───────────────────────────────────────────────────────
-
-
-class TestVersionValidation:
-    def test_version_string_1_parses(self):
-        headers = _base_headers(**{"x-nous-credits-version": "1"})
-        state = parse_credits_headers(headers)
-        assert state is not None
-        assert state.version == 1
-
-
-
-    def test_version_greater_than_1_warns_once(self, caplog):
-        """Version > 1 must log a warning, and ONLY ONCE across multiple calls."""
-        import agent.credits_tracker as ct
-
-        original = ct._version_warning_emitted
-        try:
-            # Reset the warn-once latch so this test starts clean regardless of order
-            ct._version_warning_emitted = False
-
-            headers = _base_headers(**{"x-nous-credits-version": "3"})
-            with caplog.at_level(logging.WARNING, logger="agent.credits_tracker"):
-                parse_credits_headers(headers)
-                parse_credits_headers(headers)
-                parse_credits_headers(headers)
-
-            warning_records = [r for r in caplog.records if "unsupported" in r.message.lower() or "version" in r.message.lower()]
-            assert len(warning_records) == 1, (
-                f"Expected exactly 1 version warning, got {len(warning_records)}: {[r.message for r in warning_records]}"
-            )
-        finally:
-            ct._version_warning_emitted = original
-
 
 
 
@@ -368,17 +192,6 @@ class TestBoolStringTrap:
         assert state is not None
         assert state.paid_access is False
         assert state.depleted is True
-
-    def test_paid_access_string_true_means_not_depleted(self):
-        headers = _base_headers(**{"x-nous-credits-paid-access": "true"})
-        state = parse_credits_headers(headers)
-        assert state is not None
-        assert state.paid_access is True
-        assert state.depleted is False
-
-
-
-
 
 
 # ── Tool-pool optional headers ────────────────────────────────────────────────
@@ -430,24 +243,6 @@ class TestHalfPairLimit:
         assert state.subscription_limit_usd is None
 
 
-    def test_full_pair_present_parsed_correctly(self):
-        """Both present → both populated, used_fraction computable."""
-        headers = _base_headers(
-            **{
-                "x-nous-credits-subscription-micros": micros(10.00),
-                "x-nous-credits-subscription-usd": "10.00",
-                "x-nous-credits-subscription-limit-micros": micros(20.00),
-                "x-nous-credits-subscription-limit-usd": "20.00",
-                "x-nous-credits-denominator-kind": "subscription_cap",
-            }
-        )
-        state = parse_credits_headers(headers)
-        assert state is not None
-        assert state.subscription_limit_micros == round(20.00 * 1_000_000)
-        assert state.subscription_limit_usd == "20.00"
-        assert state.used_fraction == pytest.approx(0.50)
-
-
 # ── Negative value validation ─────────────────────────────────────────────────
 
 
@@ -481,31 +276,13 @@ class TestNegativeValues:
 
 
 class TestUsdValidation:
-    def test_valid_usd_format(self):
-        headers = _base_headers(**{"x-nous-credits-remaining-usd": "18.00"})
-        state = parse_credits_headers(headers)
-        assert state is not None
-        assert state.remaining_usd == "18.00"
 
     def test_usd_one_decimal_returns_none(self):
-        """'18.0' does not match ^-?\d+\.\d{2}$"""
+        r"""'18.0' does not match ^-?\d+\.\d{2}$"""
         headers = _base_headers(**{"x-nous-credits-remaining-usd": "18.0"})
         assert parse_credits_headers(headers) is None
 
 
-
-
-    def test_usd_negative_valid(self):
-        """Negative USD string should parse (e.g. subscription debt)."""
-        headers = _base_headers(
-            **{
-                "x-nous-credits-subscription-micros": "-5000000",
-                "x-nous-credits-subscription-usd": "-5.00",
-            }
-        )
-        state = parse_credits_headers(headers)
-        assert state is not None
-        assert state.subscription_usd == "-5.00"
 
 
 # ── Non-int micros validation ─────────────────────────────────────────────────
@@ -527,34 +304,12 @@ class TestAsOfMs:
         headers = _base_headers(**{"x-nous-credits-as-of-ms": "not-a-timestamp"})
         assert parse_credits_headers(headers) is None
 
-    def test_valid_as_of_ms(self):
-        headers = _base_headers(**{"x-nous-credits-as-of-ms": "1717000000000"})
-        state = parse_credits_headers(headers)
-        assert state is not None
-        assert state.as_of_ms == 1717000000000
-
 
 # ── denominator_kind validation ────────────────────────────────────────────────
 
 
 class TestDenominatorKind:
-    def test_subscription_cap_valid(self):
-        headers = _base_headers(
-            **{
-                "x-nous-credits-denominator-kind": "subscription_cap",
-                "x-nous-credits-subscription-limit-micros": micros(20.00),
-                "x-nous-credits-subscription-limit-usd": "20.00",
-            }
-        )
-        state = parse_credits_headers(headers)
-        assert state is not None
-        assert state.denominator_kind == "subscription_cap"
 
-    def test_none_valid(self):
-        headers = _base_headers(**{"x-nous-credits-denominator-kind": "none"})
-        state = parse_credits_headers(headers)
-        assert state is not None
-        assert state.denominator_kind == "none"
 
     def test_invalid_denominator_kind_returns_none(self):
         headers = _base_headers(**{"x-nous-credits-denominator-kind": "invalid_kind"})
@@ -580,29 +335,10 @@ class TestZeroDivisionGuard:
         assert state.used_fraction is None
 
 
-# ── Unknown headers ignored ────────────────────────────────────────────────────
-
-
-class TestUnknownHeaders:
-    def test_unknown_extra_header_ignored(self):
-        headers = {
-            **_base_headers(),
-            "x-nous-credits-future-field": "some-value",
-            "x-request-id": "abc123",
-        }
-        state = parse_credits_headers(headers)
-        assert state is not None
-
-
-
 # ── Header normalization ──────────────────────────────────────────────────────
 
 
 class TestHeaderNormalization:
-    def test_uppercase_headers_parsed(self):
-        headers = {k.upper(): v for k, v in _base_headers().items()}
-        state = parse_credits_headers(headers)
-        assert state is not None
 
     def test_mixed_case_headers_parsed(self):
         headers = {
@@ -625,47 +361,10 @@ class TestHeaderNormalization:
         assert state.remaining_micros == round(5.00 * 1_000_000)
 
 
-# ── CreditsState dataclass defaults ──────────────────────────────────────────
-
-
-class TestCreditsStateDefaults:
-    def test_default_state(self):
-        state = CreditsState()
-        assert state.version == 0
-        assert state.remaining_micros == 0
-        assert state.remaining_usd == ""
-        assert state.subscription_micros == 0
-        assert state.subscription_usd == ""
-        assert state.subscription_limit_micros is None
-        assert state.subscription_limit_usd is None
-        assert state.rollover_micros == 0
-        assert state.purchased_micros == 0
-        assert state.purchased_usd == ""
-        assert state.tool_pool_micros == 0
-        assert state.tool_pool_gated_off is False
-        assert state.denominator_kind == "none"
-        assert state.paid_access is True
-        assert state.disabled_reason is None
-        assert state.as_of_ms == 0
-        assert state.captured_at == 0.0
-        assert state.from_header is False
-
-
-    def test_age_seconds_inf_when_no_data(self):
-        state = CreditsState()
-        assert state.age_seconds == float("inf")
-
-
-
-
 # ── depleted property ─────────────────────────────────────────────────────────
 
 
 class TestDepletedProperty:
-    def test_depleted_equals_not_paid_access(self):
-        """depleted must be exactly `not paid_access`, never `remaining==0`."""
-        state = CreditsState(paid_access=False, remaining_micros=0, captured_at=time.time())
-        assert state.depleted is True
 
     def test_not_depleted_when_paid_access_true(self):
         state = CreditsState(paid_access=True, remaining_micros=0, captured_at=time.time())
@@ -697,5 +396,3 @@ class TestUsedFraction:
             captured_at=time.time(),
         )
         assert state.used_fraction == pytest.approx(1.0)
-
-

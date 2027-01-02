@@ -18,8 +18,8 @@ with tempfile.TemporaryDirectory(prefix="hermes-deny-dispatch-") as directory:
     os.environ.update(PATH=directory + ":/usr/bin:/bin", HOME=directory, HERMES_HOME=directory,
                       HERMES_INTERACTIVE="1", TERMINAL_ENV="local")
     (home / "config.yaml").write_text(
-        'approvals:\n  mode: "off"\n  deny: ["sudo *", "printf SAFE", "git status"]\n'
-        'security:\n  tirith_enabled: false\n', encoding="utf-8")
+        'approvals:\n  mode: "off"\n  deny: ["sudo *", "printf SAFE", "git status"]\n',
+        encoding="utf-8")
     executable = home / "sudo"
     executable.write_text('#!/bin/sh\nprintf "OWNED_EXECUTABLE_REACHED\\n"\n', encoding="utf-8")
     executable.chmod(0o700)
@@ -27,9 +27,9 @@ with tempfile.TemporaryDirectory(prefix="hermes-deny-dispatch-") as directory:
     if Path("/usr/bin/gnuenv").exists():
         (home / "env").symlink_to("/usr/bin/gnuenv")
     sys.path.insert(0, str(source))
-    from tools import terminal_tool  # noqa: F401
+    from tools import terminal_tool
     from tools.registry import registry
-    from tools import approval_context
+    from approval import context as approval_context
 
     binary = shlex.quote(str(executable))
     cases = [binary + " -n id -u", "env -i " + binary + " -n id -u",

@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from typing import Any, Iterable, Optional
+
+from agent.learning_graph import memory_node_id
+from hermes_time import safe_strftime
 
 LEAD_IN = 0.06  # time-axis.ts LEAD_IN: the oldest node sits just off recency 0.
 # constants.ts AGE_GRADIENT — old quiet, recent bright.
@@ -24,7 +27,7 @@ Row = list  # of runs ``[text, style, alpha, hex?]``; a grid is a list of rows
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
-    return lo if v < lo else hi if v > hi else v
+    return lo if v < lo else min(v, hi)
 
 
 def _lerp(a: float, b: float, t: float) -> float:
@@ -45,7 +48,7 @@ def _node_id(node: dict[str, Any]) -> str:
 
 
 def _utc(ts: float) -> datetime:
-    return datetime.fromtimestamp(ts, tz=timezone.utc)
+    return datetime.fromtimestamp(ts, tz=UTC)
 
 
 def _lead_in(ratio: float) -> float:
@@ -78,7 +81,7 @@ def format_date(ts: Optional[float]) -> str:
         dt = _utc(float(ts)) if ts else None
     except (ValueError, OSError, OverflowError):
         dt = None
-    return f"{dt.day} {dt.strftime('%b %Y')}" if dt else "unknown"
+    return f"{dt.day} {safe_strftime(dt, '%b %Y')}" if dt else "unknown"
 
 
 def compute_recency(nodes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -87,12 +90,13 @@ def compute_recency(nodes: list[dict[str, Any]]) -> dict[str, Any]:
     every node still gets a distinct recency."""
     known = [t for t in (_node_ts(n) for n in nodes) if t is not None]
     min_ts, max_ts = (min(known), max(known)) if known else (None, None)
-    timed = bool(known) and max_ts > min_ts
+    timed = min_ts is not None and max_ts is not None and max_ts > min_ts
     ordered = sorted(nodes, key=lambda n: (_node_ts(n) if _node_ts(n) is not None else math.inf, _node_id(n)))
     last = max(len(ordered) - 1, 1)
     ord_ratio = {_node_id(n): (i / last if len(ordered) > 1 else 0.0) for i, n in enumerate(ordered)}
+    span = (max_ts - min_ts) if min_ts is not None and max_ts is not None and max_ts > min_ts else 0.0
     rec = {
-        nid: _lead_in(_clamp((ts - min_ts) / (max_ts - min_ts) if timed and ts is not None else ord_ratio.get(nid, 0.0), 0.0, 1.0))
+        nid: _lead_in(_clamp((ts - min_ts) / span if span and min_ts is not None and ts is not None else ord_ratio.get(nid, 0.0), 0.0, 1.0))
         for nid, ts in ((_node_id(n), _node_ts(n)) for n in nodes)
     }
     return {"rec": rec, "timed": timed, "minTs": min_ts, "maxTs": max_ts}
@@ -120,7 +124,8 @@ def rgb_to_hex(c: tuple) -> str:
 
 
 def mix_rgb(a: tuple, b: tuple, t: float) -> tuple[int, int, int]:
-    return tuple(round(_lerp(a[i], b[i], _clamp(t, 0.0, 1.0))) for i in range(3))  # type: ignore[return-value]
+    k = _clamp(t, 0.0, 1.0)
+    return (round(_lerp(a[0], b[0], k)), round(_lerp(a[1], b[1], k)), round(_lerp(a[2], b[2], k)))
 
 
 def _rgb_to_hsl(c: tuple) -> tuple[float, float, float]:
@@ -145,7 +150,8 @@ def _hsl_to_rgb(h: float, s: float, light: float) -> tuple[int, int, int]:
     hue = ((h % 360) + 360) % 360
     c = (1 - abs(2 * light - 1)) * s
     x, m = c * (1 - abs(((hue / 60) % 2) - 1)), light - c / 2
-    return tuple(round((v + m) * 255) for v in _HUE_SEXTANTS[min(int(hue // 60), 5)](c, x))  # type: ignore[return-value]
+    r, g, b = _HUE_SEXTANTS[min(int(hue // 60), 5)](c, x)
+    return (round((r + m) * 255), round((g + m) * 255), round((b + m) * 255))
 
 
 def derive_palette(primary_hex: str, *, dark: bool = True) -> dict[str, str]:
@@ -188,7 +194,7 @@ def _skill_category_counts(nodes: Iterable[dict[str, Any]]) -> Counter:
 # ── Timeline chart frame ─────────────────────────────────────────────────────
 
 class _ChartBucket:
-    __slots__ = ("label", "ts", "nodes", "rec")
+    __slots__ = ("label", "nodes", "rec", "ts")
 
     def __init__(self, label: str, ts: float):
         self.label, self.ts, self.rec = label, ts, 1.0
@@ -204,8 +210,8 @@ class _ChartBucket:
 
 # granularity → (period key, row label) from a UTC datetime.
 _PERIODS: dict[str, tuple] = {
-    "day": (lambda dt: (dt.year, dt.month, dt.day), lambda dt: f"{dt.day} {dt.strftime('%b')}"),
-    "month": (lambda dt: (dt.year, dt.month), lambda dt: dt.strftime("%b %Y")),
+    "day": (lambda dt: (dt.year, dt.month, dt.day), lambda dt: f"{dt.day} {safe_strftime(dt, '%b')}"),
+    "month": (lambda dt: (dt.year, dt.month), lambda dt: safe_strftime(dt, "%b %Y")),
     "year": (lambda dt: (dt.year,), lambda dt: dt.strftime("%Y")),
 }
 
@@ -252,13 +258,14 @@ def _build_chart_buckets(nodes: list[dict[str, Any]], rec: dict[str, Any], max_r
 
     span = (max_ts - min_ts) if min_ts is not None and max_ts is not None and max_ts > min_ts else 0
     for bucket in chosen:
-        bucket.rec = _lead_in((bucket.ts - min_ts) / span) if span else 1.0
+        bucket.rec = _lead_in((bucket.ts - min_ts) / span) if span and min_ts is not None else 1.0
     return chosen
 
 
 def _bucket_rows(buckets: list[_ChartBucket], payload: dict[str, Any]) -> list[dict[str, Any]]:
     cmap = category_color_map(payload)
-    memory_lookup = {f"memory:{card.get('source')}:{idx}": card for idx, card in enumerate(payload.get("memory", []) or []) if isinstance(card, dict)}
+    memory_lookup = {memory_node_id(card, idx): card
+                     for idx, card in enumerate(payload.get("memory", []) or []) if isinstance(card, dict)}
 
     def node_row(node: dict[str, Any]) -> dict[str, Any]:
         card, memory = _node_card(node), memory_lookup.get(_node_id(node))
@@ -417,14 +424,3 @@ def render_frames(payload: dict[str, Any], *, cols: int = 80, rows: int = 16, fr
         "buckets": _bucket_rows(buckets, payload), "summary": build_summary(payload), "axis": axis_labels(payload),
         "count": len(payload.get("nodes", [])), "cols": cols, "rows": rows,
     }
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-
-Grid = list  # list[Row]
-
-Run = list  # [text, style, alpha, hex?]
-# ---- END PLUGIN-COMPAT ----

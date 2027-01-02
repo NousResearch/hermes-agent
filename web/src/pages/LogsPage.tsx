@@ -6,6 +6,7 @@ import {
   useRef,
 } from "react";
 import { FileText, RefreshCw } from "lucide-react";
+import { useSearchParams } from "react-router";
 import { api } from "@/lib/api";
 import { Badge } from "@nous-research/ui/ui/components/badge";
 import { Button } from "@nous-research/ui/ui/components/button";
@@ -15,12 +16,14 @@ import { Switch } from "@nous-research/ui/ui/components/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "@nous-research/ui/ui/components/card";
 import { Label } from "@nous-research/ui/ui/components/label";
 import { useI18n } from "@/i18n";
+import { pollWhileVisible } from "@/lib/visible-poll";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { PluginSlot } from "@/plugins";
 // Level classification is unit-tested in @/lib/log-classify; it prefers the
 // structured level token and falls back to word-boundary matching so payload
 // text like "parse_errors=0" can't render an INFO line red.
 import { classifyLine } from "@/lib/log-classify";
+import { errorMessage } from "@/lib/api-error";
 
 const FILES = ["agent", "errors", "gateway"] as const;
 const LEVELS = ["ALL", "DEBUG", "INFO", "WARNING", "ERROR"] as const;
@@ -45,8 +48,19 @@ const filterGroupClass =
 const segmentedClass =
   "w-fit max-w-full flex-wrap justify-start self-start";
 
+type LogFile = (typeof FILES)[number];
+
+function isLogFile(value: string | null): value is LogFile {
+  return (FILES as readonly string[]).includes(value ?? "");
+}
+
 export default function LogsPage() {
-  const [file, setFile] = useState<(typeof FILES)[number]>("agent");
+  // `?file=gateway` deep link (System page "Open logs" next to a failed gateway).
+  const [searchParams] = useSearchParams();
+  const requestedFile = searchParams.get("file");
+  const [file, setFile] = useState<LogFile>(() =>
+    isLogFile(requestedFile) ? requestedFile : "agent",
+  );
   const [level, setLevel] = useState<(typeof LEVELS)[number]>("ALL");
   const [component, setComponent] =
     useState<(typeof COMPONENTS)[number]>("all");
@@ -59,12 +73,17 @@ export default function LogsPage() {
   const { t } = useI18n();
   const { setAfterTitle, setEnd } = usePageHeader();
 
+  // Only the newest request may show its lines: a slow answer for the previous file must not replace them.
+  const requestRef = useRef(0);
+
   const fetchLogs = useCallback(() => {
+    const request = ++requestRef.current;
     setLoading(true);
     setError(null);
-    api
+    return api
       .getLogs({ file, lines: lineCount, level, component })
       .then((resp) => {
+        if (requestRef.current !== request) return;
         setLines(resp.lines);
         setTimeout(() => {
           if (scrollRef.current) {
@@ -72,8 +91,12 @@ export default function LogsPage() {
           }
         }, 50);
       })
-      .catch((err) => setError(String(err)))
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (requestRef.current === request) setError(errorMessage(err));
+      })
+      .finally(() => {
+        if (requestRef.current === request) setLoading(false);
+      });
   }, [file, lineCount, level, component]);
 
   useLayoutEffect(() => {
@@ -135,13 +158,13 @@ export default function LogsPage() {
   ]);
 
   useEffect(() => {
-    fetchLogs();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a filter change starts its own read
+    void fetchLogs();
   }, [fetchLogs]);
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(fetchLogs, 5000);
-    return () => clearInterval(interval);
+    return pollWhileVisible(5000, [fetchLogs], { now: false });
   }, [autoRefresh, fetchLogs]);
 
   return (

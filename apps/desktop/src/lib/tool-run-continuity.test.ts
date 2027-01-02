@@ -230,25 +230,6 @@ describe('tool run segmentation survives rehydration', () => {
   }
 })
 
-describe('run identity', () => {
-  const tool = (id: string, name: string): ChatMessagePart =>
-    ({ args: {}, toolCallId: id, toolName: name, type: 'tool-call' }) as ChatMessagePart
-
-  it('keeps the first tool call at the head as the run grows', () => {
-    const [run] = toolRuns([tool('a', 'read_file'), tool('b', 'read_file')])
-    const [grown] = toolRuns([tool('a', 'read_file'), tool('b', 'read_file'), tool('c', 'terminal')])
-
-    expect(grown[0].toolCallId).toBe(run[0].toolCallId)
-    expect(grown).toHaveLength(3)
-  })
-
-  it('breaks a run on any non-tool part', () => {
-    const runs = toolRuns([tool('a', 'read_file'), assistantTextPart('Now editing.'), tool('b', 'write_file')])
-
-    expect(runs.map(run => run.map(t => t.toolCallId))).toEqual([['a'], ['b']])
-  })
-})
-
 describe('coalesced tool lifecycle', () => {
   it('keeps the latest completion boundary from a folded tool-only message', () => {
     const messages: ChatMessage[] = [

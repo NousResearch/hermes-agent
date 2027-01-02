@@ -17,6 +17,13 @@ const ENV_OFF_RE = /^(?:0|false|no|off)$/i
 /** String Terminator (ESC \) - alternative to BEL for terminating OSC */
 export const ST = ESC + '\\'
 
+/** Strip C0, DEL and C1 controls from a hyperlink URL: a BEL/ESC in it would end the
+ *  OSC 8 sequence early and hand the rest of the URL to the terminal as raw input. */
+export function sanitizeOsc8Url(value: string): string {
+  // eslint-disable-next-line no-control-regex -- stripping controls is the point
+  return value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+}
+
 /** Generate an OSC sequence: ESC ] p1;p2;...;pN <terminator>
  * Uses ST terminator for Kitty (avoids beeps), BEL for others */
 export function osc(...parts: (string | number)[]): string {
@@ -311,11 +318,13 @@ export async function setClipboard(text: string): Promise<ClipboardResult> {
 // Cached after first attempt so repeated mouse-ups skip the probe chain.
 let linuxCopy: 'wl-copy' | 'xclip' | 'xsel' | null | undefined
 
-/** Per-tool copy arguments: wl-copy reads stdin, xclip/xsel need clipboard flags. */
+/** Per-tool copy arguments: all read stdin, xclip/xsel need clipboard flags. Without `--type`
+ *  wl-copy guesses a MIME type from the content and offers a copied PEM certificate or key only
+ *  as application/x-pem-file, which other apps cannot paste as text. */
 function linuxCopyArgs(tool: 'wl-copy' | 'xclip' | 'xsel'): string[] {
   switch (tool) {
     case 'wl-copy':
-      return []
+      return ['--type', 'text/plain']
 
     case 'xclip':
       return ['-selection', 'clipboard']
@@ -332,7 +341,7 @@ async function probeLinuxCopy(): Promise<'wl-copy' | 'xclip' | 'xsel' | null> {
   // 'exit' fires on the immediate child's exit — what we actually care about.
   const opts = { useCwd: false, timeout: 500, resolveOnExit: true }
 
-  const r = await execFileNoThrow('wl-copy', [], opts)
+  const r = await execFileNoThrow('wl-copy', linuxCopyArgs('wl-copy'), opts)
 
   if (r.code === 0) {
     return 'wl-copy'
@@ -634,6 +643,7 @@ export function link(url: string, params?: Record<string, string>): string {
     return LINK_END
   }
 
+  url = sanitizeOsc8Url(url)
   const p = { id: osc8Id(url), ...params }
 
   const paramStr = Object.entries(p)

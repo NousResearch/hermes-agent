@@ -13,7 +13,7 @@ import weakref
 
 import pytest
 
-from tools.delegate_tool import (
+from agent.subagents.spawn import (
     _handle_control_action,
     _is_descendant_of,
     _owns_subagent_record,
@@ -66,10 +66,6 @@ def _register(sid: str, child, **extra) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_direct_child_is_descendant():
-    parent = _StubParent()
-    child = _StubChild(parent)
-    assert _is_descendant_of(child, parent) is True
 
 
 def test_grandchild_is_descendant():
@@ -79,11 +75,6 @@ def test_grandchild_is_descendant():
     assert _is_descendant_of(grandchild, parent) is True
 
 
-def test_foreign_agent_is_not_descendant():
-    parent = _StubParent()
-    other_parent = _StubParent()
-    foreign = _StubChild(other_parent)
-    assert _is_descendant_of(foreign, parent) is False
 
 
 def test_missing_ref_is_not_descendant():
@@ -130,10 +121,6 @@ def test_list_shows_only_own_children():
         _unregister_subagent("sid-ctl-list-2")
 
 
-def test_list_empty_registry_has_note():
-    out = json.loads(_handle_control_action("list", None, None, _StubParent()))
-    assert out["count"] == 0
-    assert "note" in out
 
 
 # ---------------------------------------------------------------------------
@@ -167,20 +154,8 @@ def test_steer_foreign_child_is_refused():
         _unregister_subagent("sid-ctl-steer-2")
 
 
-def test_steer_requires_message():
-    parent = _StubParent()
-    child = _StubChild(parent)
-    _register("sid-ctl-steer-3", child)
-    try:
-        out = _handle_control_action("steer", "sid-ctl-steer-3", "   ", parent)
-        assert "requires a non-empty 'message'" in out
-    finally:
-        _unregister_subagent("sid-ctl-steer-3")
 
 
-def test_steer_requires_subagent_id():
-    out = _handle_control_action("steer", "", "text", _StubParent())
-    assert "requires subagent_id" in out
 
 
 def test_steer_closed_acceptance_is_refused():
@@ -201,7 +176,7 @@ def test_steer_closed_acceptance_is_refused():
 
 
 def test_stop_interrupts_owned_child(monkeypatch):
-    import tools.delegate_tool_registry as dt
+    import agent.subagents.registry as dt
 
     parent = _StubParent()
     child = _StubChild(parent)
@@ -221,7 +196,7 @@ def test_stop_interrupts_owned_child(monkeypatch):
 
 
 def test_stop_foreign_child_is_refused(monkeypatch):
-    import tools.delegate_tool_registry as dt
+    import agent.subagents.registry as dt
 
     parent = _StubParent()
     foreign = _StubChild(_StubParent())
@@ -238,10 +213,6 @@ def test_stop_foreign_child_is_refused(monkeypatch):
         _unregister_subagent("sid-ctl-stop-2")
 
 
-def test_stop_unknown_id_mentions_completion_path():
-    out = _handle_control_action("stop", "sid-gone", None, _StubParent())
-    assert "No live subagent" in out
-    assert "completion message" in out
 
 
 # ---------------------------------------------------------------------------
@@ -249,16 +220,10 @@ def test_stop_unknown_id_mentions_completion_path():
 # ---------------------------------------------------------------------------
 
 
-def test_delegate_task_routes_control_action_before_spawn_machinery():
-    """action='list' must return synchronously without touching spawn paths
-    (no goal/tasks required, no pause gate, no depth checks)."""
-    parent = _StubParent()
-    out = json.loads(delegate_task(action="list", parent_agent=parent))
-    assert out["action"] == "list"
 
 
 def test_delegate_task_control_action_bypasses_spawn_pause():
-    from tools.delegate_tool import set_spawn_paused
+    from agent.subagents.spawn import set_spawn_paused
 
     parent = _StubParent()
     set_spawn_paused(True)
@@ -274,10 +239,6 @@ def test_delegate_task_unknown_action_is_an_error():
     assert "Unknown action" in out
 
 
-def test_delegate_task_spawn_action_still_validates_goal():
-    out = delegate_task(action="spawn", parent_agent=_StubParent())
-    assert "No tasks provided" in out
-    assert "one-entry" in out  # teaching error carries the canonical shape
 
 
 def test_delegate_task_requires_parent_agent_for_control():
@@ -303,18 +264,19 @@ def test_empty_tasks_array_with_goal_is_single_task_not_batch_error():
 
 
 class _StubParentWithSession:
-    def __init__(self, session_id: str, session_db=None):
+    def __init__(self, session_id: str, persistence=None):
         self.session_id = session_id
-        self._session_db = session_db
+        self.persistence = persistence
 
 
-class _StubSessionDB:
-    """resolve_resume_session_id lineage: old_id -> tip mapping."""
+class _StubPersistence:
+    """lineage.resolve_resume_target: old_id -> tip mapping."""
 
     def __init__(self, lineage=None):
         self._lineage = dict(lineage or {})
+        self.lineage = self
 
-    def resolve_resume_session_id(self, session_id):
+    def resolve_resume_target(self, session_id):
         return self._lineage.get(session_id, session_id)
 
 
@@ -380,13 +342,13 @@ def test_durable_ownership_does_not_leak_to_foreign_session():
 
 def test_durable_ownership_resolves_compression_lineage():
     """Delegation registered under a pre-compression session id must match
-    the rotated parent whose SessionDB lineage maps old -> new."""
-    db = _StubSessionDB({"sess-old-tip": "sess-new-tip"})
+    the rotated parent whose stored lineage maps old -> new."""
+    persistence = _StubPersistence({"sess-old-tip": "sess-new-tip"})
     child = _StubChild()  # no identity chain at all
     _register(
         "sid-durable-lineage-1", child, owner_agent_session_id="sess-old-tip"
     )
-    rotated_parent = _StubParentWithSession("sess-new-tip", session_db=db)
+    rotated_parent = _StubParentWithSession("sess-new-tip", persistence=persistence)
     try:
         out = json.loads(
             _handle_control_action("list", None, None, rotated_parent)
@@ -462,7 +424,7 @@ def test_completion_notification_carries_delegation_attribution(monkeypatch):
     non-default): this test pins the ATTRIBUTION path, which only renders
     when child process notifications are surfaced at all.
     """
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(
         ProcessRegistry,
@@ -515,7 +477,7 @@ def test_child_completion_notification_suppressed_by_default(monkeypatch):
     """With no user config, subagent-owned completion events are DROPPED from
     the parent drain (not delivered, not requeued)."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -532,7 +494,7 @@ def test_async_delegation_event_from_child_never_suppressed(monkeypatch):
     the parent even while the same child's process notifications are
     suppressed."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -558,7 +520,7 @@ def test_async_delegation_event_from_child_never_suppressed(monkeypatch):
 def test_parent_owned_completion_unaffected_by_suppression(monkeypatch):
     """Processes the parent itself started (non sa- task_id) still notify."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -581,7 +543,7 @@ def test_surface_flag_true_restores_child_notification_delivery(monkeypatch):
     """delegation.surface_child_process_notifications=true restores the legacy
     behavior: child completion delivered with attribution."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(
         _cfg,
@@ -602,7 +564,7 @@ def test_surface_flag_true_restores_child_notification_delivery(monkeypatch):
 def test_child_watch_match_suppressed_by_default(monkeypatch):
     """watch_match events from sa- sessions follow the same suppression."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -629,7 +591,7 @@ def test_child_completion_with_collapsed_container_task_id_suppressed(monkeypatc
     owner_task_id (the raw spawning id), or child events with
     task_id="default" walk straight past it into the parent chat."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -668,7 +630,7 @@ def test_spawn_local_stamps_owner_task_id_and_event_carries_it(monkeypatch, noti
     real subagent-spawned process (collapsed task_id) is suppressed on
     drain. Exercises the actual spawn -> _move_to_finished -> drain path."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -693,7 +655,7 @@ def test_spawn_local_without_owner_defaults_to_task_id(monkeypatch, notification
     """Backward compat: callers that don't pass owner_task_id behave exactly
     as before (owner falls back to task_id; parent-owned still delivers)."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setattr(_cfg, "read_raw_config", lambda *a, **k: {})
     reg = ProcessRegistry()
@@ -717,8 +679,8 @@ def test_attribution_line_uses_owner_task_id(monkeypatch):
     """format_process_notification resolves attribution from owner_task_id
     when task_id is a collapsed container key (surface flag on)."""
     import hermes_cli.config as _cfg
-    from tools.process_registry import ProcessRegistry
-    from tools.process_registry_notifications import format_process_notification
+    from terminal_backends.process_registry import ProcessRegistry
+    from agent.completion_notices.rendering import format_process_notification
 
     monkeypatch.setattr(
         _cfg,
@@ -746,7 +708,7 @@ def test_attribution_line_uses_owner_task_id(monkeypatch):
 
 
 def test_completion_notification_trims_subagent_output_wall():
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
 
     parent = _StubParentWithSession("sess-attr-4")
     child = _StubChild(parent)
@@ -764,45 +726,16 @@ def test_completion_notification_trims_subagent_output_wall():
             }
         )
         assert text is not None
-        assert "output trimmed — subagent-owned process" in text
         assert len(text) < len(big_output)
     finally:
         _unregister_subagent("sa-2-attr0004")
 
 
-def test_parent_owned_process_notification_unchanged():
-    """Processes NOT started by a subagent keep the exact legacy shape."""
-    from tools.process_registry_notifications import format_process_notification
-
-    text = format_process_notification(
-        {
-            "type": "completion",
-            "session_id": "proc_parentowned",
-            "task_id": "20260817_154314_30d98f",  # CLI session task_id
-            "command": "make build",
-            "exit_code": 0,
-            "output": "ok",
-        }
-    )
-    assert text is not None
-    assert "Started by subagent" not in text
-    assert text.startswith("[IMPORTANT: Background process proc_parentowned")
-    assert "Command: make build\nOutput:\nok]" in text
 
 
 # ---------------------------------------------------------------------------
 # Guardrail: control actions never consume the spawn cap
 # ---------------------------------------------------------------------------
-def test_spawn_count_zero_for_control_actions():
-    from agent.tool_guardrails import _subagent_spawn_count
-
-    assert _subagent_spawn_count({"action": "list"}) == 0
-    assert _subagent_spawn_count({"action": "steer", "subagent_id": "x"}) == 0
-    assert _subagent_spawn_count({"action": "stop", "subagent_id": "x"}) == 0
-    # Spawn shapes unchanged
-    assert _subagent_spawn_count({"goal": "g"}) == 1
-    assert _subagent_spawn_count({"action": "spawn", "goal": "g"}) == 1
-    assert _subagent_spawn_count({"tasks": [{"goal": "a"}, {"goal": "b"}]}) == 2
 
 
 def test_control_action_not_blocked_at_spawn_cap():

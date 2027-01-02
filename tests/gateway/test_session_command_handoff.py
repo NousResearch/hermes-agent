@@ -88,6 +88,8 @@ class HandoffAdapter(BasePlatformAdapter):
 @pytest.mark.parametrize("arrival", ["scheduled", "handler", "cleanup", "finished", "cancel"])
 async def test_command_owns_followups_until_handoff(command, command_exit, arrival, caplog):
     adapter = HandoffAdapter()
+    if command_exit == "reply":
+        adapter.set_authorization_check(lambda *_a, **_kw: True)
     key = build_session_key(adapter.event("first").source)
     ack_started, ack_release = asyncio.Event(), asyncio.Event()
     adapter.command_sends["command reply"] = (ack_started, ack_release)
@@ -100,6 +102,7 @@ async def test_command_owns_followups_until_handoff(command, command_exit, arriv
                 ack_started.set()
                 await wait(ack_release)
                 raise RuntimeError("command failed")
+            event.accept_interrupt()
             return "command reply"
         if event.text == "first":
             adapter.entered.set()
@@ -162,9 +165,52 @@ async def test_command_owns_followups_until_handoff(command, command_exit, arriv
 
 
 @pytest.mark.asyncio
+async def test_late_verdict_does_not_cancel_a_followup_already_running():
+    adapter = HandoffAdapter()
+    adapter.set_authorization_check(lambda *_a, **_kw: True)
+    key = build_session_key(adapter.event("first").source)
+    deciding = asyncio.Event()
+
+    async def handler(event):
+        if event.text == "first":
+            adapter.entered.set()
+            await wait(adapter.finish)
+            return None
+        if event.text == "/stop":
+            deciding.set()
+            await wait(adapter.followup_started)
+            event.accept_interrupt()
+            return "stop reply"
+        adapter.followup_started.set()
+        await wait(adapter.finish_followup)
+        return "follow-up reply"
+
+    adapter.set_message_handler(handler)
+    await adapter.handle_message(adapter.event("first"))
+    await wait(adapter.entered)
+    original_guard = adapter._active_sessions[key]
+    command = asyncio.create_task(adapter.handle_message(adapter.event("/stop")))
+    try:
+        await wait(deciding)
+        await adapter.handle_message(adapter.event("next"))
+        adapter.finish.set()
+        await asyncio.wait_for(command, 5)
+        assert adapter._active_sessions[key] is original_guard
+        assert not adapter._session_tasks[key].done()
+        adapter.finish_followup.set()
+        await adapter.settle()
+        assert adapter.sent == ["stop reply", "follow-up reply"]
+        assert key not in adapter._active_sessions
+        assert key not in adapter._session_tasks
+    finally:
+        await adapter.cleanup([command])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("old_turn_done", [False, True])
 @pytest.mark.parametrize("newer_exit", ["reply", "raise", "cancel"])
-async def test_overlapping_commands_preserve_followup_ownership(old_turn_done, newer_exit, caplog):
+@pytest.mark.parametrize("older_first", [False, True])
+async def test_overlapping_commands_preserve_followup_ownership(old_turn_done, newer_exit, older_first, caplog):
     adapter = HandoffAdapter()
     key = build_session_key(adapter.event("first").source)
     first_ack, release_first_ack = asyncio.Event(), asyncio.Event()
@@ -189,7 +235,7 @@ async def test_overlapping_commands_preserve_followup_ownership(old_turn_done, n
             adapter.entered.set()
             await wait(adapter.finish)
             return None
-        owner = commands[1] if newer_exit == "reply" else commands[0]
+        owner = commands[1] if older_first or newer_exit == "reply" else commands[0]
         admissions.append(owner.done())
         adapter.followup_started.set()
         await wait(adapter.finish_followup)
@@ -200,16 +246,23 @@ async def test_overlapping_commands_preserve_followup_ownership(old_turn_done, n
         await adapter.handle_message(adapter.event("first"))
         adapter.first_task = adapter._session_tasks[key]
         await wait(adapter.entered)
+        original_guard = adapter._active_sessions[key]
         commands.append(asyncio.create_task(adapter.handle_message(adapter.event("/stop"))))
         await wait(first_ack)
         commands.append(asyncio.create_task(adapter.handle_message(adapter.event("/reset"))))
         await wait(next_ack)
+        second_guard = adapter._active_sessions[key]
         if old_turn_done:
             adapter.finish.set()
             adapter.finish_cleanup.set()
             await asyncio.wait_for(adapter.first_task, 5)
         await adapter.handle_message(adapter.event("next"))
         adapter.finish_cleanup.set()
+        if older_first:
+            release_first_ack.set()
+            await asyncio.wait_for(commands[0], 5)
+            assert adapter._active_sessions[key] is second_guard
+            assert not admissions
         if newer_exit == "cancel":
             commands[1].cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -219,7 +272,12 @@ async def test_overlapping_commands_preserve_followup_ownership(old_turn_done, n
             await asyncio.wait_for(commands[1], 5)
             if newer_exit == "raise":
                 assert "newer command failed" in caplog.text
-        if newer_exit != "reply":
+        if older_first and newer_exit != "reply" and not old_turn_done:
+            assert adapter._active_sessions[key] is original_guard
+            assert adapter._session_tasks[key] is adapter.first_task
+            assert not adapter.first_task.done()
+            adapter.finish.set()
+        elif newer_exit != "reply" and not older_first:
             release_first_ack.set()
             await asyncio.wait_for(commands[0], 5)
         await wait(adapter.followup_started)
@@ -233,6 +291,7 @@ async def test_overlapping_commands_preserve_followup_ownership(old_turn_done, n
         assert admissions == [True]
         replies = ["reset reply"] if newer_exit == "reply" else []
         assert adapter.sent == ["stop reply"] + replies + ["follow-up reply"]
+        assert key not in adapter._pending_messages
         assert key not in adapter._active_sessions
         assert key not in adapter._session_tasks
     finally:

@@ -14,8 +14,43 @@ import sys
 from typing import Any
 
 from agent.message_metadata import append_message
+from agent.turn_failure_copy import short_detail, site_copy
+from session_rules.tool_call_names import tool_call_name
 
 logger = logging.getLogger("agent.conversation_loop")
+
+# Modules whose presence in a traceback (without any API-call module) marks a
+# deterministic local bug not worth retrying. NEVER add "agent.conversation_loop"
+# or "run_agent": every exception passes through them (#66267).
+_LOCAL_PROCESSING_MODULES = frozenset({
+    "agent.agent_runtime_helpers",
+    "agent.message_sanitization",
+    "session_rules.turns",
+})
+_API_CALL_MODULES = frozenset({"agent.chat_completion_helpers"})
+
+# Max outer-loop exceptions per user turn before giving up; only exceptions that
+# ESCAPE the inner retry/fallback machinery count, so this can be small (#92450).
+_MAX_OUTER_LOOP_ERRORS = 8
+
+
+def _traceback_module_names(tb: Any) -> set[str]:
+    """Collect qualified module names from traceback frames without matching bare
+    stems like an unrelated ``turns.py``. Falls back to ``<parent>.<stem>`` from
+    ``co_filename`` only when a synthetic/compiled frame omits ``__name__``."""
+    names: set[str] = set()
+    while tb is not None:
+        frame = tb.tb_frame
+        mod_name = frame.f_globals.get("__name__") if isinstance(frame.f_globals, dict) else None
+        if isinstance(mod_name, str) and mod_name and mod_name != "__main__":
+            names.add(mod_name)
+        else:
+            norm = os.path.normpath(frame.f_code.co_filename)
+            stem = os.path.splitext(os.path.basename(norm))[0]
+            parent = os.path.basename(os.path.dirname(norm))
+            names.add(f"{parent}.{stem}" if parent and parent not in (".", os.sep) else stem)
+        tb = tb.tb_next
+    return names
 
 
 @dataclass
@@ -40,10 +75,7 @@ def handle_outer_loop_error(
     ``min(_MAX_OUTER_LOOP_ERRORS, max_iterations)`` escaped exceptions. The assistant
     message is never appended here: a prefill/interim assistant may already be the tail
     (assistant→assistant); ``finalize_turn`` appends only when safe."""
-    from agent.conversation_loop import (
-        _API_CALL_MODULES, _LOCAL_PROCESSING_MODULES, _MAX_OUTER_LOOP_ERRORS,
-        _is_interpreter_shutdown_error, _ra,
-    )
+    from agent.conversation_loop import _is_interpreter_shutdown_error
 
     def _verdict(action: str) -> OuterErrorVerdict:
         return OuterErrorVerdict(
@@ -70,7 +102,7 @@ def handle_outer_loop_error(
     if sys.is_finalizing() or _is_interpreter_shutdown_error(e):
         error_msg = f"Interpreter is shutting down — cannot continue (API call #{api_call_count}): {e}"
         try:
-            agent._safe_print(f"❌ {error_msg}")
+            agent._safe_print(f"❌ {error_msg}", diagnostic=True)
         except (OSError, ValueError):
             pass
         logger.warning(error_msg)
@@ -81,31 +113,31 @@ def handle_outer_loop_error(
         except Exception:
             pass
         _turn_exit_reason = "interpreter_shutdown"
-        final_response = "Session is shutting down. Your conversation can be resumed with: hermes --resume <session-id>"
+        failed = True
+        _sid = getattr(agent, "session_id", None)
+        final_response = site_copy(
+            "interpreter_shutdown", resume=f" (CLI: `hermes --resume {_sid}`)" if _sid else "",
+        )
         return _verdict("break")
 
     # Deterministic local post-processing bugs (traceback via local helpers, never API
     # helpers) aren't retried.
-    tb_module_names: set[str] = set()
-    _tb = e.__traceback__
-    while _tb is not None:
-        tb_module_names.add(os.path.splitext(os.path.basename(_tb.tb_frame.f_code.co_filename))[0])
-        _tb = _tb.tb_next
+    tb_module_names = _traceback_module_names(e.__traceback__)
     _is_local_processing_error = bool(tb_module_names & _LOCAL_PROCESSING_MODULES) and not (
         tb_module_names & _API_CALL_MODULES
     )
 
     if _is_local_processing_error:
-        error_msg = f"Error during local message processing after OpenAI-compatible API call #{api_call_count}: {str(e)}"
+        error_msg = f"Error during local message processing after API call #{api_call_count}: {e!s}"
     else:
-        error_msg = f"Error during OpenAI-compatible API call #{api_call_count}: {str(e)}"
+        error_msg = f"Error during API call #{api_call_count}: {e!s}"
     # Honor the _vprint contract: suppress_status_output silences hard failures;
     # quiet_mode -q still shows them. Traceback is logged below.
     if getattr(agent, "suppress_status_output", False):
         logger.error(error_msg)
     else:
         try:
-            print(f"❌ {error_msg}")
+            agent._safe_print(f"❌ {error_msg}", diagnostic=True)
         except (OSError, ValueError):
             logger.error(error_msg)
 
@@ -130,7 +162,7 @@ def handle_outer_loop_error(
                 if tc and isinstance(tc, dict) and tc["id"] not in answered_ids:
                     append_message(messages, {
                         "role": "tool",
-                        "name": _ra().AIAgent._get_tool_call_name_static(tc),
+                        "name": tool_call_name(tc),
                         "tool_call_id": tc["id"],
                         "content": f"Error executing tool: {error_msg}",
                     })
@@ -147,15 +179,20 @@ def handle_outer_loop_error(
         or api_call_count >= agent.max_iterations - 1
         or _outer_error_count >= _outer_error_cap
     ):
+        # finalize_turn stamps failure_reason=loop_error from the exit reason so the desktop
+        # card stops reading these as "unknown"/retryable. The deterministic local bug keeps
+        # ``failed`` as it was (an incomplete, not failed, turn): flipping it made every such
+        # child run a strike against the kanban dispatcher breaker.
+        detail = short_detail(e)
         if _is_local_processing_error:
             _turn_exit_reason = f"local_processing_error({error_msg[:80]})"
-            final_response = f"I apologize, but I encountered an error while processing the model response: {error_msg}"
+            final_response = site_copy("local_processing_error", detail=detail)
         elif _outer_error_count >= _outer_error_cap:
             failed = True
             _turn_exit_reason = f"repeated_outer_errors({error_msg[:80]})"
-            final_response = f"I apologize, but I encountered repeated errors: {error_msg}"
+            final_response = site_copy("loop_error", detail=detail)
         else:
             _turn_exit_reason = f"error_near_max_iterations({error_msg[:80]})"
-            final_response = f"I apologize, but I encountered repeated errors: {error_msg}"
+            final_response = site_copy("loop_error", detail=detail)
         return _verdict("break")
     return _verdict("fallthrough")

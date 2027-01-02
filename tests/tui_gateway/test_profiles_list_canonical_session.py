@@ -26,9 +26,17 @@ Contract under test:
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
+
 import tui_gateway.server as srv
+from persistence.conversation.messages import ConversationRequest, TranscriptView
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_read import conversation, session_row
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
 @pytest.fixture
@@ -41,30 +49,33 @@ def home(tmp_path, monkeypatch):
 
 
 def _db(profile_dir):
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
 
-    return SessionDB(db_path=profile_dir / "state.db")
+    return open_persistence(profile_scope(home=profile_dir))
 
 
 def _add_session(db, sid, *, source="cli", title="", ts, text, hidden=False,
                  parent=None, end_reason=None, archived=False):
     """Create one session with a single user message at an exact timestamp."""
-    db.create_session(sid, source, parent_session_id=parent)
-    db.append_message(sid, "user", text, timestamp=ts)
-    with db._lock:
-        db._conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, sid))
+    seed_session(db, sid, source, parent_session_id=parent)
+    seed_messages(db, sid, {"role": "user", "content": text, "timestamp": ts})
+
+    def stamp(conn):
+        conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, sid))
         if end_reason:
             # Mark ended AFTER appending: the DB (correctly) refuses writes
             # to a compression-closed session.
-            db._conn.execute(
+            conn.execute(
                 "UPDATE sessions SET ended_at = ?, end_reason = ? WHERE id = ?",
                 (ts + 1, end_reason, sid),
             )
         if archived:
-            db._conn.execute(
+            conn.execute(
                 "UPDATE sessions SET archived = 1 WHERE id = ?", (sid,))
+
+    raw_holder(db)._execute_write(stamp)
     if hidden:
-        db.set_session_hidden(sid, True)
+        db.sessions.set_hidden(sid, True)
 
 
 def _profiles(params):
@@ -96,6 +107,36 @@ def _resume(params, monkeypatch):
 # ---------------------------------------------------------------------------
 # canonical_session resolution
 # ---------------------------------------------------------------------------
+
+
+
+def test_canonical_session_reports_shared_read_state(home):
+    """The roster's canonical_session carries the tip's read watermark so every
+    device paints the same Bot Chat dot (read elsewhere clears it; a reply that
+    landed while closed lights it)."""
+    db = _db(home)
+    _add_session(db, "forever1", title="Bot Chat", ts=1000, text="forever chat content")
+
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+    # Never tracked: legacy rule says read, and there is no watermark yet.
+    assert canonical["unread"] is False
+    assert canonical["last_read_at"] is None
+
+    db.sessions.set_read("forever1", False)
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+    assert canonical["unread"] is True
+
+    db.sessions.set_read("forever1", True)
+    read_at = db.sessions.get("forever1").last_read_at
+    # A heartbeat after the read moves recency, not the read state.
+    db.sessions.touch_activity("forever1", read_at + 60, provenance="agent.compression")
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+    assert canonical["unread"] is False
+    assert canonical["last_read_at"] == read_at
+
+    seed_messages(db, "forever1", {"role": "assistant", "content": "reply", "timestamp": read_at + 30})
+    assert _row(_profiles({}), "default")["canonical_session"]["unread"] is True
+    db.close()
 
 
 def test_canonical_session_is_the_bot_chat_row_not_latest(home):
@@ -178,6 +219,19 @@ def test_canonical_session_resolves_compression_tip(home):
     assert "post-compression content" in canonical["preview"]
 
 
+def test_canonical_session_names_the_ids_an_older_version_split_off(home):
+    """Older compactions moved the title to a new session: a tab opened before still names the first (#172337)."""
+    db = _db(home)
+    _add_session(db, "first", title=None, ts=1000, text="Please plan the garden", end_reason="compression")
+    _add_session(db, "second", title=None, ts=2000, text="more", parent="first", end_reason="compression")
+    _add_session(db, "live", title="Bot Chat", ts=3000, text="Now the greenhouse", parent="second")
+    db.close()
+
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+    assert (canonical["id"], canonical["resolved_id"]) == ("live", "live")
+    assert canonical["earlier_ids"] == ["first", "second"]
+
+
 def test_canonical_session_ignores_unmarked_normal_child(home):
     db = _db(home)
     _add_session(db, "root1", title="Bot Chat", ts=1000,
@@ -192,6 +246,89 @@ def test_canonical_session_ignores_unmarked_normal_child(home):
     assert canonical["resolved_id"] == "root1"
     assert canonical["title"] == "Bot Chat"
     assert "canonical bot content" in canonical["preview"]
+
+
+# ---------------------------------------------------------------------------
+# live_message_count: the count the roster's history wait can trust
+# ---------------------------------------------------------------------------
+
+
+def _fold_all_rows(db, sid):
+    """Fold every row of one session the way an orphaned compaction mark does."""
+    raw_holder(db)._execute_write(lambda conn: conn.execute(
+        "UPDATE messages SET active = 0, _compressed_summary = 1 WHERE session_id = ?", (sid,)))
+
+
+def test_canonical_session_live_count_zero_when_all_rows_folded(home):
+    db = _db(home)
+    _add_session(db, "foldedchat", title="Bot Chat", ts=1000,
+                 text="folded away", hidden=True)
+    _fold_all_rows(db, "foldedchat")
+    db.close()
+
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+
+    # The denormalized total still advertises history no reader can serve...
+    assert canonical["message_count"] > 0
+    # ...while the paintable count says the open must not wait for a transcript.
+    assert canonical["live_message_count"] == 0
+
+
+def test_canonical_session_live_count_skips_model_only_rows_like_the_reader(home):
+    """Micro-compaction's model-only rows never paint, so they must not make the open wait."""
+    db = _db(home)
+    _add_session(db, "modelonly", title="Bot Chat", ts=1000, text="for the model", hidden=True)
+    raw_holder(db)._execute_write(lambda conn: conn.execute(
+        "UPDATE messages SET display_metadata = ? WHERE session_id = ?",
+        (json.dumps({MODEL_ONLY_DISPLAY_METADATA_KEY: True}), "modelonly")))
+    painted = conversation(db, "modelonly", ConversationRequest(view=TranscriptView.DISPLAY))
+    db.close()
+
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+
+    assert canonical["live_message_count"] == len(painted) == 0
+
+
+def test_canonical_session_live_count_counts_paintable_rows(home):
+    db = _db(home)
+    _add_session(db, "livechat", title="Bot Chat", ts=1000,
+                 text="still painted", hidden=True)
+    db.close()
+
+    canonical = _row(_profiles({}), "default")["canonical_session"]
+
+    assert canonical["message_count"] == 1
+    assert canonical["live_message_count"] == 1
+
+
+def test_session_list_title_lookup_reports_live_count(home, monkeypatch):
+    # The click path's exact-title lookup carries the same field.
+    db = _db(home)
+    _add_session(db, "folded2", title="Bot Chat", ts=1000,
+                 text="click target", hidden=True)
+    _fold_all_rows(db, "folded2")
+    monkeypatch.setattr(srv, "_get_db", lambda: db)
+
+    envelope = srv._methods["session.list"](1, {"title": "Bot Chat"})
+    sessions = envelope["result"]["sessions"]
+
+    assert len(sessions) == 1
+    assert sessions[0]["message_count"] > 0
+    assert sessions[0]["live_message_count"] == 0
+    db.close()
+
+
+def test_profiles_list_last_session_reports_live_count(home):
+    db = _db(home)
+    _add_session(db, "visible", title="Scratch", ts=1000, text="ordinary content")
+    _fold_all_rows(db, "visible")
+    db.close()
+
+    row = _row(_profiles({}), "default")
+
+    assert row["last_session"]["id"] == "visible"
+    assert row["last_session"]["message_count"] > 0
+    assert row["last_session"]["live_message_count"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -225,7 +362,7 @@ def test_canonical_session_archived_by_recoverable_reason_is_resurrected(home, r
     # and the accidental end stamp went with it.
     db = _db(home)
     try:
-        fresh = db.get_session("reaped1")
+        fresh = session_row(db, "reaped1")
         assert not fresh["archived"]
         assert fresh["end_reason"] is None
     finally:
@@ -252,8 +389,8 @@ def test_resurrection_unarchives_the_whole_compression_lineage(home):
 
     db = _db(home)
     try:
-        assert not db.get_session("root1")["archived"]
-        assert not db.get_session("tip1")["archived"]
+        assert not session_row(db, "root1")["archived"]
+        assert not session_row(db, "tip1")["archived"]
     finally:
         db.close()
 
@@ -270,7 +407,7 @@ def test_canonical_session_deliberately_archived_stays_archived(home):
 
     db = _db(home)
     try:
-        assert db.get_session("retired1")["archived"]
+        assert session_row(db, "retired1")["archived"]
     finally:
         db.close()
 
@@ -301,7 +438,7 @@ def test_non_canonical_archived_session_untouched_by_resurrection(home):
 
     db = _db(home)
     try:
-        assert db.get_session("plain1")["archived"]
+        assert session_row(db, "plain1")["archived"]
     finally:
         db.close()
 
@@ -321,7 +458,7 @@ def test_session_list_title_lookup_resurrects_recoverable_bot_chat(home, monkeyp
     assert sessions[0]["id"] == "reaped2"
 
     # The archive flag was durably cleared.
-    assert not db.get_session("reaped2")["archived"]
+    assert not session_row(db, "reaped2")["archived"]
     db.close()
 
 
@@ -333,7 +470,7 @@ def test_session_list_title_lookup_keeps_deliberate_archive_hidden(home, monkeyp
 
     envelope = srv._methods["session.list"](1, {"title": "Bot Chat"})
     assert envelope["result"]["sessions"] == []
-    assert db.get_session("retired2")["archived"]
+    assert session_row(db, "retired2")["archived"]
     db.close()
 
 
@@ -390,7 +527,7 @@ def test_canonical_session_resurrects_despite_unmarked_normal_child(home):
 
     db = _db(home)
     try:
-        assert not db.get_session("reaped3")["archived"]
+        assert not session_row(db, "reaped3")["archived"]
     finally:
         db.close()
 
@@ -456,8 +593,8 @@ def test_deliberate_archive_after_resurrection_stays_archived(home):
 
     # User now deliberately archives the resurrected row.
     db = _db(home)
-    assert db.get_session("cycle1")["end_reason"] is None  # stamp cleared
-    db.set_session_archived("cycle1", True)
+    assert session_row(db, "cycle1")["end_reason"] is None  # stamp cleared
+    db.sessions.set_archived("cycle1", True)
     db.close()
 
     # Second lookup must respect the deliberate archive.
@@ -499,27 +636,31 @@ def test_canonical_session_scoped_per_profile_db(home):
 
 
 def test_profiles_list_opens_session_db_read_only(home, monkeypatch):
-    """Roster inspection must not take a writable SessionDB (20s lock patience)."""
-    import hermes_state
+    """Roster inspection must not take a writable store handle (20s lock patience)."""
+    import persistence_assembly
 
     db = _db(home)
     _add_session(db, "bot", title="Bot Chat", ts=1000, text="hello")
     db.close()
 
     seen = []
-    Real = hermes_state.SessionDB
+    real_reader, real_writer = persistence_assembly.open_persistence_reader, persistence_assembly.open_persistence
 
-    class Spy(Real):
-        def __init__(self, *args, **kwargs):
-            seen.append(kwargs)
-            super().__init__(*args, **kwargs)
+    def reader(target):
+        seen.append("reader")
+        return real_reader(target)
 
-    monkeypatch.setattr(hermes_state, "SessionDB", Spy)
+    def writer(*args, **kwargs):
+        seen.append("writer")
+        return real_writer(*args, **kwargs)
+
+    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", reader)
+    monkeypatch.setattr(persistence_assembly, "open_persistence", writer)
 
     row = _row(_profiles({}), "default")
     assert row["canonical_session"]["preview"]
     assert seen, "profiles.list should open the profile state.db"
-    assert all(call.get("read_only") is True for call in seen)
+    assert all(kind == "reader" for kind in seen)
 
 
 def test_profiles_list_does_not_wait_out_write_lock(home):

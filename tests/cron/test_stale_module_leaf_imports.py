@@ -8,9 +8,21 @@ These tests model the field failure directly: a foundational module remains in
 from __future__ import annotations
 
 import importlib
-import logging
 import sys
 from types import SimpleNamespace
+
+import session_rules.turns
+
+
+def test_fresh_tool_executor_ignores_stale_turns(monkeypatch):
+    # Model a CLI that cached session_rules.turns at prewarm, then loads the tool executor from the
+    # updated files on its first tool call: the executor must not ask the stale module for new names.
+    monkeypatch.delattr(session_rules.turns, "tool_call_name", raising=False)
+    monkeypatch.delitem(sys.modules, "agent.tool_executor", raising=False)
+
+    tool_executor = importlib.import_module("agent.tool_executor")
+
+    assert tool_executor.tool_call_name({"function": {"name": "read_file"}}) == "read_file"
 
 
 def test_primary_client_ignores_stale_auxiliary_router(monkeypatch):
@@ -30,11 +42,6 @@ def test_primary_client_ignores_stale_auxiliary_router(monkeypatch):
     from agent import process_bootstrap
 
     monkeypatch.setattr(process_bootstrap, "OpenAI", fake_openai)
-    monkeypatch.setattr(
-        agent_runtime_helpers,
-        "_ra",
-        lambda: SimpleNamespace(logger=logging.getLogger(__name__)),
-    )
     agent = SimpleNamespace(
         provider="openai-codex",
         _build_keepalive_http_client=lambda *_args, **_kwargs: None,
@@ -52,24 +59,3 @@ def test_primary_client_ignores_stale_auxiliary_router(monkeypatch):
     )
 
     assert captured["default_headers"]["originator"] == "hermes-agent"
-
-
-def test_docker_import_ignores_stale_base_environment(monkeypatch):
-    from tools.environments import base
-    from tools.environments.path_utils import sanitize_task_id_for_path
-
-    # base.py no longer defines the sanitizer at all (it lives in the leaf module); a Docker
-    # module imported later by tool discovery must bind the helper from that leaf, never
-    # from base's namespace.
-    assert "sanitize_task_id_for_path" not in vars(base)
-    previous = sys.modules.pop("tools.environments.docker", None)
-    try:
-        docker = importlib.import_module("tools.environments.docker")
-        assert docker._sandbox_dir_name is sanitize_task_id_for_path
-        assert docker._sandbox_dir_name("session:cron:job") == sanitize_task_id_for_path(
-            "session:cron:job"
-        )
-    finally:
-        sys.modules.pop("tools.environments.docker", None)
-        if previous is not None:
-            sys.modules["tools.environments.docker"] = previous

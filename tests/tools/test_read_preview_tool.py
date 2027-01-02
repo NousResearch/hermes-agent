@@ -3,31 +3,14 @@
 import json
 
 from tools import read_preview_tool as rp
-from tools.registry import registry
 
 
-def test_lives_in_the_gui_surface_toolset(monkeypatch):
-    import tools.preview_tool  # noqa: F401 — registers desktop_preview
-    """Consolidated (#95681): this module's tool became an action of the
-    single `desktop_preview` tool in desktop_ui; the old registration is gone and
-    `preview` reaches a desktop client on ANY backend (no env gate)."""
-    monkeypatch.delenv("HERMES_DESKTOP", raising=False)
-    assert registry.get_entry("read_preview") is None
-    entry = registry.get_entry("desktop_preview")
-    assert entry is not None
-    assert entry.toolset == "desktop_ui"
-    assert entry.check_fn is None
 
 
 def test_requires_callback():
     """Outside the desktop GUI there is no bridge — a clear error, no crash."""
     result = json.loads(rp.read_preview_tool(callback=None))
     assert "desktop" in result["error"]
-
-
-def test_empty_answer_means_nothing_open():
-    result = json.loads(rp.read_preview_tool(callback=lambda **_: ""))
-    assert "error" in result
 
 
 def test_passes_json_through():
@@ -66,3 +49,25 @@ def test_callback_failure_is_reported():
 
     result = json.loads(rp.read_preview_tool(callback=_boom))
     assert "renderer went away" in result["error"]
+
+
+def test_empty_answer_names_both_cases_and_the_remedy():
+    """Nothing-open and bridge-timeout arrive as the same empty answer; the
+    error must tell them apart (open a page vs update an older app, #94272)."""
+    result = json.loads(rp.read_preview_tool(callback=lambda **_: ""))
+
+    assert "open one with desktop_preview" in result["error"]
+    assert "timed out" in result["error"]
+    assert "older than this backend" in result["error"]
+
+
+def test_a_selected_part_of_a_vault_password_is_dropped(monkeypatch):
+    """Redaction masks the whole value only; half of it, selected or cut at the screen edge, got through."""
+    monkeypatch.setattr("agent.redact.redact_registered_vault_values", lambda text: text.replace("hunter2-made-up", "[masked]"))
+
+    def read(**fields):
+        page = {"text": "Your password: hunter2-made-up. Keep it.", **fields}
+        return json.loads(rp.read_preview_tool(callback=lambda **_: json.dumps(page)))
+
+    assert "hunter" not in json.dumps(read(selected_text="hunter2", visible_text="password: hunter2-m"))
+    assert read(selected_text="Keep it.")["selected_text"] == "Keep it."

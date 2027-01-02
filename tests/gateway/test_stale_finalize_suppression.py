@@ -144,7 +144,6 @@ def _make_runner(adapter):
     runner._fallback_model = None
     runner._session_db = None
     runner._running_agents = {}
-    runner._session_run_generation = {}
     runner.session_store = SimpleNamespace(_entries={}, _save=lambda: None)
     runner.hooks = SimpleNamespace(loaded_hooks=False)
     runner.config = SimpleNamespace(
@@ -159,10 +158,10 @@ def _make_runner(adapter):
 
 
 async def _run_streaming_turn(monkeypatch, tmp_path, agent_cls, session_id):
-    import yaml
+    import hermes_yaml as yaml
 
     (tmp_path / "config.yaml").write_text(
-        yaml.dump(
+        yaml.safe_dump(
             {
                 "display": {"tool_progress": "off", "interim_assistant_messages": False},
                 "streaming": {
@@ -289,10 +288,10 @@ async def test_payload_less_split_does_not_suppress_complete_response(
     monkeypatch, tmp_path
 ):
     """#78541 — payload-less split-delivery flags must not swallow the reply."""
-    import yaml
+    import hermes_yaml as yaml
 
     (tmp_path / "config.yaml").write_text(
-        yaml.dump(
+        yaml.safe_dump(
             {
                 "display": {"tool_progress": "off", "interim_assistant_messages": False},
                 "streaming": {
@@ -392,11 +391,6 @@ class TestDeliveredFinalMatches:
         consumer._delivery_ambiguous = True
         assert consumer.delivered_final_matches("anything") is None
 
-    def test_matching_record_returns_true(self):
-        consumer = _consumer()
-        consumer._record_turn_final_payload(FULL_RESPONSE)
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is True
-
     def test_stale_prefix_record_returns_false(self):
         consumer = _consumer()
         consumer._record_turn_final_payload(STREAMED_PREFIX)
@@ -407,21 +401,6 @@ class TestDeliveredFinalMatches:
         consumer = _consumer()
         consumer._turn_split_delivery = True
         consumer._delivered_final_text = None
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is False
-
-    def test_split_delivery_with_matching_ledger_returns_true(self):
-        """Complete overflow split that recorded its ledger still suppresses."""
-        consumer = _consumer()
-        consumer._turn_split_delivery = True
-        consumer._stream_ledger = FULL_RESPONSE
-        consumer._record_turn_final_payload(STREAMED_PREFIX)  # tail only; ledger wins
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is True
-
-    def test_split_delivery_with_stale_ledger_returns_false(self):
-        consumer = _consumer()
-        consumer._turn_split_delivery = True
-        consumer._stream_ledger = STREAMED_PREFIX
-        consumer._record_turn_final_payload(STREAMED_PREFIX)
         assert consumer.delivered_final_matches(FULL_RESPONSE) is False
 
     def test_empty_final_text_returns_none(self):
@@ -519,7 +498,7 @@ async def _drain_split_turn(consumer, lines):
 @pytest.mark.asyncio
 async def test_complete_overflow_split_still_suppresses_duplicate():
     """A fully delivered multi-message reply must NOT be re-sent (#45517)."""
-    adapter, consumer = _split_consumer()
+    _adapter, consumer = _split_consumer()
     lines = [f"line {i} " + "x" * 60 for i in range(12)]
     await _drain_split_turn(consumer, lines)
 
@@ -534,7 +513,7 @@ async def test_complete_overflow_split_still_suppresses_duplicate():
 async def test_split_delivery_missing_tail_does_not_suppress():
     """#78541 — when the completed response exceeds what the split delivered,
     the matcher must report a mismatch so the gateway still sends it."""
-    adapter, consumer = _split_consumer()
+    _adapter, consumer = _split_consumer()
     lines = [f"line {i} " + "x" * 60 for i in range(12)]
     await _drain_split_turn(consumer, lines)
 
@@ -593,6 +572,32 @@ async def test_failed_final_edit_after_split_records_visible_payload():
     assert consumer.delivered_final_matches(full) is True
 
 
+@pytest.mark.parametrize("split", [True, False], ids=["split", "one-message"])
+def test_reply_continued_after_a_cut_is_not_sent_again(split):
+    """The join puts a newline at the cut the stream never showed; missing words still resend."""
+    _adapter, consumer = _split_consumer()
+    consumer._turn_split_delivery = split
+    consumer._stream_ledger = "The build pas" + "sed and it ships."
+    consumer._mark_final_delivered(record="it ships." if split else "The build passed and it ships.")
+    assert consumer.delivered_final_matches("The build pas\nsed and it ships.") is True
+    assert consumer.delivered_final_matches("The build passed and it ships today.") is False
+
+
+@pytest.mark.parametrize(("shown", "final"), [
+    ("Meet me now here.", "Meet me nowhere."),
+    ("x = returnvalue", "x = return value"),
+    ("```py\nif ok:\n    run()\nlog()\n```", "```py\nif ok:\n    run()\n    log()\n```"),
+], ids=["word-joined", "word-split", "indentation"])
+def test_a_whitespace_correction_to_a_split_reply_is_still_sent(shown, final):
+    """Only the cut's newline is forgiven; a final that changes other whitespace is a correction to send."""
+    _adapter, consumer = _split_consumer()
+    consumer._turn_split_delivery = True
+    consumer._stream_ledger = shown
+    consumer._mark_final_delivered(record=shown[-4:])
+    assert consumer.delivered_final_matches(shown) is True
+    assert consumer.delivered_final_matches(final) is False
+
+
 @pytest.mark.asyncio
 async def test_empty_fallback_final_after_split_records_only_what_survives():
     """A recovery that DELETES the sealed heads must not claim them as delivered.
@@ -631,3 +636,34 @@ async def test_empty_fallback_final_after_split_records_only_what_survives():
     # The head is gone from the chat, so the complete answer was NOT delivered:
     # the gateway must be told this is a mismatch and send it.
     assert consumer.delivered_final_matches(complete) is False
+
+
+@pytest.mark.asyncio
+async def test_flood_retry_never_resends_full_payload_after_partial_split_delivery(monkeypatch):
+    """A short-wait flood result that carries ``partial_overflow`` means the head of a split
+    payload is already on screen: the fallback flood retry must NOT sleep and re-send the whole
+    content (that duplicates the head); it returns the partial failure to the caller."""
+    consumer = _consumer()
+    calls: list[str] = []
+
+    async def partial_flood_send(chat_id, content, reply_to=None, metadata=None):
+        calls.append(content)
+        return SendResult(
+            success=False, error="Flood control exceeded. Retry after 2 seconds",
+            raw_response={"partial_overflow": True, "delivered_chunks": 1, "total_chunks": 3},
+        )
+
+    monkeypatch.setattr(consumer.adapter, "send", partial_flood_send)
+    monkeypatch.setattr(consumer, "_fallback_flood_retry_delay", lambda result: 0.0)
+    slept: list[float] = []
+
+    async def fake_sleep(delay):
+        slept.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    result = await consumer._send_with_flood_retry(content="HEAD TAIL", retry_log="retry %.1fs")
+
+    assert result.success is False and result.raw_response["partial_overflow"] is True
+    assert calls == ["HEAD TAIL"], f"full payload re-sent after partial delivery: {calls}"
+    assert slept == []

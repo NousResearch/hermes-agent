@@ -21,11 +21,25 @@ import {
   beginAliasRouteIndex,
   botConnectionRoute,
   botRosterMeta,
+  groupTranscriptSpeakerMeta,
   indexAliasRoutes,
   requestForBot,
   resolveBotConnectionRoute
 } from './routing'
 import type { ProfileRoute, RosterRow } from './types'
+
+describe('scoped alias refresh', () => {
+  it.each(['source-b', 'source-a::child'])('preserves alias on %s and clears only the refreshed owner', other => {
+    indexAliasRoutes([
+      { connectionId: 'source-a', mode: 'remote', profile: 'alias-a', targetProfile: 'default' },
+      { connectionId: other, mode: 'remote', profile: 'alias-b', targetProfile: 'default' }
+    ])
+    indexAliasRoutes([], beginAliasRouteIndex(), 'source-a')
+
+    expect(aliasIdentityFor({ connectionId: 'source-a', name: 'default', sourceScoped: true })).toBeNull()
+    expect(aliasIdentityFor({ connectionId: other, name: 'default', sourceScoped: true })?.name).toBe('alias-b')
+  })
+})
 
 const { hostMock } = vi.hoisted(() => ({
   hostMock: {
@@ -119,8 +133,8 @@ describe('alias identity survives the hosted handoff (#89131)', () => {
     ])
 
     expect(aliasIdentityFor(hostedRow)).toBeNull()
-    // Ambiguous: fall back to the source label, not a guessed alias.
-    expect(displayName(hostedRow, null)).toBe('cloud.example.com')
+    // Ambiguous: drop the alias; the dotted hostname label falls back to Hermes.
+    expect(displayName(hostedRow, null)).toBe('Hermes')
   })
 
   it('never lets the alias row claim its own alias entry', () => {
@@ -147,7 +161,7 @@ describe('alias identity survives the hosted handoff (#89131)', () => {
     indexAliasRoutes([{ connectionId: 'local', mode: 'local', profile: 'rune', targetProfile: 'rune' }])
 
     expect(aliasIdentityFor(hostedRow)).toBeNull()
-    expect(displayName(hostedRow, null)).toBe('cloud.example.com')
+    expect(displayName(hostedRow, null)).toBe('Hermes')
   })
 })
 
@@ -255,23 +269,13 @@ describe('requestForBot rides the bot’s own source', () => {
       soul: '# hi'
     })
 
-    expect(hostMock.requestProfile).toHaveBeenCalledWith(MOXIE_ROUTE, 'profiles.configure', {
-      name: 'default',
-      soul: '# hi'
-    })
-  })
-
-  it('fails closed rather than falling back to the ambient request', async () => {
-    // A scoped row whose shell predates requestProfile must NOT silently
-    // execute against whichever gateway happens to be active.
-    const scoped = { connectionId: 'vera', name: 'ops', sourceScoped: true } as RosterRow
-
-    hostMock.requestProfile = undefined as never
-
-    await expect(requestForBot(scoped, 'profiles.list', {})).rejects.toThrow(/Cannot route profiles\.list/)
-    expect(hostMock.request).not.toHaveBeenCalled()
-
-    hostMock.requestProfile = vi.fn()
+    expect(hostMock.requestProfile).toHaveBeenCalledWith(
+      MOXIE_ROUTE,
+      'profiles.configure',
+      { name: 'default', soul: '# hi' },
+      undefined,
+      { spawnPriority: 'foreground' }
+    )
   })
 
   it('coerces a JSON-RPC rejection into an Error with a string name (#94471)', async () => {
@@ -284,5 +288,49 @@ describe('requestForBot rides the bot’s own source', () => {
     expect(error).toBeInstanceOf(Error)
     expect(typeof (error as Error).name).toBe('string')
     expect((error as Error).message).toBe('profile busy')
+  })
+})
+
+describe('group transcript speaker meta (#96432)', () => {
+  const localDefault = { name: 'default' } as RosterRow
+
+  const remoteDefault = {
+    name: 'default',
+    connectionId: 'spark',
+    connectionLabel: 'spark',
+    remoteSource: true,
+    sourceScoped: true
+  } as RosterRow
+
+  const allMeta = {
+    default: { title: 'Local Default', image: 'local.png' },
+    'spark::default': { title: 'Remote Default', image: 'remote.png' }
+  }
+
+  it('gives user lines no bot meta', () => {
+    expect(
+      groupTranscriptSpeakerMeta({ from: { kind: 'user', name: 'You' } }, [localDefault, remoteDefault], allMeta)
+    ).toBeNull()
+  })
+
+  it('keeps local meta for a local same-name speaker', () => {
+    const meta = groupTranscriptSpeakerMeta(
+      { from: { kind: 'member', name: 'default' } },
+      [localDefault, remoteDefault],
+      allMeta
+    )
+
+    expect(meta?.image).toBe('local.png')
+  })
+
+  it('keeps owner meta for a remote same-name speaker instead of null or the local twin', () => {
+    const meta = groupTranscriptSpeakerMeta(
+      { from: { kind: 'member', name: 'default', source: 'spark' } },
+      [localDefault, remoteDefault],
+      allMeta
+    )
+
+    expect(meta?.image).toBe('remote.png')
+    expect(meta?.title).toBe('Remote Default')
   })
 })

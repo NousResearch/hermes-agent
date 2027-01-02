@@ -1,4 +1,4 @@
-import { backendScopeKey, type ConnectionRegistry } from './connection-registry'
+import { backendScopeKey, type ConnectionRegistry, LOCAL_CONNECTION_ID } from './connection-registry'
 
 export interface WindowConnectionRoute {
   connectionId: null | string
@@ -38,6 +38,82 @@ export function registrySshScopeForWindowRoute(
   }
 
   return backendScopeKey(route.connectionId, route.profile)
+}
+
+/**
+ * The route a window must re-dial after a PRIMARY connection apply (#92352).
+ *
+ * An apply re-homes the primary, but the window's recorded route still names
+ * the source it just LEFT. `resolveDesktopConnectionRequest` answers the
+ * renderer's profile-less apply re-dial from that record, so the renderer kept
+ * dialing the stale registry-scoped gateway — and every later reconnect, plus
+ * any window launched from that route, re-asked the same stale question until a
+ * restart dropped the in-memory record. Re-point the record at the newly
+ * applied primary, keeping the profile the window was viewing: an applied
+ * registry source (remote/cloud/ssh) stays registry-scoped to that exact
+ * identity, while a This-device apply stays unscoped so the dial follows the
+ * freshly written v1 config.
+ */
+export function appliedPrimaryWindowRoute(
+  registry: ConnectionRegistry,
+  profile: null | string | undefined
+): WindowConnectionRoute {
+  const key = String(profile ?? '').trim() || 'default'
+  const primary = String(registry?.primary ?? '').trim()
+
+  return primary && primary !== LOCAL_CONNECTION_ID
+    ? { connectionId: primary, profile: key, registryScoped: true }
+    : { connectionId: null, profile: key, registryScoped: false }
+}
+
+/** The route of a window that connects to an agent renamed on `connectionId`, under its new name; null when the
+ *  window is on another agent. `unscoped` is the machine a route without an id reaches (null: a remote with none). */
+export function renamedWindowRoute(
+  route: null | WindowConnectionRoute,
+  connectionId: null | string,
+  { newName, oldName }: { newName: string; oldName: string },
+  unscoped: null | string
+): null | WindowConnectionRoute {
+  return route?.profile === oldName && (route.connectionId ?? unscoped) === connectionId
+    ? { ...route, profile: newName }
+    : null
+}
+
+interface RenamedWindow {
+  id: number
+  send: (channel: string, detail: unknown) => void
+}
+
+/** Every window that connects to the agent renamed on `connectionId` does so under its new name from here on. The other
+ *  windows are told, to reconnect in place; `source`, the renaming one, does that itself once its tabs have moved. A
+ *  remote primary that is not in the list (null) has no name to tell them, so the primary window connects again. */
+export function moveRenamedWindows<W extends RenamedWindow>(
+  connectionId: null | string,
+  rename: { newName: string; oldName: string },
+  deps: {
+    reconnectPrimary: () => void
+    record: (window: W, route: WindowConnectionRoute) => void
+    routes: { get: (id: number) => null | WindowConnectionRoute }
+    source?: { id: number }
+    unscoped: null | string
+    windows: W[]
+  }
+): void {
+  for (const window of deps.windows) {
+    const route = renamedWindowRoute(deps.routes.get(window.id), connectionId, rename, deps.unscoped)
+
+    if (route) {
+      deps.record(window, route)
+    }
+
+    if (connectionId && window.id !== deps.source?.id) {
+      window.send('hermes:connection:applied', { renamed: { connectionId, from: rename.oldName, to: rename.newName } })
+    }
+  }
+
+  if (!connectionId) {
+    deps.reconnectPrimary()
+  }
 }
 
 export interface RegistrySshPoolEntry {

@@ -31,12 +31,14 @@ export { stringWidth } from './ink/stringWidth.js'
 export {
   isXtermJs,
   onTerminalBackground,
+  onTerminalBackgroundChange,
   onTerminalForeground,
   parseOscColor,
   terminalBackgroundHex,
   terminalForegroundHex
 } from './ink/terminal.js'
 export type { MouseTrackingMode } from './ink/termio/dec.js'
+export * as kittyKeyboard from './ink/termio/kitty-keyboard.js'
 export { wrapAnsi } from './ink/wrapAnsi.js'
 
 // NOTE: Do not re-export from 'ink-text-input' here.

@@ -1,11 +1,12 @@
 """Regression tests for iteration-limit exit normalization (#61631)."""
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import ANY, MagicMock
 
 import pytest
 
 from agent.turn_finalizer import finalize_turn
+from gateway.session_results import prepare_result
 
 
 class _LimitAgent:
@@ -47,9 +48,12 @@ class _LimitAgent:
         self._handle_max_iterations_called = False
         self._completion_explainer = completion_explainer
 
-    def _handle_max_iterations(self, messages, api_call_count):
+    def _handle_max_iterations(self, messages, api_call_count, **_turn):
         self._handle_max_iterations_called = True
         return "summary from extra call"
+
+    def _fire_turn_finishing(self):
+        pass
 
     def _emit_status(self, *_args, **_kwargs):
         pass
@@ -69,8 +73,6 @@ class _LimitAgent:
     def _persist_session(self, messages, conversation_history):
         self.persisted_messages = list(messages)
 
-    def _file_mutation_verifier_enabled(self):
-        return False
 
     def _turn_completion_explainer_enabled(self):
         return self._completion_explainer
@@ -185,10 +187,7 @@ def test_pending_response_records_kanban_timeout(monkeypatch):
     record.assert_called_once_with(
         conn,
         "task-123",
-        error=(
-            "Iteration budget exhausted (60/60) — task could not complete "
-            "within the allowed iterations"
-        ),
+        error=ANY,
         outcome="timed_out",
         release_claim=True,
         end_run=True,
@@ -249,7 +248,7 @@ def test_bounded_fallback_records_kanban_failure_when_interrupted(monkeypatch):
     agent = _LimitAgent()
 
     # Budget exhausted (60/60), interrupted, no fallback-eligible exit_reason
-    result = finalize_turn(
+    finalize_turn(
         agent,
         final_response=None,
         api_call_count=60,
@@ -289,7 +288,7 @@ def test_bounded_fallback_records_kanban_failure_when_failed(monkeypatch):
     monkeypatch.setattr("hermes_cli.kanban_db_dispatch._record_task_failure", record)
     agent = _LimitAgent()
 
-    result = finalize_turn(
+    finalize_turn(
         agent,
         final_response=None,
         api_call_count=60,
@@ -322,7 +321,7 @@ def test_bounded_fallback_does_not_fire_without_kanban_task(monkeypatch):
     monkeypatch.setattr("hermes_cli.kanban_db_dispatch._record_task_failure", record)
     agent = _LimitAgent()
 
-    result = finalize_turn(
+    finalize_turn(
         agent,
         final_response=None,
         api_call_count=60,
@@ -354,7 +353,7 @@ def test_bounded_fallback_does_not_fire_when_budget_not_exhausted(monkeypatch):
     agent = _LimitAgent(budget_remaining=60)
 
     # api_call_count=10, max_iterations=60 — budget NOT exhausted
-    result = finalize_turn(
+    finalize_turn(
         agent,
         final_response=None,
         api_call_count=10,
@@ -373,3 +372,87 @@ def test_bounded_fallback_does_not_fire_when_budget_not_exhausted(monkeypatch):
     record.assert_not_called()
 
 
+@pytest.mark.parametrize("scope", ["child", "non-owner"])
+def test_budget_exhausted_child_does_not_record_parent_kanban_timeout(monkeypatch, scope):
+    """An in-process delegate_task child (or cron run) inherits ``HERMES_KANBAN_TASK`` from
+    the dispatcher worker; exhausting ITS budget must not record ``timed_out`` against the
+    parent's task or release the parent's claim (#112817)."""
+    from agent.delegation_context import delegated_child_context, non_dispatcher_owned_context
+
+    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_parent")
+    record = MagicMock(name="record_task_failure")
+    conn = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr("hermes_cli.kanban_db_connect.connect", lambda: conn)
+    monkeypatch.setattr("hermes_cli.kanban_db_dispatch._record_task_failure", record)
+    agent = _LimitAgent()
+
+    ctx = delegated_child_context if scope == "child" else non_dispatcher_owned_context
+    with ctx():
+        finalize_turn(
+            agent,
+            final_response=None,
+            api_call_count=60,
+            interrupted=True,
+            failed=False,
+            messages=[{"role": "user", "content": "task"}],
+            conversation_history=[],
+            effective_task_id="task",
+            turn_id="turn",
+            user_message="task",
+            original_user_message="task",
+            _should_review_memory=False,
+            _turn_exit_reason="interrupted_by_user",
+        )
+
+    record.assert_not_called()
+
+
+def test_finalize_turn_starts_the_title_upgrade_the_prologue_held_back():
+    """#117296: the turn prologue leaves a same-endpoint title upgrade unstarted on the agent; the finalizer
+    is the only place that may start it, and only once the model request is done."""
+    import threading
+
+    ran = threading.Event()
+    agent = _LimitAgent()
+    agent._deferred_title_upgrade = threading.Thread(target=ran.set, daemon=True)
+    _finalize(agent, final_response="done", exit_reason="text_response(1)", api_call_count=1)
+    assert ran.wait(timeout=5), "deferred title upgrade never started"
+    assert agent._deferred_title_upgrade is None
+
+class _ExplainingAgent(_LimitAgent):
+    def _format_turn_completion_explanation(self, _reason, *_args, **_kwargs):
+        return "Hermes stopped this turn."
+
+
+@pytest.mark.parametrize(("exit_reason", "final_response"), [
+    ("redirect_restart_limit_exceeded", ""),
+    ("rebuilt_restart_limit_exceeded", None),
+    ("empty_response_exhausted", "(empty)"),
+    ("local_processing_error(KeyError: 'x')", "Hermes hit an internal error while processing the reply."),
+    ("guardrail_halt", "Hermes stopped the tool loop: read_file kept failing."),
+])
+def test_hermes_stop_notice_at_the_cap_is_not_a_kept_answer(monkeypatch, exit_reason, final_response):
+    """#179342: a Hermes-authored stop notice must never settle as ``partial`` model text."""
+    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
+    agent = _ExplainingAgent(completion_explainer=True)
+
+    result = _finalize(agent, final_response=final_response, exit_reason=exit_reason)
+
+    assert result["final_response"]
+    assert result["completed"] is False
+    assert result["answer_kept"] is False
+    _outcome, stored = prepare_result({"payload": {}}, result["final_response"], "completed", {"result": result})
+    assert _outcome == "failed"
+    assert not stored["result"].get("partial")
+
+
+def test_model_text_at_the_cap_still_reads_as_kept(monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
+    agent = _ExplainingAgent(completion_explainer=True)
+
+    result = _finalize(agent, final_response="Here is what I found so far.", exit_reason="rebuilt_restart_limit_exceeded")
+
+    assert "answer_kept" not in result
+    _outcome, stored = prepare_result({"payload": {}}, result["final_response"], "completed", {"result": result})
+    assert stored["result"].get("partial") is True

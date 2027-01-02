@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
 
+import { SubagentSection } from './subagent-section'
+
 import { ComposerStatusStack } from './index'
 
 vi.mock('@/lib/use-enter-animation', () => ({ useEnterAnimation: () => undefined }))
@@ -16,6 +18,17 @@ vi.stubGlobal(
     unobserve() {}
   }
 )
+
+it('does not time a queued task seeded with an event timestamp when switching chats', () => {
+  const seed = { goal: 'Still waiting', id: 'parked', startedAt: Date.now() - 65000, status: 'queued' as const }
+  const { container } = render(
+    <MemoryRouter>
+      <SubagentSection defaultCollapsed={false} seedCount={1} seedTasks={[seed]} sessionId={null} />
+    </MemoryRouter>
+  )
+  expect(screen.getByText('Still waiting')).toBeTruthy()
+  expect(container.textContent).not.toMatch(/\d+:\d\d/)
+})
 
 afterEach(() => {
   cleanup()
@@ -31,15 +44,17 @@ it('shows live work only from the composer session and keeps it hidden after col
   upsertSubagent('owner', { subagent_id: 'child-0', text: 'Reading actual source' }, false, 'subagent.progress')
 
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="owner" />
     </MemoryRouter>
   )
 
-  expect(screen.getByText('Task 0')).toBeTruthy()
-  expect(screen.getByText('Reading actual source')).toBeTruthy()
+  expect(screen.queryByText('Task 0')).toBeNull()
   expect(screen.queryByText('Private foreign task')).toBeNull()
   const header = screen.getByRole('button', { name: /5 Subagents/ })
+  fireEvent.click(header)
+  expect(screen.getByText('Task 0')).toBeTruthy()
+  expect(screen.getByText('Reading actual source')).toBeTruthy()
   fireEvent.click(header)
   expect(screen.queryByText('Task 0')).toBeNull()
   expect(screen.queryByText('Task 4')).toBeNull()
@@ -51,7 +66,7 @@ it('shows live work only from the composer session and keeps it hidden after col
   expect(screen.getByText('Task 4')).toBeTruthy()
   expect(screen.getByText('More progress')).toBeTruthy()
   view.rerender(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="empty" />
     </MemoryRouter>
   )
@@ -62,11 +77,12 @@ it('collapses a single worker and its selected detail using the caret, preservin
   upsertSubagent('owner', { subagent_id: 'child', goal: 'Single task' })
 
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="owner" />
     </MemoryRouter>
   )
 
+  fireEvent.click(screen.getByRole('button', { name: /1 Subagent/ }))
   fireEvent.click(screen.getByRole('button', { name: /Single task/ }))
   expect(view.container.querySelector('[data-slot="composer-subagent-detail"]')).toBeTruthy()
   const draft = screen.getByRole('textbox')
@@ -81,14 +97,38 @@ it('collapses a single worker and its selected detail using the caret, preservin
   expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Keep this draft')
 })
 
-it('retires the live frame only after every child settles, without depending on the parent busy state', () => {
-  upsertSubagent('owner', { subagent_id: 'child', goal: 'Live task' })
-  render(
-    <MemoryRouter>
-      <ComposerStatusStack queue={null} sessionId="owner" />
-    </MemoryRouter>
-  )
-  expect(screen.getByText('Live task')).toBeTruthy()
-  act(() => upsertSubagent('owner', { subagent_id: 'child', status: 'completed' }, false, 'subagent.complete'))
-  expect(screen.queryByText('Live task')).toBeNull()
+it('reveals a truncated subagent goal on hover without disturbing the row', () => {
+  vi.useFakeTimers()
+
+  try {
+    const goal = 'A subagent goal long enough that the composer rail has to ellipsize it'
+
+    upsertSubagent('owner', { goal, status: 'running', subagent_id: 'child-long' })
+
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <ComposerStatusStack queue={null} sessionId="owner" />
+      </MemoryRouter>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /1 Subagent/ }))
+
+    const goalEl = screen.getByText(goal)
+
+    Object.defineProperty(goalEl, 'scrollWidth', { configurable: true, value: 520 })
+    Object.defineProperty(goalEl, 'clientWidth', { configurable: true, value: 180 })
+
+    act(() => {
+      fireEvent.pointerEnter(goalEl)
+      vi.advanceTimersByTime(400)
+    })
+
+    expect(screen.getByRole('tooltip').textContent).toContain(goal)
+
+    // The row is still the activation target under the title's tip.
+    fireEvent.click(goalEl)
+    expect(screen.getByRole('textbox')).toBeTruthy()
+  } finally {
+    vi.useRealTimers()
+  }
 })

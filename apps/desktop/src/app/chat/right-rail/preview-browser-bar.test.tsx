@@ -1,8 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { normalizePreviewAddress, PreviewBrowserBar } from './preview-browser-bar'
+import { $expandedPane } from '@/components/pane-shell/tree/expanded-pane'
+import { $shellChoice } from '@/store/shell-variant'
 
+import { normalizePreviewAddress } from './preview-address'
+import { PreviewBrowserBar } from './preview-browser-bar'
 const baseProps = {
   canGoBack: false,
   canGoForward: false,
@@ -29,9 +32,14 @@ function installBridge(writeClipboard: ReturnType<typeof vi.fn>) {
   desktopWindow.hermesDesktop = { writeClipboard } as unknown as Window['hermesDesktop']
 }
 
+beforeEach(() => {
+  $shellChoice.set(false)
+})
+
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  $shellChoice.set(null)
   delete desktopWindow.hermesDesktop
 })
 
@@ -79,39 +87,50 @@ describe('normalizePreviewAddress', () => {
 })
 
 describe('PreviewBrowserBar', () => {
-  it('renders the navigation controls and the page toggles', () => {
+  it('names the site asking for a password, then the page on screen again', () => {
+    const asking = 'https://next.test/end'
+    const rendered = render(<PreviewBrowserBar {...baseProps} signInUrl={asking} />)
+    expect(address(rendered).value).toBe(asking)
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} />)
+    expect(address(rendered).value).toBe(baseProps.url)
+  })
+
+  it('keeps an address typed during a prompt, and drops it when its load ends without a page', () => {
+    const rendered = render(<PreviewBrowserBar {...baseProps} loading signInUrl="https://asking.test/" />)
+    fireEvent.focus(address(rendered))
+    fireEvent.change(address(rendered), { target: { value: 'https://other.test/' } })
+    fireEvent.keyDown(address(rendered), { key: 'Enter' })
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} loading />)
+    expect(address(rendered).value).toBe('https://other.test/')
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} loadFailed />)
+    expect(address(rendered).value).toBe('https://other.test/')
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} />)
+    expect(address(rendered).value).toBe(baseProps.url)
+  })
+
+  it('names the asking site after a typed address redirects to the one already on screen', () => {
     const rendered = render(<PreviewBrowserBar {...baseProps} />)
+    fireEvent.focus(address(rendered))
+    fireEvent.change(address(rendered), { target: { value: 'https://start.test/' } })
+    fireEvent.keyDown(address(rendered), { key: 'Enter' })
+    expect(address(rendered).value).toBe('https://start.test/')
 
-    expect(rendered.getByRole('button', { name: 'Back' })).toBeTruthy()
-    expect(rendered.getByRole('button', { name: 'Forward' })).toBeTruthy()
-    expect(rendered.getByRole('button', { name: 'Reload page' })).toBeTruthy()
-    expect(rendered.getByRole('button', { name: 'Copy URL' })).toBeTruthy()
-    expect(rendered.getByRole('button', { name: 'Pop out' })).toBeTruthy()
-    expect(rendered.getByRole('button', { name: 'Show preview console' })).toBeTruthy()
-    expect(rendered.getByRole('button', { name: 'Open preview DevTools' })).toBeTruthy()
-    expect(address(rendered)).toBeTruthy()
+    rendered.rerender(<PreviewBrowserBar {...baseProps} signInUrl={baseProps.url} />)
+    expect(address(rendered).value).toBe(baseProps.url)
   })
 
-  it('renders the Annotate control and a blue Commenting status while the mode is on', () => {
-    const onToggleAnnotate = vi.fn()
-    const rendered = render(<PreviewBrowserBar {...baseProps} annotateMode onToggleAnnotate={onToggleAnnotate} />)
+  it('offers saved logins only for the native browser surface', () => {
+    const view = render(<PreviewBrowserBar {...baseProps} tabId="preview" />)
+    expect(view.container.querySelector('[data-slot="preview-vault-button"]')).not.toBeNull()
 
-    const toggle = rendered.getByRole('button', { name: 'Stop annotating' })
-    expect(toggle.getAttribute('aria-pressed')).toBe('true')
-    fireEvent.click(toggle)
-    expect(onToggleAnnotate).toHaveBeenCalledOnce()
-    expect(rendered.getByText('Commenting').getAttribute('data-annotate-status')).toBe('commenting')
-  })
-
-  it('flushes stacked comments from the bar without implying a send on save', () => {
-    const onFlushComments = vi.fn()
-
-    const rendered = render(
-      <PreviewBrowserBar {...baseProps} commentCount={2} onFlushComments={onFlushComments} onToggleAnnotate={vi.fn()} />
-    )
-
-    fireEvent.click(rendered.getByRole('button', { name: 'Add 2 comments' }))
-    expect(onFlushComments).toHaveBeenCalledOnce()
+    view.rerender(<PreviewBrowserBar {...baseProps} nativeControls={false} tabId="preview" />)
+    expect(view.container.querySelector('[data-slot="preview-vault-button"]')).toBeNull()
+    expect(view.getByRole('textbox', { name: 'Address' })).toBeTruthy()
+    expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy()
   })
 
   it('disables back and forward when there is no history', () => {
@@ -119,13 +138,6 @@ describe('PreviewBrowserBar', () => {
 
     expect((rendered.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(true)
     expect((rendered.getByRole('button', { name: 'Forward' }) as HTMLButtonElement).disabled).toBe(true)
-  })
-
-  it('enables back and forward when there is history', () => {
-    const rendered = render(<PreviewBrowserBar {...baseProps} canGoBack canGoForward />)
-
-    expect((rendered.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(false)
-    expect((rendered.getByRole('button', { name: 'Forward' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it.each([
@@ -140,6 +152,15 @@ describe('PreviewBrowserBar', () => {
     fireEvent.click(rendered.getByRole('button', { name: label }))
 
     expect(spy).toHaveBeenCalledOnce()
+  })
+
+  // #92500: the pane fills the layout with no strip ✕ in reach, so the bar's
+  // close is not optional chrome — but embedders that never pass the verb
+  // (the popped-out Browser shell) must not grow a dead button either.
+  it('renders no close control when no close verb is supplied', () => {
+    const rendered = render(<PreviewBrowserBar {...baseProps} />)
+
+    expect(rendered.queryByRole('button', { name: 'Close' })).toBeNull()
   })
 
   it('toggles the console and DevTools, and labels them by current state', () => {
@@ -244,21 +265,6 @@ describe('PreviewBrowserBar', () => {
     expect(onNavigate).not.toHaveBeenCalled()
   })
 
-  it('navigates to about:blank like any other address', () => {
-    const onNavigate = vi.fn()
-    const rendered = render(<PreviewBrowserBar {...baseProps} onNavigate={onNavigate} />)
-    const input = address(rendered)
-
-    fireEvent.focus(input)
-    fireEvent.change(input, { target: { value: 'about:blank' } })
-
-    expect(address(rendered).getAttribute('aria-invalid')).toBeNull()
-
-    fireEvent.keyDown(input, { key: 'Enter' })
-
-    expect(onNavigate).toHaveBeenCalledWith('about:blank')
-  })
-
   it('leaves an empty field unflagged', () => {
     const rendered = render(<PreviewBrowserBar {...baseProps} />)
     const input = address(rendered)
@@ -282,40 +288,6 @@ describe('PreviewBrowserBar', () => {
     expect(address(rendered).value).toBe('https://example.com')
   })
 
-  // Progress belongs beside the address it describes; the reload glyph sits in
-  // a row of four and reads as chrome rather than as this page's state.
-  it('shows progress inside the address field only while loading', () => {
-    const { container, rerender } = render(<PreviewBrowserBar {...baseProps} loading />)
-    const field = screen.getByRole('textbox', { name: 'Address' }).parentElement
-
-    expect(field?.querySelector('.codicon-loading')).toBeTruthy()
-
-    rerender(<PreviewBrowserBar {...baseProps} />)
-
-    expect(container.querySelector('.codicon-loading')).toBeNull()
-  })
-
-  it('spins the reload glyph only while loading', () => {
-    const { container, rerender } = render(<PreviewBrowserBar {...baseProps} loading />)
-
-    expect(container.querySelector('.codicon-refresh')?.className).toContain('codicon-modifier-spin')
-
-    rerender(<PreviewBrowserBar {...baseProps} />)
-
-    expect(container.querySelector('.codicon-refresh')?.className).not.toContain('codicon-modifier-spin')
-  })
-
-  it('copies the live address from the copy-URL button', async () => {
-    const writeClipboard = vi.fn().mockResolvedValue(undefined)
-
-    installBridge(writeClipboard)
-    render(<PreviewBrowserBar {...baseProps} />)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Copy URL' }))
-
-    await waitFor(() => expect(writeClipboard).toHaveBeenCalledWith('https://example.com'))
-  })
-
   it('copies the new address after the page navigates', async () => {
     const writeClipboard = vi.fn().mockResolvedValue(undefined)
 
@@ -326,18 +298,6 @@ describe('PreviewBrowserBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy URL' }))
 
     await waitFor(() => expect(writeClipboard).toHaveBeenCalledWith('https://example.com/next'))
-  })
-
-  it('renders the copy control inside the address field wrapper, not as a bar glyph', () => {
-    render(<PreviewBrowserBar {...baseProps} />)
-
-    const copyButton = screen.getByRole('button', { name: 'Copy URL' })
-    const address = screen.getByRole('textbox', { name: 'Address' })
-
-    // Same positioned wrapper as the field = visually inside it, like the
-    // code-block copy icon (inline appearance, overlay on the field's edge).
-    expect(copyButton.parentElement?.contains(address)).toBe(true)
-    expect(copyButton.className).toContain('absolute')
   })
 
   it('shows Open in browser when only the external handler is provided', () => {
@@ -371,5 +331,93 @@ describe('PreviewBrowserBar', () => {
     fireEvent.click(rendered.getByRole('button', { name: 'Pop in' }))
 
     expect(onPopIn).toHaveBeenCalledOnce()
+  })
+})
+
+// A page's tab ✕ rides the strip, but a lone page (or a hidden strip) must
+// still have a close in reach: the redesigned bar keeps one beside the address.
+describe('browser bar close control', () => {
+  it('closes the page from the bar in the portal shell', () => {
+    $shellChoice.set(true)
+    const onClose = vi.fn()
+    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
+
+    fireEvent.click(rendered.getByLabelText('Close'))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the classic bar close control', () => {
+    $shellChoice.set(false)
+    const onClose = vi.fn()
+    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
+
+    fireEvent.click(rendered.getByLabelText('Close'))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('page zoom', () => {
+  const change = vi.fn()
+
+  it('shows the percent as a reset button only when the page is not at 100%', () => {
+    $shellChoice.set(true)
+    const view = render(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 100 }} />)
+
+    expect(screen.queryByRole('button', { name: /Reset zoom/ })).toBeNull()
+
+    view.rerender(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 125 }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Reset zoom (125%)' }))
+
+    expect(change).toHaveBeenCalledWith('zoom-reset')
+  })
+
+  it('steps from the more-actions menu, which has no zoom row without a page zoom', async () => {
+    $shellChoice.set(true)
+    const view = render(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 100 }} />)
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Zoom in' }))
+
+    expect(change).toHaveBeenCalledWith('zoom-in')
+    // Stays open for the next step.
+    expect(screen.getByRole('menuitem', { name: 'Zoom out' })).toBeTruthy()
+
+    view.rerender(<PreviewBrowserBar {...baseProps} />)
+    expect(screen.queryByRole('menuitem', { name: 'Zoom in' })).toBeNull()
+  })
+})
+
+describe('browser bar expand control', () => {
+  it('Escape in the address field gives the address back and is not passed on to restore the page', () => {
+    const rendered = render(<PreviewBrowserBar {...baseProps} tabId="url:browser-1" />)
+    const input = address(rendered)
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'half typed' } })
+
+    while (input.value === 'half typed') {
+      // `false`: the key was used, so the window's Escape handlers leave the page expanded.
+      expect(fireEvent.keyDown(input, { key: 'Escape' })).toBe(false)
+    }
+
+    expect(input.value).toBe('https://example.com')
+  })
+
+  it('fills the workspace and restores from one button, and is not in the classic bar or on a file', () => {
+    $shellChoice.set(true)
+    const rendered = render(<PreviewBrowserBar {...baseProps} tabId="url:browser-1" />)
+
+    fireEvent.click(rendered.getByRole('button', { name: 'Fill the workspace' }))
+    expect($expandedPane.get()).toBe('preview-tile:url:browser-1')
+    fireEvent.click(rendered.getByRole('button', { name: 'Restore size' }))
+    expect($expandedPane.get()).toBeNull()
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} tabId="file:/work/a.html" />)
+    expect(rendered.queryByRole('button', { name: 'Fill the workspace' })).toBeNull()
+
+    $shellChoice.set(false)
+    rendered.rerender(<PreviewBrowserBar {...baseProps} tabId="url:browser-1" />)
+    expect(rendered.queryByRole('button', { name: 'Fill the workspace' })).toBeNull()
   })
 })

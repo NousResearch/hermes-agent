@@ -15,7 +15,14 @@ from typing import Any, Callable, Optional
 logger = logging.getLogger(__name__)
 
 DEFAULT_SCRIPT_TIMEOUT_SECONDS = 30
+# Declarative filters nest all/any/not; cap the recursion so a hostile or broken route
+# config is rejected instead of escaping as an unhandled ``RecursionError``.
+_MAX_FILTER_DEPTH = 32
 _MISSING = object()
+
+
+class _FilterDepthExceeded(Exception):
+    """Internal signal: a filter spec nests deeper than ``_MAX_FILTER_DEPTH``."""
 
 
 def _stringify_filter_value(value: Any) -> str:
@@ -63,7 +70,7 @@ def _load_filter_file_values(path_value: Any) -> list[Any]:
     if path is None:
         return []
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         logger.warning("[webhook] filter in_file read failed for %s: %s", path, exc)
         return []
@@ -132,13 +139,26 @@ class WebhookRouteProcessor:
         return value
 
     def filter_matches(self, spec: Any, payload: dict, event_type: str, headers: Any) -> bool:
-        """Evaluate one declarative webhook filter spec (``all``/``any``/``not`` combinators, then field ops)."""
+        """Evaluate one declarative webhook filter spec (``all``/``any``/``not`` combinators, then field ops).
+
+        Specs nesting deeper than ``_MAX_FILTER_DEPTH`` are rejected as a whole — never negated by
+        an enclosing ``not`` — with a single warning instead of an unhandled ``RecursionError``.
+        """
+        try:
+            return self._filter_matches(spec, payload, event_type, headers, 0)
+        except _FilterDepthExceeded:
+            logger.warning("[webhook] Ignoring filter spec nested deeper than %d levels", _MAX_FILTER_DEPTH)
+            return False
+
+    def _filter_matches(self, spec: Any, payload: dict, event_type: str, headers: Any, depth: int) -> bool:
+        if depth > _MAX_FILTER_DEPTH:
+            raise _FilterDepthExceeded
         if not isinstance(spec, dict):
             logger.warning("[webhook] Ignoring invalid filter spec: %r", spec)
             return False
 
         def _sub(item) -> bool:
-            return self.filter_matches(item, payload, event_type, headers)
+            return self._filter_matches(item, payload, event_type, headers, depth + 1)
 
         for key, combine in (("all", all), ("any", any)):
             if key in spec:
@@ -177,16 +197,23 @@ class WebhookRouteProcessor:
             logger.warning("[webhook] script ignored webhook: %s", error)
             return False, None
         is_shell = path.suffix.lower() in {".sh", ".bash"}
-        interpreter = (shutil.which("bash") or ("/bin/bash" if os.path.isfile("/bin/bash") else None)) if is_shell else sys.executable
-        if interpreter is None:
-            logger.warning("[webhook] script ignored webhook: bash not found")
-            return False, None
+        interpreter = sys.executable
+        if is_shell:
+            # ``shutil.which("bash")`` inherits PATH order and returns System32's WSL stub on
+            # Windows hosts where System32 precedes Git (#116818); ``_find_bash`` probes Git Bash first.
+            from terminal_backends.local import _find_bash
+            try:
+                interpreter = _find_bash()
+            except RuntimeError as exc:
+                logger.warning("[webhook] script ignored webhook: %s", exc)
+                return False, None
         try:
-            from tools.environments.local import build_subprocess_env
+            from terminal_backends.local import build_subprocess_env
             popen_kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
             result = subprocess.run(
                 [interpreter, str(path)], input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=self.script_timeout_seconds, cwd=str(path.parent), env=build_subprocess_env(), **popen_kwargs,
+                check=False,
             )
         except subprocess.TimeoutExpired:
             logger.warning("[webhook] script timed out: %s", path)
@@ -202,7 +229,10 @@ class WebhookRouteProcessor:
             logger.warning("[webhook] Failed to redact script output: %s", exc)
             stdout = stderr = "[REDACTED - redaction failed]"
         if result.returncode != 0:
-            logger.info("[webhook] script ignored webhook path=%s code=%s stderr=%s", path.name, result.returncode, stderr[:200])
+            # A veto normally says why; rc!=0 with NO output at all is the "interpreter never
+            # started" signature (WSL stub, missing shebang target) and must reach errors.log.
+            level = logging.WARNING if not stdout and not stderr else logging.INFO
+            logger.log(level, "[webhook] script ignored webhook path=%s code=%s stderr=%s", path.name, result.returncode, stderr[:200])
         if result.returncode != 0 or not stdout or stdout == "[SILENT]":
             return False, None
         try:

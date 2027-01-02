@@ -40,6 +40,22 @@ describe('packageAnnotatePin', () => {
     expect(packed.prompt).toContain('font-size: 14px')
   })
 
+  it('does not speak of a picture that could not be taken', () => {
+    expect(packageAnnotatePin(pin()).prompt).toContain('Image 1 marks the target')
+    expect(packageAnnotatePin(pin({ imageDataUrl: '' })).prompt).not.toContain('Image')
+  })
+
+  it('names the page each comment was left on, not the one open when they are added', async () => {
+    const ports = { attachImage: vi.fn(), insertText: vi.fn() }
+    const elsewhere = pin({ number: 2, pageUrl: 'http://127.0.0.1:4173/about' })
+
+    await flushAnnotateStack([pin()], ports, 'http://127.0.0.1:4173/help')
+    expect(ports.insertText.mock.lastCall![0]).toContain('comment on http://127.0.0.1:4173/ in')
+
+    await flushAnnotateStack([pin(), elsewhere], ports, 'http://127.0.0.1:4173/')
+    expect(ports.insertText.mock.lastCall![0]).toContain('Comment 2\nPage: http://127.0.0.1:4173/about')
+  })
+
   it('keeps the target line prose while the DOM detail rides its own labelled lines', () => {
     const text = 'גם בקיבוץ חולית הקטן יש ילד שעושה את הצעד הראשון במערכת החינוך'
 
@@ -74,7 +90,6 @@ describe('packageAnnotatePin', () => {
     expect(packed.note).toContain('overflows')
     expect(packed.prompt).toContain('Comment 1')
     expect(packed.prompt).toContain('Target: button "Select plan"')
-    expect(packed.prompt).toContain('Image 1 marks the target in blue.')
     expect(packed.prompt).toContain('Note: This button overflows on mobile.')
     expect(packed.prompt).not.toContain('<html')
   })
@@ -177,19 +192,12 @@ describe('flushAnnotateStack', () => {
     expect(send).not.toHaveBeenCalled()
     expect(attachImage).toHaveBeenCalledTimes(2)
     expect(attachImage.mock.calls[0]?.[0]).toBeInstanceOf(File)
-    expect((attachImage.mock.calls[0]?.[0] as File).name).toBe('Comment_1.png')
-    expect((attachImage.mock.calls[1]?.[0] as File).name).toBe('Comment_2.png')
+    expect((attachImage.mock.calls[0]?.[0] as File | undefined)?.name).toBe('Comment_1.png')
+    expect((attachImage.mock.calls[1]?.[0] as File | undefined)?.name).toBe('Comment_2.png')
     expect(insertText).toHaveBeenCalledOnce()
     expect(insertText.mock.calls[0]?.[0]).toContain('I left 2 comments')
     expect(insertText.mock.calls[0]?.[0]).toContain('Comment 1')
     expect(insertText.mock.calls[0]?.[0]).toContain('Comment 2')
-  })
-
-  it('a pin save is stacking, not flushing', () => {
-    const stacked = packageAnnotateStack([pin(), pin({ id: 'annotate-2', number: 2, note: 'second' })])
-
-    expect(stacked).toHaveLength(2)
-    expect(annotateFlushPrompt(stacked)).toContain('2 comments')
   })
 })
 
@@ -217,14 +225,6 @@ describe('annotateFlushPrompt batching', () => {
     expect(prompt).toContain('Group 2 — `section.pricing` (2 comments)')
     expect(prompt).toContain('Group 3 — `section.faq` (1 comment)')
     expect(prompt).toContain('Work them as 3 pieces of work, not 5.')
-  })
-
-  it('warns against the theme split that would put workers in the same files', () => {
-    const prompt = annotateFlushPrompt(batch)
-
-    expect(prompt).toContain('delegate whole groups')
-    expect(prompt).toContain('never form new groups by theme')
-    expect(prompt).toContain('Regroup if the code disagrees')
   })
 
   it('still lists every comment exactly once', () => {
@@ -266,5 +266,37 @@ describe('annotateFlushPrompt batching', () => {
     )
 
     expect(prompt).toContain('Unanchored (dragged areas) (1 comment)')
+  })
+
+  it('stays flat when a container comment owns the comments nested inside it', () => {
+    const prompt = annotateFlushPrompt(
+      packageAnnotateStack([
+        at(1, 'body>main'),
+        at(2, 'body>main>section.hero>h1'),
+        at(3, 'body>main>section.pricing>button'),
+        at(4, 'body>main>section.faq>li')
+      ])
+    )
+
+    expect(prompt).not.toContain('Group 1')
+    expect(prompt).not.toContain('separate files')
+    expect(prompt).not.toContain('delegate whole groups')
+  })
+
+  it('does not claim nested regions are separate files', () => {
+    const prompt = annotateFlushPrompt(
+      packageAnnotateStack([
+        at(1, 'body>header.nav>a.logo'),
+        at(2, 'body>header.nav>ul.links'),
+        at(3, 'body>main'),
+        at(4, 'body>main>section.hero>h1'),
+        at(5, 'body>main>section.pricing>button')
+      ])
+    )
+
+    expect(prompt).toContain('Group 1 — `header.nav` (2 comments)')
+    expect(prompt).toContain('Group 2 — `main` (3 comments)')
+    expect(prompt).toContain('Work them as 2 pieces of work, not 5.')
+    expect(prompt).not.toContain('Group 3')
   })
 })

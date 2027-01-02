@@ -7,10 +7,11 @@ import json
 import os
 import time
 from contextlib import suppress
+from dataclasses import asdict, is_dataclass
 from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
-from agent.usage_pricing import normalize_usage
+from agent.usage_pricing import CanonicalUsage, normalize_usage, with_served_service_tier
 
 _SENSITIVE_HOOK_KEYS = {"api_key", "authorization", "proxy_authorization", "cookie", "set_cookie"}
 
@@ -29,24 +30,35 @@ def _model_dump(value: Any) -> Any:
             return value.model_dump()
 
 
+def hook_usage_summary(usage: CanonicalUsage, response: Any) -> dict[str, Any]:
+    """Carry served pricing signals, not the provider's full usage object, to observers."""
+    summary = asdict(with_served_service_tier(usage, response))
+    raw = summary.pop("raw_usage") or {}
+    for key in ("service_tier", "speed"):
+        if isinstance(raw.get(key), str):
+            summary[key] = raw[key]
+    summary["prompt_tokens"] = usage.prompt_tokens
+    summary["total_tokens"] = usage.total_tokens
+    return summary
+
+
 class ApiRequestHooksMixin:
     """Hook payload sanitising + ``api_request_error`` dispatch (see module docstring)."""
 
-    def _usage_summary_for_api_request_hook(self, response: Any) -> Optional[Dict[str, Any]]:
-        """Token buckets for ``post_api_request`` plugins (no raw ``response`` object)."""
+    def _usage_summary_for_api_request_hook(
+        self, response: Any, *, write_tier: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Token buckets for ``post_api_request`` plugins (no raw ``response`` object). ``write_tier`` names
+        the cache writes of a response that reports no split of its own."""
         if response is None:
             return None
         raw_usage = getattr(response, "usage", None)
         if not raw_usage:
             return None
-        from dataclasses import asdict
+        from agent.turn_usage import with_write_tier
 
-        cu = normalize_usage(raw_usage, provider=self.provider, api_mode=self.api_mode)
-        summary = asdict(cu)
-        summary.pop("raw_usage", None)
-        summary["prompt_tokens"] = cu.prompt_tokens
-        summary["total_tokens"] = cu.total_tokens
-        return summary
+        cu = with_write_tier(normalize_usage(raw_usage, provider=self.provider, api_mode=self.api_mode), write_tier)
+        return hook_usage_summary(cu, response)
 
     @staticmethod
     def _hook_payload_max_chars() -> int:
@@ -86,7 +98,7 @@ class ApiRequestHooksMixin:
             )
 
         if isinstance(value, dict):
-            out: Dict[str, Any] = {}
+            out: dict[str, Any] = {}
             for idx, (key, item) in enumerate(value.items()):
                 if idx >= max_sequence:
                     out["_truncated_items"] = len(value) - max_sequence
@@ -104,7 +116,6 @@ class ApiRequestHooksMixin:
             if hasattr(value, "model_dump"):
                 return recurse(_model_dump(value))
         with suppress(Exception):
-            from dataclasses import asdict, is_dataclass
             if is_dataclass(value):
                 return recurse(asdict(value))
         if isinstance(value, SimpleNamespace):
@@ -131,7 +142,7 @@ class ApiRequestHooksMixin:
             "_truncated": True, "original_type": type(value).__name__, "preview": encoded[:limit]
         }
 
-    def _api_request_payload_for_hook(self, api_kwargs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    def _api_request_payload_for_hook(self, api_kwargs: Optional[dict[str, Any]]) -> dict[str, Any]:
         body = {
             key: value
             for key, value in (api_kwargs or {}).items()
@@ -140,27 +151,30 @@ class ApiRequestHooksMixin:
         return self._sanitize_hook_payload({"method": "POST", "body": body})
 
     def _api_response_payload_for_hook(
-        self, response: Any, assistant_message: Any, *, finish_reason: Optional[str]
-    ) -> Dict[str, Any]:
+        self, response: Any, assistant_message: Any, *, finish_reason: Optional[str],
+        write_tier: Optional[str] = None,
+    ) -> dict[str, Any]:
         # Raw provider SDK tool_call objects are handed to the sanitizer on purpose; `_hook_jsonable` must
         # keep normalising them (model_dump / __dict__ / dataclass) or subscribers get str() blobs.
         tool_calls = getattr(assistant_message, "tool_calls", None) or []
         return self._sanitize_hook_payload(
             {
                 "model": getattr(response, "model", None),
+                # Downstream that served the call (relays re-roll it per request; #90216).
+                "upstream_provider": getattr(response, "provider", None),
                 "finish_reason": finish_reason,
                 "assistant_message": {
                     "role": getattr(assistant_message, "role", "assistant"),
                     "content": getattr(assistant_message, "content", None),
                     "tool_calls": tool_calls,
                 },
-                "usage": self._usage_summary_for_api_request_hook(response),
+                "usage": self._usage_summary_for_api_request_hook(response, write_tier=write_tier),
             }
         )
 
     def _invoke_api_request_error_hook(
         self, *, task_id: str, turn_id: str, api_request_id: str, api_call_count: int,
-        api_start_time: float, api_kwargs: Optional[Dict[str, Any]], error_type: str,
+        api_start_time: float, api_kwargs: Optional[dict[str, Any]], error_type: str,
         error_message: str, status_code: Optional[int] = None, retry_count: Optional[int] = None,
         max_retries: Optional[int] = None, retryable: Optional[bool] = None,
         reason: Optional[str] = None,

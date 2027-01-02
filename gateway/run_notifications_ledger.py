@@ -93,10 +93,15 @@ async def _landed(future: asyncio.Future) -> None:
 
 async def settle_claims(settle: Settle, ops: Iterable[tuple[str, str, str]]) -> None:
     """Run ``settle(kind, delegation_id, claim_id)`` for every op in one worker hop."""
-    ops = [op for op in ops if op[2]]
-    if not ops:
+    await settle_bound_claims((settle, op) for op in ops)
+
+
+async def settle_bound_claims(calls: Iterable[tuple[Settle, tuple[str, str, str]]]) -> None:
+    """Settle one drained batch in order, with one cancellation wait even across profile scopes."""
+    pending = [(settle, op) for settle, op in calls if op[2]]
+    if not pending:
         return
-    future = _submit(lambda: [settle(*op) for op in ops])
+    future = _submit(lambda: [settle(*op) for settle, op in pending])
     task = asyncio.current_task()
     if task is not None and task.cancelling():
         # Settling on the way out of a cancel (a finally after a stuck claim): wait only as long as a

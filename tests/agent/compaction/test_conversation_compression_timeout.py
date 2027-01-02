@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import functools
 import threading
 import time
 from types import SimpleNamespace
@@ -11,10 +12,10 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-import agent.conversation_compression as facade
-from agent.compaction import conversation_compression_timeout as timeout_mod
-from agent.compaction.conversation_compression_fence import CompressionCommitFence
-from agent.compaction.conversation_compression_timeout import (
+import agent.compaction.conversation_compression as facade
+from agent.compaction.persistence import locks as timeout_mod
+from agent.compaction.persistence.locks import (
+    CompressionCommitFence,
     STALL_INTERRUPTED_FAILURE_CLASS,
     _await_in_flight_commit,
     _cancel_or_join_worker,
@@ -27,6 +28,14 @@ from agent.compaction.conversation_compression_timeout import (
     reset_context_compression_timeout_outcome,
     run_compress_context_with_progress_timeout,
 )
+
+
+@functools.cache
+def _built_in_compressor():
+    """A real ``ContextCompressor`` (its summary model is read only off an engine exposing ``EngineSizing``)."""
+    from agent.compaction.context_compressor import ContextCompressor
+
+    return ContextCompressor("main-model", config_context_length=200_000, quiet_mode=True)
 
 
 class _Clock:
@@ -99,7 +108,9 @@ def test_fenced_attempt_stalls_on_silence_since_last_progress(idle, silence):
     model=st.text(alphabet="abcxyz-/.0123456789", max_size=20),
 )
 def test_stall_fingerprint_names_source_size_and_strategy(messages, tokens, model):
-    agent = SimpleNamespace(context_compressor=SimpleNamespace(summary_model=model or None), model="main-model")
+    compressor = _built_in_compressor()
+    compressor.summary_model = model or None
+    agent = SimpleNamespace(context_compressor=compressor, model="main-model")
     fingerprint = _stall_source_fingerprint(agent, messages, tokens)
     n = len(messages) if isinstance(messages, list) else 0
     assert fingerprint == f"msgs={n}:tokens={tokens or 0}:model={model or 'main-model'}"

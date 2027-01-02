@@ -5,7 +5,7 @@ import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $sessionOwnerHintsVersion } from '@/store/session'
 import { $sessionColorById, sessionColorFor } from '@/store/session-color'
-import { $ownedSessionStatus, $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
+import { $ownedSessionStatus, $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $botChatScopes, $sessionTiles, sessionTileOwnerRoute } from '@/store/session-states'
 import { $botChatUnreadOwners, $unreadFinishedMarkers, botChatUnreadOwner, ownerUnreadId } from '@/store/session-unread'
 import type { SessionInfo } from '@/types/hermes'
@@ -87,7 +87,7 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
     className: `${DOT_BASE} border border-(--ui-text-quaternary)`,
     title: r => r.draftSession
   },
-  // Settled: the project color when there is one, else the faintest filled
+  // Settled: the chat's color bar when it has one, else the faintest filled
   // grey. Every session shows SOME mark — a row with nothing in the lead slot
   // reads as broken next to its neighbours, so "no color" falls back to the
   // quietest ink rather than to an invisible dot.
@@ -121,11 +121,16 @@ export interface SessionStatusDotProps {
   /** Turn status for a gateway outside the active socket's live feed, or
    *  idle when that owner could not identify the chat. Unread stays in core. */
   remoteStatus?: 'idle' | 'needs-input' | 'working'
+  /** A turn the chat's gateway confirmed though no event of it reaches this window; what the live feed
+   *  says of the chat comes first. */
+  confirmedTurn?: 'needs-input' | 'working'
+  /** The chat's machine was lost since the live feed last spoke of it: only a confirmed turn counts. */
+  feedLost?: boolean
   /** Hidden chats have no session-list row to restore their durable unread marker. */
   ownerMarker?: { connectionId: string; profile: string; id: string }
   botChatTab?: boolean
   /** The session row for color resolution — recents OR the project tree. Both
-   *  call sites already hold it; passing it lets the idle dot inherit the
+   *  call sites already hold it; passing it lets the mark inherit the
    *  project color even for a session older than the paginated recents page
    *  (which has no `$sessionColorById` entry). */
   session?: null | SessionInfo
@@ -136,29 +141,19 @@ export interface SessionStatusDotProps {
   className?: string
 }
 
-/**
- * SESSION STATUS DOT — the ONE primitive the sidebar row, the pane tabs, and
- * the session switcher render, so a session's status can never disagree
- * between surfaces. It resolves everything itself from the stored session id:
- * the live state (via `$sessionDotStateById`, already reduced to one mutually
- * exclusive answer) and the color (override → project, via `sessionColorFor`).
- * An idle session shows its project color; the active states own the dot with
- * their semantic color so an attention cue is never masked by the tint.
- */
-export function SessionStatusDot({
+/** The one state a chat's mark shows: its live state for the owner named, else its unread mark. */
+export function useSessionDotState({
   storedSessionId,
   logicalSessionId,
-  session,
-  branchStem,
-  className,
   botChatTab,
+  confirmedTurn,
+  feedLost,
   ownerMarker: rosterMarker,
   remoteStatus
-}: SessionStatusDotProps) {
-  // Subscribe to the shared color map for reactivity; sessionColorFor falls
-  // back to the resolver for a session outside the recents page.
-  useStore($sessionColorById)
-  const color = sessionColorFor(session) ?? null
+}: Pick<
+  SessionStatusDotProps,
+  'botChatTab' | 'confirmedTurn' | 'feedLost' | 'logicalSessionId' | 'ownerMarker' | 'remoteStatus' | 'storedSessionId'
+>): SessionDotState {
   const ownerMarker = useStoresSelector(
     botChatTab ? [$sessionTiles, $botChatScopes, $sessionOwnerHintsVersion, $botChatUnreadOwners] : [],
     () => {
@@ -212,21 +207,46 @@ export function SessionStatusDot({
   const marked = useStoreSelector($unreadFinishedMarkers, markers =>
     Boolean(marker && ownerMarker && markers[ownerMarker.profile]?.includes(marker))
   )
-  const state = remoteStatus ?? dotState
+  const live = hasLiveTurn(dotState)
+  const state = remoteStatus ?? (live && !feedLost ? dotState : (confirmedTurn ?? (live ? 'idle' : dotState)))
+
+  return marked && (state === 'idle' || state === 'draft') ? 'unread' : state
+}
+
+/**
+ * SESSION STATUS DOT — the ONE primitive the sidebar row, the pane tabs, and
+ * the session switcher render, so a session's status can never disagree
+ * between surfaces. It resolves everything itself from the stored session id:
+ * the live state (via `$sessionDotStateById`, already reduced to one mutually
+ * exclusive answer) and the color (override → project, via `sessionColorFor`).
+ * The color is a bar, in every state; only a state draws a dot, in its own
+ * semantic color, so the two are never mistaken for each other (#171058).
+ */
+export function SessionStatusDot({
+  session,
+  branchStem,
+  className,
+  ...chat
+}: SessionStatusDotProps) {
+  // Subscribe to the shared color map for reactivity; sessionColorFor falls
+  // back to the resolver for a session outside the recents page.
+  useStore($sessionColorById)
+  const color = sessionColorFor(session) ?? null
+  const state = useSessionDotState(chat)
 
   return (
     <SessionStatusDotView
       branchStem={branchStem}
       className={className}
       color={color}
-      state={marked && (state === 'idle' || state === 'draft') ? 'unread' : state}
+      state={state}
     />
   )
 }
 
 export interface SessionStatusDotViewProps extends Pick<SessionStatusDotProps, 'branchStem' | 'className'> {
   state: SessionDotState
-  /** The idle dot's resolved color (override → project); the live states paint their own. */
+  /** The chat's resolved color (override → project), drawn as a bar beside the state's dot. */
   color?: null | string
 }
 
@@ -237,6 +257,18 @@ export function SessionStatusDotView({ state: dotState, color, branchStem, class
   const r = t.sidebar.row
   const variant = DOT_VARIANTS[dotState]
 
+  const dot =
+    dotState === 'idle' ? (
+      <span aria-hidden="true" className={variant.className} />
+    ) : (
+      <span
+        aria-label={variant.ariaLabel?.(r)}
+        className={variant.className}
+        role={variant.role}
+        title={variant.title?.(r)}
+      />
+    )
+
   return (
     <span className={cn('flex items-center gap-0.5', className)}>
       {branchStem ? (
@@ -244,18 +276,14 @@ export function SessionStatusDotView({ state: dotState, color, branchStem, class
           {branchStem}
         </span>
       ) : null}
-      {dotState === 'idle' ? (
-        // Rendered even with no color to paint: an empty dot of the same size
-        // keeps every row's title on one left edge, so a session finishing
-        // can't shift the list under the pointer.
-        <span aria-hidden="true" className={variant.className} style={color ? { backgroundColor: color } : undefined} />
+      {color ? (
+        // One width in every state, so a title never moves when the status changes.
+        <span className="flex w-2.5 shrink-0 items-center gap-0.5" data-slot="session-color">
+          <span aria-hidden="true" className="h-2.5 w-0.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+          {dotState === 'idle' ? null : dot}
+        </span>
       ) : (
-        <span
-          aria-label={variant.ariaLabel?.(r)}
-          className={variant.className}
-          role={variant.role}
-          title={variant.title?.(r)}
-        />
+        dot
       )}
     </span>
   )

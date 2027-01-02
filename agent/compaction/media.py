@@ -14,6 +14,8 @@ Image-too-large / HTTP 413 recovery (reached through the agent's
 - ``compute_payload_image_target_bytes`` / ``parse_payload_limit_bytes``: 413 per-image budget.
 - ``record_shrunk_image_replacements`` / ``apply_cached_image_shrinks``: route-scoped reuse of
   shrunk bytes across tool-loop iterations without mutating canonical history.
+
+Also re-exports the per-image token cost (``agent.compaction.context_accounting``), priced by the provider.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import contextlib
 import hashlib
 import io
 import logging
+import importlib
 import re
 import tempfile
 from collections import OrderedDict
@@ -48,19 +51,12 @@ _MIN_413_IMAGE_BYTES = 256 * 1024
 _MIN_413_PER_IMAGE_BYTES = 128 * 1024
 _DEFAULT_413_TOTAL_IMAGE_BUDGET = 4 * 1024 * 1024
 _AGGRESSIVE_413_TOTAL_IMAGE_BUDGET = 1536 * 1024
+_CROSSED_CAP_MIN_PER_IMAGE_BYTES = 16 * 1024
 _PAYLOAD_LIMIT_MIN_BYTES = 64 * 1024
 _PAYLOAD_LIMIT_MAX_BYTES = 512 * 1024 * 1024
 _SHRUNK_IMAGE_CACHE_MAX = 32
-_BYTE_UNIT_MULTIPLIERS: dict[str, int] = {
-    "byte": 1,
-    "bytes": 1,
-    "kb": 1024,
-    "kib": 1024,
-    "mb": 1024 * 1024,
-    "mib": 1024 * 1024,
-    "gb": 1024 * 1024 * 1024,
-    "gib": 1024 * 1024 * 1024,
-}
+# By the unit's first letter: ``KB`` and ``KiB`` count alike.
+_BYTE_UNIT_MULTIPLIERS: dict[str, int] = {"b": 1, "k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}
 _BYTE_SIZE_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*(bytes?|kib|kb|mib|mb|gib|gb)\b", re.IGNORECASE)
 _IMAGE_SUFFIX_BY_MIME: dict[str, str] = {
     "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/jpeg": ".jpg", "image/jpg": ".jpg",
@@ -97,7 +93,7 @@ def _content_has_images(content: Any) -> bool:
 
 def _replace_image_parts(parts: Any, placeholder: str) -> Optional[list[Any]]:
     """New parts list with every image part replaced by a text placeholder; None if no images."""
-    if not isinstance(parts, list) or not any(_is_image_part(p) for p in parts):
+    if not _content_has_images(parts):
         return None
     return [{"type": "text", "text": placeholder} if _is_image_part(p) else p for p in parts]
 
@@ -107,9 +103,18 @@ def _tool_result_parts(content: Any) -> Any:
     return content.get("content") if isinstance(content, dict) and content.get("_multimodal") else content
 
 
+def _rebuilt_row_parts(content: Any) -> Optional[list[tuple[str, Any]]]:
+    """Parts of a tool row rebuilt from the session DB as text whose images ``agent.image_replay``
+    re-attaches on the wire; ``None`` for any other content."""
+    if not isinstance(content, str) or "[screenshot" not in content:
+        return None
+    from agent.image_replay import _split_rebuilt_row
+    return _split_rebuilt_row(content)
+
+
 def _tool_content_has_images(content: Any) -> bool:
-    """True when a tool-result body (part list or ``_multimodal`` envelope) carries images."""
-    return _content_has_images(_tool_result_parts(content))
+    """True when a tool-result body (part list, ``_multimodal`` envelope or rebuilt text row) carries images."""
+    return _content_has_images(_tool_result_parts(content)) or _rebuilt_row_parts(content) is not None
 
 
 def _rewritten(msg: dict[str, Any], content: Any) -> dict[str, Any]:
@@ -130,6 +135,10 @@ def _strip_images_from_tool_msg(msg: dict[str, Any]) -> Optional[dict[str, Any]]
     if isinstance(content, dict) and content.get("_multimodal"):
         summary = content.get("text_summary") or "[screenshot removed to save context]"
         return _rewritten(msg, f"[screenshot removed] {str(summary)[:200]}")
+    if (rebuilt := _rebuilt_row_parts(content)) is not None:
+        # Without its marker line the saved path no longer pairs, so later turns leave the row as text.
+        return _rewritten(msg, "\n".join(
+            value if kind == "text" else "[screenshot removed to save context]" for kind, value in rebuilt))
     stripped = _replace_image_parts(content, "[screenshot removed to save context]")
     return None if stripped is None else _rewritten(msg, stripped)
 
@@ -160,17 +169,14 @@ def _retire_stale_tool_result_images(
 
 def _image_payload(msg: dict[str, Any]) -> list[str]:
     """Data URL / base64 string of each image block in a message (``""`` when unmeasurable)."""
+
+    def payload(part: dict[str, Any]) -> str:
+        source = part.get("source")
+        data = _image_url_field(part) or (source.get("data") if isinstance(source, dict) else None)
+        return data if isinstance(data, str) else ""
+
     parts = _tool_result_parts(msg.get("content"))
-    if not isinstance(parts, list):
-        return []
-    sources: list[str] = []
-    for p in parts:
-        if not _is_image_part(p):
-            continue
-        source = p.get("source")
-        data = _image_url_field(p) or (source.get("data") if isinstance(source, dict) else None)
-        sources.append(data if isinstance(data, str) else "")
-    return sources
+    return [payload(p) for p in parts if _is_image_part(p)] if isinstance(parts, list) else []
 
 
 def evict_stale_outbound_tool_images(
@@ -207,12 +213,6 @@ def evict_stale_outbound_tool_images(
     return pruned
 
 
-def _strip_images_from_content(content: Any) -> Any:
-    """``content`` with image parts replaced by placeholders; unchanged (same object) when none."""
-    stripped = _replace_image_parts(content, "[Attached image — stripped after compression]")
-    return content if stripped is None else stripped
-
-
 def _strip_historical_media(messages: list[dict[str, Any]], spared: range = range(0)) -> list[dict[str, Any]]:
     """Replace image parts in older messages with placeholder text.
 
@@ -221,40 +221,29 @@ def _strip_historical_media(messages: list[dict[str, Any]], spared: range = rang
     Rule 2: keep only the newest tool-result image, except tool results in a spared pending round.
     Unchanged list when nothing applies; input never mutated.
     """
-    if not messages:
-        return messages
 
     def _newest(role: str, has_images: Callable[[Any], bool]) -> int:
-        hits = (i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == role)
-        return max((i for i in hits if has_images(messages[i].get("content"))), default=-1)
+        return next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], dict)
+                     and messages[i].get("role") == role and has_images(messages[i].get("content"))), -1)
 
     anchor = _newest("user", _content_has_images)
     tool_anchor = _newest("tool", _tool_content_has_images)
 
-    if anchor <= 0 and tool_anchor < 0:
-        return messages
-
-    def _is_stale(index: int, message: dict[str, Any]) -> bool:
-        if index in spared:
-            return False
-        return (
-            (0 < anchor and index < anchor)
-            or (anchor == 0 and index == 0 and tool_anchor > 0)
-            or (message.get("role") == "tool" and index != tool_anchor)
-        )
-
-    def _stripped(i: int, msg: Any) -> Optional[dict[str, Any]]:
-        if not isinstance(msg, dict) or not _is_stale(i, msg):
-            return None
+    def _stripped(i: int, msg: Any) -> Any:
+        """*msg*, or its copy without images when it is stale and has any."""
+        if not isinstance(msg, dict) or i in spared:
+            return msg
+        is_tool = msg.get("role") == "tool"
+        if not (i < anchor or (i == anchor == 0 and tool_anchor > 0) or (is_tool and i != tool_anchor)):
+            return msg
         content = msg.get("content")
-        if msg.get("role") == "tool" and isinstance(content, dict) and content.get("_multimodal"):
-            return _strip_images_from_tool_msg(msg) if _tool_content_has_images(content) else None
-        return _rewritten(msg, _strip_images_from_content(content)) if _content_has_images(content) else None
+        if is_tool and not isinstance(content, list):
+            return (_strip_images_from_tool_msg(msg) if _tool_content_has_images(content) else None) or msg
+        stripped = _replace_image_parts(content, "[Attached image — stripped after compression]")
+        return msg if stripped is None else _rewritten(msg, stripped)
 
-    result = [(_stripped(i, msg), msg) for i, msg in enumerate(messages)]
-    if all(new is None for new, _ in result):
-        return messages
-    return [msg if new is None else new for new, msg in result]
+    result = [_stripped(i, msg) for i, msg in enumerate(messages)]
+    return messages if all(new is old for new, old in zip(result, messages)) else result
 
 
 def _image_part_label(part: dict[str, Any]) -> str:
@@ -280,11 +269,8 @@ def _summary_part_text(part: Any) -> str:
 
 def _data_url_mime(header: str, default: str = "image/jpeg") -> str:
     """``image/*`` mime from a ``data:`` URL header, else ``default``."""
-    if header.startswith("data:"):
-        candidate = header[len("data:") :].split(";", 1)[0].strip()
-        if candidate.startswith("image/"):
-            return candidate
-    return default
+    candidate = header.removeprefix("data:").split(";", 1)[0].strip()
+    return candidate if header.startswith("data:") and candidate.startswith("image/") else default
 
 
 def _source_to_data_url(source: Any) -> Optional[str]:
@@ -298,56 +284,37 @@ def _source_to_data_url(source: Any) -> Optional[str]:
     return f"data:{media_type if media_type.startswith('image/') else 'image/jpeg'};base64,{data}"
 
 
-def _write_data_url_to_source(source: dict[str, Any], data_url: str) -> dict[str, Any]:
-    """Return a NEW source dict carrying the re-encoded payload.
-    Copy-on-write: parts may be shared with the persistent history, so mutating in place would store the
-    degraded image; the caller replaces the part."""
-    header, _, data = data_url.partition(",")
-    return {**source, "type": "base64", "media_type": _data_url_mime(header), "data": data}
-
-
 def _extract_part_data_url(part: Any) -> Optional[str]:
     """Inline ``data:`` URL carried by an Anthropic or OpenAI image part, else None."""
-    if not isinstance(part, dict):
-        return None
-    ptype = part.get("type")
+    ptype = part.get("type") if isinstance(part, dict) else None
     if ptype == "image":
         url = _source_to_data_url(part.get("source"))
-    elif ptype in _URL_IMAGE_PART_TYPES:
-        url = _image_url_field(part)
     else:
-        return None
+        url = _image_url_field(part) if ptype in _URL_IMAGE_PART_TYPES else None
     return url if isinstance(url, str) and url.startswith("data:") else None
 
 
 def _replace_part_data_url(part: dict[str, Any], new_url: str) -> Optional[dict[str, Any]]:
-    """Return a copy-on-write replacement part holding ``new_url``, or None if unsupported."""
-    ptype = part.get("type")
-    if ptype == "image":
-        source = part.get("source")
-        if isinstance(source, dict):
-            return {**part, "source": _write_data_url_to_source(source, new_url)}
-        return None
-    if ptype in _URL_IMAGE_PART_TYPES:
-        image_value = part.get("image_url")
-        if isinstance(image_value, dict):
-            return {**part, "image_url": {**image_value, "url": new_url}}
-        if isinstance(image_value, str):
+    """Return a replacement part holding ``new_url``, or None if unsupported. Copy-on-write down to the source:
+    parts may be shared with the persistent history, which must keep the original image."""
+    match part:
+        case {"type": "image", "source": dict() as source}:
+            header, _, data = new_url.partition(",")
+            return {**part, "source": {**source, "type": "base64", "media_type": _data_url_mime(header), "data": data}}
+        case {"type": "image_url" | "input_image", "image_url": dict() as image}:
+            return {**part, "image_url": {**image, "url": new_url}}
+        case {"type": "image_url" | "input_image", "image_url": str()}:
             return {**part, "image_url": new_url}
-    return None
+        case _:
+            return None
 
 
 def _iter_data_url_parts(api_messages: Optional[list[Any]]) -> Iterator[tuple[int, int, str]]:
     """Yield ``(msg_idx, part_idx, url)`` for every inline ``data:`` image part."""
     for msg_idx, msg in enumerate(api_messages or ()):
-        if not isinstance(msg, dict):
-            continue
-        content = msg.get("content")
-        if not isinstance(content, list):
-            continue
-        for part_idx, part in enumerate(content):
-            url = _extract_part_data_url(part)
-            if url is not None:
+        content = msg.get("content") if isinstance(msg, dict) else None
+        for part_idx, part in enumerate(content if isinstance(content, list) else ()):
+            if (url := _extract_part_data_url(part)) is not None:
                 yield msg_idx, part_idx, url
 
 
@@ -358,26 +325,11 @@ def _rewrite_data_url_parts(api_messages: list[Any], rewrite: _PartRewrite) -> i
     reassigned onto the per-call message. Returns how many parts were replaced.
     """
     replaced = 0
-    for msg in api_messages:
-        if not isinstance(msg, dict):
-            continue
-        content = msg.get("content")
-        if not isinstance(content, list):
-            continue
-        new_content: Optional[list[Any]] = None
-        for part_idx, part in enumerate(content):
-            url = _extract_part_data_url(part)
-            if url is None:
-                continue
-            replacement = rewrite(part, url)
-            if replacement is None:
-                continue
-            if new_content is None:
-                new_content = list(content)
-            new_content[part_idx] = replacement
-            replaced += 1
-        if new_content is not None:
-            msg["content"] = new_content
+    for msg in api_messages:  # one message at a time: the same dict listed twice is seen as already rewritten
+        new_parts = {i: new for _, i, url in _iter_data_url_parts([msg]) if (new := rewrite(msg["content"][i], url)) is not None}
+        if new_parts:
+            msg["content"] = [new_parts.get(i, part) for i, part in enumerate(msg["content"])]
+            replaced += len(new_parts)
     return replaced
 
 
@@ -392,17 +344,10 @@ def parse_payload_limit_bytes(error_msg: str) -> Optional[int]:
     When a message states both the sent size and the cap (e.g. ``"18.5 MB exceeds 10 MB"``),
     the smaller valid size is the cap because 413 fires only when ``sent > cap``.
     """
-    if not isinstance(error_msg, str) or not error_msg:
+    if not isinstance(error_msg, str):
         return None
-    candidates: list[int] = []
-    for raw_num, raw_unit in _BYTE_SIZE_RE.findall(error_msg):
-        mult = _BYTE_UNIT_MULTIPLIERS.get(raw_unit.lower())
-        if not mult:
-            continue
-        size = int(float(raw_num) * mult)
-        if _PAYLOAD_LIMIT_MIN_BYTES <= size <= _PAYLOAD_LIMIT_MAX_BYTES:
-            candidates.append(size)
-    return min(candidates) if candidates else None
+    sizes = (int(float(num) * _BYTE_UNIT_MULTIPLIERS[unit[0].lower()]) for num, unit in _BYTE_SIZE_RE.findall(error_msg))
+    return min((size for size in sizes if _PAYLOAD_LIMIT_MIN_BYTES <= size <= _PAYLOAD_LIMIT_MAX_BYTES), default=None)
 
 
 def _water_fill_per_image_budget(
@@ -413,14 +358,12 @@ def _water_fill_per_image_budget(
 ) -> Optional[int]:
     """Per-image ceiling that fits ``lengths`` within ``total_budget`` without taxing small parts."""
     remaining = total_budget
-    pending = sorted(lengths)
-    for idx, size in enumerate(pending):
-        share = remaining // (len(pending) - idx)
-        if size <= share:
-            remaining -= size
-        else:
+    for count, size in zip(range(len(lengths), 0, -1), sorted(lengths)):
+        share = remaining // count
+        if size > share:
             target = max(min_per_image, min(_IMAGE_SHRINK_TARGET_BYTES, share))
-            return target if max(pending) > target else None
+            return target if max(lengths) > target else None
+        remaining -= size
     return None
 
 
@@ -437,40 +380,39 @@ def compute_payload_image_target_bytes(
     if not lengths:
         return None
     total_img = sum(lengths)
-    limit_bytes = parse_payload_limit_bytes(error_msg)
+    limit = parse_payload_limit_bytes(error_msg)
     # Even a small image can push a turn over a declared body cap; only apply the small-image
     # shortcuts when removing images wouldn't bring the serialized body back below the limit.
-    crosses_cap = limit_bytes is not None and total_serialized_bytes - total_img < limit_bytes <= total_serialized_bytes
+    crosses_cap = limit is not None and total_serialized_bytes - total_img < limit <= total_serialized_bytes
     if not crosses_cap and (
         total_img < _MIN_413_IMAGE_BYTES
         or (total_img < 1024 * 1024 and total_img < total_serialized_bytes * 0.15)
     ):
         return None
-    min_per_image = _MIN_413_PER_IMAGE_BYTES
-    if limit_bytes is not None:
-        non_image = max(0, total_serialized_bytes - total_img)
-        # Reserve 30% of the declared body limit for system prompt, tool schemas and JSON framing.
-        safe_body = int(limit_bytes * 0.70)
-        # Only skip shrinking when non-image bytes alone already reach the declared cap (not merely
-        # the 70% heuristic margin) while images fit comfortably on their own: when safe_body <=
-        # non_image < limit_bytes, shrinking the image can still fit the request under limit_bytes.
-        if non_image >= limit_bytes and total_img < safe_body:
-            return None
-        if not aggressive:
-            headroom = safe_body - non_image if non_image < safe_body else int((limit_bytes - non_image) * 0.85)
-            if crosses_cap and headroom > 0:
-                min_per_image = min(_MIN_413_PER_IMAGE_BYTES, max(16 * 1024, headroom // len(lengths)))
-            budget_from_cap = max(min_per_image * len(lengths), headroom)
-            total_budget = min(budget_from_cap, int(total_img * 0.65))
-        else:
-            if crosses_cap and limit_bytes > non_image:
-                min_per_image = min(_MIN_413_PER_IMAGE_BYTES, max(16 * 1024, int((limit_bytes - non_image) * 0.60) // len(lengths)))
-            total_budget = min(_AGGRESSIVE_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.40))
-    elif aggressive:
-        total_budget = min(_AGGRESSIVE_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.40))
+    budget = (min(_AGGRESSIVE_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.40)) if aggressive
+              else min(_DEFAULT_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.45)))
+    if limit is None:
+        return _water_fill_per_image_budget(lengths, budget)
+    non_image = max(0, total_serialized_bytes - total_img)
+    # Reserve 30% of the declared body limit for system prompt, tool schemas and JSON framing.
+    safe_body = int(limit * 0.70)
+    # Only skip shrinking when non-image bytes alone already reach the declared cap (not merely
+    # the 70% heuristic margin) while images fit comfortably on their own: when safe_body <=
+    # non_image < limit, shrinking the image can still fit the request under the limit.
+    if non_image >= limit and total_img < safe_body:
+        return None
+    if aggressive:
+        room = int((limit - non_image) * 0.60)
+        has_room = limit > non_image
     else:
-        total_budget = min(_DEFAULT_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.45))
-    return _water_fill_per_image_budget(lengths, total_budget, min_per_image=min_per_image)
+        room = safe_body - non_image if non_image < safe_body else int((limit - non_image) * 0.85)
+        has_room = room > 0
+    min_per_image = _MIN_413_PER_IMAGE_BYTES
+    if crosses_cap and has_room:
+        min_per_image = min(min_per_image, max(_CROSSED_CAP_MIN_PER_IMAGE_BYTES, room // len(lengths)))
+    if not aggressive:
+        budget = min(max(min_per_image * len(lengths), room), int(total_img * 0.65))
+    return _water_fill_per_image_budget(lengths, budget, min_per_image=min_per_image)
 
 
 # ---------------------------------------------------------------------------
@@ -485,14 +427,8 @@ def snapshot_image_urls(api_messages: list[Any]) -> dict[tuple[int, int], str]:
 
 def collect_image_url_replacements(before: dict[tuple[int, int], str], api_messages: list[Any]) -> dict[str, str]:
     """Map ``original_url -> new_url`` for every inline image part replaced since ``before``."""
-    if not before:
-        return {}
-    replacements: dict[str, str] = {}
-    for m_idx, p_idx, new_url in _iter_data_url_parts(api_messages):
-        orig_url = before.get((m_idx, p_idx))
-        if orig_url and orig_url != new_url:
-            replacements[orig_url] = new_url
-    return replacements
+    after = snapshot_image_urls(api_messages)
+    return {before[at]: url for at, url in after.items() if before.get(at) and before[at] != url}
 
 
 def _route_cache_key(agent: Any) -> _RouteKey:
@@ -536,38 +472,29 @@ def record_shrunk_image_replacements(
         return
     cache = _get_shrunk_image_cache(agent)
     if cache is None:
-        cache = OrderedDict()
-        agent._shrunk_image_cache = cache
+        cache = agent._shrunk_image_cache = OrderedDict()
     rkey = _route_cache_key(agent)
+    # In use now. Each is moved to the MRU end, so eviction from the LRU front never reaches one.
     protected: set[_ShrinkCacheKey] = set()
+
+    def protect(key: _ShrinkCacheKey) -> None:
+        cache.move_to_end(key)
+        protected.add(key)
+
     for orig_url, shrunk_url in replacements.items():
         if not orig_url or not shrunk_url or orig_url == shrunk_url:
             continue
         # If pass 2 further shrank a pass-1 result, update the original key in place without
         # inserting a dead intermediate pass-1 key that would consume cache slots and evict live entries.
-        chained = False
-        for existing_key, existing_val in list(cache.items()):
-            if existing_key[0] == rkey and existing_val == orig_url:
-                cache[existing_key] = shrunk_url
-                cache.move_to_end(existing_key)
-                protected.add(existing_key)
-                chained = True
-        if not chained:
-            entry_key = (rkey, _url_digest(orig_url))
-            cache[entry_key] = shrunk_url
-            cache.move_to_end(entry_key)
-            protected.add(entry_key)
-    if active_urls:
-        active_set = {u for u in active_urls if isinstance(u, str) and u}
-        active_digests = {_url_digest(u) for u in active_set}
-        for existing_key, existing_val in list(cache.items()):
-            if existing_key[0] == rkey and (existing_key[1] in active_digests or existing_val in active_set):
-                cache.move_to_end(existing_key)
-                protected.add(existing_key)
-    # Every protected entry was moved to the MRU end above, so popping from the LRU front
-    # never evicts an entry in ``protected`` while keeping size bounded at ``max_entries``.
-    max_entries = max(_SHRUNK_IMAGE_CACHE_MAX, len(protected))
-    while len(cache) > max_entries:
+        chained = [key for key, url in cache.items() if key[0] == rkey and url == orig_url]
+        for key in chained or [(rkey, _url_digest(orig_url))]:
+            cache[key] = shrunk_url
+            protect(key)
+    active = {u for u in active_urls or () if isinstance(u, str) and u}
+    digests = {_url_digest(u) for u in active}
+    for key in [key for key, url in cache.items() if key[0] == rkey and (key[1] in digests or url in active)]:
+        protect(key)
+    while len(cache) > max(_SHRUNK_IMAGE_CACHE_MAX, len(protected)):
         cache.popitem(last=False)
 
 
@@ -627,6 +554,23 @@ def _decode_pixels(data_url: str) -> Optional[tuple[int, int]]:
         return None
 
 
+def _reencoded(url: str, resize_fn: Callable[..., Optional[str]], **resize_kwargs: Any) -> Optional[str]:
+    """*url*'s image run through ``resize_fn``, which reads it from a file; None when it could not help."""
+    header, _, data = url.partition(",")
+    mime = _data_url_mime(header)
+    raw = base64.b64decode(data)
+    tmp = tempfile.NamedTemporaryFile(
+        prefix="hermes_shrink_", suffix=_IMAGE_SUFFIX_BY_MIME.get(mime, ".jpg"), delete=False
+    )
+    try:
+        tmp.write(raw)
+        tmp.close()
+        return resize_fn(Path(tmp.name), mime_type=mime, **resize_kwargs)
+    finally:
+        with contextlib.suppress(Exception):
+            Path(tmp.name).unlink(missing_ok=True)
+
+
 def _shrink_data_url(
     url: str,
     *,
@@ -643,52 +587,24 @@ def _shrink_data_url(
     effective_target = _effective_target_bytes(target_bytes)
     if not isinstance(url, str) or not url.startswith("data:"):
         return None, False
-    triggered_by = "bytes" if len(url) > effective_target else None  # over byte budget
-    if triggered_by is None:
-        # Bytes fine; check pixels against the provider cap (tiny bytes, huge pixels).
-        dims = _decode_pixels(url)
-        if dims is None or max(dims) <= max_dimension:
-            return None, False
-        triggered_by = "dimension"
+    over_bytes = len(url) > effective_target
+    if not over_bytes and ((dims := _decode_pixels(url)) is None or max(dims) <= max_dimension):
+        return None, False  # bytes fine, and pixels within the provider cap (tiny bytes can hold huge pixels)
+    extra = {"force_jpeg": True} if force_jpeg else {}
     try:
-        header, _, data = url.partition(",")
-        mime = _data_url_mime(header)
-        raw = base64.b64decode(data)
-        tmp = tempfile.NamedTemporaryFile(
-            prefix="hermes_shrink_", suffix=_IMAGE_SUFFIX_BY_MIME.get(mime, ".jpg"), delete=False
-        )
-        try:
-            tmp.write(raw)
-            tmp.close()
-            resize_kwargs: dict[str, Any] = {
-                "mime_type": mime,
-                "max_base64_bytes": effective_target,
-                "max_dimension": max_dimension,
-            }
-            if force_jpeg:
-                resize_kwargs["force_jpeg"] = True
-            resized = resize_fn(Path(tmp.name), **resize_kwargs)
-        finally:
-            with contextlib.suppress(Exception):
-                Path(tmp.name).unlink(missing_ok=True)
+        resized = _reencoded(url, resize_fn, max_base64_bytes=effective_target, max_dimension=max_dimension, **extra)
         if not resized:
             return None, True  # Pillow couldn't help
         new_dims = _decode_pixels(resized)
-        if triggered_by == "bytes":
-            # Byte budget is binding — bytes must shrink; and the resizer may return an
-            # over-cap blob (long side freezes at the 64px short-side floor) → still 400.
-            ok = len(resized) < len(url) and (new_dims is None or max(new_dims) <= max_dimension)
-        elif new_dims is not None:
-            # Dimension cap is binding: accept a byte-larger re-encode if now within cap.
-            ok = max(new_dims) <= max_dimension
-        else:
-            # Can't verify dimensions: fall back to the bytes-must-shrink gate so we never
-            # accept an unverifiable byte-larger blob.
-            ok = len(resized) < len(url)
-        return (resized, False) if ok else (None, True)
     except Exception as exc:
         logger.warning("image-shrink recovery: re-encode failed — %s", exc)
-        return None, triggered_by is not None
+        return None, True
+    # The resizer may return an over-cap blob (long side freezes at the 64px short-side floor) → still 400.
+    within_cap = new_dims is None or max(new_dims) <= max_dimension
+    # A dimension-triggered shrink may grow in bytes, but only when its new dimensions can be verified.
+    must_lose_bytes = over_bytes or new_dims is None
+    ok = within_cap and (len(resized) < len(url) or not must_lose_bytes)
+    return (resized, False) if ok else (None, True)
 
 
 def try_shrink_image_parts_in_messages(
@@ -760,3 +676,23 @@ def try_shrink_image_parts_in_messages(
         )
         return False
     return changed_count > 0
+
+
+# Re-exports, resolved on first use so importing the index stays light. In-repo callers import these names
+# from their defining module: a process that outlived the update may hold a copy of this module from before
+# the re-exports existed, and a name imported through it would fail there.
+_REEXPORTS: dict[str, str] = {
+    **dict.fromkeys((
+        "DEFAULT_IMAGE_TOKEN_COST", "bind_image_token_cost", "calibrate_from_usage", "current_image_token_cost",
+        "image_cost_context", "learned_image_token_cost",
+    ), "agent.compaction.context_accounting"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    module = _REEXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value

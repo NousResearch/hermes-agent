@@ -2,7 +2,6 @@
 
 import asyncio
 import time
-from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -64,7 +63,7 @@ def test_real_retry_producers_keep_final_failure_and_persistence(tmp_path, monke
     agent = Agent()
     agent.status_callback = TurnRunner(gateway, ctx)._status_callback_sync
     monkeypatch.setattr(run, "safe_schedule_threadsafe", lambda coro, *a, **k: asyncio.run(coro))
-    setattr(agent, empty_response_guard._STREAK_COST_ATTR, Decimal("1.25"))
+    setattr(agent, empty_response_guard._STREAK_TOKENS_ATTR, 1_250)
     messages = []
     final = _terminal_empty(agent, SimpleNamespace(), "stop", messages)
     assert bool(sent) is enabled
@@ -78,8 +77,8 @@ def test_real_retry_producers_keep_final_failure_and_persistence(tmp_path, monke
     with patch("agent.nous_rate_guard.active_nous_cooldown", return_value=NousCooldown(time.time() + 60)), \
          patch("hermes_cli.anon_auth.apply_model_switch"), \
          patch("hermes_cli.anon_auth.route_is_welcome_host", return_value=False):
-        verdict = nous_rate_limit_guard(agent, _retry=SimpleNamespace(), api_messages=[], messages=[],
-            conversation_history=[], active_system_prompt="", retry_count=0, compression_attempts=0, api_call_count=0)
+        verdict = nous_rate_limit_guard(agent, _retry=SimpleNamespace(), messages=[],
+            conversation_history=[], retry_count=0, compression_attempts=0, api_call_count=0)
     assert bool(sent) is enabled
     assert verdict.result["failed"] and agent.persisted
     assert "/retry" in verdict.result["final_response"]

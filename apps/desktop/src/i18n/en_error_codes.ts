@@ -4,6 +4,11 @@ type ThreadCopy = Translations['assistant']['thread']
 
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const enErrorCodes: ThreadCopy['errorCodes'] = {
+  compression_deferred: {
+    title: 'This chat has to be summarized first',
+    body: 'Hermes shortens a long chat before it can answer. Nothing is lost. Send your message again in a moment.',
+    bodyNoRetry: 'Some tools may have run. Check their results before continuing.'
+  },
   auth: {
     title: provider => `${provider} rejected your API key`,
     body: () => 'The saved key is invalid or was revoked. Update it, then send your message again.'
@@ -125,6 +130,14 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
   launch_credentials_unavailable: {
     title: "This chat's API key changed",
     body: 'This chat started with an API key that has since changed or been removed, so your message was not sent. An open chat never switches to a different key on its own. Start a new session to use your current key.'
+  },
+  local_model_not_found: {
+    title: (_provider, model) => `${model || 'This local model'} wasn't found on this computer`,
+    body: 'It may have been deleted, or its name mistyped. Your message was not sent to any model. Choose another model.'
+  },
+  local_pick_pending: {
+    title: "The switch to the local model isn't finished",
+    body: 'Your message was not sent to any model. Retry to finish the switch and confirm it if asked, or pick another model.'
   },
   local_runtime_unavailable: {
     title: "Can't reach the local model server",

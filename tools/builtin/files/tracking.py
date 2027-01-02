@@ -5,9 +5,10 @@ Per task_id ``_read_tracker`` stores read-UX bookkeeping only: ``last_key`` /
 ``consecutive`` (loop detection; reset by any OTHER tool call), ``read_history``
 (diagnostics), ``dedup`` (key -> file metadata; survives context compression),
 ``dedup_generation_reads`` (keys whose full content was served since the last
-compaction boundary), ``dedup_hits`` (stub-loop breaker), ``read_coverage``
-(per resolved path: line ranges paged at one file version), and ``not_found``
-(short-TTL negative cache).
+compaction boundary), ``dedup_continuations`` (key -> where a truncated read
+stopped, so its stub names the ``next_offset``), ``dedup_hits`` (stub-loop
+breaker), ``read_coverage`` (per resolved path: line ranges paged at one file
+version), and ``not_found`` (short-TTL negative cache).
 
 Staleness, whole-file baselines, blind-patch markers, cross-agent writer claims,
 and per-path locks live in ``tools/builtin/files/state.py::FileLedger``.
@@ -28,7 +29,7 @@ from agent.coding_context import project_facts_for
 from agent.verification_evidence import mark_workspace_edited
 from terminal_backends.hosted_scope import current_sandbox_key, hosted_scope
 from terminal_backends.workspace_paths import _authoritative_workspace_root, _resolve_path_for_task
-from tools.builtin.files.state import _evict_oldest
+from tools.builtin.files.state import _evict_oldest, get_ledger
 
 logger = logging.getLogger("tools.builtin.files.tool")
 
@@ -84,7 +85,7 @@ def _task_data(task_id: str) -> dict:
         task_id,
         {"last_key": None, "consecutive": 0, "read_history": set()},
     )
-    for key in ("dedup", "dedup_hits", "read_coverage"):
+    for key in ("dedup", "dedup_continuations", "dedup_hits", "read_coverage"):
         task_data.setdefault(key, {})
     task_data.setdefault("dedup_generation_reads", set())
     return task_data
@@ -124,6 +125,13 @@ def _cap_read_tracker_data(task_data: dict) -> None:
         container = task_data.get(key)
         if container is not None and len(container) > cap:
             _evict_oldest(container, cap)
+    # Continuations are trimmed to the keys ``dedup`` still holds, never FIFO on their
+    # own: a write leaves a stale one behind and a re-read keeps its old position, so
+    # independent eviction could drop the hint of a read that still stubs.
+    conts, dedup = task_data.get("dedup_continuations"), task_data.get("dedup") or {}
+    if conts and len(conts) > _DEDUP_CAP:
+        for key in [k for k in conts if k not in dedup]:
+            del conts[key]
 
 
 def _resolved_or_none(filepath: str, task_id: str) -> str | None:
@@ -184,7 +192,7 @@ def is_programmatic_read() -> bool:
     return _programmatic_read.get()
 
 
-def _dedup_lookup(task_id: str, dedup_key: tuple) -> tuple[dict, object, bool]:
+def _dedup_lookup(task_id: str, dedup_key: tuple) -> tuple[dict, tuple | None, bool]:
     """``(task_data, cached_version, stub_eligible)`` for a read."""
     with _read_tracker_lock:
         task_data = _task_data(task_id)
@@ -196,13 +204,17 @@ def _dedup_lookup(task_id: str, dedup_key: tuple) -> tuple[dict, object, bool]:
 
 
 def _note_read_served(task_data: dict, dedup_key: tuple, path: str, offset: int, limit: int,
-                      content: str | None = None) -> tuple[int, dict]:
+                      content: str | None = None, continuation: dict | None = None) -> tuple[int, dict]:
     """Record that a read's content was served; returns ``(consecutive count, dedup map)``.
     The loop key includes the served text, so a region whose content changed between reads is not a repeat."""
     if _programmatic_read.get():
         return 1, {}
     task_data["dedup_hits"].pop(dedup_key, None)
     task_data["dedup_generation_reads"].add(dedup_key)
+    if continuation:
+        task_data["dedup_continuations"][dedup_key] = continuation
+    else:
+        task_data["dedup_continuations"].pop(dedup_key, None)
     return _bump_consecutive(task_data, ("read", path, offset, limit, hash(content))), task_data["dedup"]
 
 
@@ -223,7 +235,10 @@ def reset_file_dedup(task_id: str | None = None):
 
     Preserves ``dedup`` metadata and every ledger view. A view whose file changed since is what
     makes the next patch warn and write_file refuse; dropping it here would silence that patch.
+    Only what earlier turns saw stops allowing whole-file writes (``FileLedger.history_dropped``).
     """
+    if task_id:
+        get_ledger().history_dropped(task_id)
     with _read_tracker_lock:
         if task_id:
             targets = [_read_tracker[task_id]] if _read_tracker.get(task_id) else []
@@ -280,6 +295,23 @@ def _file_metadata(resolved: str) -> tuple | None:
         return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
     except OSError:
         return None
+
+
+# Two writes this close together can carry the same timestamps: some filesystems count in steps of 2 s.
+_FILE_CLOCK_STEP_NS = 2_000_000_000
+
+
+def _dedup_version(snapshot: tuple) -> tuple:
+    """What a later read must match to be "unchanged": the metadata, and the digest too when the file had just
+    been written, because another write in the same clock step would not move the metadata."""
+    settled = time.time_ns() - max(snapshot[3], snapshot[4]) > _FILE_CLOCK_STEP_NS
+    return snapshot[:-1] if settled else snapshot
+
+
+def _is_unchanged(resolved: str, cached: tuple | None, metadata: tuple | None) -> bool:
+    if cached is None or metadata is None:
+        return False
+    return cached == metadata or (cached[:-1] == metadata and _file_version(resolved) == cached)
 
 
 def _file_version(resolved: str) -> tuple | None:

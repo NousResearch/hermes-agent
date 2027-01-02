@@ -1,0 +1,18 @@
+name: pulado-arcade-studio
+title: Pulado Arcade Studio
+repo: https://github.com/PeacekeeperMCP/pulado-arcade-studio-mcp
+sha: e579365b91f609066691a971e56dde7032541f87
+version: "1.0.1"
+description: "Pulado Arcade Studio's hosted MCP server (Streamable HTTP at https://www.pulado.com/mcp): browse games, apply templates, edit player/enemy/level/power-up specs and gameplay mods, wire built-in or AI-generated sprites and music, play-test drafts in a browser, and publish live pulado.app links (35 tools). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted-only connector with no local code. Prompts, game specs and messages go to www.pulado.com, a closed-source service run by Peacekeeper Enterprises, LLC; sign-in uses its Supabase authorization server and Hermes stores the token. Tools can replace or reset a game's spec, attach finished media while checking job status, run browser checks, spend credits on art, music and the builder agent, and publish public pulado.app games. Free to start; paid plans from $10/mo. Hermes asks before every call by default, reads included, and refuses unattended calls without a grant. The tools are served at run time and are not covered by the pinned commit."
+maintainer: PeacekeeperMCP
+tier: community
+category: tools
+docs_url: https://www.pulado.com/connect
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

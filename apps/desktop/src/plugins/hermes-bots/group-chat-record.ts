@@ -14,11 +14,13 @@ export function durableGroupChatRoom(room: GroupChat): DurableGroupChat {
     externalCursors: room.externalCursors || {},
     members: Array.isArray(room.members) ? room.members : [],
     roomId: typeof room.roomId === 'string' && room.roomId ? room.roomId : null,
+    sharedName: room.sharedName || undefined,
     engine: stickyGroupEngine(room).engine,
     image: room.image || null,
     rosterOrder: room.rosterOrder,
     pinned: room.pinned,
     sectionId: room.sectionId ?? null,
+    unseated: room.unseated?.length ? room.unseated : undefined,
     syncRevision: Math.max(0, Number(room.syncRevision || 0))
   }
 }
@@ -38,11 +40,13 @@ export function hydrateDurableGroupChatRoom(room: DurableGroupChat): DurableGrou
     externalCursors: objectOrEmpty(room.externalCursors),
     members: Array.isArray(room.members) ? room.members : [],
     roomId: typeof room.roomId === 'string' && room.roomId ? room.roomId : null,
+    sharedName: room.sharedName || undefined,
     engine: stickyGroupEngine(room).engine,
     image: typeof room.image === 'string' && room.image ? room.image : null,
     rosterOrder: Number.isFinite(room.rosterOrder) ? room.rosterOrder : undefined,
     pinned: Boolean(room.pinned),
     sectionId: room.sectionId ?? null,
+    unseated: room.unseated?.length ? room.unseated : undefined,
     syncRevision: Math.max(0, Number(room.syncRevision || 0))
   }
 }

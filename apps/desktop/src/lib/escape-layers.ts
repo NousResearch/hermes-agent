@@ -23,6 +23,9 @@ export const ESCAPE_PRIORITY = {
   // closes anything opened over it first.
   splash: 5,
   narrowOverlay: 10,
+  // A pane grown over the layout (tree/expanded-pane.ts): Esc restores its size before it closes
+  // the sheet the pane may be in.
+  expandedPane: 15,
   layoutEdit: 20,
   zoneEditor: 30,
   overlay: 40,

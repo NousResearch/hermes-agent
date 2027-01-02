@@ -1018,3 +1018,12 @@ def test_boot_prices_the_engine_it_serves(tmp_path, monkeypatch):
     assert priced == [(vulkan, "b1")]
     assert capped == ["b1"]  # the residency cap prices the draft only where this engine loads it
     assert bootstrap.serving_engine() is None  # a failed boot serves nothing
+
+
+def test_detection_order_puts_configured_ports_before_the_newer_default(monkeypatch):
+    from hermes_cli.local_runtime import detect
+
+    probed: list[int] = []
+    monkeypatch.setattr(detect, "probe_port", lambda port: probed.append(port))
+    assert detect.detect_server((8081,)) is None
+    assert probed == [8080, 8081, 9931]

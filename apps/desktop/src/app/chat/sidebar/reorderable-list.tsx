@@ -144,7 +144,7 @@ export function ReorderableList({
 }: {
   children: React.ReactNode
   ids: string[]
-  onReorder: (ids: string[]) => void
+  onReorder?: (ids: string[]) => void
   outside?: OutsideDrop
   sensors?: ReturnType<typeof useSensors>
 }) {
@@ -242,7 +242,7 @@ export function ReorderableList({
       return
     }
 
-    if (!overItem || active.id === overItem.id) {
+    if (!onReorder || !overItem || active.id === overItem.id) {
       return
     }
 
@@ -268,7 +268,11 @@ export function ReorderableList({
       onDragStart={handleDragStart}
       sensors={sensors}
     >
-      <SortableContext items={items.current} strategy={verticalListSortingStrategy}>
+      <SortableContext
+        disabled={{ draggable: false, droppable: !onReorder }}
+        items={items.current}
+        strategy={verticalListSortingStrategy}
+      >
         {children}
       </SortableContext>
     </DndContext>
@@ -312,9 +316,12 @@ export function useSortableBindings(id: string) {
  * fixed on the keyboard side). Gate the shell's own `onPointerDown` with this
  * BEFORE its `[data-reorder-handle], [data-row-actions]` exclusion — that
  * selector walks the DOM, where a portal's content has neither marker.
+ *
+ * A finger's press is the list's scroll, never the row's drag: armed on touch,
+ * a few pixels of a swipe lift the row before the browser takes the pan.
  */
 export function shellOwnsPress(event: React.PointerEvent<HTMLElement>) {
   const target = event.target
 
-  return target instanceof Node && event.currentTarget.contains(target)
+  return event.pointerType !== 'touch' && target instanceof Node && event.currentTarget.contains(target)
 }

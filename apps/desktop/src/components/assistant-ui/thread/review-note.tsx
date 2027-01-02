@@ -160,25 +160,17 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
       <span className="tool-memory-legendary-glyph review-entrance-glyph flex h-(--conversation-line-height) w-3.5 shrink-0 items-center justify-center">
         <ToolIcon className="text-(--tool-memory-legendary-icon)" name="brain" size="0.875rem" />
       </span>
-      <span
-        className={cn(
-          SCAFFOLD_LABEL_CLASS,
-          'tool-memory-legendary-title review-entrance-title shrink-0 text-transparent'
-        )}
-        ref={titleRef}
-      >
-        {label}
-      </span>
-      {detail && (
+      {/* One run of text: a long detail goes on under its title, not in a column beside it. */}
+      <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 wrap-anywhere')}>
         <span
-          className={cn(
-            SCAFFOLD_LABEL_CLASS,
-            'tool-memory-legendary-meta review-entrance-detail min-w-0 wrap-anywhere'
-          )}
+          className="tool-memory-legendary-title review-entrance-title me-0.5 inline-block max-w-full text-transparent"
+          ref={titleRef}
         >
-          {detail}
+          {label}
         </span>
-      )}
+        {/* A real space, so that a copied note keeps the two apart. */}
+        {detail && <> <span className="tool-memory-legendary-meta review-entrance-detail">{detail}</span></>}
+      </span>
       {memoryReview && (
         <Button
           className="shrink-0 self-center"

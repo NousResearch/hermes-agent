@@ -7,6 +7,7 @@ import { ROLLBACK_DOCS_URL } from '@/lib/docs'
 import { $desktopBoot } from '@/store/boot'
 import { $notifications } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
+import { fakeLocalAgent } from '@/test/fake-local-agent'
 
 import { BootFailureOverlay, StartupOverlay } from './boot-failure-overlay'
 
@@ -107,6 +108,31 @@ describe('BootFailureOverlay', () => {
         expect(screen.queryByRole('button', { name: /^close$/i })).toBeNull()
       }
     } finally {
+      restore()
+    }
+  })
+
+  it('retries the boot once a broken local agent is removed on Light', async () => {
+    const reload = vi.fn()
+    const resetBootstrap = vi.fn(async () => ({ ok: true }))
+    const originalLocation = Object.getOwnPropertyDescriptor(window, 'location')!
+    Object.defineProperty(window, 'location', { configurable: true, value: { ...window.location, reload } })
+    const agent = fakeLocalAgent({ status: 'damaged' })
+    const restore = stubDesktop(
+      { ...remoteToken, mode: 'local' },
+      { localAgent: agent.bridge, remoteOnlyBackend: true, resetBootstrap }
+    )
+
+    try {
+      render(<BootFailureOverlay />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+      expect(resetBootstrap).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+      await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+      expect(resetBootstrap).toHaveBeenCalledOnce()
+    } finally {
+      cleanup()
+      Object.defineProperty(window, 'location', originalLocation)
       restore()
     }
   })
@@ -298,6 +324,31 @@ describe('BootFailureOverlay', () => {
       expect(logout).toHaveBeenCalledTimes(1)
       expect(logout).toHaveBeenCalledWith(gatewayUrl)
       expect(login).toHaveBeenCalledTimes(1)
+    } finally {
+      restore()
+    }
+  })
+
+  it.each([
+    ['The remote Hermes machine uses OAuth, but you are not signed in.', true],
+    ['[object Object]', false]
+  ])('with the session still shown connected, "%s" offers the direct sign-in: %s', async (error, offered) => {
+    const restore = stubDesktop(
+      {
+        ...remoteToken,
+        remoteAuthMode: 'oauth',
+        remoteOauthConnected: true,
+        remoteTokenSet: false,
+        remoteUrl: 'http://100.116.104.53:9191'
+      },
+      { probeConnectionConfig: vi.fn().mockResolvedValue({ providers: [{ id: 'basic', type: 'password' }] }) }
+    )
+
+    try {
+      $desktopBoot.set({ ...$desktopBoot.get(), error, phase: 'renderer.error', running: false, visible: true })
+      render(<BootFailureOverlay />)
+      await screen.findByRole('button', { name: /retry/i })
+      expect(screen.queryByRole('button', { name: /sign out & sign in/i }) !== null).toBe(offered)
     } finally {
       restore()
     }

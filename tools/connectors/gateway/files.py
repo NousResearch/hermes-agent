@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import copy
 import fnmatch
+import logging
+import sqlite3
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from gateway.session_context import bound_session_key
+from tools.connectors.event_inbox import event_inbox, inbox_path
 from tools.user_device.transfer import device_transfer, device_transfers_available
 from tools.connectors.gateway.client import agent_off, agent_off_result, return_to_args
 from agent.outbound_files import OutboundFileError, UploadScan
@@ -23,14 +28,17 @@ from tools.connectors.gateway.file_storage import entries, scan, stage, upload_f
 from tools.connectors.gateway.merge import UNANSWERED_SEND, CallTrace, PlannedCall
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.connectors.gateway.wire import CONNECTOR_FILE_MAX_BYTES
+from tools.managed_gateway_identity import calling_profile
 from tools.user_device.routes import DeviceRequestError
 
+logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class FileSchema:
     schema: dict
     downloadable: bool | None
     expires: float
+    needs_chat: bool
 
     @property
     def properties(self) -> dict:
@@ -45,23 +53,25 @@ _FILE_INPUTS: dict[str, FileSchema] = {}
 _LOCK = threading.Lock()
 
 
-def _remember(name: str, schema: dict, downloadable: bool | None) -> FileSchema:
+def _remember(name: str, schema: dict, downloadable: bool | None, requires_context: Sequence[str] | None) -> FileSchema:
+    needs_chat = "chat" in (requires_context or ())
     with _LOCK:
         previous = _FILE_INPUTS.get(name)
-        if previous and previous.expires > time.monotonic() and previous.schema == schema and downloadable is None:
+        if (previous and previous.expires > time.monotonic() and previous.schema == schema and downloadable is None
+                and previous.needs_chat == needs_chat):
             return previous
         if len(_FILE_INPUTS) >= 512:
             _FILE_INPUTS.pop(next(iter(_FILE_INPUTS)))
-        value = FileSchema(schema, downloadable, time.monotonic() + 300)
+        value = FileSchema(schema, downloadable, time.monotonic() + 300, needs_chat)
         _FILE_INPUTS[name] = value
         return value
 
 
 def model_parameters(name: str, input_schema: Any, downloadable: bool | None = None,
-                     task_id: str | None = None) -> dict[str, Any]:
+                     task_id: str | None = None, *, requires_context: Sequence[str] | None) -> dict[str, Any]:
     if not isinstance(input_schema, dict):
         return {}
-    spec = _remember(name, input_schema, downloadable)
+    spec = _remember(name, input_schema, downloadable, requires_context)
     params = model_schema(input_schema)
     if spec.add_target:
         params.setdefault("properties", {})["pull_to"] = {
@@ -85,11 +95,29 @@ def _schema(client, plan: PlannedCall) -> FileSchema | None:
     candidates = vendor_slug_candidates(parsed.connector, parsed.tool)
     found = client.schemas(list(candidates))
     if row := next((found["schemas"][slug] for slug in candidates if slug in found["schemas"]), None):
-        return _remember(plan.name, row["input_schema"], row.get("file_downloadable"))
+        return _remember(plan.name, row["input_schema"], row.get("file_downloadable"), row.get("requires_context"))
     if set(candidates).isdisjoint(found["not_found"]):
         raise ToolGatewayError("The gateway did not say whether this account may use this tool. Retry the call "
                                "once; if it repeats, access may have been removed.", code="POLICY_UNAVAILABLE")
     return None
+
+
+def _chat_id() -> str:
+    """The random ID of the calling chat, saved before the call that carries it; "none" outside a chat."""
+    if not (session_key := bound_session_key()):
+        return "none"
+    try:
+        return event_inbox(inbox_path()).chat_id_for(calling_profile(), session_key)
+    except (sqlite3.Error, OSError) as exc:
+        raise ToolGatewayError("Hermes could not save which chat this call belongs to, so it was not sent.",
+                               code="CHAT_NOT_SAVED") from exc
+
+
+def _triggers_may_have_changed() -> None:
+    try:
+        event_inbox(inbox_path()).ask_again()
+    except (sqlite3.Error, OSError):
+        logger.exception("the gateway was not told that a trigger may have changed")
 
 
 @dataclass(frozen=True)
@@ -205,11 +233,12 @@ def prepare(client, plan: PlannedCall, task: str, stack: ExitStack) -> PreparedC
     if native:
         args["materialize"] = True
     sources = [_source(f, task, device) for f in fields if f.kind == "upload"]
+    chat = _chat_id() if spec.needs_chat else None  # before the uploads: without it nothing is sent
     requests = [_request(plan, source) for source in sources]
     for index, (source, request) in enumerate(zip(sources, requests, strict=True)):
         with after_gateway_answer(index > 0):  # an earlier input's staging was answered
             _parent(args, source.field)[source.field.path[-1]] = _upload(client, request, source, device)
-    return PreparedCall(replace(plan, arguments=args), target, device, tuple(p for s in sources for p in s.skipped),
+    return PreparedCall(replace(plan, arguments=args, chat=chat), target, device, tuple(p for s in sources for p in s.skipped),
                         staged=bool(sources))
 
 
@@ -291,8 +320,12 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, 
             return results
         for slot, call in runnable:
             traces[slot].staging_answered = call.staged
-        remote = client.execute([call.plan for _, call in runnable], before_send=before_send,
-                                traces=[traces[slot] for slot, _ in runnable], **return_to_args())
+        try:
+            remote = client.execute([call.plan for _, call in runnable], before_send=before_send,
+                                    traces=[traces[slot] for slot, _ in runnable], **return_to_args())
+        finally:
+            if any(call.plan.chat for _, call in runnable):
+                _triggers_may_have_changed()
         for (slot, call), result in zip(runnable, remote or ()):
             try:
                 saved = save_outputs(client, result, call.target, call.device, task)

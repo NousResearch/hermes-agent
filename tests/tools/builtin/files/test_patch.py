@@ -2,12 +2,14 @@
 
 import json
 import os
-from unittest.mock import patch
+import subprocess
+from unittest.mock import Mock, patch
 
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from terminal_backends.device import DeviceEnvironment
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.tool import patch_tool, read_file_tool
@@ -19,6 +21,7 @@ from tools.builtin.files.v4a import (
     parse_v4a_patch,
     patch_shape,
 )
+from tui_gateway.ws import _sanitize_ws_text
 
 
 def _j(raw: str) -> dict:
@@ -258,6 +261,72 @@ def test_edits_far_apart_leave_the_lines_between_untouched(tmp_path, mode):
         res = apply_v4a_operations(ops_list, fops)
     assert res.success is True, res.error
     assert target.read_bytes() == original.replace(b"MARK\n", b"UPDATED\ninsert\n")
+
+
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+@pytest.mark.parametrize("enc", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("nl", ["\r\n", "\n"], ids=["crlf", "lf"])
+def test_edits_keep_a_bom_marked_utf16_file_utf16(tmp_path, monkeypatch, native, enc, nl):
+    """A byte-order mark names the encoding, so patch, V4A and write_file all write the file back in it."""
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    p = tmp_path / "script.ps1"
+    # The U+FEFF after the mark is data; "č" + LF in UTF-16BE is 01 0D 00 0A, which has no CR.
+    p.write_bytes(f"\ufeff\ufeffWrite-Host 'héllo'{nl}Write-Host 'č'{nl}".encode(enc))
+    r = ops.patch_replace(str(p), "Write-Host 'héllo'", "Echo 'hi'")
+    assert r.success, r.error
+    assert p.read_bytes() == f"\ufeff\ufeffEcho 'hi'{nl}Write-Host 'č'{nl}".encode(enc)
+    r = ops.patch_v4a(_make_v4a_update(str(p), ["Write-Host 'č'"], ["Echo 'č'"]))
+    assert r.success, r.error
+    assert p.read_bytes() == f"\ufeff\ufeffEcho 'hi'{nl}Echo 'č'{nl}".encode(enc)
+    w = ops.write_file(str(p), "one\ntwo č\n")
+    assert w.error is None and w.verified
+    assert p.read_bytes() == f"\ufeffone{nl}two č{nl}".encode(enc)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("enc", ["utf-16-le", "utf-16-be"])
+def test_utf16_file_on_a_desktop_device_is_never_damaged(tmp_path, monkeypatch, enc):
+    """``device.exec`` stdin is a JSON string and the socket replaces lone surrogates, so UTF-16 bytes
+    cannot cross it: write_file converts to readable UTF-8 and patch leaves the file alone."""
+    def request(method, params, **_kw):
+        assert method == "device.exec"
+        sent = json.loads(_sanitize_ws_text(json.dumps(params, ensure_ascii=False)))
+        ran = subprocess.run(["bash", "-c", sent["command"]], input=(sent.get("stdin") or "").encode("utf-8"),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, check=False)
+        return {"output": ran.stdout.decode("utf-8", "replace"), "exit_code": ran.returncode}
+
+    route = Mock(descriptor={"os": "linux", "cwd": str(tmp_path), "temp_dir": str(tmp_path)}, request=request)
+    route.grants.standing.return_value = "grant"
+    ops = ShellFileOperations(DeviceEnvironment(route, cwd="", timeout=60))
+    p = tmp_path / "script.ps1"
+    original = "\ufeffold é\r\n".encode(enc)
+    p.write_bytes(original)
+    assert ops.patch_replace(str(p), "old", "new").error
+    assert p.read_bytes() == original
+    assert "re-encode it as UTF-8" in ops.read_file(str(p)).hint
+    w = ops.write_file(str(p), "new é\n")
+    assert w.error is None and w.verified
+    assert p.read_bytes().decode("utf-8").split() == ["new", "é"]
+
+
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+def test_utf16_is_kept_only_when_the_mark_is_certain(tmp_path, monkeypatch, native):
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    p = tmp_path / "guess.txt"
+    # Markless UTF-16 is only a guess, and FF FE 00 00 is a UTF-32 mark: both are written as UTF-8.
+    for raw in ("plain text\n".encode("utf-16-le"), "\ufeffplain text\n".encode("utf-32-le")):
+        p.write_bytes(raw)
+        assert ops.write_file(str(p), "new\n").error is None
+        assert p.read_bytes() == b"new\n"
+    # Marked, but the exact bytes cannot be read back: refused, never converted.
+    original = "\ufeffkeep\r\n".encode("utf-16-le")
+    p.write_bytes(original)
+    with patch.object(ops, "_read_exact_bytes", return_value=(None, None)):
+        w = ops.write_file(str(p), "new\n")
+    assert w.error and "UTF-16" in w.error
+    assert p.read_bytes() == original
 
 
 @pytest.mark.platforms("posix")

@@ -11,7 +11,8 @@ import { DISCOVERY_SPLASHES_SEEN, seedUiPreferences } from '../ui-preferences-se
 
 import { composer, webappLaunchLink, withWebapp } from './harness'
 
-const TAB_TOGGLE_RE = /\b(toggle|show|hide)\s+tabs\b/i
+// The shortcut follows the label with no space ("Hide tabsCtrl+Alt+T"), so the match ends at the label.
+const TAB_TOGGLE_RE = /\b(toggle|show|hide)\s+tabs/i
 
 async function dismissContextMenu(page: Page) {
   await page.keyboard.press('Escape')
@@ -146,17 +147,23 @@ async function verifyClassicTabStripMenuPreserved(page: Page, origin: string) {
   await expect(page.locator('html')).not.toHaveAttribute('data-shell', 'portal', { timeout: 60_000 })
   await expect(composer(page)).toBeVisible({ timeout: 60_000 })
 
+  const readZoneMenu = async (zoneBody: ReturnType<Page['locator']>, y: number) => {
+    await expect(zoneBody).toBeVisible({ timeout: 15_000 })
+    const box = await zoneBody.boundingBox()
+    expect(box).not.toBeNull()
+
+    return rightClickAndReadMenu(page, zoneBody, { x: Math.floor(box!.width * 0.72), y: Math.floor(box!.height * y) })
+  }
+
+  // A lone chat's tab row never hides (it is the last way to reach the chat), so nothing is offered.
   const chatZoneBody = page.locator('[data-zone-body] > div').filter({ has: composer(page) }).first()
-  await expect(chatZoneBody).toBeVisible({ timeout: 15_000 })
-  const zoneBox = await chatZoneBody.boundingBox()
-  expect(zoneBox).not.toBeNull()
+  expect((await readZoneMenu(chatZoneBody, 0.25)).filter(label => TAB_TOGGLE_RE.test(label))).toEqual([])
+  await dismissContextMenu(page)
 
-  const zoneItems = await rightClickAndReadMenu(page, chatZoneBody, {
-    x: Math.floor(zoneBox!.width * 0.72),
-    y: Math.floor(zoneBox!.height * 0.25)
-  })
-
-  expect(zoneItems.some(label => /^(show|hide)\s+tabs/i.test(label))).toBe(true)
+  // The sidebar's zone holds two tabs, Sessions and Bots.
+  const sidebarZone = page.locator('[data-tree-group]').filter({ has: page.getByRole('tab', { name: 'Bots' }) })
+  const sidebarItems = await readZoneMenu(sidebarZone.locator('[data-zone-body] > div').first(), 0.75)
+  expect(sidebarItems.some(label => /^(show|hide)\s+tabs/i.test(label))).toBe(true)
   await dismissContextMenu(page)
 
   // Bare shell fallback menu in Classic (e.g. Settings overlay) still keeps "Toggle tabs".

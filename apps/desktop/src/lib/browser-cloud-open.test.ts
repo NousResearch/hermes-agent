@@ -3,7 +3,9 @@ import { cloudSignInIpcSentinel, unwrapCloudSignInIpc } from '@hermes/shared'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import type { HermesApiRequest } from '@/global'
+import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { $notifications, clearNotifications, notifyError } from '@/store/notifications'
 import { $desktopOnboarding, closeManualOnboarding } from '@/store/onboarding'
 
@@ -11,7 +13,13 @@ import { reachCloudMachine } from './browser-cloud-open'
 import { createBrowserConnectionBridge } from './browser-connection'
 import { createBrowserSavedConnections } from './browser-saved-connections'
 import type { BrowserBootstrap } from './browser-transport'
-import { browserApi, BrowserApiError, BrowserReauthRequiredError, CloudSignInRequiredError } from './browser-transport'
+import {
+  browserApi,
+  BrowserApiError,
+  BrowserReauthRequiredError,
+  cloudSignInRefusalOf,
+  CloudSignInRequiredError
+} from './browser-transport'
 import { listenForCloudSignIn, offerNousSignIn } from './cloud-signin'
 
 const bootstrap: BrowserBootstrap = { authRequired: true, basePath: '', privateSession: false, token: '' }
@@ -231,8 +239,28 @@ it('answers a refused Cloud machine’s background reads from its refusal until 
   expect(fetchMock).toHaveBeenCalledTimes(4)
 })
 
+it.each(['insufficient_scope', 'org_selection_required', 'portal_signin_required'])(
+  'words a refusal (%s) in the app language wherever its message is read',
+  async reason => {
+    const errors = cloudMachinesCopy('fr').errors as unknown as Record<string, string>
+    const expected = reason === 'insufficient_scope' ? cloudMachinesCopy('fr').scopeRequiredHint : errors[reason]
+    setRuntimeI18nLocale('fr')
+
+    try {
+      vi.stubGlobal('fetch', () => Promise.resolve(refused(reason)))
+      const relayed = await browserApi({ ...bootstrap, basePath: '/api/relay/owl' }, { path: '/api/x' }).catch(e => e)
+
+      expect(relayed).toBeInstanceOf(BrowserApiError)
+      expect(relayed).toMatchObject({ body: refusalBody(reason), message: expected, status: 409 })
+      expect(cloudSignInRefusalOf(desktopRefusal(reason))?.message).toBe(expected)
+      expect(notices('cloud-signin:')[0].message).toBe(expected)
+    } finally {
+      setRuntimeI18nLocale('en')
+    }
+  }
+)
+
 it('never reads marker text from a remote answer as a Cloud sign-in refusal', async () => {
-  const { cloudSignInRefusalOf } = await import('@/lib/browser-transport')
   const { relays } = relaysAnswering(() => Promise.resolve(new Response(refusalBody(), { status: 409 })))
   await relays.gateways()
 

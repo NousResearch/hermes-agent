@@ -9,6 +9,7 @@ from pathlib import Path
 
 from hermes_constants import get_hermes_home
 from hermes_cli.secret_prompt import masked_secret_prompt
+from utils.text import sanitize_display_text
 
 _CANCELLED = -1
 
@@ -125,16 +126,30 @@ def _schema_of(provider) -> list:
     return provider.get_config_schema() if hasattr(provider, "get_config_schema") else []
 
 
+def _one_line(description: object) -> str:
+    """A manifest description as printable text on a single line."""
+    return " ".join(sanitize_display_text(str(description or "")).split())
+
+
 def _get_available_providers() -> list:
-    """Discover memory providers from plugins/memory/ as ``(name, setup_hint, provider)`` tuples."""
+    """Every provider the user can choose as ``(name, setup_hint, provider)`` tuples. One that is not
+    turned on yet is not loaded: its hint is its manifest description and its ``provider`` is None
+    (:func:`_load_chosen` loads it once chosen). One in ``plugins.disabled`` is left out."""
+    not_loaded: frozenset = frozenset()
     try:
-        from plugins.memory import discover_memory_providers, load_memory_provider
+        from plugins.memory import (
+            discover_memory_providers, load_memory_provider, memory_provider_turned_off, memory_providers_not_turned_on)
+        not_loaded = memory_providers_not_turned_on()
         raw = discover_memory_providers()
     except Exception:
         raw = []
 
     results = []
     for name, desc, available in raw:
+        if name in not_loaded:
+            if not memory_provider_turned_off(name):
+                results.append((name, _one_line(desc) or "installed plugin", None))
+            continue
         try:
             provider = load_memory_provider(name)
             if not provider:
@@ -156,8 +171,27 @@ def _get_available_providers() -> list:
     return results
 
 
+def _turned_off_providers() -> list[tuple[str, str]]:
+    """``(name, notice)`` of each installed provider ``plugins.disabled`` lists; the notice names the way back on."""
+    from plugins.memory import list_memory_provider_names, parked_provider_notice
+    return [(name, notice) for name in list_memory_provider_names() if (notice := parked_provider_notice(name))]
+
+
 def _find_provider(providers: list, provider_name: str):
     return next((p for p in providers if p[0] == provider_name), None)
+
+
+def _load_chosen(name: str, provider):
+    """The provider the user chose, loaded now if the list did not. None after saying why it cannot be
+    used, in which case the caller stops with the config unchanged."""
+    if provider is not None:
+        return provider
+    from plugins.memory import load_memory_provider
+    provider = load_memory_provider(name)
+    if provider is None:
+        print(f"\n  Memory provider '{name}' is installed but could not be loaded; `hermes logs` shows the error.")
+        print("  No changes saved.\n")
+    return provider
 
 
 def _catalog_install_hint(provider_name: str):
@@ -193,9 +227,17 @@ def _finish_post_setup(name: str, provider, config: dict, dep_status: str | None
 def cmd_setup_provider(provider_name: str) -> None:
     """Run memory setup for a specific provider, skipping the picker."""
     from hermes_cli.config import load_config, save_config
+    from plugins.memory import parked_provider_notice
 
+    if notice := parked_provider_notice(provider_name):
+        print(f"\n  {notice}\n")
+        return
     match = _find_provider(_get_available_providers(), provider_name)
     if not match:
+        from plugins.memory import list_memory_provider_names
+        if provider_name in list_memory_provider_names():  # turned on, but the list could not load it
+            _load_chosen(provider_name, None)
+            return
         print(f"\n  Memory provider '{provider_name}' not found.")
         install = _catalog_install_hint(provider_name)
         if install:
@@ -204,6 +246,9 @@ def cmd_setup_provider(provider_name: str) -> None:
             print("  Run 'hermes memory setup' to see available providers.\n")
         return
     name, _, provider = match
+    provider = _load_chosen(name, provider)
+    if provider is None:
+        return
 
     _clear_interactive_transition()
     dep_status = _install_dependencies(name)
@@ -291,6 +336,13 @@ def cmd_setup(args) -> None:
     from hermes_cli.config import load_config
 
     providers = _get_available_providers()
+    turned_off = [] if providers else _turned_off_providers()
+    if turned_off:
+        print("\n  No installed memory provider is turned on.")
+        for _, notice in turned_off:
+            print(f"  {notice}")
+        print()
+        return
     if not providers:
         print("\n  No memory provider plugins detected.")
         print("  Install one from the plugin catalog (e.g. `hermes plugins install honcho`; "
@@ -316,6 +368,9 @@ def cmd_setup(args) -> None:
         return
 
     name, _, provider = providers[selected]
+    provider = _load_chosen(name, provider)
+    if provider is None:
+        return
     _clear_interactive_transition()
     dep_status = _install_dependencies(name)
     config = load_config()
@@ -391,6 +446,20 @@ def _write_env_vars(
 
 def _mark(enabled) -> str:
     return "enabled ✓" if enabled else "disabled ✗"
+
+
+def _print_installed_providers(providers: list, selected: str) -> None:
+    """The ``Installed plugins`` list. A turned-off one shows its notice, unless it is the selected one,
+    whose notice the status already printed."""
+    turned_off = _turned_off_providers()
+    if providers or turned_off:
+        print("\n  Installed plugins:")
+    for name, desc, _ in providers:
+        print(f"    • {name}  ({desc}){' ← active' if name == selected else ''}")
+    for name, notice in turned_off:
+        print(f"    • {name}  (turned off)")
+        if name != selected:
+            print(f"      {notice}")
 
 
 def cmd_status(args) -> None:
@@ -469,11 +538,7 @@ def cmd_status(args) -> None:
             else:
                 print(f"  Install the '{provider_name}' memory plugin to ~/.hermes/plugins/")
 
-    if providers:
-        print("\n  Installed plugins:")
-        for pname, desc, _ in providers:
-            active = " ← active" if pname == provider_name else ""
-            print(f"    • {pname}  ({desc}){active}")
+    _print_installed_providers(providers, provider_name)
     print()
 
 

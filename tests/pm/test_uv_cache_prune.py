@@ -206,6 +206,33 @@ def test_prune_reads_a_pinned_build_dependency_from_its_own_cached_version(tmp_p
         assert (cache / "archive-v0" / bucket).is_dir()
 
 
+def test_a_kept_local_build_of_a_pinned_backend_keeps_its_own_dependencies(tmp_path):
+    """``backend==2.0`` can install ``2.0.0+vendor``; a pin that names a local build admits only that one."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "uv.lock").write_text(
+        '[[package]]\nname = "backend"\nversion = "2.0"\n[[package]]\nname = "helper"\nversion = "2"\n'
+        '[[package]]\nname = "tool"\nversion = "2.0+vendor"\n', encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["backend==2.0", "tool==2.0+vendor"]\n', encoding="utf-8")
+    cache = tmp_path / "cache" / "archive-v0"
+    for name, version, requires in (("backend", "2.0", "helper==2"), ("backend", "2.0.0+vendor", "helper==1"),
+                                    ("backend", "2.0_vendor", "helper==0.9"),
+                                    ("helper", "2", ""), ("helper", "1", ""), ("helper", "0.9", ""), ("helper", "0.8", ""),
+                                    ("tool", "2.0+vendor", ""), ("tool", "2.0+other", "")):
+        info = cache / f"{name}-{version}" / f"{name}-{version}.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+            + (f"Requires-Dist: {requires}\n" if requires else ""), encoding="utf-8")
+
+    prune_uv_cache_to_lock(cache.parent, repo)
+
+    assert {bucket.name for bucket in cache.iterdir()} == {
+        "backend-2.0", "backend-2.0.0+vendor", "backend-2.0_vendor",  # the last is not a PEP 440 spelling
+        "helper-2", "helper-1", "helper-0.9", "tool-2.0+vendor"}
+
+
 def test_a_pin_with_only_a_local_build_matching_still_reads_every_cached_version(tmp_path):
     """``==2.0`` also admits ``2.0.0``, which no string match finds; a cached ``2.0+vendor`` must
     not narrow the read to itself and prune what ``2.0.0`` needs (Sol S7 on #161256)."""
@@ -221,6 +248,55 @@ def test_a_pin_with_only_a_local_build_matching_still_reads_every_cached_version
 
     assert (cache / "archive-v0" / "b-padded-helper").is_dir()
     assert (cache / "archive-v0" / "b-vendor-helper").is_dir()
+
+
+def test_prune_drops_superseded_versions_of_locked_dists(tmp_path):
+    """A rolling cache restored across a lock bump holds both versions of a dist; only what a lock names ships."""
+    repo = tmp_path / "repo"
+    (repo / "pm").mkdir(parents=True)
+    (repo / "uv.lock").write_text(
+        '[[package]]\nname = "app-dep"\nversion = "2026.4"\n'
+        '[[package]]\nname = "native-dep"\nversion = "0.2.5"\n'
+        '[[package]]\nname = "shared"\nversion = "2.0"\n'
+        '[[package]]\nname = "backend"\nversion = "2.0"\n'
+        '[[package]]\nname = "pinned-backend"\nversion = "84.2"\n'
+        '[[package]]\nname = "unmatched"\nversion = "3.0"\n', encoding="utf-8")
+    (repo / "pm" / "uv.lock").write_text('[[package]]\nname = "shared"\nversion = "1.0rc1"\n', encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["backend>=1", "pinned-backend==84.2"]\n', encoding="utf-8")
+    cache = tmp_path / "cache"
+    cached = {
+        # A dist-info may pad a version that the lock spells without zeros.
+        ("app_dep", "2026.04.0"): True, ("app_dep", "2026.3"): False,
+        ("native_dep", "0.2.5"): True, ("native_dep", "0.2.4"): False,
+        ("shared", "2.0"): True, ("shared", "1.0.0rc1"): True, ("shared", "1.0"): False,  # pm/uv.lock pins 1.0rc1
+        ("backend", "2.0"): True, ("backend", "1.0"): True,  # the build requirement is a range
+        ("pinned_backend", "84.2"): True, ("pinned_backend", "84.2+vendor"): True, ("pinned_backend", "84.1"): False,
+        ("unmatched", "1.0"): True,  # no cached version is the locked one
+    }
+    paths = {}
+    for (name, version), kept in cached.items():
+        bucket = cache / "archive-v0" / f"b-{name}-{version}"
+        (bucket / f"{name}-{version}.dist-info").mkdir(parents=True)
+        dist = name.replace("_", "-")
+        if name == "native_dep":
+            entry = cache / "sdists-v10" / "pypi" / dist / version / "rev" / f"{name}-{version}-cp314-win_arm64.whl"
+        else:
+            index = "index/0a1b2c3d4e5f6071" if name == "shared" else "pypi"  # a named index is a hash deeper
+            entry = cache / "wheels-v7" / index / dist / f"{version}-py3-none-any.http"
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text("x", encoding="utf-8")
+        paths[bucket], paths[entry] = kept, kept
+    # Not a layout uv is known to write there, whatever version the name seems to start with.
+    for unknown in ("wheels-v7/pypi/app-dep/2026.3.metadata", "wheels-v7/pypi/app-dep/1234-cache",
+                    "wheels-v7/pypi/app-dep/2026.3", "sdists-v10/pypi/native-dep/0.2.4-not-a-wheel",
+                    "sdists-v10/index/package/revision", "sdists-v10/index/pypi/revision"):
+        (cache / unknown).mkdir(parents=True)
+        paths[cache / unknown] = True
+
+    prune_uv_cache_to_lock(cache, repo)
+
+    assert {path: path.exists() for path in paths} == paths
 
 
 def test_exact_lock_prune_runs_without_third_party_packages(tmp_path):

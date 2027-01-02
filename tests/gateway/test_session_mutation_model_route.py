@@ -291,6 +291,72 @@ async def test_a_route_that_cannot_authenticate_does_not_block_switching_away(ho
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['removed', 'removed-legacy', 'new-key', 'model-block'])
+async def test_a_chat_can_leave_a_provider_whose_key_is_gone(home, endpoints, case):
+    """#177866: the key a chat runs on was removed from config.yaml (or changed there). It never runs on that
+    provider again, but the user can pick another one, as in any chat, and the choice survives a restart."""
+    from gateway.session_policy import restore_policy
+    from hermes_cli.fallback_config import get_fallback_chain
+    from persistence.core.errors import AuthorityRefusal
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages
+    from tests.gateway.test_session_resume_config_refresh import _call, _connect, _owner_authority
+
+    (a, url_a), (b, url_b) = endpoints
+    path = home / 'config.yaml'
+    old = {'base_url': url_a, 'api_key': 'key-a', 'api_mode': 'anthropic_messages'}
+    model, entries = {'provider': 'previous', 'default': 'original'}, {'providers': {'previous': old}}
+    if case == 'removed-legacy':
+        entries = {'custom_providers': [dict(old, name='previous')]}
+    elif case == 'model-block':
+        model, entries = {'provider': 'custom', 'default': 'original', **old}, {}
+    backup = {'model': 'other', 'provider': 'custom', 'base_url': url_b, 'api_key': 'backup-token'}
+    fallback = [{'model': 'original', 'provider': 'previous'}, backup] if entries else [backup]
+    path.write_text(json.dumps({'model': model, 'fallback_providers': fallback, **entries}))
+    store, first = await _owner_authority(home, 'first')
+    owner = _connect(first)
+    try:
+        sid = (await _call(owner, 'session.create', request_id='chat', source='gui', cwd=str(home)))['session_id']
+        seed_messages(store.persistence, sid, {'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'hi'})
+        history = conversation(store.persistence, sid)
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+    providers = {'next': {'base_url': url_b, 'api_key': 'key-b', 'api_mode': 'chat_completions'}}
+    if case == 'new-key':
+        providers['previous'] = dict(old, api_key='key-a2')
+    path.write_text(json.dumps({'model': {'provider': 'next', 'default': 'current'}, 'providers': providers,
+                                'fallback_providers': fallback}))
+    store, cold = await _owner_authority(home, 'cold')
+    viewer = _connect(cold)
+    _bind_resolver(cold.runner)
+    try:
+        await _call(viewer, 'session.resume', session_id=sid)
+        with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable'):
+            _route(cold.runner, cold.sessions[sid])
+        a.received.clear()
+        b.received.clear()
+        stay = 'custom' if case == 'model-block' else 'custom:previous'
+        for label, blocked in [('bare', {'model': 'picked'}), ('same', {'model': 'picked', 'provider': stay})]:
+            refused = await _pick(viewer, cold, sid, blocked, label)
+            assert refused['error']['data']['reason'] == 'launch_credentials_unavailable', refused
+        done = await _pick(viewer, cold, sid, {'model': 'picked', 'provider': 'next'}, 'leave')
+        assert done.get('result', {}).get('session_id') == sid, done
+        assert conversation(store.persistence, sid) == history
+        assert a.received == [] and set(b.received) == {'Bearer key-b'}
+        # A restarted owner reads the same key from the profile, and no fallback uses the provider that was left.
+        switched = restore_policy(store.persistence.bindings.receipt(sid).policy)
+        cold._local_config_secrets.clear()
+        assert not {'key-a', 'key-b'} & set(switched.config_json.split('"'))
+        assert get_fallback_chain(switched.config(cold)) == [backup]
+        assert _route(cold.runner, cold.sessions[sid]) == ('picked', url_b, 'key-b')
+    finally:
+        await viewer.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_a_stopped_local_runtime_does_not_block_switching_away(home, endpoints, monkeypatch):
     """#146253: a session whose route is a managed local model with the server off raised ValueError
     out of ``session.mutate`` — only AuthError was caught — so the client got ``internal error`` and

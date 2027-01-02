@@ -115,3 +115,32 @@ async def test_a_running_turn_reports_when_it_started(owner, monkeypatch):
     await owner.submit('again')
     [again] = await clocks()
     assert again > started
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_that_attaches_mid_wait_is_told_what_the_turn_waits_for(owner):
+    """A network wait sends one line for hours: a reloaded or second window must get it from the snapshot, and
+    must not get it once the turn has gone on."""
+    async def wait_notice():
+        return (await owner.call('session.resume', session_id='chat'))['wait_notice']
+
+    def publish(event_type, payload):
+        generation = owner.authority.executing['chat']
+        assert owner.authority.publish_execution('chat', generation, event_type, payload) is not None
+
+    owner.authority.runner._cached_agent_for = lambda *_args, **_kwargs: None
+    line = "🌐 Waiting for network — can't reach localhost:11434."
+    await owner.submit('hi')
+    assert await wait_notice() is None
+    for went_on in (('status.update', {'kind': 'lifecycle', 'text': '🌐 Network back after 9s — continuing.'}),
+                    ('message.delta', {'text': 'Hello'}), ('tool.start', {'tool_id': 't', 'name': 'terminal'})):
+        publish('status.update', {'kind': 'lifecycle', 'text': line})
+        publish('thinking.delta', {'text': line})
+        publish('status.update', {'kind': 'process', 'text': 'another job ended'})
+        assert await wait_notice() == line
+        publish(*went_on)
+        assert await wait_notice() is None, went_on[0]
+    publish('thinking.delta', {'text': line})
+    owner.release.set()
+    await owner.authority.sessions['chat'].task
+    assert await wait_notice() is None

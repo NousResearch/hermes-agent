@@ -9,6 +9,17 @@ import { normKey } from './gateway-socket-entry'
 
 export const turnLeaseKey = (scope: string, sessionId: string): string => `${scope}\u0000${sessionId}`
 
+export function hasTurnLeaseForScope(scope: string): boolean {
+  const prefix = turnLeaseKey(scope, '')
+  for (const key of gatewayState().turnLeases.keys()) {
+    if (key.startsWith(prefix)) {
+      return true
+    }
+  }
+
+  return false
+}
+
 export function cancelTurnLeaseRelease(key: string): void {
   const timers = gatewayState().turnLeaseReleaseTimers
   const timer = timers.get(key)

@@ -60,6 +60,9 @@ import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { useGatewayBoot } from './use-gateway-boot'
 
+// These sockets die while the gateway itself is fine: it answers a fresh connection.
+vi.mock(import('@/api/fresh-gateway-answer'), () => ({ freshGatewayAnswer: async () => true }))
+
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
   notifyError: vi.fn()
@@ -1817,11 +1820,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect($gatewayState.get()).toBe('open')
     expect(powerResume).not.toBeNull()
 
-    // macOS can discard the TCP connection during sleep without updating the
-    // renderer WebSocket object. Leave readyState OPEN, swallow the liveness
-    // ping (a half-open socket never answers), and emit only resume. The wake
-    // path no longer blind-closes an open-looking socket — it probes first and
-    // closes only when the probe times out.
+    // macOS can discard the TCP connection during sleep without updating the renderer WebSocket object:
+    // readyState stays OPEN and the ping is swallowed. The wake path closes only once the probe says dead.
     FakeWebSocket.pingMode = 'silent'
     act(() => powerResume?.())
     await act(async () => {

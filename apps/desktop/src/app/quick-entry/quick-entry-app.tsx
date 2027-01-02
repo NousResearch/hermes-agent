@@ -1,8 +1,11 @@
+import './quick-entry-target.css'
+
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { I18nProvider, normalizeLocale, type Translations, useI18n } from '@/i18n'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { isImeComposing, isSubmitEnter } from '@/lib/ime'
+import { isWindowsPlatform } from '@/lib/platform'
 import {
   initialQuickComposerState,
   isQuickEntryUnconfirmed,
@@ -273,13 +276,17 @@ function QuickComposer() {
           >
             {copy.sendTo}
           </label>
+          {/* The window is reused. Retire its open picker on hide or disconnect. */}
           <select
             aria-label={copy.targetSession}
+            className={isWindowsPlatform() ? 'quick-entry-target-windows' : undefined}
             disabled={!state.connected || state.window !== null || state.submitting || state.unknownSubmitId !== null}
             id="quick-entry-target"
+            key={`${state.visible}-${state.connected}`}
             onChange={event => dispatch({ target: event.target.value, type: 'target' })}
             onKeyDown={event => {
-              if (event.key === 'Escape' && !isImeComposing(event)) {
+              // While the picker is open its focused option owns Escape.
+              if (event.target === event.currentTarget && event.key === 'Escape' && !isImeComposing(event)) {
                 event.preventDefault()
                 dispatch({ type: 'dismiss' })
               }

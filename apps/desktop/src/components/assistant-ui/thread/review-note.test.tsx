@@ -286,7 +286,7 @@ describe('self-improvement review entrance (HADESK-590)', () => {
       expect(title.closest('[aria-hidden="true"]')).toBeNull()
       expect(detail.closest('[aria-hidden="true"]')).toBeNull()
       // Decoration contributes no text and no announcements.
-      expect(row(container)!.textContent).toBe(`${LABEL}${DETAIL}`)
+      expect(row(container)!.textContent).toBe(`${LABEL} ${DETAIL}`)
       expect(container.querySelector('[aria-live]')).toBeNull()
       expect(container.querySelector('[role="status"], [role="alert"]')).toBeNull()
     }

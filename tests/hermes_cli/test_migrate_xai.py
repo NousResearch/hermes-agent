@@ -358,3 +358,24 @@ class TestCrashDurability:
         assert "# Hermes config (sample)" in text
         assert "# the main model" in text
         assert "# not affected" in text
+
+
+def test_dry_run_lists_one_guide_per_retirement(capsys, monkeypatch):
+    from hermes_cli.migrate import cmd_migrate_xai
+
+    monkeypatch.setattr("hermes_cli.migrate.load_config", lambda: {
+        "model": {"provider": "xai", "default": "grok-3"},
+        "image_gen": {"provider": "xai", "model": "grok-imagine-image-quality"},
+    })
+    assert cmd_migrate_xai(type("Args", (), {"apply": False, "no_backup": False})()) == 0
+    guides = [line for line in capsys.readouterr().out.splitlines() if "Migration guide:" in line]
+    assert len(set(guides)) == len(guides) == 2
+
+
+def test_a_model_the_file_does_not_hold_is_left_alone(tmp_path):
+    """The scan reads the merged config: a retired pick from a managed layer must not overwrite the user's own."""
+    path = tmp_path / "config.yaml"
+    path.write_text("image_gen:\n  provider: fal\n  model: fal-ai/x\n", encoding="utf-8")
+    issues = find_retired_xai_refs({"image_gen": {"provider": "xai", "model": "grok-imagine-image-quality"}})
+    assert issues and apply_migration(path, issues).config_changed is False
+    assert "fal-ai/x" in path.read_text(encoding="utf-8")

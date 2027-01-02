@@ -20,7 +20,7 @@ from persistence.authority.coordination import (
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
 from persistence.workers.delegations import dispatch_units
-from persistence.workers.vocabulary import CHILD_SEPARATOR
+from persistence.workers.vocabulary import CHILD_SEPARATOR, admission_worker_execution_id
 from session_rules.legacy_local import same_owner
 
 from ..authority._runtime import _admission, _epoch, _execution_rows, _secret_digest, _session
@@ -71,7 +71,7 @@ def reserve_admission_worker(holder, *, epoch, admission_id, principal_id, profi
             raise AuthorityRefusal('stale_generation')
         from ..authority._local import local_physical_target
         sid = local_physical_target(conn, owner)
-        execution_id = 'admission-worker:' + admission_id
+        execution_id = admission_worker_execution_id(admission_id)
         if conn.execute('SELECT 1 FROM worker_executions WHERE execution_id=?', (execution_id,)).fetchone():
             raise AuthorityRefusal('admission_conflict')
         if conn.execute("SELECT 1 FROM worker_executions WHERE session_id=? AND status!='terminal'", (sid,)).fetchone():

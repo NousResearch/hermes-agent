@@ -41,7 +41,7 @@ class GatewayReplyMixin:
             # result heuristic reads as success.
             await self._conn.session_update(session_id=editor_id, update=build_tool_complete(
                 call_id, name, result=result if isinstance(result, str) else None, function_args=args,
-                is_error=payload.get("is_error") is True))
+                is_error=payload.get("is_error") is True, inline_diff=payload.get("inline_diff")))
 
     async def _finish_reply(self, sid, editor_id, aid, payload):
         """Show the settled reply's unseen remainder, then end the turn: its reply's id closes, and a tool

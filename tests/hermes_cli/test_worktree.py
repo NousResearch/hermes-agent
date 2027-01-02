@@ -807,3 +807,29 @@ class TestPrMergedEscapeHatch:
             "False must not be memoized — the PR can merge later with the "
             "same (branch, head) key"
         )
+
+
+@pytest.mark.parametrize("surface", ["cli", "kanban"])
+def test_worktree_from_a_repo_with_no_commits(tmp_path, surface):
+    """A just-``git init`` repo gets an empty first commit to branch from; what the user staged stays
+    staged and uncommitted."""
+    from hermes_cli.kanban_db_workspace import _ensure_git_worktree
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False).stdout
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git("init", "-q", "-b", "main")
+    for name in ("staged.txt", "untracked.txt"):
+        (repo / name).write_text("draft\n", encoding="utf-8")
+    git("add", "staged.txt")
+    if surface == "cli":
+        info = worktree_ops._setup_worktree(str(repo), sync_base=False)
+        assert info is not None and os.path.isdir(info["path"])
+    else:
+        _ensure_git_worktree(repo, repo / ".worktrees" / "t1", "wt/t1")
+        assert (repo / ".worktrees" / "t1").is_dir()
+    assert git("log", "--format=%an %s", "HEAD") == "Hermes Initial commit\n"
+    assert git("ls-tree", "-r", "--name-only", "HEAD") == ""
+    assert {"A  staged.txt", "?? untracked.txt"} <= set(git("status", "--short").splitlines())

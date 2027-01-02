@@ -1,7 +1,8 @@
-import type { WritableAtom } from 'nanostores'
+import { atom, type WritableAtom } from 'nanostores'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
+import { rekeyDismissedRoutineRuns } from './dismissed-routine-runs'
 import { dropPortalAgentAvatar, rekeyPortalAgentAvatar } from './portal-agent-avatar'
 import { dropPortalProjectOrder, rekeyPortalProjectOrder } from './portal-agent-order'
 export interface AgentSidebarOwner {
@@ -16,7 +17,12 @@ export function agentSidebarKey(owner: AgentSidebarOwner): string {
   return JSON.stringify([!connection || connection === 'local' ? null : connection, owner.profile.trim() || 'default'])
 }
 
-export const $hiddenSidebarAgents = persistentAtom('hermes.desktop.hiddenSidebarAgents.v1', [], Codecs.stringArray)
+/** Shared by every window and browser of this machine. An empty list is stored, not removed, so
+ *  showing the last agent here keeps the ones another browser hid meanwhile. */
+export const $hiddenSidebarAgents = persistentAtom<string[]>('hermes.desktop.hiddenSidebarAgents.v1', [], {
+  decode: Codecs.stringArray.decode,
+  encode: value => JSON.stringify(value)
+})
 
 const booleanRecord = Codecs.json<Record<string, boolean>>(value =>
   value && typeof value === 'object' && !Array.isArray(value)
@@ -56,7 +62,7 @@ export const $portalGroupChatsSectionOpen = persistentAtom(
   Codecs.bool
 )
 
-const sanitizePinnedHeight = (value: unknown): null | number =>
+const sanitizeSectionHeight = (value: unknown): null | number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : null
 
 /** Redesign-only Pinned height the user dragged to (px), or null for the stock cap (45% of the
@@ -64,7 +70,23 @@ const sanitizePinnedHeight = (value: unknown): null | number =>
 export const $portalPinnedSectionHeight = persistentAtom<null | number>(
   'hermes.desktop.portalSidebar.pinnedHeight.global.v1',
   null,
-  Codecs.json(sanitizePinnedHeight)
+  Codecs.json(sanitizeSectionHeight)
+)
+
+/** Redesign-only Group chats height the user dragged to (px), or null for the stock split: its rows,
+ *  shrunk as far as Agents' floor allows. The sections' own flexbox still shrinks it when the window
+ *  is shorter than what was dragged. */
+export const $portalGroupChatsSectionHeight = persistentAtom<null | number>(
+  'hermes.desktop.portalSidebar.groupChatsHeight.global.v1',
+  null,
+  Codecs.json(sanitizeSectionHeight)
+)
+
+/** Only the view follows activity. Keep the stored pin order for a switch back to Manual. */
+export const $portalPinnedByActivity = persistentAtom(
+  'hermes.desktop.portalSidebar.pinnedByActivity.global.v1',
+  false,
+  Codecs.bool
 )
 
 /** Redesign-only: whether Pinned rows show their agent and machine (`Hermes · Max`) beside the
@@ -105,8 +127,10 @@ export function setAgentChatOrder(owner: AgentSidebarOwner, order: AgentChatOrde
 }
 
 /** How far one agent's list is opened: the chats past its cap, and the page window
- *  (`$sessionsLimit`) those chats were loaded with, so a relaunch can load them again. */
+ *  (`$sessionsLimit`) and own depth (`$agentChatDepths`) those chats were loaded with, so a
+ *  relaunch can load them again. */
 export interface AgentChatExpansion {
+  depth?: number
   extra: number
   window: number
 }
@@ -129,10 +153,50 @@ export const $portalAgentChatExpansion = persistentAtom<Record<string, AgentChat
 )
 
 /** Remember an agent's expansion by its `agentSidebarKey`; no extra chats forgets it. */
-export function setAgentChatExpansion(key: string, extra: number, window: number): void {
+export function setAgentChatExpansion(key: string, extra: number, window: number, depth?: number): void {
   const { [key]: _previous, ...rest } = $portalAgentChatExpansion.get()
-  $portalAgentChatExpansion.set(extra > 0 ? { ...rest, [key]: { extra, window } } : rest)
+  $portalAgentChatExpansion.set(extra > 0 ? { ...rest, [key]: { extra, window, ...(depth ? { depth } : {}) } } : rest)
 }
+
+/** Redesign-only: how many chats past its cap each project folder shows, by `agentSidebarKey` and
+ *  project id. Show less drops the entry. */
+export const $portalProjectChatExpansion = persistentAtom<Record<string, Record<string, number>>>(
+  'hermes.desktop.portalSidebar.projectChatExpansion.v1',
+  {},
+  Codecs.json(value =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value).map(([key, folders]) => [
+            key,
+            Object.fromEntries(Object.entries(folders ?? {}).filter(([, extra]) => isPositive(extra))) as Record<
+              string,
+              number
+            >
+          ])
+        )
+      : {}
+  )
+)
+
+/** Remember how far one project folder is opened; no extra chats forgets it. */
+export function setProjectChatExpansion(agentKey: string, projectId: string, extra: number): void {
+  const all = $portalProjectChatExpansion.get()
+  const { [projectId]: _previous, ...rest } = all[agentKey] ?? {}
+  $portalProjectChatExpansion.set({ ...all, [agentKey]: extra > 0 ? { ...rest, [projectId]: extra } : rest })
+}
+
+/** How many of its own chats each expanded agent was left open at, by `agentSidebarKey`. */
+export function savedAgentDepths(): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries($portalAgentChatExpansion.get()).flatMap(([key, { depth }]) =>
+      isPositive(depth) ? [[key, depth]] : []
+    )
+  )
+}
+
+/** How many of its own chats an agent's Load more has opened, by `agentSidebarKey`. `$sessionsLimit`
+ *  is one page shared by every agent, so it cannot say this. */
+export const $agentChatDepths = atom<Record<string, number>>(savedAgentDepths())
 
 /** Move one agent's entry of a keyed preference to `to`, or drop it when `to` is absent. */
 function rekeyAgentEntry<T>($record: WritableAtom<Record<string, T>>, from: string, to?: string): void {
@@ -151,6 +215,9 @@ function rekeyAgentEntries(from: string, to?: string): void {
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
   rekeyAgentEntry($portalAgentChatExpansion, from, to)
+  rekeyAgentEntry($portalProjectChatExpansion, from, to)
+  rekeyAgentEntry($agentChatDepths, from, to)
+  rekeyDismissedRoutineRuns(from, to)
 
   if (to === undefined) {
     dropPortalProjectOrder(from)

@@ -107,6 +107,12 @@ if (!hasCapturedBaselineDomState()) {
 
 cleanHolder[CLEAN_FOR_NEXT_FILE_SYMBOL] = false
 
+// The app code-splits its non-English catalogs; suites assert translated copy synchronously (the
+// pre-lazy contract), so warm the runtime caches once per file. The lazy path has its own suite
+// (`src/i18n/lazy-catalogs.test.ts`), which imports a fresh module graph.
+const { primeBundledCopy } = await import('./src/i18n/catalogs.test-util')
+await primeBundledCopy()
+
 afterEach(() => activeReset.resetDesktopTestState())
 
 // Radix overlays (menus, popovers, dialogs) hand focus back from a

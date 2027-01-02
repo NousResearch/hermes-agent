@@ -249,6 +249,32 @@ describe('SidebarSessionRow', () => {
     })
   })
 
+  describe('clipped title reveal on hover', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const title = 'A very long card title that the card cannot possibly fit'
+
+    it.each([false, true])('reveals a clipped title on hover when the label overflows (card=%s)', card => {
+      vi.useFakeTimers()
+      renderRow(makeSession({ title }), { card })
+
+      const el = screen.getByText(title).closest('[data-slot="tooltip-trigger"]') as HTMLElement
+
+      Object.defineProperty(el, 'clientWidth', { configurable: true, value: 120 })
+      Object.defineProperty(el, 'scrollWidth', { configurable: true, value: 420 })
+
+      act(() => {
+        fireEvent.pointerEnter(el)
+        vi.advanceTimersByTime(750)
+      })
+
+      expect(el.dataset.marquee).toBe('true')
+      expect(screen.getByRole('tooltip').textContent).toContain(title)
+    })
+  })
+
   // The Archived view reuses the row menu, and the menu needs the row's
   // archived state to label its shared verb Unarchive (#98813).
   it('forwards the archived state to the row menu', () => {

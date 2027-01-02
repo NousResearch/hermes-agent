@@ -260,6 +260,31 @@ export function guardedWatch(options: GuardedWatchOptions): GuardedWatch {
   }
 }
 
+// Linux refuses a new fs.watch once the user's inotify budget is spent (ENOSPC:
+// max_user_watches, EMFILE: max_user_instances). Every process of that user (editors, file
+// sync) shares it, so this is host state, not a fault of the watched path.
+const WATCH_LIMIT_ERROR_CODES = new Set(['EMFILE', 'ENOSPC'])
+
+/** `guardedWatch` for one file: when the OS watch limit refuses the watch, poll the file instead of
+ *  failing. Directory watches keep the refusal, because a directory snapshot misses nested changes
+ *  that their caller's own rescan (the plugin loader) finds. */
+export function guardedFileWatch(options: GuardedWatchOptions): GuardedWatch {
+  try {
+    return guardedWatch(options)
+  } catch (error) {
+    const code = String((error as NodeJS.ErrnoException | null)?.code)
+
+    if (!WATCH_LIMIT_ERROR_CODES.has(code)) {
+      throw error
+    }
+
+    console.warn(`[hermes] fs.watch refused (${code}: OS watch limit); polling the file instead`)
+
+    // `darwin` is guardedWatch's poll-only platform.
+    return guardedWatch({ ...options, platform: 'darwin', pollMs: options.pollMs ?? WATCH_STORM_POLL_MS })
+  }
+}
+
 export interface WatchFileInParentDirOptions {
   platform?: string
   pollMs?: number

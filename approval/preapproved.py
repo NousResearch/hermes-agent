@@ -41,12 +41,12 @@ class Skipped:
     total: int = 0
 
 
-def safe_target(target: str | None) -> str:
+def safe_target(target: str | None, *, is_command: bool = False) -> str:
     """The redacted, single-line, bounded form of *target*. Redaction runs before the cut, so a credential
     split at the boundary cannot leave a raw prefix behind."""
     # Lazy: approval.gate imports this module at top, and the redactor is only needed once a chat opts in.
     from agent.redact import redact_approval_display
-    return " ".join(redact_approval_display(target or "", force=True).split())[:_TARGET_MAX]
+    return " ".join(redact_approval_display(target or "", force=True, is_command=is_command).split())[:_TARGET_MAX]
 
 
 def enable(session_key: str) -> bool:
@@ -92,7 +92,7 @@ def refuse(session_key: str, *, kind: str, target: str) -> str | None:
     addressed to the model."""
     if not is_active(session_key):
         return None
-    shown = safe_target(target)
+    shown = safe_target(target, is_command=kind == "command")
     with _lock:
         if session_key not in _active:
             return None

@@ -18,6 +18,7 @@ import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { type ReactElement, useMemo, useRef, useState } from 'react'
 
+import type { ChatSetupOwner } from '@/app/chat/use-chat-owner'
 import { ExpiredProviderLabel, splitExpiredProviders } from '@/components/expired-provider'
 import { useI18n } from '@/i18n'
 import {
@@ -25,8 +26,8 @@ import {
   compareCatalogProviders,
   findCatalogProvider,
   modelOptionsQueryKey,
-  modelSetupOwner,
-  requestModelOptions
+  requestModelOptions,
+  setupScope
 } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
@@ -70,8 +71,8 @@ interface ModelPickerDialogProps {
   onSelect: (selection: { provider: string; model: string }) => void
   ownerConnectionId?: null | string
   profile?: string
-  /** Desktop route profile for provider setup; `profile` may be the backend-side target. */
-  setupProfile?: string
+  /** Whose provider setup this opens; the listed owner by default. `profile` may be a backend-side target. */
+  setupOwner?: ChatSetupOwner
   request?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
   /**
    * Optional class for DialogContent. Use it to lift the picker onto a higher
@@ -113,7 +114,7 @@ export function ModelPickerDialog({
   ownerConnectionId,
   profile = 'default',
   request,
-  setupProfile,
+  setupOwner,
   contentClassName
 }: ModelPickerDialogProps): ReactElement {
   const { t } = useI18n()
@@ -225,8 +226,7 @@ export function ModelPickerDialog({
   // model-confirm) instead of duplicating provider UI here. Closes the picker
   // so the onboarding overlay isn't rendered underneath it.
   const openProviderSetup = (slug?: string) => {
-    const target = modelSetupOwner(ownerConnectionId, profile, setupProfile)
-    const scope = ownerConnectionId === undefined ? target.profile : target
+    const scope = setupScope(setupOwner ?? { connectionId: ownerConnectionId, profile })
 
     if (slug === undefined) {
       startManualOnboarding(undefined, scope)
@@ -277,6 +277,7 @@ export function ModelPickerDialog({
               currentProvider={optionsProvider || currentProvider}
               downloads={downloads}
               error={error}
+              highlight={highlight}
               loading={loading}
               loadingModels={loadingModels}
               offerCustom={slugEntry}
@@ -314,6 +315,7 @@ function ModelResults({
   currentModel,
   currentProvider,
   downloads,
+  highlight,
   loadingModels,
   onReauth,
   onSelectModel,
@@ -328,6 +330,8 @@ function ModelResults({
   currentModel: string
   currentProvider: string
   downloads: { jobId: string; target: string }[]
+  /** cmdk value (`slug:model`) of the highlighted row. */
+  highlight: string
   loadingModels: Record<string, LocalModelLoadProgress>
   onReauth: (provider: string) => void
   onSelectModel: (provider: ModelOptionProvider, model: string) => void
@@ -340,6 +344,22 @@ function ModelResults({
   const copy = t.modelPicker
   // Per-million-token prices are opt-in chrome; the usage-window multiplier/Free chip is not.
   const showPricing = useStore($showModelPricing)
+
+  // The list arrives after cmdk's mount-time scroll ran, so center the highlighted row (the one
+  // Enter picks) once per open; this component unmounts with the dialog. Only the list moves:
+  // `scrollIntoView` would also scroll the dialog body and push its title out of a short window.
+  const positioned = useRef(false)
+
+  const centerInList = (node: HTMLDivElement | null) => {
+    const list = node?.closest<HTMLElement>('[data-slot="command-list"]')
+
+    if (node && list && !positioned.current) {
+      positioned.current = true
+      const row = node.getBoundingClientRect()
+      const view = list.getBoundingClientRect()
+      list.scrollTop += row.top + row.height / 2 - (view.top + view.height / 2)
+    }
+  }
 
   if (loading) {
     return <LoadingResults />
@@ -468,6 +488,7 @@ function ModelResults({
                   onSelectModel(provider, model)
                 }
               }}
+              ref={highlight === `${provider.slug}:${model}` ? centerInList : undefined}
               value={`${provider.slug}:${model}`}
             >
               <span className={cn('min-w-0 flex-1 truncate', dimmed && !isCurrent && 'text-muted-foreground')}>

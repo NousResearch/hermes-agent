@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from typing import Any, Generator, Iterator, List, Optional
 
 from agent.activity_tracking import reset_local_activity_labels
+from agent.interrupt_control import unbind_execution_thread
 from agent.lazy_forward import forward as _forward
 from terminal_backends.terminal_scope import bind_terminal_task
 
@@ -47,6 +48,8 @@ def _close_turn(agent: Any, lease: Any, *, admitted: bool) -> None:
             lease.join_threads()
             lease.clear_interrupt()  # refresher interrupt between stop and join; AFTER join
     finally:
+        with suppress(Exception):
+            unbind_execution_thread(agent)
         try:
             with suppress(Exception):
                 if admitted:

@@ -231,11 +231,13 @@ def _session_runtime(authority, ref):
 
 
 async def oneshot(connection, ref, params):
+    from gateway.session_policy import policy_for_source, route_scope
     _validate(params)
-    authority = connection.authority
+    authority, policy = connection.authority, None
     if ref.session_id:
         authorize(connection, ref, params, 'session:read')
         runtime = _session_runtime(authority, ref)
+        policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
     else:
         from gateway.session_authorities import require_serving
         require_serving(authority)
@@ -251,7 +253,10 @@ async def oneshot(connection, ref, params):
     def work():
         from agent.oneshot import run_oneshot
         from gateway.session_authorities import owner_scope
-        with owner_scope(authority):
+        with owner_scope(authority), route_scope(policy):
+            if policy is not None:
+                from gateway.session_deferred_pick import refuse_local_pick_pending
+                refuse_local_pick_pending(authority, authority.sessions[ref.session_id])
             return {'text': run_oneshot(
                 instructions=params.get('instructions') or '', user_input=params.get('input') or '',
                 template=(params.get('template') or '').strip() or None, variables=params.get('variables') or {},

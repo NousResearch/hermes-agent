@@ -102,20 +102,31 @@ def test_observer_can_attribute_the_childs_requests_and_tools(monkeypatch, db):
     for name in ("subagent_start", "post_api_request", "post_tool_call"):
         ctx.register_hook(name, lambda _name=name, **kw: events.append((_name, kw)))
 
-    with FakeLLMServer([Text("ready"), ToolCall("todo"), Text("done")]) as server:
+    # The tool call ends in plain text. Its schema retry runs back on the parent's thread.
+    replies = [Text("ready"), ToolCall("todo"), Text("done"), Text('{"ok": true}'), Text("welcome back")]
+    with FakeLLMServer(replies) as server:
         parent = _parent(server, db)
         parent.run_conversation("hello")
         child = _child(parent)
+        child._delegate_output_schema = {"type": "object"}
         result = _run_single_child(0, "list the tasks", child, parent)
         assert result["status"] == "completed"
+        assert result["schema_retries"] == 1
+        assert result["schema_valid"] is True
+        parent.run_conversation("what happened?")
 
     (start,) = [kw for name, kw in events if name == "subagent_start"]
-    parent_call, first, last = [kw for name, kw in events if name == "post_api_request"]
+    before, first, invalid, retry, after = [kw for name, kw in events if name == "post_api_request"]
     (finished,) = [kw for name, kw in events if name == "post_tool_call"]
-    assert "subagent_id" not in parent_call and "parent_session_id" not in parent_call
-    assert {"subagent_id", "parent_session_id"}.isdisjoint(model.request.finished.snapshot(parent_call).present)
-    for target, call in ((model.request.finished, first), (tool.finished, finished), (model.request.finished, last)):
+    assert start["child_subagent_id"]
+    assert start["parent_session_id"] == parent.session_id
+    for call in (before, after):
+        assert call["session_id"] == parent.session_id
+        assert "subagent_id" not in call and "parent_session_id" not in call
+        assert {"subagent_id", "parent_session_id"}.isdisjoint(model.request.finished.snapshot(call).present)
+    for target, call in ((model.request.finished, first), (tool.finished, finished),
+                         (model.request.finished, invalid), (model.request.finished, retry)):
         assert call["session_id"] == start["child_session_id"]
         event = target.snapshot(call)
         assert call["subagent_id"] == event.subagent_id == start["child_subagent_id"]
-        assert call["parent_session_id"] == event.parent_session_id == parent_call["session_id"]
+        assert call["parent_session_id"] == event.parent_session_id == start["parent_session_id"]

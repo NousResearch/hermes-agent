@@ -2,19 +2,15 @@ import type { SessionInfo } from '@/hermes'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import { sessionPinId } from '@/store/session'
 
-export interface TurnRank {
-  activity: number
-  projectPage: boolean
-}
+/** The activity a live chat is ranked by, where it differs from the row's own clock. */
+export type TurnActivity = ReadonlyMap<SessionInfo, number>
 
-export type TurnActivity = ReadonlyMap<SessionInfo, TurnRank>
-
-const activity = (row: SessionInfo) => (row.last_active ?? row.started_at) * 1000
+/** When a chat was last active, in seconds. A chat with no date is the oldest: a missing time must
+ *  not reach a comparison as NaN, where it would shuffle the chats around it. */
+export const chatActivity = (row: SessionInfo): number => row.last_active || row.started_at || 0
 
 function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
-  const at = turns?.get(row)?.activity
-
-  return at === undefined ? activity(row) : at * 1000
+  return turns?.get(row) ?? chatActivity(row)
 }
 
 /** Break Updated ties by creation and durable id. A stable sort alone
@@ -22,28 +18,13 @@ function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
 export function byChatActivity(turns?: TurnActivity) {
   return (a: SessionInfo, b: SessionInfo) =>
     orderingActivity(b, turns) - orderingActivity(a, turns) ||
-    (turns ? b.started_at - a.started_at || sessionPinId(a).localeCompare(sessionPinId(b)) : 0)
+    (turns ? (b.started_at || 0) - (a.started_at || 0) || sessionPinId(a).localeCompare(sessionPinId(b)) : 0)
 }
 
-/** A tool delta can copy a paged chat into recents. Keep it with its page until the turn
- *  finishes, without disturbing the already ordered main window or changing membership. */
-export function orderProjectPage(rows: SessionInfo[], listed: ReadonlyMap<string, SessionInfo>, turns?: TurnActivity) {
-  if (!turns) {
-    return rows
-  }
-
-  const page: SessionInfo[] = []
-  const main: SessionInfo[] = []
-
-  for (const row of rows) {
-    if (listed.get(row.id) !== row || turns.get(row)?.projectPage) {
-      page.push(row)
-    } else {
-      main.push(row)
-    }
-  }
-
-  return page.length ? [...main, ...page.sort(byChatActivity(turns))] : rows
+/** A project's chats, most recent first. They come from the main list and from the project's own
+ *  pages, and neither holds the newer ones: a new chat can reach the project before the main list. */
+export function orderProjectChats(rows: SessionInfo[], turns?: TurnActivity) {
+  return turns ? rows.toSorted(byChatActivity(turns)) : rows
 }
 
 /** An agent's chats in the order the user arranged them. The arrangement holds for the chats it
@@ -65,7 +46,7 @@ export function orderAgentChats(
   const rest: SessionInfo[] = []
 
   for (const row of rows) {
-    if (orderingActivity(row, turnActivity) > order.at) {
+    if (orderingActivity(row, turnActivity) * 1000 > order.at) {
       fresh.push(row)
     } else {
       ;(rank.has(sessionPinId(row)) ? arranged : rest).push(row)
@@ -84,5 +65,5 @@ export function orderAgentChats(
 export function arrangeAgentChats(rows: readonly SessionInfo[], now = Date.now()): AgentChatOrder {
   const chats = rows.filter(row => !row.provisional)
 
-  return { at: Math.max(now, ...chats.map(activity)), ids: chats.map(row => sessionPinId(row)) }
+  return { at: Math.max(now, ...chats.map(row => chatActivity(row) * 1000)), ids: chats.map(row => sessionPinId(row)) }
 }

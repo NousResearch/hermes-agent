@@ -115,7 +115,9 @@ _TTS_PROVIDER_CHOICES = [
     ("neutts", "NeuTTS (local on-device, free, ~300MB model download)"),
     ("kittentts", "KittenTTS (local on-device, free, lightweight ~25-80MB ONNX)")]
 # Short label = menu label minus its parenthetical ("Edge TTS", "Mistral Voxtral TTS", ...).
-_TTS_PROVIDER_LABELS = {key: label.split(" (")[0] for key, label in _TTS_PROVIDER_CHOICES}
+_TTS_PROVIDER_LABELS = {
+    **{key: label.split(" (")[0] for key, label in _TTS_PROVIDER_CHOICES},
+    tool_backend_helpers.NOUS_MANAGED_PROVIDER: "Nous Subscription"}
 _EDGE_VOICE_CHOICES = [
     ("en-US-AriaNeural", "English (US) — Aria"),
     ("zh-CN-XiaoxiaoNeural", "Chinese (Simplified) — Xiaoxiao"),
@@ -240,6 +242,8 @@ def _setup_tts_provider(config: dict):
     """Interactive TTS provider selection with install flow for local engines."""
     from hermes_cli import nous_subscription
     current_provider = config.get("tts", {}).get("provider", "edge")
+    if nous_subscription._uses_gateway(config.get("tts")):  # a true legacy flag runs the managed voice
+        current_provider = tool_backend_helpers.NOUS_MANAGED_PROVIDER
     current_label = _TTS_PROVIDER_LABELS.get(current_provider, current_provider)
     print()
     _setup.print_header("Text-to-Speech Provider (optional)")
@@ -255,11 +259,8 @@ def _setup_tts_provider(config: dict):
         return
     selected = options[idx][0]
     if selected == "nous-openai":
-        selected = "openai"
+        selected = tool_backend_helpers.NOUS_MANAGED_PROVIDER
         _setup.print_info("OpenAI TTS will use the managed Nous gateway and bill to your subscription.")
-        if _setup.get_env_value("VOICE_TOOLS_OPENAI_KEY") or _setup.get_env_value("OPENAI_API_KEY"):
-            _setup.print_warning("Direct OpenAI credentials are still configured and may take precedence "
-                                 "until removed from ~/.hermes/.env.")
     elif selected in _TTS_LOCAL_PROVIDERS:
         selected = _tts_local_install_step(selected)
     elif selected in _TTS_API_KEY_PROVIDERS:
@@ -284,7 +285,9 @@ def _setup_tts_provider(config: dict):
             edge_config["voice"] = voice or current_voice
         else:
             edge_config["voice"] = voices[voice_idx][0]
-    config.setdefault("tts", {})["provider"] = selected
+    tts_config = config.setdefault("tts", {})
+    tts_config["provider"] = selected
+    tool_backend_helpers.drop_overriding_gateway_flag(tts_config)
     _setup.save_config(config)
     _setup.print_success(f"TTS provider set to: {_TTS_PROVIDER_LABELS.get(selected, selected)}")
 

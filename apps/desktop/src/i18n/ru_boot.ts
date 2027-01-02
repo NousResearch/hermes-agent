@@ -30,7 +30,13 @@ export const ruBoot = {
       backendStopped: 'Бэкенд остановлен',
       desktopBootFailed: 'Не удалось запустить приложение',
       gatewayConnectionLost: 'Соединение с шлюзом потеряно',
+      machineUpdating: machine => `Hermes на ${machine} обновляется`,
+      machineUpdatingDetail: 'Чаты снова откроются, когда обновление закончится. Hermes переподключится сам.',
+      gatewayStopped: machine => (machine ? `Hermes на ${machine} остановлен` : 'Hermes на этой машине остановлен'),
+      gatewayStoppedDetail: 'Его остановили на той машине, поэтому сам он не запустится. Запустите его, когда понадобятся чаты.',
+      startStoppedGateway: 'Запустить Hermes',
       gatewaySignInRequired: 'Требуется вход в шлюз',
+      machineSignedOut: machine => `Вы вышли из системы на ${machine}`,
       ipcBridgeUnavailable: 'IPC-мост приложения недоступен.'
     },
     causes: {

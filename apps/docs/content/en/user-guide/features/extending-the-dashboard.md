@@ -798,7 +798,7 @@ Routes are mounted under `/api/plugins/<name>/`, so the above becomes:
 - `GET  /api/plugins/my-plugin/data`
 - `POST /api/plugins/my-plugin/action`
 
-Plugin API routes sit behind the dashboard's normal auth gate. Unauthenticated HTTP requests get a `401` before the plugin route runs. When sign-in is required, the dashboard also rejects WebSocket upgrades without a credential before the plugin handler runs. Uvicorn returns HTTP `403` for a refused handshake. Requests to a disabled plugin's routes are rejected at request time. Still, **don't expose the dashboard on a public interface with `--host 0.0.0.0` if you run untrusted plugins** — an authenticated session can reach their routes too.
+Plugin API routes sit behind the dashboard's normal auth gate. Unauthenticated HTTP requests get a `401` before the plugin route runs. The dashboard also rejects WebSocket upgrades without a credential before the plugin handler runs, on a loopback address as well as behind the sign-in gate. A plugin page gets a URL that carries the credential from `SDK.buildWsUrl(path)`; a script of your own sends the session token as `?token=` on a loopback address, or a one-use `?ticket=` from `POST /api/auth/ws-ticket` behind the sign-in gate. Uvicorn returns HTTP `403` for a refused handshake. Requests to a disabled plugin's routes are rejected at request time. Still, **don't expose the dashboard on a public interface with `--host 0.0.0.0` if you run untrusted plugins** — an authenticated session can reach their routes too.
 
 #### Don't block the event loop
 

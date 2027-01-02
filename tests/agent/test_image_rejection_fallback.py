@@ -8,8 +8,100 @@ require, and that the phrase detector fires on the expected error bodies.
 
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _strip_images_from_messages,
+    _undecodable_inline_image,
     strip_images_for_rejecting_model,
 )
+
+
+def test_corrupt_retry_keeps_decodable_siblings_and_remote_images():
+    import base64
+    from io import BytesIO
+
+    from PIL import Image
+
+    png = BytesIO()
+    Image.new("RGB", (32, 32), "purple").save(png, format="PNG")
+    url = "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()
+    good = {"type": "image_url", "image_url": {"url": url}}
+    remote = {"type": "input_image", "image_url": "https://example.org/image.png"}
+    bad = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "YmFk"}}
+    text = {"type": "text", "text": "What color?"}
+    empty = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}
+    malformed = {"type": "input_image", "image_url": url.replace(",", ",!")}
+    wrapped = {"type": "input_image", "image_url": url[:35] + "\r\n" + url[35:].rstrip("=")}
+    blanks = [{"type": "image_url", "image_url": {"url": ""}}, {"type": "input_image", "image_url": " "}]
+    messages = [{"role": "user", "content": [text, good, bad, empty, malformed, remote, wrapped, *blanks]}]
+    assert _looks_like_corrupt_image_rejection("input_image image_url unsupported image format: unknown")
+    from agent.status_output import StatusOutputMixin
+    from agent.turn_recovery import _strip_request_images_and_retry
+
+    assert _looks_like_corrupt_image_rejection("You uploaded an unsupported image. Please make sure")
+    status = StatusOutputMixin()
+    status.log_prefix = ""
+    status.suppress_status_output = True
+    messages.append({"role": "tool", "tool_call_id": "photo", "content": [bad]})
+    assert _strip_request_images_and_retry(status, messages)
+    assert messages[1]["tool_call_id"] == "photo" and isinstance(messages[1]["content"], str)
+    assert messages[0]["content"] == [text, good, remote, wrapped]
+    assert not _strip_images_from_messages(messages, only=_undecodable_inline_image)
+    assert _strip_request_images_and_retry(status, messages)
+    assert messages[0]["content"] == [text]
+    assert not _strip_request_images_and_retry(status, messages)
+
+
+def test_animation_inspection_budget_is_not_a_decode_failure():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from tools.vision_tools_image_prep import _validate_raster_image_decodable
+
+    animation = BytesIO()
+    frames = [Image.new("RGB", (8, 8), color) for color in ("red", "blue")]
+    frames[0].save(animation, format="GIF", save_all=True, append_images=frames[1:])
+    for limits in ({"max_frames": 1}, {"max_pixels": 64}):
+        assert _validate_raster_image_decodable(animation, **limits)
+        assert _validate_raster_image_decodable(animation, allow_inconclusive=True, **limits) is None
+
+
+def test_valid_heic_and_oversized_images_are_not_damaged_and_heic_goes_before_good_png():
+    """HEIC and images over Pillow's pixel guard are valid; a provider that refuses HEIC must not cost the PNG."""
+    import base64
+    from io import BytesIO
+
+    import pytest
+    from PIL import Image
+
+    from agent.status_output import StatusOutputMixin
+    from agent.turn_recovery import _strip_request_images_and_retry
+
+    pillow_heif = pytest.importorskip("pillow_heif")
+
+    def part(raw, mime):
+        return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(raw).decode()}"}}
+
+    heic, png, huge = BytesIO(), BytesIO(), BytesIO()
+    pillow_heif.from_pillow(Image.new("RGB", (64, 64), "red")).save(heic)
+    Image.new("RGB", (32, 32), "purple").save(png, format="PNG")
+    Image.new("1", (14000, 14000)).save(huge, format="PNG")
+    heic_part, png_part = part(heic.getvalue(), "image/heic"), part(png.getvalue(), "image/png")
+    huge_part, bad = part(huge.getvalue(), "image/png"), part(b"bad", "image/png")
+    status = StatusOutputMixin()
+    status.log_prefix, status.suppress_status_output = "", True
+    messages = [{"role": "user", "content": [heic_part, huge_part, png_part, bad]}]
+
+    openers = dict(Image.OPEN), list(Image.ID)
+    for name in [n for n in Image.OPEN if n in {"HEIF", "HEIC"}]:  # another test may have registered it
+        Image.OPEN.pop(name)
+        Image.ID.remove(name)
+    try:
+        assert _strip_request_images_and_retry(status, messages)
+        assert messages[0]["content"] == [heic_part, huge_part, png_part]
+        assert _strip_request_images_and_retry(status, messages)
+        assert messages[0]["content"] == [huge_part, png_part]
+    finally:
+        Image.OPEN.clear(), Image.OPEN.update(openers[0])
+        Image.ID[:] = openers[1]
 
 
 class TestStripImagesPreservesAlternation:

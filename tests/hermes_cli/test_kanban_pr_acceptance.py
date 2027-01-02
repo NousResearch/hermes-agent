@@ -23,7 +23,7 @@ def github(tmp_path, monkeypatch):
                 value = {"data": {"repository": {"pullRequest": {
                     "headRefOid": sha, "baseRefName": "main", "state": "OPEN",
                     "baseRef": {"branchProtectionRule": {"requiredStatusChecks": [
-                        {"context": "required", "app": {"databaseId": 1}}]}}}}}}
+                        {"context": "required", "app": {"databaseId": state.get("required_app", 1)}}]}}}}}}
             elif "/rules/branches/" in self.path:
                 value = [[]]
             elif "/check-runs" in self.path:
@@ -32,7 +32,7 @@ def github(tmp_path, monkeypatch):
                        "html_url": "https://github.com/acme/repo/actions/runs/42"}
                 if state.get("stale"):
                     run["head_sha"] = "b" * 40
-                runs = [] if state.get("missing") else [run]
+                runs = state.get("runs", [] if state.get("missing") else [run])
                 value = [{"total_count": 100 + len(runs), "check_runs": [
                     {**run, "id": 1000 + i, "name": "optional", "conclusion": "skipped"}
                     for i in range(100)]}, {"total_count": 100 + len(runs), "check_runs": runs}]
@@ -40,6 +40,15 @@ def github(tmp_path, monkeypatch):
                     state["race"]()
                 if state.get("head_change"):
                     state["head"] = "b" * 40
+            elif state.get("broken") and state["broken"] in self.path:
+                self.send_error(502)
+                return
+            elif "/actions/runs" in self.path:
+                value = [{"total_count": len(state["workflows"]), "workflow_runs": [
+                    {"check_suite_id": suite, "workflow_id": workflow, "event": event}
+                    for suite, (workflow, event) in state["workflows"].items()]}]
+            elif "/check-suites/" in self.path:
+                value = {"conclusion": state.get("suites", {}).get(self.path.rsplit("/", 1)[1], "failure")}
             elif "/statuses" in self.path:
                 value = [[]]
             elif "/pulls/" in self.path:
@@ -107,6 +116,58 @@ def test_pr_completion_requires_current_required_evidence(github):
         local = kb.create_task(conn, title="local", completion_contract="local-only")
         assert kb.complete_task(conn, local, summary="https://github.com/acme/repo/pull/7 is background context")
         assert len(github["requests"]) == before
+
+
+def _run(run_id, conclusion, suite, app=1, name="required", started="2026-11-10T21:00:00Z"):
+    return {"id": run_id, "name": name, "head_sha": "a" * 40, "app": {"id": app}, "check_suite": {"id": suite},
+            "status": "completed" if conclusion else "queued", "conclusion": conclusion, "started_at": started}
+
+
+# Suites 101 and 102 are two runs of one workflow, 201 is another workflow of the same app, 301 a
+# manual run of the first workflow. Suite 900 is in no workflow listing.
+_WORKFLOWS = {101: (11, "pull_request"), 102: (11, "pull_request"), 201: (22, "pull_request"), 301: (11, "workflow_dispatch")}
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("runs, classification, judged, faults", [
+    pytest.param([_run(41, "cancelled", 101), _run(42, "success", 102)], "success", [42], {}, id="green-rerun"),
+    pytest.param([_run(42, "success", 102), _run(41, "cancelled", 101)], "success", [42], {}, id="page-order"),
+    # Cancelled while queued: its start stamp postdates the replacement that cancelled it.
+    pytest.param([_run(41, "cancelled", 101, started="2026-11-10T21:05:00Z"), _run(42, "success", 102)],
+                 "success", [42], {}, id="late-cancel-stamp"),
+    pytest.param([_run(41, "success", 101), _run(42, "failure", 102)], "failure", [42], {}, id="failed-rerun"),
+    pytest.param([_run(41, "success", 101), _run(42, None, 102)], "pending", [42], {}, id="queued-rerun"),
+    # One app, two workflows (or triggers) with the same job name: both are current.
+    pytest.param([_run(41, "failure", 101), _run(42, "success", 201)], "failure", [41, 42], {}, id="other-workflow-failed"),
+    pytest.param([_run(41, None, 101), _run(42, "success", 201)], "pending", [41, 42], {}, id="other-workflow-queued"),
+    pytest.param([_run(41, "failure", 101), _run(42, "success", 301)], "failure", [41, 42], {}, id="manual-run"),
+    # Workflow unknown: nothing is dropped, so the older result still refuses.
+    pytest.param([_run(41, "failure", 101), _run(42, "success", 900)], "failure", [41, 42], {}, id="unknown-workflow"),
+    pytest.param([_run(41, "cancelled", 101), _run(42, "success", 102)], "infra", [41, 42],
+                 {"broken": "/actions/runs"}, id="workflow-lookup-failed"),
+    # Unpinned context: one app's newer success never hides another app's failure.
+    pytest.param([_run(41, "failure", 101), _run(42, "success", 900, app=2)], "failure", [41, 42],
+                 {"required_app": None}, id="other-app-failed"),
+    # A gate failing because its run was cancelled waits for the replacement; any other failure,
+    # or one whose suite cannot be read, stays a failure.
+    pytest.param([_run(42, "failure", 102)], "pending", [42], {"suites": {"102": "cancelled"}}, id="gate-cancelled"),
+    pytest.param([_run(42, "failure", 102)], "failure", [42], {}, id="gate-failed"),
+    pytest.param([_run(42, "failure", 102)], "failure", [42], {"broken": "/check-suites/"}, id="suite-lookup-failed"),
+    pytest.param([_run(41, "failure", 201), _run(42, "failure", 102)], "failure", [41, 42],
+                 {"suites": {"201": "cancelled"}}, id="cancelled-gate-beside-failure"),
+])
+def test_only_a_newer_run_of_the_same_workflow_supersedes(github, runs, classification, judged, faults):
+    """A rerun on the same head supersedes its workflow's earlier attempt (#122688), and nothing else."""
+    github.update(runs=runs, workflows=_WORKFLOWS, **faults)
+    with connect() as conn:
+        tid = kb.create_task(conn, title="rerun", completion_contract="acme/repo")
+        accepted = kb.complete_task(conn, tid, result="done", metadata={
+            "published_pr": "https://github.com/acme/repo/pull/7"})
+        receipt = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
+        assert (receipt["classification"], sorted(c["id"] for c in receipt["checks"])) == (classification, judged)
+        assert accepted is (classification == "success")
+        assert (kb.get_task(conn, tid).status == "done") is accepted
 
 
 @pytest.mark.platforms("linux")

@@ -27,7 +27,6 @@ export interface ActivityItem {
 
 export interface SubagentProgress {
   apiCalls?: number
-  costUsd?: number
   /** Batch (delegation) id — tags `[n/N]` rows so concurrent/nested fan-outs
    *  are distinguishable. Absent on older gateways. */
   delegationId?: string
@@ -70,7 +69,6 @@ export interface SubagentNode {
 
 export interface SubagentAggregate {
   activeCount: number
-  costUsd: number
   descendantCount: number
   filesTouched: number
   hotness: number
@@ -191,6 +189,8 @@ export interface Msg {
   isLiveReasoning?: boolean
   thinkingTokens?: number
   toolTokens?: number
+  // An assistant row that holds no answer (a bare interrupt marker, a turn-failure card): /copy skips it.
+  noAnswer?: boolean
   tools?: string[]
   todos?: TodoItem[]
   todoIncomplete?: boolean

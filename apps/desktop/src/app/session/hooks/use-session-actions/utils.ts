@@ -8,14 +8,17 @@ import {
   chatMessageText,
   type GatewayEventPayload,
   isTurnPrompt,
+  keepNoticesOfUnchangedTurns,
   preserveLocalAssistantErrors,
   textPart,
-  toChatMessages
+  toChatMessages,
+  withoutTurnRows
 } from '@/lib/chat-messages'
 import { embeddedImageUrls, textWithoutEmbeddedImages } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
-import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
+import { ownerOnAnotherMachine } from '@/store/locate-chats'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { reconcileRuntimeInfoPending } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
@@ -49,6 +52,7 @@ import {
   setWorkspaceCwdOwner,
   setYoloActive
 } from '@/store/session'
+import { isOtherCopy } from '@/store/session-copy'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -67,7 +71,11 @@ import type { SessionCreateResponse, SessionInfo, SessionResumeResult, SessionRu
 
 import type { ClientSessionState } from '../../../types'
 import { modelPickKey } from '../model-pick-ledger'
-import { fenceRuntimeSnapshotPatch, sessionInfoStatePatch } from '../use-message-stream/utils'
+import {
+  fenceRuntimeSnapshotPatch,
+  type SessionRuntimeStatePatch as RuntimeSnapshotPatch,
+  sessionInfoStatePatch
+} from '../use-message-stream/utils'
 
 import {
   committedReplyCovers,
@@ -75,8 +83,12 @@ import {
   isStrictAnswerTextExtension,
   lastFoldedResponseText,
   livePlaceOnCommittedPage,
-  replyAfterLastTool
+  pageAccountsForReply,
+  replyAfterLastTool,
+  settledReplyPastTool
 } from './committed-reply'
+import { withEarlierRows } from './earlier-rows'
+import { listedSliceTarget } from './listed-rows'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
   isCommittedPrompt,
@@ -91,6 +103,7 @@ import {
   unstoredLiveRows,
   withoutStoredOptimisticPrompts
 } from './optimistic-user-dedup'
+import { askEachAgent, findOwnerlessChat, saysChatIsGone, type StoredSessionProbe } from './ownerless-chat'
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
@@ -99,8 +112,10 @@ import {
   transcriptRowIds
 } from './pending-turn-identity'
 import { claimedRowIds, isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
+import { carryRowIdentity } from './row-identity'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
-import { publishSessionUsage } from './session-usage'
+import { publishSessionUsage, runtimeInfoUsage } from './session-usage'
+import { foldCarriesText, withoutStoredLiveSteps } from './stored-live-steps'
 export {
   chatMessageArraysEquivalent,
   chatMessagesEquivalent,
@@ -128,27 +143,6 @@ function withAppendedText(message: ChatMessage, suffix: string): ChatMessage {
 /** Reasoning / tool-call parts that the gateway inflight dump cannot express. */
 function hasStructuralParts(message: ChatMessage): boolean {
   return message.parts.some(part => part.type === 'reasoning' || part.type === 'tool-call')
-}
-
-/**
- * Carry the durable row id and reactions from a same-turn `previous` row onto
- * `next` when it lacks them — reactions are keyed by row id, so they travel
- * together. Returns `next` itself when there is nothing to carry, else a NEW
- * object (the runtime repository caches normalized messages by identity).
- */
-function carryRowIdentity(next: ChatMessage, previous: ChatMessage): ChatMessage {
-  const rowId = next.rowId === undefined ? previous.rowId : undefined
-  const reactions = next.reactions === undefined && previous.reactions?.length ? previous.reactions : undefined
-
-  if (rowId === undefined && !reactions) {
-    return next
-  }
-
-  return {
-    ...next,
-    ...(rowId !== undefined ? { rowId } : {}),
-    ...(reactions ? { reactions: [...reactions] } : {})
-  }
 }
 
 /**
@@ -213,13 +207,12 @@ export function preserveEquivalentTranscript(current: ChatMessage[], next: ChatM
   return chatMessageArraysEquivalent(current, next) ? current : next
 }
 
-/** Durable history against the local view: role-ordinal pairing, then the
- *  local pending turn and local assistant errors the DB cannot know about. */
+/** Durable history plus what only this window has: pending turn, assistant errors, command and review lines. */
 export function reconcileDurableHistory(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   const reconciled = reconcileResumeMessages(messages, previous)
   const withPendingTurn = preserveLocalPendingTurnMessages(reconciled, previous)
 
-  return preserveLocalAssistantErrors(withPendingTurn, previous)
+  return keepNoticesOfUnchangedTurns(preserveLocalAssistantErrors(withPendingTurn, previous), previous)
 }
 
 export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMessages: ChatMessage[]): ChatMessage[] {
@@ -542,19 +535,6 @@ function committedFoldsOfLocalTurn(candidates: ChatMessage[], previous: ChatMess
   )
 }
 
-const hasWholeLines = (haystack: string, needle: string) => `\n${haystack}\n`.includes(`\n${needle}\n`)
-
-/**
- * A fold carries sealed text verbatim as a text part, or inside Thinking when
- * the provider stored public commentary in `reasoning` (Codex Responses, #119716).
- */
-const foldCarriesText = (fold: ChatMessage, text: string) =>
-  fold.parts.some(part =>
-    part.type === 'text'
-      ? textWithoutReferenceLines(part.text).trim() === text
-      : part.type === 'reasoning' && hasWholeLines(part.text, text)
-  )
-
 /**
  * History folds a tool-heavy turn into one bubble, while the live stream sealed
  * each interim segment and the final answer as bubbles of their own. A sealed
@@ -727,18 +707,21 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
-    // Same for a reply whose completion receipt proved persistence: compaction
-    // can re-insert it under a newer id, so absence here is not loss. #117867
-    if (
-      isPendingAssistant &&
-      message.durableComplete === true &&
-      message.rowId !== undefined &&
-      message.rowId <= lastStoredRowId
-    ) {
+    // Same for a reply whose completion receipt proved persistence. #117867 #168519
+    if (isPendingAssistant && pageAccountsForReply(nextMessages, storedRowIds, message)) {
       continue
     }
 
-    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId)) {
+    // The page was read between the turn's last tool result and its answer.
+    const answerPastTool = settledReplyPastTool(nextMessages, message)
+
+    if (answerPastTool) {
+      preserved.push(answerPastTool)
+
+      continue
+    }
+
+    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId, contentRefusedCounterparts, nextMessages)) {
       continue
     }
 
@@ -747,12 +730,8 @@ export function preserveLocalPendingTurnMessages(
     const authoritative =
       ordinalMatch && !conflictingTranscriptIdentity(message, ordinalMatch) ? ordinalMatch : undefined
 
-    // A settled stream row (`pending: false` after message.complete) whose reply
-    // the authoritative transcript already carries under its committed id is
-    // stale: ordinal pairing can't see it, because the commit shifted the row
-    // one ordinal earlier, and re-appending it renders the same answer twice
-    // (#70209). Only text-identical rows are dropped — a settled row the backend
-    // has NOT committed yet is the only copy of that reply and must survive.
+    // A commit can move a settled answer one ordinal earlier (#70209).
+    // Drop an exact copy, never a different answer still missing from the page.
     if (
       (isPendingAssistant || isSettledUnpersistedAssistant) &&
       message.pending !== true &&
@@ -855,7 +834,7 @@ export function preserveLocalPendingTurnMessages(
 
   return withoutStoredOptimisticPrompts(
     keepWaitingToolCallsRunning(
-      placePreservedTurnRows(withReplacements, previousMessages, preserved),
+      withoutStoredLiveSteps(placePreservedTurnRows(withReplacements, previousMessages, preserved), previousMessages),
       previousMessages
     )
   )
@@ -1314,21 +1293,17 @@ export function removeRepresentedLocalLiveProjection(
     )
   }
 
-  return previousMessages.filter(
-    (_message, index) => index !== inflightUserIndex && index !== assistantIndex && index !== queuedUserIndex
-  )
+  return withoutTurnRows(previousMessages, [inflightUserIndex, assistantIndex, queuedUserIndex])
 }
 
-/**
- * Overlay messages that changed while activation waited on REST. Existing ids
- * replace the older activation row; only rows added or changed since the warm
- * cache baseline are appended. This is identity-based, never text-based.
- */
+/** Overlay messages that changed while activation waited on REST, by identity, never by text: a known id
+ *  replaces the older activation row, and rows new since the warm cache baseline are appended. */
 export function overlayConcurrentMessageChanges(
-  nextMessages: ChatMessage[],
+  page: ChatMessage[],
   baselineMessages: ChatMessage[],
   currentMessages: ChatMessage[]
 ): ChatMessage[] {
+  const nextMessages = withEarlierRows(page, baselineMessages, currentMessages)
   const baselineById = new Map(baselineMessages.map(message => [message.id, message]))
   const nextIndexById = new Map(nextMessages.map((message, index) => [message.id, index]))
   let changed = false
@@ -1339,6 +1314,8 @@ export function overlayConcurrentMessageChanges(
     message =>
       message.role === 'assistant' && message.id.startsWith('assistant-stream-') && !baselineById.has(message.id)
   )
+
+  const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
 
   // message.complete settled this stream row while REST was in flight, and
   // the page already carries the same reply under its committed id (#70209).
@@ -1353,12 +1330,7 @@ export function overlayConcurrentMessageChanges(
     return (
       Boolean(text) &&
       overlaid.some((message, index) => {
-        if (
-          !(index > lastUser) ||
-          message.role !== 'assistant' ||
-          baselineById.has(message.id) ||
-          isLiveTailRow(message)
-        ) {
+        if (index <= lastUser || message.role !== 'assistant' || !committedNewRow(message)) {
           return false
         }
 
@@ -1402,7 +1374,6 @@ export function overlayConcurrentMessageChanges(
     )
   }
 
-  const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
   const claimedBackgroundRows = claimedRowIds(currentMessages)
 
   const representedOnPage = (current: ChatMessage): boolean =>
@@ -1417,17 +1388,19 @@ export function overlayConcurrentMessageChanges(
     // or REST committed the stored background card before message.complete bound rowId.
     (isTurnPrompt(current) && representedByStoredRow(current)) ||
     isRepresentedByStoredBackgroundCard(overlaid, committedNewRow, current, claimedBackgroundRows)
-  for (const current of withoutStoredPluginCards(nextMessages, currentMessages)) {
-    const baseline = baselineById.get(current.id)
-    const changedSinceBaseline = !baseline || !chatMessagesEquivalent(baseline, current)
 
-    if (!changedSinceBaseline) {
+  for (const live of withoutStoredPluginCards(nextMessages, currentMessages)) {
+    const baseline = baselineById.get(live.id)
+
+    if (baseline && chatMessagesEquivalent(baseline, live)) {
       continue
     }
 
+    const tail = settledReplyPastTool(overlaid, live)
+    const current = tail ?? live
     const nextIndex = nextIndexById.get(current.id)
 
-    if (representedOnPage(current)) {
+    if (!tail && representedOnPage(current)) {
       if (nextIndex !== undefined) {
         dropped.add(current.id)
       }
@@ -1491,7 +1464,8 @@ export function overlayConcurrentMessageChanges(
   const shown = changed ? overlaid : nextMessages
   const dropRetired = currentMessages.length > 0 && overlaid.some(retired)
 
-  return withoutStoredOptimisticPrompts(dropRetired ? overlaid.filter(message => !retired(message)) : shown)
+  const kept = dropRetired ? overlaid.filter(message => !retired(message)) : shown
+  return withoutStoredOptimisticPrompts(withoutStoredLiveSteps(kept, currentMessages))
 }
 
 export interface BranchMessage {
@@ -1684,73 +1658,6 @@ export function patchSessionWorkspace(sessionId: string, cwd: string | undefined
 
 export { sessionShouldHaveTranscript } from './transcript-expectation'
 
-export type ListedSessionSlice = 'cron' | 'messaging' | 'sessions'
-
-export function findListedSession(
-  storedSessionId: string
-): { session: SessionInfo; slice: ListedSessionSlice } | undefined {
-  const match = (session: SessionInfo) => sessionMatchesStoredId(session, storedSessionId)
-  const fromMessaging = $messagingSessions.get().find(match)
-
-  if (fromMessaging) {
-    return { session: fromMessaging, slice: 'messaging' }
-  }
-
-  const fromCron = $cronSessions.get().find(match)
-
-  if (fromCron) {
-    return { session: fromCron, slice: 'cron' }
-  }
-
-  const fromSessions = $sessions.get().find(match)
-
-  if (fromSessions) {
-    return { session: fromSessions, slice: 'sessions' }
-  }
-
-  return undefined
-}
-
-export function dropListedSession(storedSessionId: string): void {
-  const keep = (session: SessionInfo) => !sessionMatchesStoredId(session, storedSessionId)
-
-  setSessions(prev => prev.filter(keep))
-  setMessagingSessions(prev => prev.filter(keep))
-  setCronSessions(prev => prev.filter(keep))
-  setUnlistedSessionOwnerRows(prev => prev.filter(keep))
-}
-
-export function listedSliceTarget(session: SessionInfo): ListedSessionSlice {
-  return isMessagingSource(session.source)
-    ? 'messaging'
-    : normalizeSessionSource(session.source) === 'cron'
-      ? 'cron'
-      : 'sessions'
-}
-
-export function restoreListedSession(session: SessionInfo, slice?: ListedSessionSlice): void {
-  const target: ListedSessionSlice = slice ?? listedSliceTarget(session)
-
-  const prepend = (prev: SessionInfo[]) => [
-    session,
-    ...prev.filter(existing => !sessionMatchesStoredId(existing, session.id))
-  ]
-
-  if (target === 'messaging') {
-    setMessagingSessions(prepend)
-
-    return
-  }
-
-  if (target === 'cron') {
-    setCronSessions(prepend)
-
-    return
-  }
-
-  setSessions(prepend)
-}
-
 function upsertResolvedSession(
   session: SessionInfo,
   storedSessionId: string,
@@ -1777,7 +1684,6 @@ function upsertResolvedSession(
   // resume-by-id can open archived history, and a later request after a
   // settled rollback can publish normally.
   if (
-    session.archived ||
     identities.some(id => (id ? removed.has(id) : false)) ||
     tombstoneLifecycleChanged(tombstoneGenerationsAtRequestStart, identities)
   ) {
@@ -1786,15 +1692,18 @@ function upsertResolvedSession(
 
   const lineage = session._lineage_root_id ?? session.id
 
-  // A hidden row (canonical Bot Chat, room plumbing) is unlisted by design:
-  // inserting it into $sessions paints a sidebar row until the next refresh,
-  // and the keep-list then holds it there (#113273). Park it on the off-list
-  // owner atom the draft stubs ride — owner resolution still finds it via
-  // ownerLookupSessionRows, the sidebar never does.
-  if (session.hidden) {
+  // A hidden row (canonical Bot Chat, room plumbing) or an ARCHIVED row is
+  // unlisted by design: inserting either into $sessions paints a sidebar row
+  // until the next refresh, and the keep-list then holds it there (#113273).
+  // Park it on the off-list owner atom the draft stubs ride — owner resolution
+  // still finds it via ownerLookupSessionRows, the sidebar never does. The tab
+  // of an archived chat reads its title from here: no listed slice has it.
+  if (session.hidden || session.archived) {
     setUnlistedSessionOwnerRows(prev => [
       session,
-      ...prev.filter(existing => (existing._lineage_root_id ?? existing.id) !== lineage)
+      ...prev.filter(
+        existing => (existing._lineage_root_id ?? existing.id) !== lineage || isOtherCopy(existing, session)
+      )
     ])
 
     return
@@ -1803,6 +1712,10 @@ function upsertResolvedSession(
   const prepend = (prev: SessionInfo[]) => [
     session,
     ...prev.filter(existing => {
+      if (isOtherCopy(existing, session)) {
+        return true
+      }
+
       if (sessionMatchesStoredId(existing, storedSessionId)) {
         return false
       }
@@ -1855,8 +1768,6 @@ export function cachedSessionRow(storedSessionId: string): SessionInfo | undefin
   )
 }
 
-export type StoredSessionProbe = { status: 'found'; session: SessionInfo } | { status: 'gone' | 'inconclusive' }
-
 export async function resolveStoredSession(
   storedSessionId: string,
   ownerRoute?: SessionProfileRoute
@@ -1875,13 +1786,6 @@ export async function probeStoredSession(
   storedSessionId: string,
   ownerRoute?: SessionProfileRoute
 ): Promise<StoredSessionProbe> {
-  let allGone = true
-
-  const recordFailure = (error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error ?? '')
-    allGone &&= /\b404\b/.test(message) && /session not found/i.test(message)
-  }
-
   // Snapshot BEFORE any await: a resolve that started before an archive/delete
   // must reject its own stale response (see upsertResolvedSession).
   const tombstoneGenerationsAtRequestStart = captureSessionTombstoneGenerations()
@@ -1889,15 +1793,18 @@ export async function probeStoredSession(
   const cached = cachedSessionRow(storedSessionId)
 
   if (ownerRoute) {
+    // The name its backend serves, which is the name the backend's own list rows carry.
     const scope = {
       connectionId: ownerRoute.connectionId,
       profile: ownerRoute.targetProfile || ownerRoute.profile
     }
 
+    const servedAs = normalizeProfileKey(scope.profile)
+
     const cachedOwnerMatches =
       cached &&
       cached.connection_id === ownerRoute.connectionId &&
-      (!cached.profile || normalizeProfileKey(cached.profile) === normalizeProfileKey(ownerRoute.profile))
+      (!cached.profile || normalizeProfileKey(cached.profile) === servedAs)
 
     if (cached && cachedOwnerMatches) {
       return { status: 'found', session: cached }
@@ -1905,7 +1812,7 @@ export async function probeStoredSession(
 
     try {
       const session = await getSession(storedSessionId, scope)
-      session.profile = normalizeProfileKey(ownerRoute.profile)
+      session.profile = servedAs
       session.connection_id = ownerRoute.connectionId
       upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
 
@@ -1913,9 +1820,7 @@ export async function probeStoredSession(
     } catch (error) {
       // An explicit owner is fail-closed. Probing the ambient or another
       // profile would turn a stale route into a cross-connection open.
-      recordFailure(error)
-
-      return { status: allGone ? 'gone' : 'inconclusive' }
+      return { status: saysChatIsGone(error) ? 'gone' : 'inconclusive' }
     }
   }
 
@@ -1929,57 +1834,16 @@ export async function probeStoredSession(
     return { status: 'found', session: cached }
   }
 
-  // Direct by-id on the active profile — one row lookup, no list scan. Electron
-  // routes an unscoped GET to the primary backend, which may not own the
-  // active profile. A 404 there used to skip that profile in the probes below,
-  // so the session was never found.
-  const activeKey = normalizeProfileKey($activeGatewayProfile.get())
-
-  try {
-    const session = await getSession(storedSessionId, activeKey)
-
-    // Older backends can omit `profile`; this request targeted the active
-    // profile, so back-fill that rather than caching an unowned row. A present
-    // stamp is preserved for backend compatibility.
-    session.profile ||= activeKey
-
+  const publish = (session: SessionInfo) =>
     upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
 
-    return { status: 'found', session }
-  } catch (error) {
-    // Not on the active profile — fall through to the cross-profile probe.
-    recordFailure(error)
+  if (!isBrowserHostedDesktop()) {
+    return askEachAgent(storedSessionId, publish)
   }
 
-  // Multi-profile only: probe each remaining profile by id (still one cheap
-  // lookup each) rather than pulling every profile's recent sessions. The
-  // first hit carries its owning `profile`, which routes the resume to the
-  // right backend. The active profile was already tried above.
-  const otherProfiles = $profiles
-    .get()
-    .map(profile => normalizeProfileKey(profile.name))
-    .filter(key => key !== activeKey)
+  const elsewhere = ownerOnAnotherMachine(storedSessionId)
 
-  for (const profile of otherProfiles) {
-    try {
-      const session = await getSession(storedSessionId, profile)
-
-      // Same ownership contract: the DESKTOP profile we explicitly probed is
-      // authoritative, whatever the scoped backend stamped (older backends
-      // omit the field; a per-profile remote override strips the alias before
-      // forwarding, so that backend answers as its own "default").
-      session.profile = profile
-
-      upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
-
-      return { status: 'found', session }
-    } catch (error) {
-      // Not on this profile; try the next.
-      recordFailure(error)
-    }
-  }
-
-  return { status: allGone && $profiles.get().length > 0 ? 'gone' : 'inconclusive' }
+  return elsewhere ? probeStoredSession(storedSessionId, elsewhere) : findOwnerlessChat(storedSessionId, publish)
 }
 
 /**
@@ -2035,25 +1899,7 @@ export async function resolveSessionOwner(storedSessionId: null | string): Promi
   return sessionOwnerRouteFromRow(row) ?? (row?.profile?.trim() || undefined)
 }
 
-type SessionRuntimeStatePatch = Partial<
-  Pick<
-    ClientSessionState,
-    | 'branch'
-    | 'cwd'
-    | 'fast'
-    | 'model'
-    | 'modelRevision'
-    | 'personality'
-    | 'provider'
-    | 'reasoningEffort'
-    | 'reasoningEffortPending'
-    | 'reasoningEffortWire'
-    | 'revision'
-    | 'serviceTier'
-    | 'usage'
-    | 'yolo'
-  >
->
+type SessionRuntimeStatePatch = RuntimeSnapshotPatch & Partial<Pick<ClientSessionState, 'usage'>>
 
 interface ApplyRuntimeInfoOptions {
   /**
@@ -2167,17 +2013,8 @@ export function applyRuntimeInfo(
   }
 
   if (info.usage) {
-    // Runtime info is an authoritative snapshot. Keep a complete per-runtime
-    // usage object so a secondary tile can render immediately after create/resume;
-    // an omitted compression count intentionally clears a stale tile value.
-    sessionState.usage = {
-      ...info.usage,
-      calls: info.usage.calls ?? 0,
-      compressions: info.usage.compressions,
-      input: info.usage.input ?? 0,
-      output: info.usage.output ?? 0,
-      total: info.usage.total ?? 0
-    }
+    // Runtime info is an authoritative snapshot (`runtimeInfoUsage`); a lazy session's row usage overlays its own.
+    sessionState.usage = runtimeInfoUsage(info, sessionId ? $sessionStates.get()[sessionId]?.usage : undefined)
   }
 
   if (foreground) {

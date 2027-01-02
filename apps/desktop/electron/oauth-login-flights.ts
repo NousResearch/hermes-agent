@@ -35,8 +35,11 @@ export interface OauthLoginFlightsOptions {
   now?: () => number
   baseDelayMs?: number
   maxDelayMs?: number
+  interactiveHoldMs?: number
   joinTimeoutMs?: number
 }
+
+export const DEFAULT_INTERACTIVE_HOLD_MS = 15 * 60_000
 
 export class SilentLoginSuppressedError extends Error {
   readonly retryAfterMs: number
@@ -79,14 +82,16 @@ export class OauthLoginFlights {
   private readonly now: () => number
   private readonly baseDelayMs: number
   private readonly maxDelayMs: number
+  private readonly interactiveHoldMs: number
   private readonly joinTimeoutMs: number
   private readonly inFlight = new Map<string, Flight>()
-  private readonly failures = new Map<string, { consecutive: number; blockedUntil: number }>()
+  private readonly failures = new Map<string, { consecutive: number; blockedUntil: number; interactiveRequired?: boolean }>()
 
   constructor(options: OauthLoginFlightsOptions = {}) {
     this.now = options.now ?? Date.now
     this.baseDelayMs = options.baseDelayMs ?? 5_000
     this.maxDelayMs = options.maxDelayMs ?? 60_000
+    this.interactiveHoldMs = options.interactiveHoldMs ?? DEFAULT_INTERACTIVE_HOLD_MS
     this.joinTimeoutMs = options.joinTimeoutMs ?? 15_000
   }
 
@@ -125,7 +130,7 @@ export class OauthLoginFlights {
     try {
       attempt = start()
     } catch (error) {
-      this.recordFailure(key)
+      this.recordFailure(key, error)
 
       return Promise.reject(error)
     }
@@ -137,7 +142,7 @@ export class OauthLoginFlights {
         return value
       },
       error => {
-        this.recordFailure(key)
+        this.recordFailure(key, error)
 
         throw error
       }
@@ -174,10 +179,19 @@ export class OauthLoginFlights {
     })
   }
 
-  private recordFailure(key: string): void {
-    const consecutive = (this.failures.get(key)?.consecutive ?? 0) + 1
-    const delay = Math.min(this.baseDelayMs * 2 ** (consecutive - 1), this.maxDelayMs)
+  private recordFailure(key: string, error?: unknown): void {
+    const previous = this.failures.get(key)
+    const consecutive = (previous?.consecutive ?? 0) + 1
+    const verdict = error as { interactiveSignInRequired?: unknown; waitedOnProvider?: unknown } | undefined
+    // When auto-SSO landed on an interactive chooser with no IdP session, hold
+    // background silent windows for `interactiveHoldMs` (15m) instead of 60s.
+    const interactiveRequired = Boolean(previous?.interactiveRequired) || verdict?.interactiveSignInRequired === true
+    const hold = Math.max(this.maxDelayMs, this.interactiveHoldMs)
+    // A provider's page may only have been slow, so the first retries stay close; a login form is
+    // still there minutes later, so they spread out to the same hold instead of one window a minute.
+    const ceiling = verdict?.waitedOnProvider === true ? hold : this.maxDelayMs
+    const delay = interactiveRequired ? hold : Math.min(this.baseDelayMs * 2 ** (consecutive - 1), ceiling)
 
-    this.failures.set(key, { consecutive, blockedUntil: this.now() + delay })
+    this.failures.set(key, { consecutive, blockedUntil: this.now() + delay, interactiveRequired })
   }
 }

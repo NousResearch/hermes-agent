@@ -50,7 +50,20 @@ class CatalogPlatform:
     install_command: str
 
     def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "blocked_reason": BLOCKED_SENTENCES.get(self.blocked, "")}
+        from hermes_cli.plugin_catalog_presence import first_sentence
+
+        preview = first_sentence(self.disclosure)
+        return {**asdict(self), "disclosure": preview, "disclosure_more": self.disclosure[len(preview):].lstrip(),
+                "blocked_reason": BLOCKED_SENTENCES.get(self.blocked, "")}
+
+
+def _full_disclosure(text: str) -> str:
+    """Everything after the description's disclosure marker, not only its first sentence. It lives here
+    because a process that loaded ``plugin_catalog_presence`` before an update keeps that older copy."""
+    from hermes_cli.plugin_catalog_presence import _DISCLOSURE
+
+    match = _DISCLOSURE.search(" ".join(str(text or "").split()))
+    return match.group(1) if match else ""
 
 
 def badge_for(entry: Any) -> Optional[Badge]:
@@ -70,6 +83,28 @@ def refresh_platform_plugins() -> None:
     with _refresh_lock:
         manager = get_plugin_manager()
         discover_plugins(force=manager._discovered and manager.tree_changed())
+
+
+def failed_platform_plugins() -> dict[str, dict[str, Any]]:
+    """Platform plugins the bound home loads whose code did not load, by the platform id the loader gives them:
+    ``{id: {"missing_module": package or "", "bundled": bool}}``. Nothing registers for them, so a channels page built
+    from the registry alone would drop the channel silently. The failure's own text stays in the gateway log: it is
+    the plugin's, and can hold a path or a credential."""
+    from hermes_cli.plugin_identity import keyed_identity, plugin_listed
+    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins
+    manager, enabled, disabled = get_plugin_manager(), _get_enabled_plugins(), _get_disabled_plugins()
+    plugins = dict(list(manager._plugins.items()))  # a reload in another thread may change it meanwhile
+    failed = {}
+    for key, plugin in plugins.items():
+        manifest = plugin.manifest
+        if not plugin.error or manifest.kind != "platform" or not isinstance(manifest.name, str):
+            continue
+        names, bundled = keyed_identity(key, manifest.name, plugins), manifest.source == "bundled"
+        if (bundled or plugin_listed(names, enabled)) and not plugin_listed(names, disabled):
+            failed[manager._platform_name_from_manifest(manifest).lower()] = {
+                "missing_module": plugin.missing_module, "bundled": bundled}
+    return failed
 
 
 def _mtime_ns(path: Path) -> Optional[int]:
@@ -136,7 +171,7 @@ def available_catalog_platforms(provided: Optional[Collection[str]] = None) -> l
     from hermes_cli.default_plugins import fetch_allowed
     from hermes_cli.memory_provider_migration import _install_command
     from hermes_cli.plugin_catalog import load_catalog_live, match_removed, resolved_removed_entries
-    from hermes_cli.plugin_catalog_presence import disclosure, first_sentence
+    from hermes_cli.plugin_catalog_presence import first_sentence
     from hermes_constants import get_hermes_home
 
     home = get_hermes_home()
@@ -152,7 +187,7 @@ def available_catalog_platforms(provided: Optional[Collection[str]] = None) -> l
     removed = resolved_removed_entries()
     blocked = "" if fetch_allowed(home) else LAZY_OFF
     rows = [CatalogPlatform(name=e.name, title=e.title or e.name, badge=badge,
-                            summary=first_sentence(e.description), disclosure=disclosure(e.description),
+                            summary=first_sentence(e.description), disclosure=_full_disclosure(e.description),
                             blocked=blocked, install_command=_install_command(e.name, home))
             for e, badge in offered
             if not (match_removed(e.name, removed) or match_removed(e.repo, removed)) and _runs_here(e)]

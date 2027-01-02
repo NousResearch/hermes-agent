@@ -30,6 +30,7 @@ __all__ = [
     "PAYLOAD_DIR_NAME",
     "BundleLayout",
     "NotBundledApp",
+    "desktop_app_env",
     "launch_detached",
     "resolve_bundle_layout",
 ]
@@ -124,9 +125,10 @@ def resolve_bundle_layout(
     # the whole store: callers protect it as installed code, and every sibling
     # build in it belongs to some AppImage.
     # payloadCopiesRoot always ends in hermes/bundles, even with a custom
-    # XDG_DATA_HOME. A missing marker must not turn a build into an unpacked app.
+    # XDG_DATA_HOME, and Hermes Light's own store in hermes/light-agent. A
+    # missing marker must not turn a build into an unpacked app.
     if (resources / _COPY_MARKER).exists() or (
-        app_root.parts[-2:] == ("hermes", "bundles") and resources.name != "resources"
+        app_root.parts[-2:] in (("hermes", "bundles"), ("hermes", "light-agent")) and resources.name != "resources"
     ):
         launcher, problem = _appimage_owner(resources, payload)
         return BundleLayout(
@@ -290,6 +292,17 @@ def _only(candidates: list[Path]) -> Path | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
+def desktop_app_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Copy a GUI launch environment without Electron's Node-only mode.
+
+    Shells embedded in other Electron apps can inherit this variable. It must
+    be absent before spawning the GUI, before any Electron app code can run.
+    """
+    child_env = dict(os.environ if env is None else env)
+    child_env.pop("ELECTRON_RUN_AS_NODE", None)
+    return child_env
+
+
 def launch_detached(
     argv: list[str], *, env: dict[str, str] | None = None, cwd: Path | str | None = None
 ) -> int:
@@ -307,7 +320,7 @@ def launch_detached(
     child = popen_detached(
         argv,
         cwd=str(cwd) if cwd is not None else None,
-        env=env,
+        env=desktop_app_env(env),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

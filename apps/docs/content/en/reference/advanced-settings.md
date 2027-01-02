@@ -19,12 +19,11 @@ The second command changes the number of saved output files per job. Use `hermes
 | Setting | Default | When to use it |
 |---|---|---|
 | `agent.build_wait_timeout` | `600` | Seconds a submitted prompt waits for the agent to finish starting, including tool discovery. |
-| `agent.empty_response_guard.enabled` | `true` | Limit repeated charges when the provider returns an empty answer with evidence that a retry is unlikely to help. |
-| `agent.empty_response_guard.cost_threshold_usd` | `0.25` | At this estimated input cost per empty attempt, reduce its retry allowance from three to one. Unknown prices do not trigger this rule. |
+| `agent.empty_response_guard.enabled` | `true` | Limit repeated charges when the provider returns an empty answer: stop when a retry is unlikely to help, and retry once instead of three times when the request sent 50,000 input tokens or more. |
 | `agent.environment_hint` | `""` | Describe an unusual local toolchain to the model. `HERMES_ENVIRONMENT_HINT` takes precedence. Never put credentials here. |
 | `agent.environment_probe` | `true` | Check local Python tooling for problems worth mentioning in the prompt. |
 | `agent.gateway_startup_restore_drain_timeout` | `30` | Seconds to wait for restored turns before opening inbound traffic. Zero waits indefinitely. |
-| `agent.gateway_startup_warmup_timeout` | `20` | Seconds to allow for warm-up before startup proceeds. Zero skips warm-up. |
+| `agent.gateway_startup_warmup_timeout` | `20` | Longest time, in seconds, that a message sent during startup waits for warm-up. Clients can connect before warm-up ends. Zero skips warm-up. |
 | `agent.gateway_timeout_warning` | `900` | Warn once after this many inactive seconds without interrupting the turn. Zero disables the warning. |
 | `agent.intent_ack_continuation` | `"auto"` | Nudge a model that promises an action but calls no tool. `auto` follows the API mode. |
 | `agent.parallel_tool_call_guidance` | `true` | Include guidance about batching independent tool calls. This does not change which tools can run together. |
@@ -93,9 +92,9 @@ The second command changes the number of saved output files per job. Use `hermes
 | `display.turn_completion_explainer` | `true` | Explain why a turn ended without a normal text reply. |
 | `display.user_message_preview.first_lines` | `2` | Lines retained at the beginning of a shortened user message. |
 | `display.user_message_preview.last_lines` | `2` | Lines retained at the end of a shortened user message. |
-| `paste_collapse_char_threshold` | `2000` | Character threshold for collapsing a long paste in the composer. |
-| `paste_collapse_threshold` | `5` | Line threshold for collapsing a multi-line paste. |
-| `paste_collapse_threshold_fallback` | `5` | Line threshold for the fallback paste detector. |
+| `paste_collapse_char_threshold` | `10000` | A terminal paste with this many characters becomes a file reference instead of staying as text in the input. `0` turns this check off. |
+| `paste_collapse_threshold` | `50` | The same check by number of lines. `0` turns it off. |
+| `paste_collapse_threshold_fallback` | `50` | The line check for terminals without bracketed paste. `0` turns it off. |
 
 ## Messaging and gateway behavior
 
@@ -122,7 +121,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | `local_runtime.port` | `0` | Managed local server port. Zero selects an available port at launch. |
 | `mcp.auto_reload_on_config_change` | `true` | Reload changed MCP connections in the classic CLI. If off, use `/reload mcp`. |
 | `mcp_discovery_timeout` | `1.5` | Interactive startup wait in seconds for MCP discovery, not a tool execution timeout. |
-| `mcp_single_query_discovery_timeout` | `15.0` | Discovery wait in seconds for a single query, so slower servers can become available before the request. |
+| `mcp_single_query_discovery_timeout` | `15.0` | How long a tool call of a single-query run waits in seconds for its MCP server's first connection. |
 | `moa.active_preset` | `""` | Selected mixture-of-agents preset, if any. |
 | `moa.save_traces` | `false` | Save mixture-of-agents traces. Treat these files as private conversation data. |
 | `moa.trace_dir` | `""` | Override the trace directory, normally `moa-traces` under the agent home. |

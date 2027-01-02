@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
+import { readKey } from '@/lib/storage'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { $promptPinned } from '@/store/prompt-pin'
 import { $portalShell, $shellChoice } from '@/store/shell-variant'
@@ -104,6 +105,7 @@ const expandButton = () => screen.queryByRole('button', { name: 'Expand message'
 
 beforeEach(() => {
   window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  $promptPinned.set(null)
   $shellChoice.set(true)
   $widthClass.set('compact')
   $touchPointer.set(true)
@@ -112,7 +114,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  $promptPinned.set(true)
+  $promptPinned.set(null)
   $shellChoice.set(null)
   $touchPointer.set(false)
   $widthClass.set('wide')
@@ -121,62 +123,85 @@ afterEach(() => {
 })
 
 describe('the prompt pin', () => {
-  it('unpins every prompt from a compact prompt and pins them back without a new measurement', async () => {
+  it('starts a compact prompt unpinned, pins it, and unpins it again without a new measurement', async () => {
     expect($portalShell.get()).toBe(true)
+    expect($promptPinned.get()).toBeNull()
     const root = await renderThread()
     const body = layOutPrompt(68)
 
-    expect(root().classList.contains('sticky')).toBe(true)
-    expect(body.dataset.clamped).toBe('true')
-    expect(pinButton()?.getAttribute('aria-pressed')).toBe('true')
-
-    fireEvent.click(pinButton()!)
-
-    // Unpinned, the prompt stays in flow and shows whole, so there is nothing to expand.
-    expect($promptPinned.get()).toBe(false)
+    // Unset on a compact viewport, the prompt stays in flow and shows whole, so there is nothing
+    // to expand.
     expect(root().classList.contains('sticky')).toBe(false)
     expect(root().hasAttribute('data-prompt-unpinned')).toBe(true)
     expect(body.classList.contains('sticky-human-clamp')).toBe(false)
     expect(body.dataset.clamped).toBeUndefined()
     expect(expandButton()).toBeNull()
     expect(pinButton()?.getAttribute('aria-pressed')).toBe('false')
+    expect(readKey('hermes.desktop.promptPinned')).toBeNull()
 
     fireEvent.click(pinButton()!)
 
+    // The click records an explicit choice, persisted for this app/browser origin.
     expect($promptPinned.get()).toBe(true)
+    expect(readKey('hermes.desktop.promptPinned')).toBe('true')
+    expect(pinButton()?.getAttribute('aria-pressed')).toBe('true')
     expect(root().classList.contains('sticky')).toBe(true)
     expect(root().hasAttribute('data-prompt-unpinned')).toBe(false)
     expect(body.dataset.clamped).toBe('true')
     expect(expandButton()).not.toBeNull()
-  })
-
-  it('offers the pin at wider widths only while prompts are unpinned, so the way back stays on screen', async () => {
-    $widthClass.set('medium')
-    await renderThread()
-    layOutPrompt(68)
-
-    expect(pinButton()).toBeNull()
-
-    act(() => {
-      $promptPinned.set(false)
-    })
-
-    expect(pinButton()?.getAttribute('aria-pressed')).toBe('false')
 
     fireEvent.click(pinButton()!)
 
-    expect($promptPinned.get()).toBe(true)
-    expect(pinButton()).toBeNull()
+    expect($promptPinned.get()).toBe(false)
+    expect(readKey('hermes.desktop.promptPinned')).toBe('false')
+    expect(root().classList.contains('sticky')).toBe(false)
+    expect(root().hasAttribute('data-prompt-unpinned')).toBe(true)
+    expect(body.classList.contains('sticky-human-clamp')).toBe(false)
+    expect(body.dataset.clamped).toBeUndefined()
+    expect(expandButton()).toBeNull()
+    expect(pinButton()?.getAttribute('aria-pressed')).toBe('false')
   })
+
+  it.each(['medium', 'wide'] as const)(
+    'keeps prompts pinned on a %s viewport until the user unpins them',
+    async width => {
+      $widthClass.set(width)
+      const root = await renderThread()
+      const body = layOutPrompt(68)
+
+      expect($promptPinned.get()).toBeNull()
+      expect(root().classList.contains('sticky')).toBe(true)
+      expect(root().hasAttribute('data-prompt-unpinned')).toBe(false)
+      expect(body.dataset.clamped).toBe('true')
+      expect(pinButton()).toBeNull()
+
+      act(() => {
+        $promptPinned.set(false)
+      })
+
+      // Unpinned, the way back stays on screen.
+      expect(root().classList.contains('sticky')).toBe(false)
+      expect(root().hasAttribute('data-prompt-unpinned')).toBe(true)
+      expect(body.dataset.clamped).toBeUndefined()
+      expect(pinButton()?.getAttribute('aria-pressed')).toBe('false')
+
+      fireEvent.click(pinButton()!)
+
+      expect($promptPinned.get()).toBe(true)
+      expect(pinButton()).toBeNull()
+    }
+  )
 
   it('leaves the classic shell pinned and offers no pin there', async () => {
     $shellChoice.set(false)
     $promptPinned.set(false)
+    $widthClass.set('compact')
     const root = await renderThread()
     const body = layOutPrompt(68)
 
     expect($portalShell.get()).toBe(false)
     expect(root().classList.contains('sticky')).toBe(true)
+    expect(root().hasAttribute('data-prompt-unpinned')).toBe(false)
     expect(body.dataset.clamped).toBe('true')
     expect(pinButton()).toBeNull()
   })
@@ -193,8 +218,8 @@ describe('the prompt pin', () => {
     fireEvent.pointerDown(pin)
     fireEvent.click(pin)
 
-    expect($promptPinned.get()).toBe(false)
-    expect(root().hasAttribute('data-prompt-unpinned')).toBe(true)
+    expect($promptPinned.get()).toBe(true)
+    expect(root().hasAttribute('data-prompt-unpinned')).toBe(false)
     expect(window.document.querySelector('[data-slot="aui_edit-composer-root"]')).toBeNull()
   })
 })

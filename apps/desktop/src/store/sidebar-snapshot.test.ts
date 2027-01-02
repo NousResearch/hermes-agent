@@ -3,7 +3,21 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import type { HermesConnection } from '@/global'
 import { onPersistenceEvent, readKey, writeKey } from '@/lib/storage'
-import { $sessions, $sessionsLoading, mergeSessionPage, setConnection, setSessions, setSessionsLoading } from '@/store/session'
+import { $closedErrors } from '@/store/closed-errors'
+import { $activeGatewayProfile } from '@/store/profile'
+import {
+  $sessions,
+  $sessionsLoading,
+  mergeSessionPage,
+  setConnection,
+  setRememberedSessionId,
+  setSessions,
+  setSessionsLoading,
+  setUnlistedSessionOwnerRows
+} from '@/store/session'
+import { $sessionTiles, saveTiles } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
+import { isOpenDraftRow } from '@/store/sidebar-draft-rows'
 import type { SessionInfo } from '@/types/hermes'
 
 import {
@@ -436,7 +450,10 @@ describe('sidebar snapshot persistence guard', () => {
 })
 
 describe('sidebar snapshot sign-out', () => {
-  it('removes every cached page and the index', () => {
+  it('removes every cached page and the index, and the errors kept in Notifications', () => {
+    $closedErrors.set([
+      { closedAt: 0, count: 1, notification: { createdAt: 0, id: 'x', kind: 'error', message: 'x' }, seen: false }
+    ])
     saveSidebarSnapshot(localScope, [row('default-row')])
     saveSidebarSnapshot(workScope, [row('work-row')])
     expect(readSidebarSnapshot(localScope)).toHaveLength(1)
@@ -448,6 +465,7 @@ describe('sidebar snapshot sign-out', () => {
     expect(readKey(workScope)).toBeNull()
     expect(readKey(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`)).toBeNull()
     expect(readSidebarSnapshot(localScope)).toBeNull()
+    expect($closedErrors.get()).toEqual([])
   })
 })
 
@@ -704,4 +722,57 @@ describe('sidebar snapshot write deduplication', () => {
       nowSpy.mockRestore()
     }
   })
+})
+
+it('saves an unsent chat with the list while its tab is open', () => {
+  const saved = () => readSidebarSnapshot(localScope)!.map(session => session.id)
+
+  setUnlistedSessionOwnerRows([row('draft', { last_active: 2_000, message_count: 0, title: null, tool_call_count: 0 })])
+  $sessionTiles.set([{ dir: 'center', storedSessionId: 'draft' }])
+
+  try {
+    markSidebarSnapshotLive(localScope, [row('listed')])
+    expect(saved()).toEqual(['draft', 'listed'])
+
+    $sessionTiles.set([])
+    markSidebarSnapshotLive(localScope, [row('listed')])
+    expect(saved()).toEqual(['listed'])
+  } finally {
+    $sessionTiles.set([])
+    setUnlistedSessionOwnerRows([])
+  }
+})
+
+it('an unsent chat stays open while another agent is on screen', () => {
+  const draft = row('draft', { message_count: 0, title: null, tool_call_count: 0 })
+  const profile = $activeGatewayProfile.get()
+
+  // Classic keeps a strip per agent; the redesign's stays on screen.
+  $shellChoice.set(false)
+  saveTiles([{ dir: 'center', storedSessionId: 'draft' }])
+
+  try {
+    $activeGatewayProfile.set('another-agent')
+    expect($sessionTiles.get()).toEqual([])
+    expect(isOpenDraftRow(draft)).toBe(true)
+    expect(isOpenDraftRow({ ...draft, message_count: 1 })).toBe(false)
+  } finally {
+    $activeGatewayProfile.set(profile)
+    saveTiles([])
+    $shellChoice.set(null)
+  }
+
+  expect(isOpenDraftRow(draft)).toBe(false)
+})
+
+it('does not save an unsent chat that nothing has open any more', () => {
+  const unsent = { message_count: 0, title: null, tool_call_count: 0 }
+  setRememberedSessionId('reopened', $activeGatewayProfile.get())
+
+  try {
+    markSidebarSnapshotLive(localScope, [row('closed', unsent), row('reopened', unsent), row('listed')])
+    expect(readSidebarSnapshot(localScope)!.map(session => session.id)).toEqual(['reopened', 'listed'])
+  } finally {
+    setRememberedSessionId(null, $activeGatewayProfile.get())
+  }
 })

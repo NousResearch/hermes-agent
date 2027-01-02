@@ -167,6 +167,7 @@ OPERATION_HANDLERS: dict[str, receipt.Handler] = {
     "compression.cooldown.clear": compression._cooldown_clear,
     "compression.fallback": compression._counter("compression_fallback_streak"),
     "compression.ineffective": compression._counter("compression_ineffective_count"),
+    "compression.count": compression._counter("compression_count"),
     "compression.recovery": compression._counter("compression_recovery_deadline"),
     "execution.finish": _finish,
     "usage.main": _usage_handler(False),

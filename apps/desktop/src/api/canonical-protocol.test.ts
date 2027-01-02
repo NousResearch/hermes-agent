@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
 
-import { CanonicalDesktopProtocol, slashMutation } from './canonical-protocol'
+import { CanonicalDesktopProtocol, pickerModelMutation, slashMutation } from './canonical-protocol'
 
 test('sibling routes survive every rebuilt control and compression follow-up', async () => {
   const protocol = new CanonicalDesktopProtocol()
@@ -167,6 +167,30 @@ test('composer branch and model switch become canonical prepared mutations with 
   expect(protocol.wire('slash.exec', protocol.prepare('slash.exec', { session_id: 's', command: 'help' }))).toBe('slash.exec')
 })
 
+test('a model id with spaces is picked under its exact id, and a typed option never joins it', () => {
+  const id = 'kimi-k3.2-flash/Today AI（国内站）'
+
+  // A picked id is a listed one: whatever it contains, it is never read as a command.
+  for (const picked of [id, 'Lab  Model —provider -x', 'odd --global id']) {
+    for (const scope of ['', ' --session']) {
+      expect(pickerModelMutation(`${picked} --provider lab${scope}`)).toEqual({ model: picked, provider: 'lab' })
+    }
+  }
+
+  expect(slashMutation(`/model ${id} --provider lab`)).toEqual({ operation: 'model', payload: { model: id, provider: 'lab' } })
+  expect(slashMutation(`/model ${id}`)).toEqual({ operation: 'model', payload: { model: id } })
+  expect(pickerModelMutation(`${id} --provider lab --global`)).toBeNull()
+
+  // A typed option never becomes part of the id: a pasted smart dash is read, anything unknown refuses.
+  for (const dash of ['\u2012', '\u2013', '\u2014', '\u2015']) {
+    expect(slashMutation(`/model kimi-k3 ${dash}provider other`)?.payload).toEqual({ model: 'kimi-k3', provider: 'other' })
+  }
+
+  for (const typed of ['kimi-k3 -p lab', 'kimi-k3 —p lab', 'kimi-k3 —global', 'kimi-k3 --provider lab extra', '—provider lab']) {
+    expect(slashMutation(`/model ${typed}`)).toBeNull()
+  }
+})
+
 test('/model with --provider becomes the same canonical model mutation the CLI and ACP send', () => {
   expect(slashMutation('/model gpt-5 --provider openai')).toEqual({ operation: 'model', payload: { model: 'gpt-5', provider: 'openai' } })
   expect(slashMutation('/model gpt-5 --provider openai --session')).toEqual({ operation: 'model', payload: { model: 'gpt-5', provider: 'openai' } })
@@ -274,6 +298,22 @@ test('a branch refused for a live compression lock is not retained for its retry
   expect(retried.request_id).not.toBe(refused.request_id)
 })
 
+test.each([
+  ['reasoning', (value: string) => ({ key: 'reasoning', value, session_id: 's' })],
+  ['model', (value: string) => ({ key: 'model', value: `model-${value} --provider lab`, session_id: 's' })]
+])('the answer to one quick %s edit does not cost the next one its retry', (_operation, params) => {
+  const protocol = new CanonicalDesktopProtocol()
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 3, execution_generation: 1 })
+  const conflict = { data: { reason: 'revision_conflict', revision: 4, execution_generation: 2 } }
+  const [first, second, third] = ['high', 'low', 'medium'].map(value => protocol.prepare('config.set', params(value)))
+
+  // All three left at revision 3. The first commits: its broadcast and its answer arrive before the refusals.
+  protocol.event({ type: 'session.updated', session_id: 's', payload: { session_id: 's', revision: 4 } })
+  protocol.result('config.set', first, { session_id: 's', revision: 4, execution_generation: 2 })
+  // Only the newest is sent again: resending the second would undo the third.
+  expect([second, third].map(edit => protocol.retryableFence(edit, conflict))).toEqual([false, true])
+})
+
 test('a refused branch retries once at a fresh revision_conflict, never on stale_generation', () => {
   const protocol = new CanonicalDesktopProtocol()
   for (const id of ['s', 'p']) {
@@ -364,6 +404,47 @@ test('warm session.activate forwards omit_messages onto canonical session.resume
   expect(snapshot.messages).toEqual([])
   expect(snapshot.messages_omitted).toBe(true)
   expect(snapshot.message_count).toBe(140)
+})
+
+// A refused turn control reports the owner's generation, but that is not the client's cache: only a
+// mutation's fence, a `message.start` or a snapshot moves `execution_generation`. Adopting the
+// refusal would make the next Stop present a generation no event announced.
+test('a refused turn control keeps the cached generation until a turn frame advances it', () => {
+  const protocol = new CanonicalDesktopProtocol()
+
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 4, execution_generation: 7 })
+  protocol.event({ type: 'approval.request', session_id: 's', payload: { prompt_id: 'p', kind: 'approval', execution_generation: 7 } })
+
+  const click = (verb: string) => verb === 'approval.respond'
+    ? protocol.prepare(verb, { session_id: 's', prompt_id: 'p', choice: 'once' })
+    : protocol.prepare(verb, { session_id: 's', ...(verb === 'session.interrupt' ? {} : { text: 'correction' }) })
+  const refused = { data: { reason: 'stale_generation', field: 'execution_generation', execution_generation: 8 } }
+
+  for (const verb of ['session.interrupt', 'session.steer', 'session.redirect', 'approval.respond']) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const params = click(verb)
+
+      expect(params.execution_generation).toBe(7)
+      protocol.failure(params, refused)
+      expect(protocol.executionGeneration('s')).toBe(7)
+    }
+  }
+
+  // The claimed successor's own frame is what moves the fence.
+  protocol.event({ type: 'message.start', session_id: 's', payload: { execution_generation: 8 } })
+  expect(click('session.interrupt').execution_generation).toBe(8)
+})
+
+test('a refused session edit still adopts the fences the owner named', () => {
+  const protocol = new CanonicalDesktopProtocol()
+
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 4, execution_generation: 7 })
+  const edit = protocol.prepare('session.title', { session_id: 's', title: 'renamed' })
+
+  protocol.failure(edit, { data: { reason: 'stale_generation', field: 'execution_generation', revision: 5, execution_generation: 8 } })
+
+  expect(protocol.executionGeneration('s')).toBe(8)
+  expect(protocol.prepare('session.compress', { session_id: 's' })).toMatchObject({ expected_revision: 5, expected_generation: 8 })
 })
 
 test("a voice-only chat's title rides the rename with its voice_chat flag", () => {

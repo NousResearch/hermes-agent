@@ -39,7 +39,7 @@ export function steerServerQueued(
   return steerQueuedPromptReconciled(sessionId, queueSessionKey, id, request).then(
     outcome => {
       if (outcome !== 'steered') {
-        notify({ id: `lost-steer:${id}`, ...lostSteerNotice(t, outcome) })
+        notify({ id: `lost-steer:${id}`, ...lostSteerNotice(t, outcome), ...(outcome === 'ran_separately' ? {} : { durationMs: 0 }) })
       }
 
       return outcome === 'steered'

@@ -66,6 +66,26 @@ it('rechecks mute after ownership resolves, including a failed claim and a later
   expect($hapticsMuted.get()).toBe(false)
 })
 
+it('keeps the cue but stays silent in Do Not Disturb, and plays when it is off or unreadable', async () => {
+  const claim = vi.fn(async () => true)
+  const doNotDisturb = vi.fn(async () => true)
+  window.hermesDesktop = { ...original, claimAmbientCue: claim, doNotDisturb }
+
+  playCompletionSound('session')
+  await vi.waitFor(() => expect(doNotDisturb).toHaveBeenCalledTimes(1))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(claim).toHaveBeenCalledTimes(1)
+  expect(getAudioContext).not.toHaveBeenCalled()
+
+  previewCompletionSound()
+  expect(getAudioContext).toHaveBeenCalledTimes(1)
+
+  doNotDisturb.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('bridge gone'))
+  playCompletionSound('session')
+  playCompletionSound('session')
+  await vi.waitFor(() => expect(getAudioContext).toHaveBeenCalledTimes(3))
+})
+
 it('stays silent on None and never claims the cue from an audible peer', () => {
   const claim = vi.fn(async () => true)
   window.hermesDesktop = { ...original, claimAmbientCue: claim }

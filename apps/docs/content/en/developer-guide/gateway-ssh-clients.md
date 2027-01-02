@@ -107,7 +107,9 @@ reply. Each request line gets exactly one reply line, in order, carrying your `i
 | `profile_not_served` | The agent exists, but the running gateway does not serve it (it has a gateway of its own, or is parked). Only answered when the same gateway, still `ready`, lists the agents it serves and this one is not among them; otherwise the refusal is `ticket_unavailable`. The channel is still good for other agents. |
 | `ticket_unavailable` | The gateway did not mint the ticket: it stopped, was replaced, or refused. Close the channel, run `attach` again and open a new one. |
 
-Close stdin to end the command; it exits `0`.
+Close stdin to end the command; it exits `0`. It also exits `0` by itself after 10 minutes without a
+request, because a dropped SSH link never closes its stdin: open it again when you next need a ticket,
+and repeat a request it ended on without answering.
 
 ### Agents [#profiles]
 
@@ -120,15 +122,16 @@ selects:
 |--------------|-----------|-----------|
 | Selects an agent with `?profile=<name>`, a JSON body `"profile": "<name>"`, a `/api/profiles/<name>/...` path, or `recents_profile=<name>` on `/api/profiles/sessions/sidebar` | `native-http` | `<name>` |
 | Selects none | `native-http` | omit |
-| `POST /api/profiles` (create an agent) | `native-profile-create` | omit |
+| `POST /api/profiles` (create an agent) or `POST /api/profiles/import` (create one from an archive on the host) | `native-profile-create` | omit |
 | `PATCH` or `DELETE /api/profiles/<name>` (rename or delete) | `native-profile-registry` | `<name>` |
 
 `profile` is the agent's name as `GET /api/profiles` lists it; the root agent is `default`.
 These are the tickets the Desktop app uses for the same requests on its local connection, minted
 the same way, with the same limits:
 
-- A `native-http` ticket never creates, renames or deletes an agent (`403`).
-- A `native-profile-create` ticket is accepted by `POST /api/profiles` only, and a
+- A `native-http` ticket never creates, imports, renames or deletes an agent (`403`).
+- A `native-profile-create` ticket is accepted by `POST /api/profiles` and
+  `POST /api/profiles/import` only, and a
   `native-profile-registry` ticket by `PATCH`/`DELETE` of the one agent it names only. Every
   other route answers `401` to them.
 - The agent the gateway itself runs in cannot be deleted or moved. Renaming `default` only sets
@@ -189,6 +192,6 @@ a client must not log them either.
    otherwise dial with the ticket `attach` returned, which serves the agent `attach` ran in.
 5. **Keep one `hermes gateway tickets --serve --json` channel open** and, for HTTP, request one
    ticket per request, with the purpose and agent [that request needs](#profiles). A new SSH exec per ticket costs seconds; a request on an
-   open channel does not.
+   open channel does not. Reopen it when it ended while idle.
 6. **One path per connection.** Never mix the gateway path with your previous one in the same
    connection.

@@ -1149,9 +1149,21 @@ class SQLiteSessionRepository:
             ) if worker else None,
         )
 
-    def live_listing_facts(self, session_ids: Sequence[SessionId]) -> LiveListingFacts:
+    def live_listing_facts(
+        self, session_ids: Sequence[SessionId], *, keep_ended: Sequence[SessionId] | None = None,
+    ) -> LiveListingFacts:
         holder = self._store.holder()
         ids = json.dumps(list(session_ids))
+        params = [POLICY_PREFIX, POLICY_PREFIX, ids]
+        ended_filter = ""
+        if keep_ended is not None:
+            # Match the receipt target, not s.ended_at. Queued alone still reads as idle.
+            ended_filter = (
+                " AND (target_ended_at IS NULL OR s.id IN (SELECT value FROM json_each(?)) OR EXISTS ("
+                "SELECT 1 FROM session_admissions a WHERE a.target_session_id = s.id "
+                "AND a.status IN ('started','unknown')))"
+            )
+            params.append(json.dumps(list(keep_ended)))
         with refusals(holder):  # its own read: a reader's store lends one connection at a time
             started_at = "NULL AS started_at" if absent_optional_columns(holder, "session_admissions") else "started_at"
         with refusals(holder), holder._read_ctx() as conn:
@@ -1162,8 +1174,11 @@ class SQLiteSessionRepository:
                 f"(SELECT t.ended_at FROM state_meta m JOIN sessions t ON t.id = {target_expr} "
                 f"WHERE m.key GLOB {LOCAL_POLICY_GLOB_LITERAL} "
                 "AND m.key >= ? || s.id AND m.key <= ? || s.id) AS target_ended_at "
-                "FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))",
-                (POLICY_PREFIX, POLICY_PREFIX, ids)).fetchall()
+                "FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))" + ended_filter, params).fetchall()
+            if keep_ended is not None:
+                if not rows:
+                    return LiveListingFacts(rows={}, pending={})
+                ids = json.dumps([row['id'] for row in rows])
             pending = conn.execute(
                 f"SELECT target_session_id, admission_id, seq, status, {started_at} FROM session_admissions "
                 "WHERE target_session_id IN (SELECT value FROM json_each(?)) "

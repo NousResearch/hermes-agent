@@ -214,11 +214,11 @@ async def test_a_session_restored_anew_during_the_read_is_masked_off_the_loop(li
     old, stall = listing.authority.sessions['chat'], _Stall()
     real = session_live_listing._store_facts
 
-    def restore_anew(store, session_ids):
+    def restore_anew(store, session_ids, **kwargs):
         renewed = LiveSession(old.source, old.route)
         monkeypatch.setattr(renewed.event_stream, 'lock', _HeldLock(renewed.event_stream.lock, stall))
         listing.authority.sessions['chat'] = renewed
-        return real(store, session_ids)
+        return real(store, session_ids, **kwargs)
 
     monkeypatch.setattr(session_live_listing, '_store_facts', restore_anew)
     rows = await _listing_waits_off_the_loop(listing, stall, listing.active)

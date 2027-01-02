@@ -355,6 +355,30 @@ def test_live_listing_facts_rows_and_pending_admissions(backend, scope_a):
     assert [ref.status for ref in refs] == ["started", "queued"]
 
 
+def test_live_listing_filters_ended_targets_not_owners(backend, scope_a):
+    store = backend.open(scope_a)
+    require_capability(backend, "durable_admissions")
+    epoch = backend.begin_epoch(scope_a, "instance-contract")
+    queued, running, target = SessionId("queued"), SessionId("running"), SessionId("target")
+    ids = [queued, running, target]
+    for sid in ids:
+        store.sessions.create(_new(sid))
+    for sid in (queued, running):
+        store.admissions.admit(epoch=epoch, principal_id="p", session_id=sid, request_id=sid, payload={"input": "a"})
+    assert store.admissions.claim(epoch=epoch, session_id=running) is not None
+    store.sessions.end(target, "cli_close")
+    for sid in (queued, running):
+        store.runtime.seed_local_receipt(sid, {"session_id": sid, "entry": {"session_id": target}})
+    # CONTRACT: the target's own end is not a receipt. Keep a started claim, but not a queue alone.
+    read = store.sessions.live_listing_facts
+    all_facts = read(ids)
+    assert set(all_facts.rows) == set(ids) and set(all_facts.pending) == {queued, running}
+    filtered = read(ids, keep_ended=[])
+    assert set(filtered.rows) == {running, target}
+    assert filtered.pending == {running: all_facts.pending[running]}
+    assert read(ids, keep_ended=[queued]) == all_facts
+
+
 # ── store-wide firsts ─────────────────────────────────────────────────────────
 
 

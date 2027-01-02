@@ -929,7 +929,7 @@ class PendingAdmissionRef:
 
 @dataclass(frozen=True, slots=True)
 class LiveListingFacts:
-    """``rows`` for the ids that exist; ``pending`` the non-terminal admissions per id, by ``seq``."""
+    """``rows`` for the selected ids that exist; ``pending`` the non-terminal admissions per id, by ``seq``."""
 
     rows: Mapping[SessionId, LiveListingRow]
     pending: Mapping[SessionId, tuple[PendingAdmissionRef, ...]]
@@ -1429,8 +1429,15 @@ class SessionRepository(Protocol):
         """Every non-blank cwd with its row count and newest stamp."""
         ...
 
-    def live_listing_facts(self, session_ids: Sequence[SessionId]) -> LiveListingFacts:
-        """The live listing's columns of the given rows and their non-terminal admissions, in one read."""
+    def live_listing_facts(
+        self, session_ids: Sequence[SessionId], *, keep_ended: Sequence[SessionId] | None = None,
+    ) -> LiveListingFacts:
+        """Picker columns and non-terminal admissions for the selected rows.
+
+        With ``keep_ended`` supplied, omit rows whose receipt target has ended unless the logical
+        owner has a started/unknown admission or its id is in ``keep_ended`` (in-memory overrides).
+        ``None`` asks for the unfiltered facts.
+        """
         ...
 
     def first_session_started_at(self) -> Optional[float]:

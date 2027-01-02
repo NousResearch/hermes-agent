@@ -12,6 +12,11 @@ generation, pending admissions, and the local receipt target's ``ended_at``. Tha
 pending admissions under each session's stream lock, which a turn's thread holds while it publishes, and
 a history mount's binding (the one store read ``authorize`` makes for a session in memory) is read in a
 hop before the batch is authorized.
+
+Most of those rows have an ended local receipt target and would read as closed (idle, unviewed): the
+store read skips them before Python hydrates their picker facts, unless the loop saw a viewer or an
+unpublished settlement on them (``keep_ended``) or the store holds a started/unknown admission. The
+loop keeps the final verdict; a row omitted while it gained a viewer or settlement is re-read once.
 """
 from __future__ import annotations
 
@@ -37,12 +42,14 @@ class LiveEntry:
     closed: bool
 
 
-def _store_facts(store, session_ids):
+def _store_facts(store, session_ids, *, keep_ended=None):
     """Worker thread: ``{sid: row}`` and ``{sid: [pending admission]}`` for *session_ids*, in one read.
 
     ``target_ended_at`` is the local receipt target's ``ended_at`` (``closed_and_unviewed``'s read). A
-    malformed or non-local receipt reads as no target, as ``_local_target`` does."""
-    facts = store.sessions.live_listing_facts(session_ids)
+    malformed or non-local receipt reads as no target, as ``_local_target`` does. With ``keep_ended``
+    supplied, rows with an ended target are omitted unless listed there or holding a started/unknown
+    admission (``live_listing_facts``)."""
+    facts = store.sessions.live_listing_facts(session_ids, keep_ended=keep_ended)
     pending = {sid: [{'target_session_id': sid, **asdict(ref)} for ref in refs] for sid, refs in facts.pending.items()}
     return {sid: asdict(row) for sid, row in facts.rows.items()}, pending
 
@@ -104,12 +111,17 @@ def _masks(lives, pending, shown):
     return {sid: masked_pending(live, pending.get(sid, []), shown[sid]) for sid, live in lives.items()}
 
 
-def _read_batch(store, lives):
+def _read_batch(store, lives, keep_ended=None):
     """Worker thread: the batch's store facts, and each session's pending admissions masked by its
     stream state (both masks take the stream lock)."""
     shown = {sid: shown_before_read(live) for sid, live in lives.items()}
-    rows, pending = _store_facts(store, list(lives))
+    rows, pending = _store_facts(store, list(lives), keep_ended=keep_ended)
     return rows, pending, shown, _masks(lives, pending, shown)
+
+
+def _has_live_override(live) -> bool:
+    """A viewer or an unpublished settlement can keep a row with an ended target out of ``closed``."""
+    return live is not None and bool(live.subscribers or live.settling)
 
 
 def _mounts(authority, chunk, read):
@@ -143,17 +155,24 @@ async def live_entries(authority, actor) -> list[LiveEntry]:
         if not batch:
             continue
         lives = {sid: authority.sessions[sid] for sid in batch}
-        rows, pending, shown, masked_by_sid = await asyncio.to_thread(_read_batch, store, lives)
-        if authority.retiring or authority.retired:
-            return []  # parked or unserved during the read: nothing here is this profile's to list any more
-        # Retired and restored anew during the read: mask by the new entry's stream, as before the hop.
-        renewed = {sid: live for sid in batch
-                   if (live := authority.sessions.get(sid)) is not None and live is not lives[sid]}
-        if renewed:
-            masked_by_sid |= await asyncio.to_thread(_masks, renewed, pending, shown)
+        keep_ended = [sid for sid, live in lives.items() if _has_live_override(live)]
+        # A viewer or unpublished settlement can arrive during either the store read or the renewed
+        # entry's mask below. Check after the last hop and retry at most once, unfiltered.
+        for keep in (keep_ended, None):
+            rows, pending, shown, masked_by_sid = await asyncio.to_thread(_read_batch, store, lives, keep)
             if authority.retiring or authority.retired:
-                return []
-            lives |= renewed
+                return []  # parked or unserved during the read
+            # Retired and restored anew during the read: mask by the new entry's stream.
+            renewed = {sid: live for sid in batch
+                       if (live := authority.sessions.get(sid)) is not None and live is not lives[sid]}
+            if renewed:
+                masked_by_sid |= await asyncio.to_thread(_masks, renewed, pending, shown)
+                if authority.retiring or authority.retired:
+                    return []
+                lives |= renewed
+            if keep is None or len(rows) == len(lives) or not any(
+                    sid not in rows and _has_live_override(authority.sessions.get(sid)) for sid in lives):
+                break
         for sid in batch:
             live, row = authority.sessions.get(sid), rows.get(sid)
             if live is not lives[sid] or row is None:

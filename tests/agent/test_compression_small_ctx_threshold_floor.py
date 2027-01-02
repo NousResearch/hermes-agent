@@ -8,8 +8,8 @@ Covers the July 2026 compression tuning pass:
    summarizer model must never be stored in the summary.
 2. Head/tail protection budgets stay proportionate (tail = 20% of threshold).
 3. Summary token budget is bounded to the 1K-10K envelope.
-4. Models with context windows below 512K get their compression threshold
-   floored at 75% (raise-only — a higher configured value always wins).
+4. Models with context windows below 512K raise the default 50% threshold
+   to 75%, while explicit non-default values are respected.
 """
 
 from unittest.mock import patch
@@ -27,6 +27,28 @@ def _make(ctx: int, pct: float = 0.50) -> ContextCompressor:
         # window probe (and the floor application) past __init__.
         _ = comp.context_length
         return comp
+
+
+class TestSmallContextThresholdFloor:
+    def test_default_threshold_is_raised_on_small_context(self):
+        comp = _make(200_000)
+        assert comp.threshold_percent == 0.75
+        assert comp.threshold_tokens == 150_000
+
+    def test_explicit_below_default_threshold_is_respected_on_small_context(self):
+        """A deliberate threshold below 0.50 (e.g. 0.30 for TPM caps) must not be raised to 0.75."""
+        comp = _make(256_000, pct=0.30)
+        assert comp.threshold_percent == 0.30
+        assert comp.threshold_tokens == int(256_000 * 0.30)
+        comp.update_model("small-2", 256_000)
+        assert comp.threshold_percent == 0.30
+        assert comp.threshold_tokens == int(256_000 * 0.30)
+
+    def test_explicit_non_default_threshold_between_default_and_floor_is_respected(self):
+        """Explicit thresholds between 0.50 and 0.75 (global or per-model) are user intent."""
+        comp = _make(400_000, pct=0.60)
+        assert comp.threshold_percent == 0.60
+        assert comp.threshold_tokens == int(400_000 * 0.60)
 
 
 class TestReasoningExcludedFromSummarizer:

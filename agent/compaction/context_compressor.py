@@ -76,6 +76,7 @@ from agent.compaction.policy import (
     DEFAULT_IMAGE_COST as _POLICY_DEFAULT_IMAGE_COST,
     CompactionPolicy,
     compute_threshold as _policy_compute_threshold,
+    effective_threshold_ratio as _policy_effective_threshold_ratio,
 )
 from agent.compaction._tail_limits import (
     MAX_TAIL_MESSAGE_FLOOR as _MAX_TAIL_MESSAGE_FLOOR,
@@ -206,11 +207,6 @@ _ACTIVE_TASK_MAX_CHARS = 1400
 # Under pressure, demote large tool outputs even inside the protected region but
 # keep this many trailing messages verbatim.
 _PRESSURE_KEEP_RECENT_MESSAGES = 3
-
-# Below this window the threshold is floored (raise-only): at 50% the incompressible
-# floor eats the reclaimed headroom and compaction re-fires every 1-2 turns.
-_SMALL_CTX_WINDOW_LIMIT = 512_000
-_SMALL_CTX_THRESHOLD_PERCENT = 0.75
 
 
 class ContextCompressor(
@@ -918,10 +914,9 @@ class ContextCompressor(
 
     @staticmethod
     def _effective_threshold_percent(context_length: int, threshold_percent: float) -> float:
-        """Raise-only small-context threshold floor: models under 512K trigger at >= 75%."""
-        if context_length and context_length < _SMALL_CTX_WINDOW_LIMIT:
-            return max(threshold_percent, _SMALL_CTX_THRESHOLD_PERCENT)
-        return threshold_percent
+        """Raise the default 50% trigger to 75% under 512K; respect explicit non-default values.
+        Delegates to :func:`agent.compaction.policy.effective_threshold_ratio` (single decision owner)."""
+        return _policy_effective_threshold_ratio(context_length, threshold_percent)
 
     @staticmethod
     def _effective_input_window(context_length: int, max_tokens: int | None) -> int:

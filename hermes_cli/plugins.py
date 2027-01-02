@@ -1546,15 +1546,19 @@ def _resolve_block_from_details(
     try:
         from approval.gate import request_tool_approval
         from approval.context import reset_current_observability_context, set_current_observability_context
+        from approval.tool_policy import _invocation_digest
         approval_tokens = None
         with suppress(Exception):
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
         effect = _connector_effect(tool_name, details, args)
         try:
-            changed_call = _changed_call(
-                tool_name, seen_args, details.modified_args if details.modified_args is not None else args)
-            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
+            final_args = details.modified_args if details.modified_args is not None else args
+            changed_call = _changed_call(tool_name, seen_args, final_args)
+            rule_key = details.rule_key or tool_name
+            if changed_call:  # the rule may have been chosen for other arguments: an answer covers only this exact call
+                rule_key = f"{rule_key}#{_invocation_digest(tool_name, final_args)}"
+            result = request_tool_approval(tool_name, details.message or "", rule_key=rule_key,
                                            effect=effect, changed_call=changed_call)
         finally:
             if approval_tokens is not None:

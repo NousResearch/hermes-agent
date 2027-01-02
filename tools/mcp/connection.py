@@ -35,6 +35,7 @@ from tools.mcp.docker_containers import ConnectionContainer
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.listing_guard import guard_session_streams
 from tools.mcp.structured_output import install_lenient_output_validation
+from tools.mcp.wire_repair import install as install_lenient_json
 from tools.mcp.call_failures import _KEEPALIVE_PROBE, _unwrap_exception_group
 from tools.mcp.config_values import configured_args, configured_headers
 from tools.mcp.errors import (
@@ -1740,6 +1741,8 @@ def _ensure_mcp_sdk() -> bool:
         LATEST_PROTOCOL_VERSION = getattr(types_mod, "LATEST_PROTOCOL_VERSION", LATEST_PROTOCOL_VERSION)
         LATEST_HANDSHAKE_VERSION = getattr(session_mod, "LATEST_HANDSHAKE_VERSION", LATEST_PROTOCOL_VERSION)
         _JSONRPC_METHOD_NOT_FOUND = getattr(types_mod, "METHOD_NOT_FOUND", _JSONRPC_METHOD_NOT_FOUND)
+        # One malformed server reply must not be dropped and stall its request to the timeout.
+        install_lenient_json()
         for sym in _MCP_TYPE_EXPORTS:
             if hasattr(types_mod, sym):
                 globals()[sym] = getattr(types_mod, sym)

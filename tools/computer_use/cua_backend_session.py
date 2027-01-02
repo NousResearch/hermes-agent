@@ -18,6 +18,7 @@ from hermes_cli._subprocess_compat import windows_hide_flags
 from tools.computer_use import cua_backend_daemon as _daemon
 from tools.computer_use import cua_backend_driver as _driver
 from tools.computer_use.cua_backend_parse import _extract_tool_result, _mcp_field, _tool_envelope
+from tools.mcp.wire_repair import install as install_lenient_json
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
 
@@ -229,6 +230,8 @@ class _CuaDriverSession:
         import time as _time
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
+        # Computer-use starts MCP independently of the configured-server SDK loader.
+        install_lenient_json()
         from tools.computer_use import cua_backend as _cb
         from terminal_backends.local import _sanitize_subprocess_env
 
@@ -263,7 +266,8 @@ class _CuaDriverSession:
                     child_env.setdefault("CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS", "0")
             _t_manifest = _time.monotonic()
             # Telemetry policy first (default: disabled), then strip Hermes secrets.
-            params = StdioServerParameters(command=command, args=args, env=_sanitize_subprocess_env(child_env))
+            params = StdioServerParameters(command=command, args=args, env=_sanitize_subprocess_env(child_env),
+                                           encoding_error_handler="replace")
             try:
                 async with stdio_client(params) as (read, write):
                     self._startup_phase = "mcp-initialize"

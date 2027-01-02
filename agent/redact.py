@@ -26,6 +26,7 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
+from agent.redaction.bitwarden import contains_bitwarden_token, mask_bitwarden_tokens
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.file_reads import file_read_operands, prints_a_file
 from agent.redaction.gates import (
@@ -857,7 +858,7 @@ _LONG_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{16,}+")
 
 def contains_secret_prefix(text: str) -> bool:
     """Match built-in and registered token patterns without returning matched values."""
-    return _PREFIX_RE.search(text) is not None
+    return _PREFIX_RE.search(text) is not None or contains_bitwarden_token(text)
 
 
 def _is_opaque_prefixed_token(token: str) -> bool:
@@ -1540,6 +1541,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
 
     if "." in text:
         _mask = _mask_token_nonreusable if file_read else _mask_token
+        text = mask_bitwarden_tokens(text, _mask)
         if ZHIPU_GATE_RE.search(text):
             text = _ZHIPU_API_KEY_RE.sub(lambda m: _mask(m.group(1)), text)
         if DISCORD_GATE_RE.search(text):

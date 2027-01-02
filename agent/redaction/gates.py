@@ -48,6 +48,7 @@ BASIC_PAIR_NAME_LITERALS = ("auth", "basic", "cred", "login", "proxy", "userpass
 DB_SCHEME_LITERALS = ("postgres", "mysql", "mariadb", "mongodb", "redis", "amqp")
 WEBHOOK_LITERALS = ("hooks.slack", "webhooks/", "office.com", "logic.azure.com", "api.powerplatform.com")
 
+BITWARDEN_GATE_RE = re.compile(r"0(?:\r?\n)?\.(?:(?:\r?\n)?[0-9a-fA-F]){8}(?:\r?\n)?-")
 ZHIPU_GATE_RE = re.compile(r"\.(?<=[0-9a-f]{32}\.)[A-Za-z0-9]{16}")
 DISCORD_GATE_RE = re.compile(r"\.(?:(?<=mfa\.)|[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27})")
 TELEGRAM_GATE_RE = re.compile(r":(?<=\d{8}:)[-A-Za-z0-9_]{30}")

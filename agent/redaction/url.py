@@ -22,6 +22,7 @@ from agent import redact
 from agent import redact_secret_sources as _sources
 from agent import redact_vault_values as _vault
 from agent import secret_scope
+from agent.redaction.bitwarden import contains_bitwarden_token
 from hermes_cli.profile_env import load_env_file
 
 # ``scheme://authority`` (group 1) then the path: the authority ends at ``/``, ``?`` or
@@ -134,6 +135,8 @@ def _strict_patterns() -> tuple:
 
 
 def _form_carries_secret(url: str, held: _HeldSecrets) -> bool:
+    if contains_bitwarden_token(url):  # its own pass in agent.redact, not one of the key prefixes
+        return True
     matches = list(redact._PREFIX_RE.finditer(url))  # read at call time: plugins extend the set
     if not matches:
         return False

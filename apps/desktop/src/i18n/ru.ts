@@ -329,6 +329,7 @@ export const ruOverrides = {
     pressKey: 'Нажмите клавишу…',
     set: 'задано',
     conflictWith: label => `Также назначено на «${label}»`,
+    nothingNeedsYou: 'Сейчас вас ничего не ждёт',
     categories: {
       composer: 'Композер',
       profiles: 'Профили',
@@ -354,6 +355,7 @@ export const ruOverrides = {
       'session.newTab': 'Новая вкладка сеанса',
       'session.newWindow': 'Новое окно',
       'session.next': 'Следующий сеанс',
+      'session.nextAttention': 'Следующий сеанс, который ждёт вас',
       'session.prev': 'Предыдущий сеанс',
       'session.slot.1': 'Переключить на недавний сеанс 1',
       'session.slot.2': 'Переключить на недавний сеанс 2',

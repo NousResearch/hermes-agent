@@ -18,6 +18,7 @@ import {
   $sessionDotStateById,
   $unreadSessionCount,
   hasLiveTurn,
+  nextAttentionSessionId,
   showsRunningArc,
   summarizeLiveDotStates,
   unreadSessionCount
@@ -185,6 +186,36 @@ describe('unreadSessionCount', () => {
 
   it('does not count alias keys that are not listed rows', () => {
     expect(unreadSessionCount({ tip: 'unread', root: 'unread' }, [{ id: 'tip' }])).toBe(1)
+  })
+})
+
+describe('nextAttentionSessionId', () => {
+  const states = { blocked: 'needs-input', done: 'unread', busy: 'working', old: 'unread' } as const
+  const rows = [{ id: 'done' }, { id: 'busy' }, { id: 'blocked' }, { archived: true, id: 'old' }]
+
+  it('opens a blocked prompt before an unread finish, then walks the rest and wraps', () => {
+    expect(nextAttentionSessionId(states, null, rows)).toBe('blocked')
+    expect(nextAttentionSessionId(states, 'blocked', rows)).toBe('done')
+    expect(nextAttentionSessionId(states, 'done', rows)).toBe('blocked')
+  })
+
+  it('goes on to the next finished chat after opening one marked it read', () => {
+    const list = [{ id: 'blocked' }, { id: 'first' }, { id: 'second' }]
+    const before = { blocked: 'needs-input', first: 'unread', second: 'unread' } as const
+
+    expect(nextAttentionSessionId(before, 'blocked', list)).toBe('first')
+    expect(nextAttentionSessionId({ ...before, first: 'idle' }, 'first', list)).toBe('second')
+    expect(nextAttentionSessionId({ second: 'idle' }, 'second', list)).toBeNull()
+  })
+
+  it('moves on from a tab that still holds the id from before a compression', () => {
+    const list = [{ _lineage_root_id: 'root', id: 'tip' }, { id: 'other' }]
+
+    expect(nextAttentionSessionId({ other: 'needs-input', tip: 'needs-input' }, 'root', list)).toBe('other')
+  })
+
+  it('finds nothing when no listed, unarchived session is waiting', () => {
+    expect(nextAttentionSessionId(states, null, [{ id: 'busy' }, { archived: true, id: 'old' }])).toBeNull()
   })
 })
 

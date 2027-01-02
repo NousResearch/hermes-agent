@@ -324,14 +324,14 @@ export const en: KanbanMessages = {
       tip: () => "No agent in this board's pool can take this card. Open it to see why.",
       title: "Ready, but no agent in this board's pool fits this card.",
       body: () =>
-        'A pool agent has to exist on this machine and declare every model and skill this card is pinned to. None does. Pick a profile in the Assignee field above, remove the pin, or run `hermes kanban pool` to see who is in the pool.'
+        'A pool agent has to exist on this machine and declare every model and skill this card is pinned to. None does. Pick a profile in the Assignee field, remove the pin, or run `hermes kanban pool` to see who is in the pool.'
     },
     pool: {
       chip: 'next free agent',
       tip: agents => `The next free agent of this board's pool takes this card: ${agents}.`,
       title: 'Ready: the next free agent takes this card.',
       body: agents =>
-        `This board has a pool of agents: ${agents}. Whoever is free first takes the card. To choose one yourself, pick a profile in the Assignee field above.`
+        `This board has a pool of agents: ${agents}. Whoever is free first takes the card. To choose one yourself, pick a profile in the Assignee field.`
     },
     unknown: {
       chip: 'unassigned',
@@ -339,7 +339,7 @@ export const en: KanbanMessages = {
         'Nobody is assigned. If this board has an agent pool, its next free agent takes the card; otherwise it waits for an assignee.',
       title: 'Ready, but unassigned.',
       body: () =>
-        'If this board has an agent pool, its next free agent takes the card. Otherwise it waits until you pick a profile in the Assignee field above (or set a default assignee in the orchestration settings).'
+        'If this board has an agent pool, its next free agent takes the card. Otherwise it waits until you pick a profile in the Assignee field (or set a default assignee in the orchestration settings).'
     }
   },
   readyHelpPool: "Dependencies satisfied — the next free agent of this board's pool takes unassigned cards.",
@@ -621,14 +621,14 @@ const ja: KanbanMessages = {
       tip: () => 'このボードのプールには、このカードを担当できるエージェントがいません。開くと理由を確認できます。',
       title: 'Ready ですが、このボードのプールに合うエージェントがいません。',
       body: () =>
-        'プールのエージェントは、ここに存在し、カードに固定されたモデルとスキルをすべて宣言している必要がありますが、該当者がいません。上の担当フィールドでプロフィールを選ぶか、固定を外すか、`hermes kanban pool` でプールのメンバーを確認してください。'
+        'プールのエージェントは、ここに存在し、カードに固定されたモデルとスキルをすべて宣言している必要がありますが、該当者がいません。担当フィールドでプロフィールを選ぶか、固定を外すか、`hermes kanban pool` でプールのメンバーを確認してください。'
     },
     pool: {
       chip: '次に空いたエージェント',
       tip: agents => `このボードのプールで次に空いたエージェントがこのカードを取得します: ${agents}`,
       title: 'Ready: 次に空いたエージェントがこのカードを取得します。',
       body: agents =>
-        `このボードにはエージェントのプールがあります: ${agents}。最初に空いたエージェントがカードを取得します。自分で選ぶ場合は、上の担当フィールドでプロフィールを選んでください。`
+        `このボードにはエージェントのプールがあります: ${agents}。最初に空いたエージェントがカードを取得します。自分で選ぶ場合は、担当フィールドでプロフィールを選んでください。`
     },
     unknown: {
       chip: '未割り当て',
@@ -636,7 +636,7 @@ const ja: KanbanMessages = {
         '担当が設定されていません。ボードにエージェントのプールがあれば次に空いたエージェントが取得し、なければ担当が決まるまで待機します。',
       title: 'Ready ですが未割り当てです。',
       body: () =>
-        'ボードにエージェントのプールがあれば、次に空いたエージェントがカードを取得します。なければ、上の担当フィールドでプロフィールを選ぶ（またはオーケストレーション設定でデフォルトの担当を設定する）まで待機します。'
+        'ボードにエージェントのプールがあれば、次に空いたエージェントがカードを取得します。なければ、担当フィールドでプロフィールを選ぶ（またはオーケストレーション設定でデフォルトの担当を設定する）まで待機します。'
     }
   },
   readyHelpPool: '依存関係が解決済み — 未割り当てのカードは、このボードのプールで次に空いたエージェントが取得します。',
@@ -916,21 +916,21 @@ const zh: KanbanMessages = {
       tip: () => '此看板的代理池中没有代理能领取这张卡片。打开卡片查看原因。',
       title: '就绪，但此看板的代理池中没有适合这张卡片的代理。',
       body: () =>
-        '代理池中的代理必须存在于此处，并声明卡片固定的所有模型和技能，目前没有符合的代理。请在上面的负责人字段选择一个配置档、取消固定，或运行 `hermes kanban pool` 查看代理池成员。'
+        '代理池中的代理必须存在于此处，并声明卡片固定的所有模型和技能，目前没有符合的代理。请在负责人字段选择一个配置档、取消固定，或运行 `hermes kanban pool` 查看代理池成员。'
     },
     pool: {
       chip: '下一个空闲代理',
       tip: agents => `此看板代理池中下一个空闲的代理会领取这张卡片：${agents}。`,
       title: '就绪：下一个空闲的代理会领取这张卡片。',
       body: agents =>
-        `此看板有一个代理池：${agents}。谁先空闲，谁就领取这张卡片。若要自行指定，请在上面的负责人字段选择一个配置档。`
+        `此看板有一个代理池：${agents}。谁先空闲，谁就领取这张卡片。若要自行指定，请在负责人字段选择一个配置档。`
     },
     unknown: {
       chip: '未分配',
       tip: () => '尚未分配负责人。如果此看板有代理池，下一个空闲的代理会领取；否则卡片会等待分配。',
       title: '就绪但未分配。',
       body: () =>
-        '如果此看板有代理池，下一个空闲的代理会领取这张卡片。否则，它会一直等到你在上面的负责人字段选择一个配置档（或在编排设置中设置默认负责人）。'
+        '如果此看板有代理池，下一个空闲的代理会领取这张卡片。否则，它会一直等到你在负责人字段选择一个配置档（或在编排设置中设置默认负责人）。'
     }
   },
   readyHelpPool: '依赖已满足 — 未分配的卡片由此看板代理池中下一个空闲的代理领取。',
@@ -1208,21 +1208,21 @@ const zhHant: KanbanMessages = {
       tip: () => '此看板的代理池中沒有代理能領取這張卡片。開啟卡片查看原因。',
       title: '就緒，但此看板的代理池中沒有適合這張卡片的代理。',
       body: () =>
-        '代理池中的代理必須存在於此處，並宣告卡片固定的所有模型和技能，目前沒有符合的代理。請在上方的負責人欄位選擇一個設定檔、取消固定，或執行 `hermes kanban pool` 查看代理池成員。'
+        '代理池中的代理必須存在於此處，並宣告卡片固定的所有模型和技能，目前沒有符合的代理。請在負責人欄位選擇一個設定檔、取消固定，或執行 `hermes kanban pool` 查看代理池成員。'
     },
     pool: {
       chip: '下一個空閒代理',
       tip: agents => `此看板代理池中下一個空閒的代理會領取這張卡片：${agents}。`,
       title: '就緒：下一個空閒的代理會領取這張卡片。',
       body: agents =>
-        `此看板有一個代理池：${agents}。誰先空閒，誰就領取這張卡片。若要自行指定，請在上方的負責人欄位選擇一個設定檔。`
+        `此看板有一個代理池：${agents}。誰先空閒，誰就領取這張卡片。若要自行指定，請在負責人欄位選擇一個設定檔。`
     },
     unknown: {
       chip: '未指派',
       tip: () => '尚未指派負責人。如果此看板有代理池，下一個空閒的代理會領取；否則卡片會等待指派。',
       title: '就緒但未指派。',
       body: () =>
-        '如果此看板有代理池，下一個空閒的代理會領取這張卡片。否則，它會一直等到你在上方的負責人欄位選擇一個設定檔（或在編排設定中設定預設負責人）。'
+        '如果此看板有代理池，下一個空閒的代理會領取這張卡片。否則，它會一直等到你在負責人欄位選擇一個設定檔（或在編排設定中設定預設負責人）。'
     }
   },
   readyHelpPool: '相依項目已滿足 — 未指派的卡片由此看板代理池中下一個空閒的代理領取。',

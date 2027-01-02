@@ -1085,6 +1085,12 @@ def resumable_pins() -> dict:
         return {}
 
 
+def is_worktree(entry: Path) -> bool:
+    """Whether *entry* is a linked worktree's root (its ``.git`` is a file). In any other folder under
+    ``.worktrees/`` git answers for the enclosing repository: never classify, archive or remove it."""
+    return (entry / ".git").is_file()
+
+
 def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins: Optional[dict] = None) -> list:
     """Phase 1, stat-only age filter -> ``[(entry, mtime, force)]`` for trees past their soft cutoff.
 
@@ -1097,7 +1103,7 @@ def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins:
     pins = resumable_pins() if pins is None else pins
     candidates: list = []
     for entry in sorted(worktrees_dir.iterdir()):
-        if not entry.is_dir() or kanban_re.match(entry.name):
+        if not is_worktree(entry) or kanban_re.match(entry.name):
             continue
         if pins and (why := pin_reason(str(entry), pins)):
             logger.info("Keeping worktree %s: %s", entry.name, why)

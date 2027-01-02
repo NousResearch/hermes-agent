@@ -167,6 +167,30 @@ def test_sweep_archives_idle_work_and_never_touches_live_kanban_or_young_trees(r
         assert kept.exists() and (kept / "notes.md").read_text(encoding="utf-8-sig") == "uncommitted\n", kept.name
 
 
+def test_a_plain_directory_under_worktrees_never_archives_the_main_checkout(repo):
+    """Git run inside a folder that is no worktree answers for the enclosing repository, so an empty
+    leftover folder had the main checkout's uncommitted work archived under its name on every sweep."""
+    from hermes_cli.worktree_gc import audit_worktrees
+    from hermes_cli.worktree_sweep import plan_sweep
+
+    empty, filled = repo / ".worktrees" / "lane-empty", repo / ".worktrees" / "lane-filled"
+    empty.mkdir()
+    filled.mkdir()
+    (filled / "report.txt").write_text("keep me\n", encoding="utf-8")
+    for folder in (empty, filled):
+        _idle(folder)
+    (repo / "b.py").write_text("x = 2\n", encoding="utf-8")
+
+    for _ in range(2):
+        worktree_ops._prune_stale_worktrees(str(repo))
+
+    assert _archives(repo) == []
+    assert empty.is_dir() and (filled / "report.txt").read_text(encoding="utf-8") == "keep me\n"
+    assert {d.name: d.action for d in plan_sweep(str(repo))} == dict.fromkeys(
+        ("lane-empty", "lane-filled"), "skip-not-worktree")
+    assert {r.reason for r in audit_worktrees(str(repo), with_sizes=False)} == {"not a git worktree"}
+
+
 def test_a_tree_resumed_mid_sweep_is_never_removed(repo, monkeypatch, capsys):
     """I2 at the removal boundary: a process entering a later tree while an earlier one is being
     archived, an edit made while a tree's own snapshot ran, or an index-only edit (``git apply

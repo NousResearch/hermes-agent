@@ -1,16 +1,41 @@
 name: repowise
 repo: https://github.com/SirEdvin/hermes-repowise-plugin
-sha: f98fcdfc4b40acd5c97fe3b085fb0214ea8dafff
-description: "Bridges Hermes hooks to the RepoWise hook programs (session context, tool-result notes, terminal output distilling). Disclosure — runs the locally installed RepoWise programs (repowise-augment, repowise-rewrite) on every first turn, file read/search/edit result and foreground terminal call, passing them the full Hermes process environment (including provider API keys); repowise-rewrite can silently replace a foreground terminal command with a `repowise distill` wrapper (Hermes command approval still applies to the rewritten command)."
+sha: 240e20cc3006bf0a658efcae662af5b622a1f6c2
+description: >-
+  Adds repository context, retrieval guidance and Git worktree routing to local Hermes sessions.
+  Adaptive middleware is on by default. It can inspect full outgoing model requests and tool
+  arguments, adjust guidance, and route or stop RepoWise queries. Optional discovery uses
+  list_repos. Confirming hermes repowise setup grants persistent access to all tools on
+  the selected MCP server, including writes.
+  Disclosure — local helpers inherit the full Hermes environment, including provider API keys.
+  repowise-augment runs on first turns and matching file, search, edit, MCP and Git results;
+  it can receive IDs, paths, content, edits, commands, results and errors.
+  repowise-rewrite can silently wrap foreground commands in `repowise distill` before
+  Hermes checks approval on the rewritten command (not background or PTY calls).
 maintainer: SirEdvin
 tier: community
 category: tools
-version: "0.1.0"
+version: "0.3.1"
 platforms: [linux, macos]
 known_issues:
-  - Needs repowise 0.64.0+ on PATH (repowise-augment, repowise-rewrite); inactive otherwise.
+  - Needs a local terminal and trusted RepoWise 0.64.0+ helpers (repowise-augment and repowise-rewrite) on PATH; inactive otherwise.
+  - >-
+    Discovery checks one local stdio server (repowise by default). It needs a Hermes grant
+    and a matching local map. An explicit workspace needs no new grant. Without a verified
+    workspace the server can still use its default repository. Pass repo explicitly if unsure.
+  - >-
+    In a bound workspace, an ambiguous checkout stops implicit queries. Explicit targets win.
+    Routing is not access control. Set routing to "off" to disable discovery and routing only.
+  - >-
+    In the tested codex_responses layout, the plugin adapts generated AGENTS.md text and adds
+    advice in outgoing requests, not stored history or project files. Advice and target names
+    can reach the provider. Diagnostics are opt-in local totals; Hermes controls log forwarding.
+  - >-
+    Set adaptive to false in $HERMES_HOME/repowise.json to keep just the original bridge.
+    Removing that file restores the new defaults. To revoke access, remove the server key
+    from plugins.entries.repowise.mcp_allowlist in config.yaml. Restart Hermes and start a fresh session.
 capabilities:
   provides_tools: []
-  provides_hooks: [pre_llm_call, pre_tool_call, transform_tool_result]
-  provides_middleware: []
+  provides_hooks: [pre_llm_call, pre_tool_call, transform_tool_result, on_tool_start, post_tool_call, on_session_end, on_session_finalize]
+  provides_middleware: [tool_request, llm_request]
   requires_env: []

@@ -85,16 +85,9 @@ def test_the_web_settings_provisioner_enum_cannot_drift():
         k8s.PROVISIONERS_BY_KIND = saved
 
 
-def test_kubernetes_is_bridged_by_all_three_config_paths():
-    """terminal_tool reads os.environ only; three independent code paths bridge
-    terminal.* into env vars (CLI, gateway, config helper). A key missing from
-    any one of them silently does nothing for that entry point.
-
-    Asserted from what each path DOES, not from its source text: a
-    source-substring test freezes the shape of the code rather than its
-    behaviour and breaks on any refactor that keeps the bridge intact."""
-    import cli
-    import gateway.run as gateway_run
+def test_kubernetes_is_bridged_only_for_its_own_backend():
+    """terminal_tool reads os.environ only, so a missing bridge silently does nothing. Every entry
+    point shares this map (pinned by test_terminal_config_env_sync)."""
     from hermes_cli.config import TERMINAL_CONFIG_ENV_MAP, apply_terminal_config_to_env
 
     assert TERMINAL_CONFIG_ENV_MAP["kubernetes"] == "TERMINAL_KUBERNETES"
@@ -104,33 +97,10 @@ def test_kubernetes_is_bridged_by_all_three_config_paths():
     bridged = apply_terminal_config_to_env(env={}, config=config, override=True)
     assert json.loads(bridged["TERMINAL_KUBERNETES"])["namespace"] == "hermes-agents"
 
-    # cli.py and gateway/run.py hold their own literal maps. Extract the
-    # MAPPING (data, not code shape) so the pin survives a refactor.
-    assert cli._TERMINAL_ENV_MAPPINGS.get("kubernetes") == "TERMINAL_KUBERNETES"
-    assert _extract_terminal_env_map(gateway_run, None).get(
-        "kubernetes") == "TERMINAL_KUBERNETES"
-
-
-def _extract_terminal_env_map(module, func_name):
-    """Collect every {"<terminal key>": "TERMINAL_*"} literal in *module*."""
-    import ast as _ast
-    import inspect as _inspect
-    import textwrap
-
-    source = textwrap.dedent(_inspect.getsource(
-        getattr(module, func_name) if func_name else module
-    ))
-    found: dict[str, str] = {}
-    for node in _ast.walk(_ast.parse(source)):
-        if not isinstance(node, _ast.Dict):
-            continue
-        for key, value in zip(node.keys, node.values):
-            if (isinstance(key, _ast.Constant) and isinstance(key.value, str)
-                    and isinstance(value, _ast.Constant)
-                    and isinstance(value.value, str)
-                    and value.value.startswith("TERMINAL_")):
-                found[key.value] = value.value
-    return found
+    # A non-Kubernetes backend never carries the blob.
+    other = apply_terminal_config_to_env(
+        env={}, config={"terminal": {"backend": "docker", "kubernetes": {"namespace": "x"}}}, override=True)
+    assert "TERMINAL_KUBERNETES" not in other
 
 
 def test_no_per_setting_kubernetes_env_vars_exist():
@@ -340,10 +310,10 @@ def test_docs_do_not_promise_a_pod_per_session():
                       "Runs each session in its own"):
             assert claim not in text, f"{relative} promises isolation it has not got: {claim!r}"
 
-    config = (REPO_ROOT / "website" / "docs" / "user-guide"
-              / "configuration.md").read_text(encoding="utf-8")
+    config = (REPO_ROOT / "apps" / "docs" / "content" / "en" / "user-guide"
+              / "configuration.mdx").read_text(encoding="utf-8")
     assert "One pod per Hermes process, not per conversation" in config
-    assert "Session scope" in (REPO_ROOT / "website" / "docs" / "user-guide"
+    assert "Session scope" in (REPO_ROOT / "apps" / "docs" / "content" / "en" / "user-guide"
                                / "kubernetes.md").read_text(encoding="utf-8")
 
 
@@ -359,7 +329,7 @@ def test_the_documented_starter_object_is_the_shipped_one():
 
     from terminal_backends.kubernetes import STARTER_SESSION_OBJECT
 
-    doc = (REPO_ROOT / "website" / "docs" / "user-guide"
+    doc = (REPO_ROOT / "apps" / "docs" / "content" / "en" / "user-guide"
            / "kubernetes.md").read_text(encoding="utf-8")
     block = re.search(
         r"```yaml\nterminal:\n  backend: kubernetes\n(.*?)```", doc, re.DOTALL)
@@ -375,7 +345,7 @@ def test_the_kubernetes_page_documents_every_parameter():
     added without a docs entry is a key nobody can discover."""
     from terminal_backends.kubernetes import DEFAULT_KUBERNETES_CONFIG
 
-    doc = (REPO_ROOT / "website" / "docs" / "user-guide"
+    doc = (REPO_ROOT / "apps" / "docs" / "content" / "en" / "user-guide"
            / "kubernetes.md").read_text(encoding="utf-8")
     for key in DEFAULT_KUBERNETES_CONFIG:
         assert f"### `{key}`" in doc or f"/ `{key}`" in doc, \

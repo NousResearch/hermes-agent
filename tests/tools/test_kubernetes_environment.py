@@ -1133,7 +1133,7 @@ def test_stale_kubernetes_payload_does_not_break_other_backends(monkeypatch):
 def test_kubernetes_is_a_container_backend():
     """Membership drives cwd sanitization, container_config assembly and the
     file-tool path translation."""
-    import tools.terminal_tool as tt
+    import terminal_backends.config as tt
 
     assert "kubernetes" in tt._CONTAINER_BACKENDS
 
@@ -1531,7 +1531,7 @@ def test_failed_upload_does_not_mark_files_as_synced(monkeypatch, tmp_path):
     raising. A silent failure therefore marked the credential files as synced
     and never retried them — the session pod runs without them, with nothing in
     the logs."""
-    from terminal_backends.file_sync import FileSyncManager
+    from terminal_backends.file_sync import FileSyncManager, SyncEntry
 
     creds = tmp_path / "creds.json"
     creds.write_text("secret")
@@ -1543,7 +1543,7 @@ def test_failed_upload_does_not_mark_files_as_synced(monkeypatch, tmp_path):
                                [0, TypeError("empty error channel")]),
     )
     manager = FileSyncManager(
-        get_files_fn=lambda: [(str(creds), "/workspace/.hermes/creds.json")],
+        get_files_fn=lambda: [SyncEntry(str(creds), "/workspace/.hermes/creds.json")],
         upload_fn=env._upload_file,
         delete_fn=env._delete_files,
         bulk_upload_fn=env._bulk_upload,
@@ -1562,7 +1562,7 @@ def test_failed_upload_does_not_mark_files_as_synced(monkeypatch, tmp_path):
 def test_kubernetes_skips_the_dangerous_command_guards_when_trusted():
     """trusted_sandbox (default) treats the pod as disposable and skips the
     approval layer; setting it false keeps the prompts on."""
-    from tools.approval import _should_skip_container_guards
+    from approval.gate import _should_skip_container_guards
     from terminal_backends.kubernetes import (
         merge_kubernetes_config, trusted_sandbox,
     )
@@ -1592,7 +1592,7 @@ def test_trusted_sandbox_drives_the_host_access_signal():
 def test_the_hardline_floor_still_applies_to_host_backends_only():
     """Skipping the guards must not be confused with skipping the hardline
     blocklist, which exists for environments that can damage the host."""
-    from tools.approval import _should_skip_container_guards
+    from approval.gate import _should_skip_container_guards
 
     for host_backend in ("local", "ssh"):
         assert _should_skip_container_guards(host_backend) is False
@@ -1917,7 +1917,7 @@ def test_the_factory_refuses_a_spec_that_cannot_serve_a_session(monkeypatch):
     """Hard errors are caught BEFORE a pod is created and an image pulled.
     The container-name mismatch was previously discovered only after create +
     pull + wait_pod_ready, with a message that blamed template drift."""
-    import tools.terminal_tool as tt
+    import terminal_backends.backends as tt
 
     _install_fake_backend(monkeypatch)
     with pytest.raises(ValueError, match="cannot serve a session"):
@@ -2228,8 +2228,8 @@ def test_doctor_probes_the_exec_verb_the_client_actually_issues():
     # `get pods` backs readiness polling, 409 ownership and the ownerRef
     # lookup — omitting it green-lit a Role that 403s at the first session.
     assert ("", "pods", "get") in reviews
-    docs = (Path(__file__).resolve().parents[2] / "website" / "docs"
-            / "user-guide" / "kubernetes.md").read_text(encoding="utf-8")
+    docs = (Path(__file__).resolve().parents[2] / "apps" / "docs"
+            / "content" / "en" / "user-guide" / "kubernetes.md").read_text(encoding="utf-8")
     # Both verbs must stay documented: granting only `get` produces a healthy
     # startup on which every command then 403s.
     assert 'verbs: ["get", "create"]' in docs

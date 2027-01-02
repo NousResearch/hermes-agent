@@ -284,7 +284,8 @@ def sanitize_name(raw: str, *, max_len: int = 40) -> str:
     # Compare against the RAW input so case-only ids ("Default" vs "default")
     # still get distinct hashes.
     if len(slug) > max_len or slug != str(raw or ""):
-        digest = hashlib.sha1(str(raw or "default").encode("utf-8")).hexdigest()[:6]
+        digest = hashlib.sha1(
+            str(raw or "default").encode("utf-8"), usedforsecurity=False).hexdigest()[:6]
         slug = f"{slug[: max_len - 7].strip('-') or 'task'}-{digest}"
     return slug
 
@@ -293,7 +294,7 @@ def _instance_discriminator(owner_pod_uid: str = "") -> str:
     """Per-process pod-name suffix (agent pod UID or hostname, plus pid), so
     two Hermes processes never target the same session pod."""
     seed = f"{owner_pod_uid or socket.gethostname() or 'hermes'}:{os.getpid()}"
-    return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:8]
+    return hashlib.sha1(seed.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
 
 
 # ---------------------------------------------------------------------------
@@ -686,6 +687,9 @@ class WorkspaceProvisioner(ABC):
         alone (teardown recomputes it when ensure() raised)."""
         ...
 
+    def refresh_api(self) -> None:
+        """Rebuild the cluster client before a teardown retry; no-op without one."""
+
 
 class PodProvisioner(WorkspaceProvisioner):
     """Creates session pods via the core API. Supplies no pod content, only
@@ -694,7 +698,7 @@ class PodProvisioner(WorkspaceProvisioner):
     def __init__(self, kcfg: dict, namespace: str, api=None, owner_reference=None):
         self.kcfg = kcfg
         self.namespace = namespace
-        self._api = api  # kubernetes.client.CoreV1Api (None in manifest tests)
+        self._api: Any = api  # kubernetes.client.CoreV1Api (None in manifest tests)
         self._owner_reference = owner_reference
         self._instance = _instance_discriminator(
             (owner_reference or {}).get("uid", "")

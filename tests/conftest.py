@@ -522,6 +522,14 @@ def _reset_foreground_exit_fence():
 
 
 @pytest.fixture(autouse=True)
+def _forget_provider_rate_limits():
+    """Rate limits learned from one test's fake provider are process-wide; the next test starts without them."""
+    yield
+    if (pacing := sys.modules.get("agent.request_pacing")) is not None:
+        pacing.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _drop_session_cwd_claim():
     """A test that drives ``-w``/``/resume``/``--in`` claims the process's session folder; drop it after."""
     yield

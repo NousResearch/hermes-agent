@@ -21,6 +21,7 @@ from agent.codex_persistent_turn import (
 )
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, _extract_status_code, classify_api_error
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
+from agent.request_pacing import note_refusal
 from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.stream_single_writer import carry_shown_text
 from agent.turn_retry_state import RouteAttemptTally
@@ -177,6 +178,7 @@ def handle_api_error(
         retry_count=retry_count, max_retries=max_retries, retryable=classified.retryable,
         reason=classified.reason.value,
     )
+    requeue = note_refusal(agent, _retry, classified, api_error, error_context)
 
     _recovered, recovered_with_pool = recover_after_classification(
         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,
@@ -262,6 +264,10 @@ def handle_api_error(
         _provider_overflow_recovery_pending = True
     if _ov.action != "fallthrough":
         return _verdict(_ov.action, _ov.result)
+
+    if requeue:  # the login serves other agents meanwhile: queue again, no attempt spent
+        retry_count -= 1
+        return _verdict("continue")
 
     _ue = settle_unrecovered_error(
         agent, api_error=api_error, classified=classified, _retry=_retry, status_code=status_code,

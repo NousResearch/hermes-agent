@@ -23,6 +23,7 @@ from agent.post_fallback_transition import FallbackResume, activate_fallback_tra
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.provider_outage_budget import note_model_response
 from agent.reply_delivery import reply_held
+from agent.request_pacing import note_refusal
 from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS
 from agent.stream_ending import StreamEndKind, responses_stream_ending
 from agent.transports.chat_completions import is_metered_empty_completion
@@ -366,6 +367,8 @@ def retry_invalid_response(
         )
         if _recovered:
             agent._buffer_diagnostic_status(f"🔄 Codex soft failure ({_soft.reason.value}) — switched to the next pool credential, retrying...")
+            return _verdict("continue")
+        if note_refusal(agent, _retry, _soft, None, _soft_ctx):
             return _verdict("continue")
     retry_count += 1
 

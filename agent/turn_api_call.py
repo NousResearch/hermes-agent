@@ -20,6 +20,7 @@ from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholde
 from agent.message_metadata import append_message
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
+from agent.request_pacing import request_turn
 from agent.stream_diag import bind_turn_trace
 from agent.stream_single_writer import carry_shown_text
 from agent.turn_failure_copy import site_copy, stamp_failure
@@ -46,6 +47,7 @@ class ApiCallVerdict:
     response: Any
     thinking_spinner: Any
     interrupted: Any
+    api_start_time: float  # moved past the wait for a turn, so the call's duration is the provider's
 
 
 def _should_stream(agent: Any) -> bool:
@@ -87,7 +89,7 @@ def perform_api_call(
     agent: Any, *, api_kwargs: Any, _original_api_kwargs: Any, _llm_middleware_trace: Any,
     _moa_prepared_request: Any, _retry: Any, thinking_spinner: Any, retry_count: Any,
     api_call_count: Any, api_request_id: Any, effective_task_id: Any, turn_id: Any,
-    interrupted: Any,
+    interrupted: Any, api_start_time: float = 0.0,
 ) -> ApiCallVerdict:
     """Issue the request (see ``_should_stream`` for the streaming decision)."""
     response = None
@@ -95,7 +97,7 @@ def perform_api_call(
     def _verdict(action: str) -> ApiCallVerdict:
         return ApiCallVerdict(
             action=action, response=response, thinking_spinner=thinking_spinner,
-            interrupted=interrupted,
+            interrupted=interrupted, api_start_time=api_start_time,
         )
 
     # Read here: the wires stamp their first output (``note_first_output``) on worker threads.
@@ -142,33 +144,36 @@ def perform_api_call(
 
     from hermes_cli.middleware import run_llm_execution_middleware
 
-    # The ``_model_request_active`` bracket is taken under the redirect lock when one exists,
-    # so redirect() can't observe a half-toggled flag.
-    _model_request_active = getattr(agent, "_model_request_active", None)
-    _redirect_lock = getattr(agent, "_pending_redirect_lock", None)
-    _bracket = nullcontext() if _redirect_lock is None else _redirect_lock
-    with _bracket:
-        if _model_request_active is not None:
-            _model_request_active.set()
-        # Past here the request may reach the provider: no steer row it carries can be handed back.
-        note_model_dispatch(agent)
-    _call_start = time.monotonic()
-    try:
-        response = run_llm_execution_middleware(
-            api_kwargs, _perform_api_call, original_request=_original_api_kwargs,
-            task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
-            session_id=agent.session_id or "", platform=agent.platform or "", model=agent.model,
-            provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
-            api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
-        )
-    finally:
+    # Nothing is dispatched yet while the request waits for its turn: a steer can still be handed back.
+    with request_turn(agent, _retry) as waited_s:
+        api_start_time += waited_s
+        # The ``_model_request_active`` bracket is taken under the redirect lock when one exists,
+        # so redirect() can't observe a half-toggled flag.
+        _model_request_active = getattr(agent, "_model_request_active", None)
+        _redirect_lock = getattr(agent, "_pending_redirect_lock", None)
+        _bracket = nullcontext() if _redirect_lock is None else _redirect_lock
         with _bracket:
             if _model_request_active is not None:
-                _model_request_active.clear()
-            _redirect_crossed_response = (
-                bool(agent._pending_redirect) if _redirect_lock is not None
-                else agent._has_pending_redirect()
+                _model_request_active.set()
+            # Past here the request may reach the provider: no steer row it carries can be handed back.
+            note_model_dispatch(agent)
+        _call_start = time.monotonic()
+        try:
+            response = run_llm_execution_middleware(
+                api_kwargs, _perform_api_call, original_request=_original_api_kwargs,
+                task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
+                session_id=agent.session_id or "", platform=agent.platform or "", model=agent.model,
+                provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
+                api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
             )
+        finally:
+            with _bracket:
+                if _model_request_active is not None:
+                    _model_request_active.clear()
+                _redirect_crossed_response = (
+                    bool(agent._pending_redirect) if _redirect_lock is not None
+                    else agent._has_pending_redirect()
+                )
     if _redirect_crossed_response:
         # Response and redirect can cross threads: stop the spinner first, then book the
         # completed attempt in the session ledger (without mutating context) before

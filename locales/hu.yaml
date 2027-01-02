@@ -4196,3 +4196,6 @@ local_models:
   engine_in_use: "Egy másik Hermes futtatja a helyi modellt ezen a számítógépen, ezért a motor most nem frissíthető. Zárd be azt a Hermest (például egy terminált), és próbáld újra."
   restart_failed: "A helyi szervert nem sikerült újraindítani. Kapcsold be a helyi modelleknél."
   stop_failed: "A helyi szervert nem sikerült leállítani. Állítsd le a llama-server folyamatot, és próbáld újra."
+request_pacing:
+  waiting: "⏳ várakozás a szolgáltatóra: az ezzel a bejelentkezéssel futó ügynökök osztoznak a kéréskorláton ({ahead} előtte, eddig {waited} mp)"
+  paused: "⏳ a szolgáltató szünetet kért: az ezzel a bejelentkezéssel futó ügynökök {seconds} mp múlva folytatják ({ahead} előtte)"

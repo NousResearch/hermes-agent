@@ -4179,3 +4179,6 @@ local_models:
   engine_in_use: "这台电脑上的另一个 Hermes 正在运行本地模型，因此现在无法更新引擎。请关闭那个 Hermes（例如某个终端），然后重试。"
   restart_failed: "无法重新启动本地服务器。请在“本地模型”中将其打开。"
   stop_failed: "无法停止本地服务器。请结束 llama-server 进程，然后重试。"
+request_pacing:
+  waiting: "⏳ 正在等待提供商：使用此登录的智能体共享其请求限额（前面还有 {ahead} 个，已等待 {waited} 秒）"
+  paused: "⏳ 提供商要求暂停：使用此登录的智能体将在 {seconds} 秒后继续（前面还有 {ahead} 个）"

@@ -8,17 +8,18 @@ from typing import Any
 
 def managed_summary_call(agent: Any, api_request_id: str, request: dict[str, Any], callback: Callable[[dict], Any],
                          *, retry_count: int) -> Any:
-    from agent import relay_llm
+    from agent import relay_llm, request_pacing
     from hermes_cli.middleware import _safe_copy, llm_execution_middleware_active, run_llm_execution_middleware
 
     def send(next_request):
-        return relay_llm.execute_current(
-            next_request, callback,
-            name=str(getattr(agent, "provider", "") or "provider"), model_name=str(getattr(agent, "model", "") or ""),
-            metadata={"api_mode": str(getattr(agent, "api_mode", "") or "chat_completions"),
-                "api_request_id": api_request_id, "call_role": "iteration_summary", "retry_count": retry_count},
-            defer_logical_completion=True,
-        )
+        with request_pacing.auxiliary_turn(agent, agent.model, agent.provider):
+            return relay_llm.execute_current(
+                next_request, callback,
+                name=str(getattr(agent, "provider", "") or "provider"), model_name=str(getattr(agent, "model", "") or ""),
+                metadata={"api_mode": str(getattr(agent, "api_mode", "") or "chat_completions"),
+                    "api_request_id": api_request_id, "call_role": "iteration_summary", "retry_count": retry_count},
+                defer_logical_completion=True,
+            )
 
     def send_checked(next_request):
         if agent.api_mode == "codex_responses":  # a middleware may have changed the request

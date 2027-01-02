@@ -4179,3 +4179,6 @@ local_models:
   engine_in_use: "Yerel modeli bu bilgisayardaki başka bir Hermes çalıştırıyor, bu yüzden motor şu anda güncellenemiyor. O Hermes'i (örneğin bir terminali) kapatıp yeniden deneyin."
   restart_failed: "Yerel sunucu yeniden başlatılamadı. Yerel modeller bölümünden açın."
   stop_failed: "Yerel sunucu durdurulamadı. llama-server işlemini sonlandırıp yeniden deneyin."
+request_pacing:
+  waiting: "⏳ sağlayıcı bekleniyor: bu oturumdaki ajanlar istek sınırını paylaşıyor (önde {ahead}, şimdiye dek {waited} sn)"
+  paused: "⏳ sağlayıcı ara verilmesini istedi: bu oturumdaki ajanlar {seconds} sn sonra devam eder (önde {ahead})"

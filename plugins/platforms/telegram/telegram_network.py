@@ -76,7 +76,22 @@ _DOH_PROVIDERS: list[dict] = [
 ]
 # Last-resort IPv4 Bot API endpoints (149.154.160.0/20). Used when DoH is blocked AND as
 # first-try connect targets so a blackholed IPv6 AAAA for the hostname can't pin initialize().
-SEED_FALLBACK_IPS: list[str] = ["149.154.166.110", "149.154.167.220"]
+# Each address was verified to complete a TLS handshake with SNI api.telegram.org under the
+# system trust store and answer Bot API HTTPS with HTTP 401 {"ok":false,...,"Unauthorized"}
+# (the expected answer to an invalid token), so a blocked address can be skipped by trying
+# another one. The first two are the original seeds, so the first walk is unchanged.
+SEED_FALLBACK_IPS: list[str] = [
+    "149.154.166.110",
+    "149.154.167.220",
+    "149.154.167.32",
+    "149.154.167.99",
+    "149.154.167.132",
+    "149.154.161.145",
+]
+# Seed IPs tried per walk. Stock walked two seeds + hostname; keeping the window at two pins the
+# walk's path count (and every path's slice of _WALK_CONNECT_BUDGET_S) regardless of pool size.
+# The window rotates per walk so every seed is reached across retries.
+_SEED_FALLBACKS_PER_WALK = 2
 _UNSET = object()
 # One request's whole fallback walk shares this CONNECT budget: half the adapter's 30s telegram-send
 # deadline, so the walk ends with its own (safely retryable) ConnectTimeout before that deadline fires
@@ -276,6 +291,7 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
         self._sticky_ip: object = _UNSET
         self._sticky_lock = asyncio.Lock()
         self._last_failure: tuple[str, str] | None = None
+        self._seed_rotation = 0
 
     async def _get_primary(self) -> PoolGeneration:
         async with self._primary_lock:
@@ -310,13 +326,38 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
             del self._fallbacks[ip]
         await current.retire()
 
+    def _seed_window(self, seeds: list[str]) -> list[str]:
+        """The seed IPs this walk may try: at most ``_SEED_FALLBACKS_PER_WALK``, rotating across
+        walks. A sticky seed counts toward the window so a sticky walk keeps the stock path count;
+        seeds beyond the window wait for a later walk so a bigger seed pool never shortens another
+        path's connect slice."""
+        if len(seeds) <= _SEED_FALLBACKS_PER_WALK:
+            return seeds
+        sticky = self._sticky_ip
+        window = [sticky] if isinstance(sticky, str) and sticky in seeds else []
+        cursor = self._seed_rotation % len(seeds)
+        while len(window) < _SEED_FALLBACKS_PER_WALK:
+            candidate = seeds[cursor % len(seeds)]
+            cursor += 1
+            if candidate not in window:
+                window.append(candidate)
+        self._seed_rotation = cursor % len(seeds)
+        return window
+
     def _attempt_order(self) -> list[Optional[str]]:
         """Sticky path first, then IPv4 literals, dual-stack hostname last (a blackholed IPv6 path never
-        errors — Happy Eyeballs waits on AAAA until the OS TCP timeout and can pin the loop)."""
+        errors — Happy Eyeballs waits on AAAA until the OS TCP timeout and can pin the loop). Only the
+        rotating window of seed IPs joins the walk; the rest wait for a later walk."""
         order: list[Optional[str]] = []
         if self._sticky_ip is not _UNSET:
             order.append(None if self._sticky_ip is None else str(self._sticky_ip))
-        order.extend(ip for ip in self._fallback_ips if ip not in order)
+        seeds = [ip for ip in self._fallback_ips if ip in SEED_FALLBACK_IPS]
+        window = set(self._seed_window(seeds))
+        for ip in self._fallback_ips:
+            if ip in SEED_FALLBACK_IPS and ip not in window:
+                continue
+            if ip not in order:
+                order.append(ip)
         if None not in order:
             order.append(None)
         return order

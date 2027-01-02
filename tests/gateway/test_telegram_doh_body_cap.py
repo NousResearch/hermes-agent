@@ -33,7 +33,7 @@ class _ChunkedBody(httpx.AsyncByteStream):
         self.total, self.sent = total, 0
 
     async def __aiter__(self):
-        head = b'{"Answer":[{"type":1,"data":"149.154.167.99"}],"pad":"'
+        head = b'{"Answer":[{"type":1,"data":"149.154.167.98"}],"pad":"'
         self.sent += len(head)
         yield head
         while self.sent < self.total:
@@ -58,7 +58,7 @@ async def test_oversized_provider_is_ignored_and_never_fully_read(monkeypatch):
 
     ips = await tnet.discover_fallback_ips()
 
-    assert "149.154.167.99" not in ips  # the oversized answer was dropped, not parsed
+    assert "149.154.167.98" not in ips  # the oversized answer was dropped, not parsed
     assert ips[0] == "149.154.167.51"   # the healthy provider still drives discovery
     assert big.sent < 2 * tnet._DOH_MAX_BODY_BYTES
 

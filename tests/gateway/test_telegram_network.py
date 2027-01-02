@@ -503,7 +503,7 @@ class TestDiscoverFallbackIps:
         }, system_dns_ips=["149.154.166.110"])
 
         ips = await tnet.discover_fallback_ips()
-        assert ips == ["149.154.166.110", "149.154.167.220"]
+        assert ips == list(tnet.SEED_FALLBACK_IPS)
 
     @pytest.mark.asyncio
     async def test_doh_results_deduplicated(self, monkeypatch):
@@ -513,7 +513,7 @@ class TestDiscoverFallbackIps:
         }, system_dns_ips=["149.154.166.110"])
 
         ips = await tnet.discover_fallback_ips()
-        assert ips == ["149.154.167.220", "149.154.166.110"]
+        assert ips == list(dict.fromkeys(["149.154.167.220", *tnet.SEED_FALLBACK_IPS]))
 
     @pytest.mark.asyncio
     async def test_hung_system_dns_does_not_gate_doh_results(self, monkeypatch):
@@ -538,7 +538,7 @@ class TestDiscoverFallbackIps:
         ips = await tnet.discover_fallback_ips()
         elapsed = _time.monotonic() - start
 
-        assert ips == ["149.154.167.220", "149.154.166.110"]
+        assert ips == list(dict.fromkeys(["149.154.167.220", *tnet.SEED_FALLBACK_IPS]))
         assert elapsed < 1.4, f"discovery gated on hung system DNS ({elapsed:.2f}s)"
 
 

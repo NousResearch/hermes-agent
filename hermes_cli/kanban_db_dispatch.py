@@ -1949,11 +1949,7 @@ def _dispatch_lane_task(
         _note_busy(result, task_id, _kbw.workspace_holder(conn, task_id) is not None)
         return False
     try:
-        resolved_branch_name = None
-        if claimed.workspace_kind == "worktree":
-            workspace, resolved_branch_name = _kbw._resolve_worktree_workspace(claimed, board=board)
-        else:
-            workspace = _kbw.resolve_workspace(claimed, board=board)
+        workspace = _kbw.prepare_workspace(conn, claimed, board=board)
     except Exception as exc:
         if _record_task_failure(
             conn, claimed.id, f"workspace: {exc}",
@@ -1961,9 +1957,6 @@ def _dispatch_lane_task(
         ):
             result.auto_blocked.append(claimed.id)
         return False
-    _kbw.set_workspace_path(conn, claimed.id, str(workspace))
-    if claimed.workspace_kind == "worktree":
-        _kbw.set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
     _kbw._maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
     if lane == "review":
         # Force-load sdlc-review; the kanban lifecycle is already in every
@@ -2111,7 +2104,7 @@ def _spawnable_reviews(
     respawn-guarded, directory held by a running card) is passed over.
     """
     profile_exists = _profile_exists_fn()
-    running = per_profile_running or {}
+    running = {} if per_profile_running is None else per_profile_running  # the live dict, also while empty
     for row in review_rows:
         assignee = row["assignee"]
         if not assignee:
@@ -2177,14 +2170,7 @@ def _dispatch_once_locked(
         isinstance(max_in_progress_per_profile, int)
         and max_in_progress_per_profile > 0
     ) else None
-    per_profile_running: dict[str, int] = {}
-    if per_profile_cap is not None:
-        for prow in conn.execute(
-            "SELECT assignee, COUNT(*) AS n FROM tasks "
-            "WHERE status = 'running' AND assignee IS NOT NULL "
-            "GROUP BY assignee"
-        ):
-            per_profile_running[prow["assignee"]] = int(prow["n"])
+    per_profile_running = _kbcg.running_by_agent(conn) if per_profile_cap is not None else {}
     lane_kwargs: dict[str, Any] = dict(
         dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
         failure_limit=failure_limit, spawn_fn=spawn_fn,
@@ -2197,21 +2183,22 @@ def _dispatch_once_locked(
     ready_dirs = {_kbw.stored_dir(conn, row["id"]) for row in ready_rows} - {None} if review_rows else set()
     tried: set[str] = set()
     gates: dict[str, Any] = dict(board=board, per_profile_cap=per_profile_cap)
-    if pool_only:  # reviews wait for the regular tick too, and keep their slots
-        spawned, review_rows = sum(1 for _ in _spawnable_reviews(
-            conn, review_rows, per_profile_running=per_profile_running, **gates)), []
+    if pool_only:  # cards that have an agent wait for the regular tick, and keep what they need to start then
+        held = _kbcg.reserve(conn, review_rows, ready_rows, running=per_profile_running, **gates)
+        ready_rows, review_rows = [row for row in ready_rows if pool and not row["assignee"]], []
+        spawned = held.agents.total()
     for row in _spawnable_reviews(conn, review_rows, per_profile_running=per_profile_running, **gates):
         if spawn_budget is not None and spawned >= spawn_budget:
             break
         if not tried or _kbw.stored_dir(conn, row["id"]) in ready_dirs:
             tried.add(row["id"])
             spawned += _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs)
+    if pool is not None:  # on a regular tick ready cards go by priority, and only later reviews need their agent kept
+        pool.reserved = held if pool_only else _kbcg.reserve(
+            conn, [row for row in review_rows if row["id"] not in tried], [], running=per_profile_running, **gates)
     for row in ready_rows:
         if spawn_budget is not None and spawned >= spawn_budget:
             break
-        if pool_only and row["assignee"]:
-            spawned += _kbpd.keeps_slot(conn, row, running=per_profile_running, **gates)
-            continue
         row_assignee, lane = _kbpd.route_ready(conn, row, pool, default_assignee, result, dry_run=dry_run)
         if row_assignee and _dispatch_lane_task(conn, row, row_assignee, result, lane=lane, **lane_kwargs):
             spawned += 1

@@ -411,3 +411,127 @@ def test_git_that_fails_or_hangs_does_not_keep_the_card(board, tmp_path, monkeyp
         raise error
     monkeypatch.setattr(kbw, "_git", broken)
     assert _returned(board, tmp_path) == {"worker": "bob", "outcome": "reclaimed"}
+
+
+def _waiting(conn, *cards):
+    """``(title, agent or None, lane[, folder])`` cards, first one most urgent; title -> id."""
+    ids = {}
+    for rank, (title, agent, lane, *folder) in enumerate(cards):
+        where = {"workspace_kind": "dir", "workspace_path": str(folder[0])} if folder else {}
+        ids[title] = kb.create_task(conn, title=title, assignee=agent, priority=-rank, board=BOARD, **where)
+        if lane == "review":
+            conn.execute("UPDATE tasks SET status = 'review' WHERE id = ?", (ids[title],))
+    return ids
+
+
+# cards, limits -> the agent that gets the open card between two regular ticks (None: it waits)
+_RESERVATIONS = {
+    "own assigned card": ([("named", "alice", "ready"), ("open", None, "ready")], {"max_in_progress_per_profile": 1}, "bob"),
+    "own review": ([("named", "alice", "review"), ("open", None, "ready")], {"max_in_progress_per_profile": 1}, "bob"),
+    "everyone has work": ([("a", "alice", "ready"), ("b", "bob", "review"), ("open", None, "ready")], {}, None),
+    "three cards of one capped agent": (
+        [("a", "carol", "ready"), ("b", "carol", "ready"), ("c", "carol", "ready"), ("open", None, "ready")],
+        {"max_in_progress_per_profile": 1, "max_spawn": 3}, "alice"),
+    "three reviews of one capped agent": (
+        [("a", "carol", "review"), ("b", "carol", "review"), ("c", "carol", "review"), ("open", None, "ready")],
+        {"max_in_progress_per_profile": 1, "max_spawn": 3}, "alice"),
+    "three cards in one folder": (
+        [("a", "carol", "ready", "shared"), ("b", "carol", "ready", "shared"), ("c", "carol", "review", "shared"),
+         ("open", None, "ready")], {"max_spawn": 3}, "alice"),
+    "open card in a waiting card's folder": (
+        [("a", "carol", "ready", "shared"), ("open", None, "ready", "shared")], {"max_spawn": 3}, None),
+    "last slot": ([("open", None, "ready"), ("named", "carol", "ready")], {"max_spawn": 1}, None),
+}
+
+
+@pytest.fixture
+def carol(board, tmp_path):
+    """An agent of this Hermes outside the pool."""
+    (tmp_path / ".hermes" / "profiles" / "carol").mkdir()
+    (tmp_path / ".hermes" / "profiles" / "carol" / "config.yaml").write_text("{}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("case", sorted(_RESERVATIONS))
+def test_look_between_ticks_keeps_agent_folder_and_slot_of_waiting_cards(board, workers, tmp_path, carol, case):
+    cards, limits, expected = _RESERVATIONS[case]
+    ids = _waiting(board, *[(t, a, lane, *[tmp_path / f for f in folder]) for t, a, lane, *folder in cards])
+    assert who(tick(board, workers, pool_only=True, **limits)) == ({ids["open"]: expected} if expected else {})
+
+
+@pytest.mark.parametrize("case, got", [
+    ("own assigned card", "assigned_work_waits"), ("own review", "assigned_work_waits"), ("last slot", "assigned_work_waits"),
+    ("three cards of one capped agent", "claimed"), ("open card in a waiting card's folder", "cards_on_hold")])
+def test_claim_next_keeps_them_too(board, tmp_path, carol, case, got):
+    cards, limits, _ = _RESERVATIONS[case]
+    _waiting(board, *[(t, a, lane, *[tmp_path / f for f in folder]) for t, a, lane, *folder in cards])
+    (tmp_path / ".hermes" / "config.yaml").write_text(json.dumps({"kanban": {"max_in_progress": 8, **limits}}), encoding="utf-8")
+    assert sc.claim_next(board, "alice", board=BOARD).reason == got
+
+
+def test_regular_tick_leaves_an_agent_to_its_waiting_review(board, workers, carol):
+    ids = _waiting(board, ("first", "carol", "review"), ("open", None, "ready"), ("second", "alice", "review"))
+    sc.remove_pool_member(BOARD, "bob")
+    assert who(tick(board, workers, max_in_progress_per_profile=1)) == {ids["first"]: "carol", ids["second"]: "alice"}
+
+
+def test_claim_next_frees_the_agent_when_the_workspace_cannot_be_set_up(board, tmp_path, monkeypatch):
+    from hermes_cli.kanban import run_slash
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", BOARD)
+    bad = kb.create_task(board, title="bad", workspace_kind="worktree", priority=2, board=BOARD)
+    good = kb.create_task(board, title="good", priority=1, board=BOARD)
+    assert "could not start" in run_slash("claim-next --as alice")
+    task = kb.get_task(board, bad)
+    assert (task.status, task.assignee, task.claim_lock, task.consecutive_failures) == ("ready", "alice", None, 1)
+    assert [r["outcome"] for r in board.execute("SELECT outcome FROM task_runs WHERE task_id = ?", (bad,))] == ["spawn_failed"]
+    assert f"Claimed {good}" in run_slash("claim-next --as alice")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-qb", "main")
+    _git(repo, "commit", "--allow-empty", "-qm", "start")
+    tree = kb.create_task(board, title="tree", workspace_kind="worktree", workspace_path=str(repo), board=BOARD)
+    assert f"Claimed {tree}" in run_slash("claim-next --as bob")
+    assert kb.get_task(board, tree).branch_name == f"wt/{tree}"
+
+
+# the last run's metadata, seconds since it ended, cooldown -> is the agent still passed over?
+_LIMITS = {
+    "fresh limit": ({"failure_reason": "rate_limit"}, 10, 300, True),
+    "reset in an hour": ({"quota_resets_at": 3600}, 600, 300, True),
+    "reset too far away to believe": ({"quota_resets_at": 30 * 86400}, 600, 300, False),
+    "reset already passed": ({"quota_resets_at": -5}, 10, 300, False),
+    "short outage, over": ({"failure_reason": "timeout"}, 350, 300, False),
+    "cooldown switched off": ({"quota_resets_at": 3600}, 10, 0, False),
+}
+
+
+@pytest.mark.parametrize("back_in_pool", [True, False])
+@pytest.mark.parametrize("case", sorted(_LIMITS))
+def test_usage_limit_hold_is_the_dispatchers_own(board, monkeypatch, case, back_in_pool):
+    """Also once the card went back to the pool: that it has no agent now says nothing about the limit."""
+    import time
+
+    from hermes_cli import kanban_db_pool_dispatch as pd
+    meta, ago, cooldown, held = _LIMITS[case]
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", str(cooldown))
+    card = kb.create_task(board, title="t", board=BOARD)
+    assert sc.claim_from_pool(board, card, expect_assignee="alice", board=BOARD)
+    _end_run(board, card, "rate_limited", {k: time.time() + v if k == "quota_resets_at" else v for k, v in meta.items()})
+    board.execute("UPDATE task_runs SET ended_at = ended_at - ?", (ago,))
+    if back_in_pool:
+        tick(board, None, max_spawn=0)
+        assert kb.get_task(board, card).assignee is None
+    assert pd._out_of_service(board, "alice") is held
+
+
+def test_unblocking_the_card_ends_the_agents_hold(board):
+    from hermes_cli import kanban_db_pool_dispatch as pd
+    card = kb.create_task(board, title="t", board=BOARD)
+    assert sc.claim_from_pool(board, card, expect_assignee="alice", board=BOARD)
+    _end_run(board, card, "rate_limited", {"failure_reason": "rate_limit"})
+    with kb.write_txn(board):
+        kb._append_event(board, card, "rate_limited", {}, run_id=1)
+    assert pd._out_of_service(board, "alice")
+    assert kb.block_task(board, card, reason="out of credit", kind="needs_input") and kb.unblock_task(board, card)
+    assert not pd._out_of_service(board, "alice")
+

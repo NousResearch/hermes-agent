@@ -357,9 +357,11 @@ def _run_route_key(row: sqlite3.Row) -> tuple[Any, Any, Any]:
 
 
 def _rate_limit_route_changed(
-    conn: sqlite3.Connection, task_id: str, latest_run: sqlite3.Row,
+    conn: sqlite3.Connection, task_id: str, latest_run: sqlite3.Row, *, agent: Optional[str] = None,
 ) -> bool:
-    """True when the task's agent, provider, or model changed since ``latest_run`` hit the limit."""
+    """True when the task's agent, provider, or model changed since ``latest_run`` hit the limit.
+
+    *agent*: ask about that agent itself, wherever the card went since (a pool takes it back)."""
     trow = conn.execute(
         "SELECT assignee, provider_override, model_override FROM tasks WHERE id = ?", (task_id,),
     ).fetchone()
@@ -369,7 +371,7 @@ def _rate_limit_route_changed(
     run_id = int(latest_run["id"])
     has_cl_ov, cl_agent, cl_po, cl_mo = _run_claimed_route(conn, task_id, run_id)
     run_agent = meta.get("rate_limit_agent") or cl_agent or latest_run["profile"]
-    if run_agent is not None and trow["assignee"] != run_agent:
+    if run_agent is not None and (agent or trow["assignee"]) != run_agent:
         return True
     if (old_route := meta.get("rate_limit_agent_route")) is not None:
         new_route = _agent_route_fingerprint(run_agent)
@@ -446,7 +448,7 @@ def _rate_limit_streak(
 
 def rate_limit_hold(
     conn: sqlite3.Connection, task_id: str, latest_run, now: int, base_cooldown: int,
-    *, board: Optional[str] = None,
+    *, board: Optional[str] = None, agent: Optional[str] = None,
 ) -> Optional[str]:
     """``"rate_limit_cooldown"`` while a provider-wall run's next attempt is still held, else None.
 
@@ -459,7 +461,7 @@ def rate_limit_hold(
     ended_at = _kb._to_epoch(latest_run["ended_at"])
     if ended_at is None:
         return None
-    if (_rate_limit_route_changed(conn, task_id, latest_run)
+    if (_rate_limit_route_changed(conn, task_id, latest_run, agent=agent)
             or _unblocked_since_limit(conn, task_id, int(latest_run["id"]))):
         return None
     meta = _kb._json_dict(latest_run["metadata"])

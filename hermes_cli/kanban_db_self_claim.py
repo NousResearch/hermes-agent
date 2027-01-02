@@ -28,7 +28,8 @@ _TURN_WAIT_SECONDS = 10.0
 class SelfClaimOutcome:
     task: Optional[_kb.Task]
     # claimed, or why not: not_in_pool, profile_not_dispatchable, no_free_slot, at_limit (a concurrency limit or
-    # pause), agent_on_hold (usage limit, rejected login), cards_on_hold, no_eligible_card, board_busy
+    # pause), assigned_work_waits (what is free is needed by cards that have an agent), agent_on_hold (usage
+    # limit, rejected login), cards_on_hold, no_eligible_card, board_busy
     reason: str
 
 
@@ -186,27 +187,31 @@ def _claim_next_locked(
     conn: sqlite3.Connection, profile: str, caps: dict[str, Any], board: Optional[str], ttl_seconds: Optional[int],
 ) -> SelfClaimOutcome:
     """The dispatcher's own limits and guards, for one agent asking for itself."""
-    limits = _shared_limits()
-    may_start, _budget = _kbd._tick_spawn_budget(
+    limits, held = _shared_limits(conn, board)
+    may_start, budget = _kbd._tick_spawn_budget(
         conn, _kbd.DispatchResult(), max_spawn=limits["max_spawn"], max_in_progress=limits["max_in_progress"], board=board)
     running, cap = running_count(conn, profile), limits["max_in_progress_per_profile"]
     if not may_start or (cap is not None and running >= cap):
         return SelfClaimOutcome(None, "at_limit")
     if running >= caps["slots"]:
         return SelfClaimOutcome(None, "no_free_slot")
-    if _kbpd._out_of_service(conn, profile):
+    taken, limit = running + held.agents[profile], caps["slots"] if cap is None else min(caps["slots"], cap)
+    if taken >= limit or (budget is not None and held.agents.total() >= budget):
+        return SelfClaimOutcome(None, "assigned_work_waits")
+    if _kbpd._out_of_service(conn, profile, board=board):
         return SelfClaimOutcome(None, "agent_on_hold")
-    held = False
+    on_hold = False
     for row in open_cards(conn):
         if not card_fits(row, caps):
             continue
-        if _kbcg.start_refusal(conn, row["id"], lane="ready", board=board, per_profile_cap=cap, running=running):
-            held = True
+        if held.takes_folder_of(conn, row["id"]) or _kbcg.start_refusal(
+                conn, row["id"], lane="ready", board=board, per_profile_cap=cap, running=taken):
+            on_hold = True
             continue
         claimed = claim_from_pool(conn, row["id"], expect_assignee=profile, board=board, ttl_seconds=ttl_seconds)
         if claimed is not None:
             return SelfClaimOutcome(claimed, "claimed")
-    return SelfClaimOutcome(None, "cards_on_hold" if held else "no_eligible_card")
+    return SelfClaimOutcome(None, "cards_on_hold" if on_hold else "no_eligible_card")
 
 
 @contextlib.contextmanager
@@ -222,14 +227,17 @@ def _board_turn(board: Optional[str]) -> Iterator[bool]:
         time.sleep(0.05)
 
 
-def _shared_limits() -> dict[str, Optional[int]]:
-    """The dispatcher's limits. An agent asks from its own home, while the gateway that dispatches reads the
-    shared one: the stricter value of each wins."""
+def _shared_limits(conn: sqlite3.Connection, board: Optional[str]) -> tuple[dict[str, Optional[int]], _kbcg.Reserved]:
+    """The dispatcher's limits, and what cards that have an agent need. An agent asks from its own home, while the
+    gateway that dispatches reads the shared one: the stricter value of each limit wins."""
     own = _kbd.resolve_dispatch_caps()
     with bind_profile_scope(get_default_hermes_root(), hydrate_secrets=False):
         shared = _kbd.resolve_dispatch_caps()
-    return {key: min((caps[key] for caps in (own, shared) if caps[key] is not None), default=None)
-            for key in ("max_spawn", "max_in_progress", "max_in_progress_per_profile")}
+        limits = {key: min((caps[key] for caps in (own, shared) if caps[key] is not None), default=None)
+                  for key in ("max_spawn", "max_in_progress", "max_in_progress_per_profile")}
+        return limits, _kbcg.reserve(
+            conn, _kbd._lane_rows(conn, "review") if _kbd.review_dispatch_enabled() else [], _kbd._lane_rows(conn, "ready"),
+            board=board, per_profile_cap=limits["max_in_progress_per_profile"], running=_kbcg.running_by_agent(conn))
 
 
 def open_cards(conn: sqlite3.Connection) -> list[sqlite3.Row]:

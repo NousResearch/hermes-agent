@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -803,8 +804,15 @@ def _cmd_claim_next(args: argparse.Namespace) -> int:
         outcome = kbsc.claim_next(conn, args.profile, board=board, ttl_seconds=args.ttl)
         if outcome.task is None:
             return _err(f"{args.profile} claimed nothing on board {board}: {outcome.reason}")
-        workspace = kbw.resolve_workspace(outcome.task, board=board)
-        kbw.set_workspace_path(conn, outcome.task.id, str(workspace))
+        try:
+            workspace = kbw.prepare_workspace(conn, outcome.task, board=board)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            # As the dispatcher books it: the slot is free again and the card's own retry limit counts.
+            kbd._record_task_failure(
+                conn, outcome.task.id, f"workspace: {exc}", outcome="spawn_failed",
+                failure_limit=kbd._positive_int(_kanban_config().get("failure_limit"), kbd.DEFAULT_FAILURE_LIMIT),
+                release_claim=True, end_run=True)
+            return _err(f"{args.profile} could not start {outcome.task.id} ({outcome.task.title}): workspace: {exc}")
     print(f"Claimed {outcome.task.id} as {outcome.task.assignee} ({outcome.task.title})\nWorkspace: {workspace}")
     return 0
 

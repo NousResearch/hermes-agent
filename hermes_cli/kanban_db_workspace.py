@@ -977,6 +977,18 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
     return requested, branch_name
 
 
+def prepare_workspace(conn: sqlite3.Connection, task: Task, *, board: Optional[str] = None) -> Path:
+    """Resolve the workspace of a card that was just claimed and store its path (and a worktree's branch)."""
+    if task.workspace_kind != "worktree":
+        workspace = resolve_workspace(task, board=board)
+        set_workspace_path(conn, task.id, str(workspace))
+        return workspace
+    workspace, branch = _resolve_worktree_workspace(task, board=board)
+    set_workspace_path(conn, task.id, str(workspace))
+    set_branch_name(conn, task.id, branch or (task.branch_name or "").strip() or f"wt/{task.id}")
+    return workspace
+
+
 def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
     """Resolve (and create if needed) the workspace for a task.
 

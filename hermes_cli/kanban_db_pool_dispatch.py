@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -29,6 +29,8 @@ class PoolTick:
     members: dict[str, dict[str, Any]]
     cap: Optional[int]
     dry_run: bool
+    board: Optional[str]
+    reserved: _kbcg.Reserved = field(default_factory=lambda: _kbcg.Reserved())
 
     def member_for(self, task_id: str, result: DispatchResult) -> Optional[str]:
         """The free member to run ``task_id`` as, or None (the card waits; the reason is on ``result``)."""
@@ -36,6 +38,9 @@ class PoolTick:
         fitting = [name for name, caps in self.members.items() if row is not None and _kbsc.card_fits(row, caps)]
         if not fitting:
             result.skipped_unassigned.append(task_id)
+            return None
+        if self.reserved.takes_folder_of(self.conn, task_id):
+            result.respawn_guarded.append((task_id, "workspace_busy"))
             return None
         free = [name for name in fitting if self._free(name, result)]
         if not free:
@@ -46,12 +51,12 @@ class PoolTick:
 
     def _running(self, name: str, result: DispatchResult) -> int:
         previewed = sum(who == name for _tid, who, _ws in result.spawned) if self.dry_run else 0
-        return _kbsc.running_count(self.conn, name) + previewed
+        return _kbsc.running_count(self.conn, name) + previewed + self.reserved.agents[name]
 
     def _free(self, name: str, result: DispatchResult) -> bool:
         slots = self.members[name]["slots"]
         limit = slots if self.cap is None else min(slots, self.cap)
-        return self._running(name, result) < limit and not _out_of_service(self.conn, name)
+        return self._running(name, result) < limit and not _out_of_service(self.conn, name, board=self.board)
 
     def _failures(self, task_id: str, name: str) -> int:
         return int(self.conn.execute(
@@ -70,7 +75,7 @@ def open_tick(
     if not dry_run:
         _kbps.settle(conn)
     cap = per_profile_cap if isinstance(per_profile_cap, int) and per_profile_cap > 0 else None
-    return PoolTick(conn, _kbsc.usable_pool(board), cap, dry_run)
+    return PoolTick(conn, _kbsc.usable_pool(board), cap, dry_run, board)
 
 
 def route_ready(
@@ -83,18 +88,6 @@ def route_ready(
     if pool is not None:
         return pool.member_for(row["id"], result), "pool"
     return _kbda.fill_default_assignee(conn, row["id"], default_assignee, result, dry_run=dry_run), "ready"
-
-
-def keeps_slot(
-    conn: sqlite3.Connection, row: sqlite3.Row, *, board: Optional[str], per_profile_cap: Optional[int],
-    running: dict[str, int],
-) -> bool:
-    """In the look between two regular ticks, a ready card that has an agent is not started, but one that could
-    start now keeps its slot: a steady flow of open cards would otherwise take every slot before its turn."""
-    exists = _kbd._profile_exists_fn()
-    return ((exists is None or exists(row["assignee"])) and _kbw.workspace_holder(conn, row["id"]) is None
-            and _kbcg.start_refusal(conn, row["id"], lane="ready", board=board, per_profile_cap=per_profile_cap,
-                                    running=running.get(row["assignee"], 0)) is None)
 
 
 def _login_changed(conn: sqlite3.Connection, name: str, run: sqlite3.Row) -> bool:
@@ -123,41 +116,27 @@ def _holds_login(store: Path, provider: str) -> bool:
     return any(isinstance(section, dict) and section.get(provider) for section in sections)
 
 
-def _out_of_service(conn: sqlite3.Connection, name: str) -> bool:
+def _out_of_service(conn: sqlite3.Connection, name: str, *, board: Optional[str] = None) -> bool:
     """True while ``name`` would only bounce off the same wall: its last run here hit a usage limit that
     still holds, or a rejected login/model nobody has dealt with (that card is still blocked and no setting or
     login was saved since). Without this the one broken agent is always free first and runs through every
     card on the board. Any other newer run, a successful one above all, clears it."""
-    runs = conn.execute(
-        "SELECT r.id, r.task_id, r.outcome, r.ended_at, r.metadata, t.status FROM task_runs r JOIN tasks t ON t.id = r.task_id "
-        "WHERE r.profile = ? AND r.ended_at IS NOT NULL ORDER BY r.ended_at DESC, r.id DESC LIMIT 12", (name,),
-    ).fetchall()
-    if not runs:
+    last = conn.execute(
+        "SELECT r.*, t.status AS card_status FROM task_runs r JOIN tasks t ON t.id = r.task_id "
+        "WHERE r.profile = ? AND r.ended_at IS NOT NULL ORDER BY r.ended_at DESC, r.id DESC LIMIT 1", (name,)).fetchone()
+    if last is None:
         return False
-    last = _kb._json_dict(runs[0]["metadata"])
-    if last.get("terminal_provider"):
-        return runs[0]["status"] == "blocked" and not _login_changed(conn, name, runs[0])
-    if runs[0]["outcome"] != "rate_limited":
-        return False
-    route = last.get("rate_limit_agent_route")
-    if route is not None and _kbrg._agent_route_fingerprint(name) not in (None, route):
-        return False  # its model settings changed since
-    ended, hold = _kb._to_epoch(runs[0]["ended_at"]) or 0, _kb._resolve_rate_limit_cooldown_seconds()
-    resets_at = _kbrg._finite_positive_float(last.get("quota_resets_at"))
-    if resets_at is not None:
-        return time.time() < max(resets_at, ended + hold)
-    if last.get("failure_reason") in (None, *_kbrg._QUOTA_BACKOFF_REASONS):
-        streak = next((i for i, run in enumerate(runs) if run["outcome"] != "rate_limited"), len(runs))
-        hold = min(hold * 2 ** (streak - 1), _kbrg._resolve_rate_limit_max_cooldown_seconds())
-    return time.time() < ended + hold
+    if _kb._json_dict(last["metadata"]).get("terminal_provider"):
+        return last["card_status"] == "blocked" and not _login_changed(conn, name, last)
+    cooldown = _kb._resolve_rate_limit_cooldown_seconds()
+    return last["outcome"] == "rate_limited" and cooldown > 0 and _kbrg.rate_limit_hold(
+        conn, last["task_id"], last, int(time.time()), cooldown, board=board, agent=name) is not None
 
 
 # Late-bound origin namespace (import-cycle breaking, as the sibling kanban_db_* modules).
 from hermes_cli import kanban_db as _kb
 from hermes_cli import kanban_db_claim_gate as _kbcg
 from hermes_cli import kanban_db_default_assignee as _kbda
-from hermes_cli import kanban_db_dispatch as _kbd
 from hermes_cli import kanban_db_pool_settle as _kbps
 from hermes_cli import kanban_db_respawn_guard as _kbrg
 from hermes_cli import kanban_db_self_claim as _kbsc
-from hermes_cli import kanban_db_workspace as _kbw

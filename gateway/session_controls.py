@@ -1376,8 +1376,28 @@ class AuthorityConnection:
             await self.resume(SessionRef(ref.profile_id, child), {})
         return result
 
+    async def _own_admission_id(self, ref, submission_id):
+        """The admission this principal's *submission_id* made in this session: a client whose submit reply was
+        lost holds nothing else, and the exact identity never finds another principal's or session's row."""
+        self.authority.authorize(self.actor, ref, 'session:submit')
+        found = await authority_persistence(self.authority).aio.admissions.find(
+            principal_id=self.actor.subject, session_id=ref.session_id, request_id=submission_id)
+        if found is None:
+            raise AuthorityRefusal('not_found')
+        return found.admission_id
+
     async def receipt(self, ref, params):
-        receipt = await self.authority.receipt(self.actor, ref, params.get('admission_id'))
+        from pydantic import ValidationError
+        from tui_gateway.contracts.canonical import PromptReceiptParams, SubmissionReceiptParams
+        try:
+            query = PromptReceiptParams.model_validate(params).root
+        except ValidationError as exc:
+            raise AuthorityRefusal('invalid_params') from exc
+        if isinstance(query, SubmissionReceiptParams):
+            admission_id = await self._own_admission_id(ref, query.submission_id)
+        else:
+            admission_id = query.admission_id
+        receipt = await self.authority.receipt(self.actor, ref, admission_id)
         out = asdict(receipt)
         from gateway.session_queued_controls import interrupted_steer_evidence
         evidence = await interrupted_steer_evidence(self.authority, receipt)

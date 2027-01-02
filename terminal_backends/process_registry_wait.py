@@ -12,12 +12,16 @@ import logging
 import os
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from terminal_backends.process_owner import started_in_this_profile
 from tools.context import is_interrupted
 
 logger = logging.getLogger("terminal_backends.process_registry")
+
+# A command that fails this soon after its start (port taken, missing module, bad flag) never did its job:
+# the agent is told without having asked for a notice.
+START_FAILURE_SECONDS = 5.0
 
 
 def max_wait_timeout() -> int:
@@ -51,6 +55,7 @@ class ProcessLingerMixin:
     _lock: threading.Lock
     _running: dict
     _finished: dict
+    _completion_consumed: set
 
     def _reconcile_local_exit(self, session) -> None:
         raise NotImplementedError
@@ -61,6 +66,53 @@ class ProcessLingerMixin:
     @staticmethod
     def _oneshot_completion_wait_seconds() -> float:
         raise NotImplementedError
+
+    @staticmethod
+    def _exit_snapshot(session, status: str) -> dict:
+        raise NotImplementedError
+
+    def _completion_notice(self, session) -> dict:
+        raise NotImplementedError
+
+    def watch_start(self, session, notice: Callable[[], object] | None) -> dict | None:
+        """The exit snapshot of a fresh local spawn that has already failed, consumed like a ``wait`` result so
+        nothing reports it twice; else ``None`` at once, and an exit with an error within
+        ``START_FAILURE_SECONDS`` is marked ``start_failed`` and calls ``notice`` from the thread that saw it."""
+        with self._lock:
+            if session is not (self._running.get(session.id) or self._finished.get(session.id)):
+                return None  # not tracked here: nothing will see it exit
+        if session._completion_event.is_set() and session.exit_code not in (0, None):
+            self._completion_consumed.add(session.id)
+            return self._exit_snapshot(session, "exited")
+        session._start_notice = notice or (lambda: None)
+        if session.exited:  # before the hook was there to see it
+            self._note_start_failure(session)
+        return None
+
+    def _note_start_failure(self, session) -> None:
+        with self._lock:
+            notice, session._start_notice = session._start_notice, None
+        if (notice is None or session.completion_reason != "exited" or session.exit_code in (0, None)
+                or time.time() - session.started_at > START_FAILURE_SECONDS):
+            return
+        session.start_failed = True
+        try:
+            notice()
+        except Exception:
+            logger.warning("Could not arm the start-failure notice of %s", session.id, exc_info=True)
+
+    def unread_start_failures(self, owner_task_id: str, since: float) -> list:
+        """Failed starts ``owner_task_id`` made after ``since`` whose exit the agent has not been given."""
+        with self._lock:
+            return [s for s in self._finished.values()
+                    if s.start_failed and s.owner_task_id == owner_task_id and s.started_at >= since
+                    and s._completion_event.is_set() and s.id not in self._completion_consumed
+                    and started_in_this_profile(s)]
+
+    def take_start_failure(self, session) -> dict:
+        """The completion notice of ``session``, consumed: no queue, watcher or later turn repeats it."""
+        self._completion_consumed.add(session.id)
+        return self._completion_notice(session)
 
     def wait_for_pending_completions(
         self, task_id: Optional[str] = None, *, timeout: float | None = None, poll_interval: float = 1.0,

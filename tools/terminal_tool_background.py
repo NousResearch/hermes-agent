@@ -185,6 +185,55 @@ def _register_completion_watcher(process_registry, proc_session, session_key) ->
     process_registry.pending_watchers.append(watcher)
 
 
+# Launch notes that still explain a failed start (a replaced working folder is often its cause).
+_FAILED_START_NOTES = ("cwd_fallback", "approval", "pty_note", "watch_patterns_ignored")
+
+
+def _start_failure_notice(process_registry, proc_session, session_key: str):
+    """What hands a failed start nobody asked to hear about to the completion notice, as if it had been asked for;
+    None where no later turn can take one (only the running turn is told: agent.completion_notices.start_failures)."""
+    from gateway.session_context import get_session_env  # health: allow PLC0415 -- lazy like the gateway imports above
+    from gateway.session_finite import is_finite_turn  # health: allow PLC0415 -- as above
+    from tools.process_registry_wait_policy import _can_deliver_completion  # health: allow PLC0415 -- as above
+    if is_finite_turn() or not _can_deliver_completion():
+        return None
+    _stamp_gateway_routing(proc_session, get_session_env)
+
+    def deliver() -> None:
+        process_registry.arm_completion_notice(proc_session)
+        if proc_session.watcher_platform:
+            _register_completion_watcher(process_registry, proc_session, session_key)
+    return deliver
+
+
+def _failed_start(process_registry, proc_session, started: dict, *, env_type: str, session_key: str,
+                  notify: bool, completion_output_chars: int) -> dict | None:
+    """The start call's answer when a local command has already failed, else ``None``; never waits. A failure in
+    the next seconds reaches the agent by itself. Sandboxes report through their poller, and a caller that sized
+    its completion output (a bot message runner) gets every outcome there: a non-zero exit is its answer."""
+    if env_type != "local" or completion_output_chars:
+        return None
+    notice = None if notify else _start_failure_notice(process_registry, proc_session, session_key)
+    snapshot = process_registry.watch_start(proc_session, notice)
+    if snapshot is None:
+        return None
+    from terminal_backends.process_registry import _redact_process_result  # health: allow PLC0415 -- lazy like the registry import below (importing the terminal tool must not load the local backend)
+
+    code = snapshot.get("exit_code")
+    result = {
+        **{key: started[key] for key in _FAILED_START_NOTES if key in started},
+        # The redactor picks its env-dump/secret-file masking from the command.
+        "command": snapshot.get("command", ""),
+        "output": snapshot.get("output", ""), "session_id": proc_session.id, "pid": proc_session.pid,
+        "exit_code": code, "status": "exited",
+        "error": (f"Background command exited with code {code} right after "
+                  "starting, so it is not running. Fix the cause shown in output and start it again."),
+    }
+    if snapshot.get("output_cut"):
+        result["output_cut"] = snapshot["output_cut"]
+    return _redact_process_result(result)
+
+
 def spawn_background_process(
     *, command: str, env: Any, env_type: str, effective_task_id: str, task_id: Optional[str],
     session_key: str, workdir: Optional[str], cwd: str, effective_pty: bool,
@@ -203,7 +252,7 @@ def spawn_background_process(
     and skips the silent-background hint, whose "re-launch" advice would start a second copy.
 
     Never inline-polls ``is_interrupted()``: the spawn detaches and returns
-    exit_code 0 immediately, so the stale-interrupt kill cannot occur here.
+    immediately, so the stale-interrupt kill cannot occur here.
     """
     from terminal_backends.process_registry import process_registry
     from tools.terminal_tool import (
@@ -254,9 +303,14 @@ def spawn_background_process(
         if conflict_note:
             logger.warning("background proc %s: %s", proc_session.id, conflict_note)
             result_data["watch_patterns_ignored"] = conflict_note
+        # Before the completion notice is armed: a failure returned here must not also queue one.
+        failed = _failed_start(
+            process_registry, proc_session, result_data, env_type=env_type, session_key=session_key,
+            notify=bool(notify_on_complete), completion_output_chars=completion_output_chars)
+        if failed is not None:
+            return json.dumps(failed, ensure_ascii=False)
         if notify_on_complete:
-            if completion_output_chars:
-                proc_session.completion_output_chars = int(completion_output_chars)
+            proc_session.completion_output_chars = int(completion_output_chars or 0)
             # Not a bare flag write: a command that already exited would never queue its notice.
             process_registry.arm_completion_notice(proc_session)
             result_data["notify_on_complete"] = True

@@ -2,8 +2,9 @@
 
 When the model stops with a text answer, five gates may instead append the answer as an
 interim row plus a user-role nudge and continue the turn: late language-server verdicts on this
-turn's edits (a durable row, see ``_late_lsp_verdicts``), a finite turn's still-owed background
-completions (a durable row, ``agent.turn_finite_completions``), verify-on-stop (#65919),
+turn's edits (a durable row, see ``_late_lsp_verdicts``), a background command that failed right after this
+turn started it or a finite turn's still-owed background completions (a durable row,
+``agent.completion_notices.start_failures``, ``agent.turn_finite_completions``), verify-on-stop (#65919),
 the ``pre_verify`` plugin hook after code edits, and the kanban worker terminal-tool guard.
 Each keeps the candidate answer as a budget-exhaustion fallback
 (``pending_verification_response``) and clears ``final_response`` so the finalizer can tell
@@ -137,7 +138,7 @@ def apply_stop_gates(
     conversation_history: Any, pending_verification_response: Any,
     pending_verification_response_previewed: Any, effective_task_id: Optional[str] = None,
 ) -> StopGateVerdict:
-    """Run late-LSP → finite-turn background completions → verify-on-stop → pre_verify hook →
+    """Run late-LSP → failed background starts and finite-turn completions → verify-on-stop → pre_verify hook →
     kanban stop guard, in that order. Nudges
     are user-role rows appended only after the assistant answer row, so role alternation
     holds. Hook lookups are imported lazily from their origin modules (tests patch them
@@ -177,15 +178,18 @@ def apply_stop_gates(
             pending_verification_response_previewed=agent._interim_content_was_streamed(final_response or ""),
         )
 
+    from agent.completion_notices.start_failures import start_failure_row
     from agent.turn_finite_completions import finite_completion_note
-    _completion_note = finite_completion_note(agent, effective_task_id)
-    if _completion_note:
+    _completion_row = start_failure_row(agent, effective_task_id)
+    if _completion_row is None and (_completion_note := finite_completion_note(agent, effective_task_id)):
+        _completion_row = {"role": "user", "content": _completion_note}
+    if _completion_row:
         final_msg["finish_reason"] = "background_completion_pending"
         _append_interim_answer(
             agent, final_msg, messages, conversation_history, "finite-completion interim flush failed"
         )
         # Durable, like the late-LSP row: the completion is real conversation content.
-        append_message(messages, {"role": "user", "content": _completion_note})
+        append_message(messages, _completion_row)
         agent._session_messages = messages
         return StopGateVerdict(
             continue_turn=True, final_response=None,

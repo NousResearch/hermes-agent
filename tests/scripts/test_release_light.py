@@ -1,4 +1,4 @@
-"""Hermes Light's canary staging and publication against the loopback R2 server."""
+"""Hermes Light's staging and publication against the loopback R2 server, for canary and stable."""
 from __future__ import annotations
 
 import base64
@@ -16,6 +16,7 @@ import pytest
 
 from hermes_cli.update_channel import artifact_version, release_version
 from scripts.releases import channel_page, darwin, handoff, light, linux, r2, stable
+from tests.scripts.test_stable_release import https_origin as https_origin  # noqa: PLC0414 -- as below
 from tests.scripts.test_release_r2 import r2_server as r2_server  # noqa: PLC0414 -- the self-alias suppresses F811 for the fixture parameter
 
 COMMIT = "d71a65744c569c1cd01a713692542a8d163e106b"
@@ -23,15 +24,24 @@ TAG = "canary.20261225T010203Z-v1.1.1"
 OLDER = "canary.20261224T010203Z-v1.1.1"
 BASE = "https://releases.example"
 FULL_FEEDS = {"canary-linux.yml": "full linux", "arm64-canary-mac.yml": "full mac", "metadata-windows-x64.json": "{}"}
+WINDOWS_FEED = "releases/win32/light/canary/canary.appinstaller"
 LIVE_LIGHT = {
     "macos": {"releases/darwin/light/canary/canary-mac.yml"},
-    "windows": {"releases/win32/light/canary/canary.appinstaller"},
+    "windows": {WINDOWS_FEED},
     "linux": {"releases/linux/light/canary/canary-linux.yml", "releases/linux/light/canary/canary-linux-arm64.yml"},
 }
+# The keys installed stable Lights poll, and the two evergreen downloads. Changing one strands them.
+STABLE_LIGHT = {
+    "releases/darwin/light/stable/stable-mac.yml", "releases/darwin/light/stable/HermesLight-mac-arm64.dmg",
+    "releases/win32/light/stable/stable.appinstaller",
+    "releases/linux/light/stable/stable-linux.yml", "releases/linux/light/stable/stable-linux-arm64.yml",
+}
+EPOCHS = {"v1.1.1": 1_798_000_000, "v1.1.2": 1_798_600_000}
 
 
 def _claim(tag: str = TAG) -> light.Claim:
-    return light.Claim(tag=tag, archive=tag, commit=COMMIT, public_base=BASE)
+    return light.Claim(tag=tag, archive=f"rc.1-{tag}" if tag in EPOCHS else tag, commit=COMMIT, public_base=BASE,
+                       epoch=EPOCHS.get(tag))
 
 
 def _name(tag: str, rest: str) -> str:
@@ -59,8 +69,10 @@ def _bundle(path: Path, identity: dict[str, str], arches: tuple[str, ...]) -> No
 
 def _stage_all(tmp_path: Path, tag: str = TAG) -> None:
     """What each build leg leaves in its release directory, staged the way the workflow stages it."""
-    identity = {"identity": "NousResearch.HermesLightCanary", "publisher": "CN=Nous", "applicationId": "HermesLightCanary",
-                "version": stable.canary_windows_version(tag)}
+    claim = _claim(tag)
+    product = "HermesLight" if tag in EPOCHS else "HermesLightCanary"
+    identity = {"identity": f"NousResearch.{product}", "publisher": "CN=Nous", "applicationId": product,
+                "version": claim.windows_version}
     for target in light.TARGETS:
         root = tmp_path / tag / target
         root.mkdir(parents=True)
@@ -70,7 +82,7 @@ def _stage_all(tmp_path: Path, tag: str = TAG) -> None:
             for name in names:
                 (root / name).write_bytes(name.encode())
                 (root / f"{name}.blockmap").write_bytes(b"map")
-            _feed(tag, root, "arm64-canary-mac.yml", names)
+            _feed(tag, root, f"arm64-{claim.channel}-mac.yml", names)
             (root / "metadata-macos-arm64.json").write_text("{}")
         elif os_name == "win32":
             (root / _name(tag, f"win-{arch}.msix")).write_bytes(target.encode())
@@ -82,8 +94,8 @@ def _stage_all(tmp_path: Path, tag: str = TAG) -> None:
         else:
             name = _name(tag, f"linux-{linux.APPIMAGE_ARCH[arch]}.AppImage")
             (root / name).write_bytes(name.encode())
-            _feed(tag, root, light.TARGETS[target].sidecars[0], [name])
-        light.stage(_claim(tag), target, root)
+            _feed(tag, root, light.TARGETS[target].sidecars(tag)[0], [name])
+        light.stage(claim, target, root)
 
 
 def _serve_canary_page(server, tag: str = TAG) -> None:
@@ -105,7 +117,7 @@ def _served_packages(server) -> list[str]:
     """Every package an installed Light would download from the live feeds."""
     linux_feeds = [server.store[key][0].decode() for key in sorted(LIVE_LIGHT["linux"])]
     [mac_feed] = [server.store[key][0].decode() for key in LIVE_LIGHT["macos"]]
-    bundle = SafeET.fromstring(server.store[light.WINDOWS_FEED][0]).find("{*}MainBundle").get("Uri")
+    bundle = SafeET.fromstring(server.store[WINDOWS_FEED][0]).find("{*}MainBundle").get("Uri")
     mac = [ref for ref in darwin.mac_feed_references(mac_feed) if ref.endswith((".zip", ".dmg"))]
     return [*(ref for feed in linux_feeds for ref in linux.linux_feed_references(feed)), *mac, bundle.removeprefix(f"{BASE}/")]
 
@@ -143,27 +155,27 @@ def test_publish_moves_every_ready_platform_and_lists_it_on_the_canary_page(tmp_
 
     result = light.publish(_claim(), everything)
 
-    assert result == {"published": ["linux", "macos", "windows"], "failed": [], "held": [], "canary_page": "updated"}
+    assert result == {"published": ["linux", "macos", "windows"], "failed": [], "held": [], "page": "updated"}
     assert _live_light(r2_server) == set().union(*LIVE_LIGHT.values())
     assert not any(key.startswith(("releases/darwin/canary", "releases/win32/canary", "releases/linux/canary")) for key in r2_server.store)
     # Every live pointer names a package that exists.
     for key in LIVE_LIGHT["linux"]:
         [artifact] = linux.linux_feed_references(r2_server.store[key][0].decode())
         assert artifact in r2_server.store
-    descriptor = SafeET.fromstring(r2_server.store[light.WINDOWS_FEED][0])
-    assert descriptor.get("Uri") == f"{BASE}/{light.WINDOWS_FEED}"
+    descriptor = SafeET.fromstring(r2_server.store[WINDOWS_FEED][0])
+    assert descriptor.get("Uri") == f"{BASE}/{WINDOWS_FEED}"
     assert descriptor.find("{*}MainBundle").get("Uri").removeprefix(f"{BASE}/") in r2_server.store
 
     # Only what an install smoke ran: on Windows that is the universal bundle, which App Installer installs.
     prefix = f"{BASE}/releases/tag/{TAG}"
     assert re.findall(r'href="([^"]+)"', _light_section(r2_server)) == [
-        f"{prefix}/{_name(TAG, 'mac-arm64.dmg')}", f"{BASE}/{light.WINDOWS_FEED}",
+        f"{prefix}/{_name(TAG, 'mac-arm64.dmg')}", f"{BASE}/{WINDOWS_FEED}",
         f"{prefix}/{_name(TAG, 'linux-x86_64.AppImage')}", f"{prefix}/{_name(TAG, 'linux-arm64.AppImage')}"]
     assert not any(key.endswith(("-win-x64.msixbundle", "-win-arm64.msixbundle")) for key in r2_server.store)
 
     # A rerun of the publish job changes nothing.
     before = {key: value[0] for key, value in r2_server.store.items()}
-    assert light.publish(_claim(), everything)["canary_page"] == "unchanged"
+    assert light.publish(_claim(), everything)["page"] == "unchanged"
     assert {key: value[0] for key, value in r2_server.store.items()} == before
 
 
@@ -232,20 +244,119 @@ def test_a_late_older_canary_never_moves_a_feed_back(tmp_path, r2_server, platfo
     assert {key: r2_server.store[key][0] for key in LIVE_LIGHT[platform]} == live
 
 
-@pytest.mark.parametrize("tag", ["v1.1.1", "commit.20261225T010203Z-v1.1.1"])
-def test_only_a_canary_can_stage_or_publish_light(tmp_path, r2_server, tag):
-    with pytest.raises(ValueError, match="only to canary"):
-        light.stage(_claim(tag), "linux-x64", tmp_path)
-    with pytest.raises(ValueError, match="only to canary"):
-        light.publish(_claim(tag), {"linux": True})
+def test_a_commit_build_stages_light_without_a_feed_and_never_publishes(tmp_path, r2_server, capsys):
+    tag = "commit.20261225T010203Z-v1.1.1"
+    (tmp_path / _name(tag, "win-x64.msix")).write_bytes(b"msix")
+    (tmp_path / "metadata-windows-x64.json").write_text("{}")
+    light.stage(_claim(tag), "win32-x64", tmp_path)
+    assert not any("/light/" in key or key.endswith((".yml", ".appinstaller")) for key in r2_server.store)
+    staged = dict(r2_server.store)
+    with pytest.raises(ValueError, match="no release channel"):
+        light.publish(_claim(tag), {"windows": True})
+    # A stable release is published by the sequencer once it is public, never from its own run.
+    for refused in (tag, "v1.1.1"):
+        with pytest.raises(SystemExit):
+            light.main(["--tag", refused, "--commit", COMMIT, "--public-base", BASE, "publish", "--ready", "windows"])
+    assert "sequencer publishes stable Light" in capsys.readouterr().err
+    assert r2_server.store == staged
+
+
+def test_a_commit_build_may_hand_over_only_its_own_packages(tmp_path):
+    root = tmp_path / "artifact"
+    root.mkdir()
+    (root / "HermesLight-1.1.1-win-x64.msix").write_bytes(b"msix")
+    light.check("win32-x64", root)
+    # release_artifacts.record trusts this sidecar, so unreviewed build code must not be able to supply it.
+    for extra in ("version-info-x64.json", "metadata-windows-x64.json", "HermesLight-9.9.9-win-x64.msix", "HermesBundled-1.1.1-win-x64.msix"):
+        (root / extra).write_text("{}")
+        with pytest.raises(ValueError, match="Unexpected commit-claim artifact entries"):
+            light.check("win32-x64", root)
+        (root / extra).unlink()
+
+
+def _stable_record(tag: str, **changes) -> dict:
+    return {"state": "published", "lanes": frozenset({"light", "windows", "macos-arm64"}), "tag": tag, "claim_tag": f"rc.1-{tag}",
+            "commit": COMMIT, "version": tag[1:], "claim_epoch": EPOCHS[tag], **changes}
+
+
+def _stage_stable(tmp_path: Path, tag: str, *, linux_passed: bool = True) -> None:
+    _stage_all(tmp_path, tag)
+    if linux_passed:
+        arches = {arch: linux.ArchEvidence(arch, f"rc.1-{tag}", COMMIT, staged=True, smoke_passed=True) for arch in linux.ARCHES}
+        linux.record_evidence(tag=tag, commit=COMMIT, arch_evidence=arches, archive=f"rc.1-{tag}", light=True)
+
+
+def _serve_stable_page(server, tag: str, base: str) -> None:
+    prefix = f"releases/tag/rc.1-{tag}/HermesBundled-{tag[1:]}"
+    page = channel_page.render_channel_page(tag, [f"{prefix}-mac-arm64.dmg", f"{prefix}-win.msixbundle"], base)
+    server.store[r2.channel_page_key_for("stable")] = (page.encode(), '"page"')
+
+
+def _live_stable(server) -> set[str]:
+    return {key for key in server.store if "/light/" in key}
+
+
+def _writes(server) -> list:
+    return [request for request in server.requests if request[0] in {"PUT", "POST", "DELETE"}]
+
+
+def test_stable_light_moves_every_feed_once_and_never_back(tmp_path, r2_server, https_origin):
+    https_origin.store = r2_server.store  # the public bucket URL
+    base = https_origin.base
+    for tag in EPOCHS:
+        _stage_stable(tmp_path, tag)
+    _serve_stable_page(r2_server, "v1.1.2", base)
+    assert _live_stable(r2_server) == set()  # the run that built it moved nothing
+
+    result = light.publish_stable(_stable_record("v1.1.2"), base)
+
+    assert (result["published"], result["failed"], result["page"]) == (["linux", "macos", "windows"], [], "updated")
+    assert _live_stable(r2_server) == STABLE_LIGHT
+    archive = f"releases/tag/rc.1-v1.1.2/{_name('v1.1.2', 'mac-arm64.dmg')}"
+    assert r2_server.store["releases/darwin/light/stable/HermesLight-mac-arm64.dmg"][0] == r2_server.store[archive][0]
+    descriptor = SafeET.fromstring(r2_server.store["releases/win32/light/stable/stable.appinstaller"][0])
+    assert descriptor.get("Uri") == f"{base}/releases/win32/light/stable/stable.appinstaller"
+    bundle = descriptor.find("{*}MainBundle")
+    assert bundle.get("Uri").removeprefix(f"{base}/") in r2_server.store and bundle.get("Name") == "NousResearch.HermesLight"
+    for arch in linux.ARCHES:
+        feed = r2_server.store[linux.linux_feed_spec("stable", arch, light=True)["key"]][0].decode()
+        assert all(ref in r2_server.store for ref in linux.linux_feed_references(feed))
+    assert "HermesLight" in r2_server.store[r2.channel_page_key_for("stable")][0].decode()
+
+    live = {key: value[0] for key, value in r2_server.store.items()}
+    r2_server.requests.clear()
+    light.publish_stable(_stable_record("v1.1.2"), base)
+    assert _writes(r2_server) == []
+
+    older = light.publish_stable(_stable_record("v1.1.1"), base)
+    assert sorted(older["failed"]) == ["linux", "macos", "windows"] and older["published"] == []
+    assert {key: value[0] for key, value in r2_server.store.items()} == live
+
+
+def test_stable_light_waits_for_a_public_release_that_built_it(tmp_path, r2_server):
+    _stage_stable(tmp_path, "v1.1.2")
+    r2_server.requests.clear()
+    # A held rehearsal, and a claim cut before stable releases built Light.
+    for changes in ({"state": "green"}, {"lanes": frozenset({"windows", "macos-arm64"})}):
+        assert light.publish_stable(_stable_record("v1.1.2", **changes), BASE)["published"] == []
     assert r2_server.requests == []
+
+
+def test_a_stable_light_without_its_linux_smoke_still_ships_on_macos_and_windows(tmp_path, r2_server, https_origin):
+    https_origin.store = r2_server.store  # the public bucket URL
+    base = https_origin.base
+    _stage_stable(tmp_path, "v1.1.2", linux_passed=False)
+    result = light.publish_stable(_stable_record("v1.1.2"), base)
+    assert (result["published"], result["failed"]) == (["macos", "windows"], ["linux"])
+    assert _live_stable(r2_server) == {key for key in STABLE_LIGHT if "/linux/" not in key}
+    assert not light.gates("linux", "stable") and light.gates("windows", "stable") and light.gates("macos", "stable")
 
 
 def test_a_canary_page_for_another_build_is_left_alone(tmp_path, r2_server):
     _stage_all(tmp_path)
     _serve_canary_page(r2_server, OLDER)
     page = r2_server.store[r2.channel_page_key_for("canary")]
-    assert light.publish(_claim(), {"macos": True})["canary_page"] == "skipped:mismatched_build"
+    assert light.publish(_claim(), {"macos": True})["page"] == "skipped:mismatched_build"
     assert r2_server.store[r2.channel_page_key_for("canary")] == page
 
 

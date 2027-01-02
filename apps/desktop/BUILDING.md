@@ -33,10 +33,13 @@ from these package floors.
 Windows desktop packaging uses MSIX, not NSIS or MSI.
 
 `bundled` carries the local runtime. `store` carries the same runtime under
-Partner Center's package identity. `light` is a remote-only client without
-a local agent. It carries tools for remote agents that work on this computer
-(`resources/device-tools`: Python, Node, uv, ripgrep, cua-driver, and Git on macOS and Linux). Every canary builds and smoke-tests it for macOS,
-Windows and Linux (`desktop-release-light.yml`); stable releases do not build it yet.
+Partner Center's package identity. `light` is the default desktop download: the
+app without an agent inside. It carries tools for remote agents that work on this computer
+(`resources/device-tools`: Python, Node, uv, ripgrep, cua-driver, and Git on macOS
+and Linux). Every canary and stable release builds and smoke-tests it for macOS, Windows and Linux
+(`desktop-release-light.yml`). On stable, a red macOS or Windows one blocks the
+release. For signed Light packages of a pushed commit, run
+`python scripts/release.py --build-commit REV --with light --remote origin --publish`.
 
 ## Testing Hermes Light
 
@@ -241,7 +244,7 @@ The builder:
 4. Assembles the PM payload, places JS assets, relocates links, and generates launchers.
 5. Consumes the prepared Electron archive and utilities to package the current OS.
 
-Use `--variant store` with a stable tag on Windows, or `--variant light` for the remote client.
+Use `--variant store` with a stable tag on Windows, or `--variant light` for Hermes Light.
 Arguments after `--` go to the prepared wrapper, which rejects overrides of
 the admitted target, tools, output and configuration. `electron-builder.config.cjs`
 is the sole packaging configuration. The wrapper disables automatic publishing;
@@ -414,11 +417,11 @@ The build stamp declares `updateMechanism`: `app-installer` for sideload bundles
 `microsoft-store` for Store builds, `electron-updater` for macOS packages, and
 `self` for source-built apps. Settings shows Microsoft Store for a Store build.
 The runtime does not infer Store ownership from Electron flags or carry a
-second Store boolean. A Light canary declares the same mechanism as full Desktop
-on each platform. Light has no Python, so on Windows it asks PowerShell for the
+second Store boolean. A Light release, canary or stable, declares the same mechanism as
+full Desktop on each platform. Light has no Python, so on Windows it asks PowerShell for the
 registered source and reads that feed itself
 (`electron/updater/light-app-installer.ts`). Any other Light build
-declares `external`, because only canaries publish a Light feed to check.
+declares `external`, because only releases publish a Light feed to check.
 
 Store builds use `Windows.Services.Store.StoreContext` to check, download,
 and request installation inside Hermes. The native consent UI attaches to the

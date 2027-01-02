@@ -129,13 +129,13 @@ def caller_of(job: str) -> str | None:
 
 
 def _kind(job: str, listing: frozenset[str]) -> workflow_jobs.Kind | None:
-    caller = caller_of(job)
+    caller = caller_of(job) or next((call for call in sorted(lanes.DIAGNOSTIC_CALLS) if workflow_jobs.owns(call, job)), None)
     return None if caller is None else workflow_jobs.kind(caller, job, listing)
 
 
 def advisory(job: str, listing: frozenset[str]) -> bool:
-    """Whether ``job`` is a best-effort job under a test caller (workflow_jobs.Kind.ADVISORY):
-    its red fails nothing, so it is neither a test red nor a reason to block."""
+    """Whether ``job`` is a best-effort job (workflow_jobs.Kind.ADVISORY) under a test caller or a
+    diagnostic build (the Linux desktops): its red fails nothing, so it is neither a test red nor a reason to block."""
     return _kind(job, listing) is workflow_jobs.Kind.ADVISORY
 
 
@@ -304,7 +304,7 @@ def verdicts(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> d
         if result not in FAILED or name in GATES:
             continue
         caller = caller_of(name)
-        if caller is not None and advisory(name, listing):
+        if advisory(name, listing):
             out[name] = Ruling(Verdict.ADVISORY)
         elif name in manual:
             out[name] = Ruling(Verdict.MANUAL)
@@ -321,8 +321,8 @@ def pending_verdicts(jobs: dict[str, str | None]) -> dict[str, Ruling]:
     """``{red job: Ruling}`` for a run still in progress, gates excluded: a caller still
     running cannot be judged by ``auto_waive`` (it needs every conclusion)."""
     listing = frozenset(jobs)
-    return {name: Ruling((Verdict.ADVISORY if advisory(name, listing) else Verdict.PENDING_TEST)
-                         if caller_of(name) else Verdict.PENDING_OTHER)
+    return {name: Ruling(Verdict.ADVISORY if advisory(name, listing)
+                         else Verdict.PENDING_TEST if caller_of(name) else Verdict.PENDING_OTHER)
             for name, result in jobs.items() if result in FAILED and name not in GATES}
 
 
@@ -540,12 +540,14 @@ def waived_green(jobs: dict[str, str | None], waivers: list[dict], run_id: int) 
 
     The final gate passed in the latest attempt, at least one of that attempt's jobs did not
     pass, and every one that did not belongs to a test caller a manual waiver of this run or
-    ``auto_waive`` clears. The workflow run concludes ``failure`` whenever a test leg failed,
+    ``auto_waive`` clears (a best-effort build job's red, such as a Linux desktop's, never counts). The workflow run concludes ``failure`` whenever a test leg failed,
     so publication asks this instead. A red summary gate or a red outside the test callers
     keeps the run red, and so does a listing that shows no red at all: nothing explains it.
     """
     waived = named(waivers, run_id)
-    red = {name for name, result in jobs.items() if result not in _PASSED}
+    listing = frozenset(jobs)
+    red = {name for name, result in jobs.items()
+           if result not in _PASSED and not (caller_of(name) is None and advisory(name, listing))}
     callers = {caller_of(name) for name in red}
     automatic, _blocking = auto_waive(jobs)
     return (bool(red) and jobs.get(COMPLETE) == "success" and None not in callers

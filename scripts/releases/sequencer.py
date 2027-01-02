@@ -656,6 +656,34 @@ def _reconcile_linux(records: list[dict]) -> None:
             title="Linux AppImage feeds")
 
 
+# Light's own pass reads back its macOS packages and its Windows bundle, a few hundred MB.
+LIGHT_R2_BUDGET_SECONDS = 900.0
+
+
+def _reconcile_light(env: dict, records: list[dict]) -> str | None:
+    """Publish the newest public release's Hermes Light; returns what must turn the pass red.
+
+    Everything else is durable by now, so a failure here never undoes or blocks another channel. Light
+    is the default download, so a macOS or Windows feed left behind still fails the pass, and the next
+    pass repeats it. Linux is best effort and only warns (light.gates)."""
+    record = next((row for row in sorted(records, key=lambda row: _key(row["version"]), reverse=True)
+                   if row["state"] == "published" and "light" in row["lanes"]), None)
+    if record is None:
+        return None
+    from scripts.releases import light, r2
+
+    log(f"Reconciling the Hermes Light feeds for {record['tag']}")
+    try:
+        with r2.time_budget(LIGHT_R2_BUDGET_SECONDS, per_request_timeout=RECONCILE_R2_REQUEST_TIMEOUT):
+            result = light.publish_stable(record, env["CLOUDFLARE_R2_PUBLIC_URL"])
+    except Exception as error:  # health: allow BLE001 -- returned below and raised once every other channel finished; the traceback is logged
+        log(traceback.format_exc().rstrip())
+        return f"Hermes Light {record['tag']} was not published: {type(error).__name__}: {error}"
+    log(f"Hermes Light {record['tag']}: {json.dumps(result, sort_keys=True)}")
+    blocking = [platform for platform in result["failed"] if light.gates(platform, "stable")]
+    return f"Hermes Light {record['tag']} was not published for {', '.join(blocking)}" if blocking else None
+
+
 def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
               read_archive=None, read_log=None) -> list[dict]:
     """Converge GitHub publication and protected heads oldest-first."""
@@ -774,6 +802,7 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
                 advance_head(record)
             notice(f"Stable channels advanced to {record['version']}", title="Stable sequencer")
 
+    light_error = None
     with group("Verify"):
         attempts = discover(repository, run)
         final = {record["version"]: record for record in attempts}
@@ -792,12 +821,15 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
         # Every attempt, not one per version: a draft an abandoned attempt uploaded still has an owner.
         _reconcile_store(env, attempts, read_archive)
         _reconcile_linux(list(final.values()))
+        light_error = _reconcile_light(env, list(final.values()))
     # Verification can fail after the last channel write. On recovery the plan
     # is empty, but the published head still warrants an idempotent Canary check.
     if env.get("GITHUB_OUTPUT") and (steps or final.get(head, {}).get("state") == "published"):
         stable.emit({"check-canary": True}, env)
     log("Stable sequencer finished: " + (", ".join(
         f"{kind} {version}" for step in steps for kind, version in step.items()) or "nothing to do"))
+    if light_error:
+        raise ValueError(light_error)
     return steps
 
 

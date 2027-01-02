@@ -88,7 +88,9 @@ try {
     # Stable admission checks that quad against the claim epoch; here it must only match the input manifest (above).
     $appInstaller = Suspend-SmokeAppInstallerOnLaunch $pkg.PackageFamilyName $pkg.PackageFullName
     # Light finds its updates only through the feed Windows registered from the package.
-    if ($Variant -eq 'light' -and $Tag -and -not "$($appInstaller.uri)".EndsWith('/releases/win32/light/canary/canary.appinstaller')) {
+    $channel = if ($Tag -like 'canary.*') { 'canary' } else { 'stable' }
+    if ($Variant -eq 'light' -and $Tag -and $Tag -notlike 'commit.*' -and
+        -not "$($appInstaller.uri)".EndsWith("/releases/win32/light/$channel/$channel.appinstaller")) {
         throw "Hermes Light did not register its own update feed (got '$($appInstaller.uri)')"
     }
     @{ packageFullName=$pkg.PackageFullName; publisher=$pkg.Publisher; architecture=$pkg.Architecture.ToString();

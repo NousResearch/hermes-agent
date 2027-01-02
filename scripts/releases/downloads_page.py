@@ -41,7 +41,7 @@ _KIND_LABEL = {
     "AppImage": "AppImage",
 }
 _BUNDLED_SECTION_TITLE = "Hermes Desktop"
-_LIGHT_SECTION_TITLE = "Hermes Light (remote-only client)"
+_LIGHT_SECTION_TITLE = "Hermes Light"
 VERIFIED_MSIXBUNDLE_LABEL = "MSIXBUNDLE (automatic updates)"
 _EXT_PRIORITY = {"msixbundle": 2, "msix": 1}
 _ROW_ORDER = [("mac", "arm64"), ("win", "x64"), ("win", "arm64"),
@@ -66,7 +66,7 @@ _PAGE_STYLE = (
 
 BUILD_META_RE = re.compile(r'<meta name="hermes-build" content="([^"]*)"')
 
-_COMMIT_CLAIM_ASSETS = (
+_COMMIT_CLAIM_FULL = (
     ("Windows", "Universal (x64 + arm64)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win\.msixbundle$"),
     ("Windows", "x86 (64-bit)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win-x64\.msixbundle$"),
     ("Windows", "ARM (arm64 / aarch64)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win-arm64\.msixbundle$"),
@@ -76,6 +76,9 @@ _COMMIT_CLAIM_ASSETS = (
     ("macOS", "Apple Silicon (M-series)", "ZIP", r"^HermesBundled-[^-]+-mac-arm64\.zip$"),
     ("Termux (Android)", "ARM64 (aarch64)", ".deb", r"^.*\.deb$"),
 )
+_COMMIT_CLAIM_ASSETS = (*_COMMIT_CLAIM_FULL, *(
+    (platform, arch, f"Hermes Light {kind}", pattern.replace("HermesBundled", "HermesLight"))
+    for platform, arch, kind, pattern in _COMMIT_CLAIM_FULL if "HermesBundled" in pattern))
 
 
 def parse_assets(names: list[str]) -> dict[str, dict[tuple[str, str], tuple[str, str]]]:

@@ -1,8 +1,9 @@
 """The canary and stable downloads pages, ``releases/<channel>/index.html``.
 
 Several jobs contribute to one canary page: ``publish-canary`` writes it, then the Linux and Hermes
-Light jobs each add what they published. The page therefore carries its own data (``PageState``) as
-JSON, and every job rebuilds the whole page from that data instead of editing its HTML.
+Light jobs each add what they published. On stable, promotion writes it and the sequencer then adds
+Hermes Light. The page therefore carries its own data (``PageState``) as JSON, and every job rebuilds
+the whole page from that data instead of editing its HTML.
 """
 from __future__ import annotations
 
@@ -41,7 +42,8 @@ _SMOKE_JOBS = {
     ("win", "x64"): "smoke-win32-x64",
     ("win", "arm64"): "smoke-win32-arm64",
 }
-_NAMES = {"desktop": "Hermes Desktop", "light": "Hermes Light"}
+# Light comes first: it is the default download, and the first app offered is the one preselected.
+_NAMES = {"light": "Hermes Light", "desktop": "Hermes Desktop"}
 _ORDER = [(app, system, arches) for app in _NAMES for system, arches in _SYSTEMS]
 _ICONS = {
     "desktop": '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>'
@@ -50,12 +52,14 @@ _ICONS = {
              '<rect x="16" y="3" width="6" height="18" rx="1.5"/><path d="M19 7h.01M11 14h5"/>',
 }
 _CHOICES = {
-    "desktop": "Runs the agent on this computer. Pick this one if you’re not sure.",
-    "light": "Connects to an agent already running on another computer or server.",
+    "light": "The small download. Connect to an agent somewhere else, or add one to this computer later "
+             "from inside the app. Pick this one if you’re not sure.",
+    "desktop": "The large download, with the agent already inside.",
 }
 _SECTIONS = {
+    "light": "The app without an agent. When you open it, you connect to one running on another computer or "
+             "server, or add the full agent to this computer.",
     "desktop": "The full app, with the agent on this computer.",
-    "light": "Only the app. It needs an agent running somewhere else and doesn’t install one here.",
 }
 _BACKUP_WARNING = (
     '<div class="note" role="note" aria-label="Warning"><svg viewBox="0 0 24 24" aria-hidden="true">'

@@ -267,6 +267,13 @@ def test_commit_claim_page_lists_all_downloadable_assets_commit_link_and_bundle_
         assert expected in summary, expected
     assert ".blockmap" not in summary
 
+    # --with light adds its own rows beside full Desktop's.
+    light = [name.replace("HermesBundled", "HermesLight") for name in files if "HermesBundled" in name]
+    both = render.render_commit_claim_tables([*files, *light], PUBLIC_BASE)
+    for name in files[:5]:
+        assert name in both and name.replace("HermesBundled", "HermesLight") in both
+    assert "Hermes Light DMG" in both and "Hermes Light" not in summary
+
     # Missing source commit is refused for a commit claim page.
     with pytest.raises(ValueError, match="exact source commit"):
         render.render_page(COMMIT_TAG, {}, PUBLIC_BASE, commit=None, commit_files=files)

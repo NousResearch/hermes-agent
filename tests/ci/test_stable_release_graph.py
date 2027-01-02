@@ -286,17 +286,14 @@ def test_a_canary_runs_every_stable_job_with_every_lane_and_differs_only_in_publ
     stable_all = lane_set.jobs_to_run(lane_set.NAMES, "stable")
     policy_diff = {job for job, policies in lane_set.POLICY_JOBS.items()
                    if ("canary" in policies) != ("stable" in policies)}
-    # Hermes Light has only canary feeds, so stable refuses its lane.
-    assert {job for job in canary if canary[job] != stable_all[job]} == (
-        policy_diff | upgrade | termux_jobs | {"candidates-light"})
+    assert {job for job in canary if canary[job] != stable_all[job]} == policy_diff | upgrade | termux_jobs
     assert canary["candidates-light"]
-    # Diagnostic Linux runs on canaries even though a default stable claim leaves it out, while
     # Termux remains opt-in via --with termux.
     assert {job for job, runs in canary.items() if not runs} == (
         {"publish-bundles", "publishable", "publish-commit"} | upgrade | termux_jobs
     )
     for linux_job in ("candidates-linux-x64", "candidates-linux-arm64"):
-        assert canary[linux_job] and not lane_set.jobs_to_run(lane_set.DEFAULT)[linux_job], linux_job
+        assert canary[linux_job] and lane_set.jobs_to_run(lane_set.DEFAULT)[linux_job], linux_job
     canary_with_termux = lane_set.jobs_to_run(lane_set.select(policy="canary", with_=["termux"]), "canary")
     for termux_job in termux_jobs:
         assert not canary[termux_job] and not lane_set.jobs_to_run(lane_set.DEFAULT)[termux_job], termux_job

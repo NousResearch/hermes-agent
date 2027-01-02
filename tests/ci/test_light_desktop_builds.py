@@ -1,4 +1,4 @@
-"""Hermes Light builds beside a canary: signed and smoked, never gating it or touching full Desktop's files."""
+"""Hermes Light builds: signed and smoked, gating stable but never a canary, and never touching full Desktop's files."""
 import json
 import os
 import subprocess
@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from scripts.releases import light
-from scripts.releases.lanes import CANARY, flags
+from scripts.releases.lanes import CANARY, DEFAULT, flags, jobs_to_run
 from tests.ci.desktop_release_roles import CANARY_TAG, ROOT, SHA, SMOKE_WORKFLOW, evaluate, gate, load, needs_of
 from tests.ci.test_commit_build_staging import shell_step
 from tests.ci.test_desktop_bundle_smoke import smoke_fetch_script, transport_env
@@ -14,7 +14,8 @@ from tests.ci.test_stable_release_graph import ancestors, workflow
 from tests.scripts.test_release_r2 import r2_server as r2_server  # noqa: PLC0414 -- the self-alias suppresses F811 for the fixture parameter
 
 LINUX_WORKFLOW = "./.github/workflows/desktop-release-linux.yml"
-GATED = ("candidate-manifest", "publish-canary", "acceptance", "publish-bundles", "publication", "complete", "track-canary-red")
+CANARY_VERDICTS = ("candidate-manifest", "publish-canary", "acceptance", "publish-bundles")
+COMMIT_TAG = "commit.20261026T180000Z-v0.33.0"
 
 
 def _light():
@@ -25,16 +26,57 @@ def _runs(job):
     return "\n".join(step.get("run", "") for step in job.get("steps", []))
 
 
-def test_a_light_failure_can_never_reach_a_release_verdict():
+def test_a_red_light_blocks_a_stable_release_and_never_a_canary():
     release = workflow("stable-release.yml")["jobs"]
-    for name in GATED:
+    for name in CANARY_VERDICTS:
         assert ancestors(release, name).isdisjoint({"candidates-light", "publish-light"}), name
-    # Inside the call, only claim admission and the called workflows' own jobs may lack continue-on-error.
-    for name, job in _light()["jobs"].items():
-        if "uses" not in job and name != "validate":
-            assert job.get("continue-on-error") is True, name
-        if job.get("uses") == SMOKE_WORKFLOW:
-            assert job["with"]["diagnostic"] is True and job["with"]["variant"] == "light", name
+    # `complete` reads Light only through `publishable`, a job no canary runs.
+    assert "candidates-light" not in needs_of(release["complete"])
+    assert not jobs_to_run(CANARY, "canary")["publishable"] and jobs_to_run(DEFAULT)["publishable"]
+    assert "candidates-light" in needs_of(release["publishable"])
+    gate_step = next(step["run"] for step in release["publishable"]["steps"] if "releases.stable gate" in step.get("run", ""))
+    assert "candidates-light" in gate_step.split()
+
+    def forgiven(value, tag):
+        return value is True or (isinstance(value, str) and evaluate(value, {"tag": tag}, {}, job_if=False) is True)
+
+    light_jobs = _light()["jobs"]
+    native = [name for name in light_jobs if "darwin" in name or "win32" in name]
+    assert len(native) == 7  # two macOS and two Windows smokes, both builds, the bundle
+    for name in native:
+        job = light_jobs[name]
+        switch = job["with"]["diagnostic"] if job.get("uses") == SMOKE_WORKFLOW else job["continue-on-error"]
+        assert (forgiven(switch, "v1.2.3"), forgiven(switch, CANARY_TAG)) == (False, True), name
+    # Linux never gates, so nothing it runs may turn the shared call red.
+    for name, job in load(ROOT / ".github/workflows/desktop-release-linux.yml")["jobs"].items():
+        switch = job["with"]["diagnostic"] if job.get("uses") == SMOKE_WORKFLOW else job.get("continue-on-error")
+        assert switch is True, name
+
+
+def test_a_commit_claims_light_build_never_holds_a_storage_secret_or_runs_beside_one():
+    jobs = _light()["jobs"]
+    claim = {"tag": COMMIT_TAG, "claim-tag": COMMIT_TAG}
+    needs = {"validate": {"result": "success", "outputs": {"sha": SHA}}}
+    for name in ("build-darwin-arm64", "build-win32"):
+        job = jobs[name]
+        assert job["cache-mode"] == "read" and job["permissions"].get("contents") == "read", name
+        assert "secrets." not in json.dumps(job["env"])
+        for step in job["steps"]:
+            runs = gate(step.get("if", "true"), claim, needs, job_if=False)
+            assert not (runs and "secrets.CLOUDFLARE" in json.dumps(step)), (name, step.get("name"))
+            assert not (runs and "releases.light" in step.get("run", "")), (name, step.get("name"))
+    for name in ("linux-x64", "linux-arm64"):
+        assert not gate(jobs[name]["if"], claim, needs), name
+
+    stager = jobs["stage-commit"]
+    assert gate(stager["if"], claim, needs) and not gate(stager["if"], {"tag": "v1.2.3"}, needs)
+    assert stager["permissions"] == {"contents": "read"} and "secrets." not in json.dumps(stager["env"])
+    for job in (stager, jobs["assemble-win32-bundle"]):
+        [checkout] = [step for step in job["steps"] if "checkout@" in step.get("uses", "")]
+        assert evaluate(checkout["with"]["ref"], claim, needs, job_if=False, github={"sha": "controller"}) == "controller"
+    for step in stager["steps"]:
+        if "secrets." in json.dumps(step):
+            assert "light stage" in step["run"] and "record" not in step["run"] and "ditto" not in step["run"]
 
 
 def _publish_light(outputs, *, result="success", policy="canary", canary="success", lanes=CANARY, reused=()):
@@ -105,7 +147,7 @@ def test_smokes_wait_for_a_staged_package_because_a_failed_build_still_reports_s
     for name, job in jobs.items():
         if job.get("uses") != SMOKE_WORKFLOW:
             continue
-        (producer,) = [need for need in needs_of(job) if need != "validate"]
+        producer = next(need for need in needs_of(job) if need not in {"validate", "stage-commit"})
         needs = {"validate": {"result": "success"}, producer: {"result": "success", "outputs": {"staged": "success"}}}
         assert gate(job["if"], {"skip-tests": False}, needs), name
         assert not gate(job["if"], {"skip-tests": True}, needs), name
@@ -113,9 +155,10 @@ def test_smokes_wait_for_a_staged_package_because_a_failed_build_still_reports_s
             assert not gate(job["if"], {"skip-tests": False}, {**needs, producer: {"result": "success", "outputs": {"staged": outcome}}}), (name, outcome)
     bundle = jobs["assemble-win32-bundle"]["if"]
     both = {"staged-x64": "true", "staged-arm64": "true"}
-    assert gate(bundle, {}, {"build-win32": {"result": "success", "outputs": both}})
+    admitted = {"validate": {"result": "success"}}
+    assert gate(bundle, {}, {**admitted, "build-win32": {"result": "success", "outputs": both}})
     for missing in both:
-        assert not gate(bundle, {}, {"build-win32": {"result": "success", "outputs": {**both, missing: ""}}})
+        assert not gate(bundle, {}, {**admitted, "build-win32": {"result": "success", "outputs": {**both, missing: ""}}})
 
 
 def test_light_never_saves_full_desktops_dependency_cache():

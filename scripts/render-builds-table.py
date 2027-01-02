@@ -395,6 +395,13 @@ def write_channel_page(tag: str, names: list[str], base_url: str,
     )
 
 
+def light_commit_files(archive: str, commit: str) -> list[str]:
+    """Every Light package a commit claim staged, from the receipts that committed them."""
+    return [r2.staging_key_for(archive, row["path"])
+            for target in ("darwin-arm64", "win32-x64", "win32-arm64", "windows-universal")
+            for row in handoff.read_receipt(archive, commit, f"light-{target}")["files"]]
+
+
 def r2_object_names_under(prefix: str) -> list[str]:
     return r2.list_objects(prefix=prefix)["keys"]
 
@@ -563,6 +570,8 @@ def main() -> int:
                         help="Render the attempt page and release table but leave the shared channel "
                              "downloads page alone (a release that did not build every desktop package "
                              "the channel serves)")
+    parser.add_argument("--light", action="store_true",
+                        help="With a commit claim: also list the Hermes Light packages it staged")
     parser.add_argument("--dry-run", action="store_true",
                         help="Print the spliced body instead of editing the release "
                              "(writes nothing, including the channel page)")
@@ -629,6 +638,8 @@ def main() -> int:
             # Render directly from the admitted candidate's receipt-bound files so universal
             # .msixbundle, macOS .zip, Termux .deb and legacy pre-claim filenames all appear.
             names = [r2.staging_key_for(archive, item["path"]) for item in candidate["files"]]
+            if args.light:
+                names += light_commit_files(archive, args.candidate_commit)
             commit_files = names
             block = render_commit_claim_tables(names, args.r2_base_url, smoke_results=smoke_results)
         else:

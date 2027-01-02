@@ -804,8 +804,10 @@ def feed_dir_for(platform: str, channel: str) -> str:
     return f"releases/{platform}/{channel}"
 
 
-def channel_dmg_key_for(channel: str, arch: str = "arm64") -> str:
+def channel_dmg_key_for(channel: str, arch: str = "arm64", *, light: bool = False) -> str:
     """The mutable unversioned macOS DMG alias for a release channel."""
+    if light:
+        return f"{feed_dir_for('darwin', f'light/{channel}')}/HermesLight-mac-{arch}.dmg"
     return f"{feed_dir_for('darwin', channel)}/HermesBundled-mac-{arch}.dmg"
 
 
@@ -1523,6 +1525,7 @@ def prune(
         channel_page_key_for("stable"),
         channel_page_key_for("canary"),
         channel_dmg_key_for("stable"),
+        channel_dmg_key_for("stable", light=True),
         *_MUTABLE_WIN_ALIAS_KEYS,
     }
     for key in [k for k in keys if k.endswith(".appinstaller")]:

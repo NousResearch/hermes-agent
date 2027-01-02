@@ -20,7 +20,7 @@ on:
         required: true
         type: string
       variant:
-        description: 'Desktop variant to build: bundled, or light (canary only).'
+        description: 'Desktop variant to build: bundled or light.'
         required: false
         default: bundled
         type: string
@@ -59,6 +59,8 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-signing
     timeout-minutes: 10
+    # Like the builds: Hermes Light's macOS and Windows jobs gate a stable release in the same call.
+    continue-on-error: true
     permissions:
       contents: read
     outputs:
@@ -100,7 +102,7 @@ jobs:
             exit 1
           fi
           case "$VARIANT:$RELEASE_TAG" in
-            bundled:*|light:canary.*) ;;
+            bundled:*|light:canary.*|light:v*) ;;
             *) echo "::error::cannot build the $VARIANT variant for $RELEASE_TAG"; exit 1 ;;
           esac
           python3 -m scripts.releases.stable verify

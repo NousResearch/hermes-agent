@@ -1,15 +1,19 @@
-name: Build diagnostic Hermes Light desktops
+name: Build Hermes Light desktops
 
-# Hermes Light is the Desktop with no agent of its own; it connects to one running elsewhere.
-# This builds, stages and smoke-tests it for every platform of one canary, signed as full Desktop
-# is there (macOS and Windows; the AppImages are unsigned). Every job is
-# non-gating: a red one keeps that platform's Light feed where it was (scripts/releases/light.py)
-# and never holds full Desktop back.
+# Hermes Light is the Desktop with no agent inside; it connects to one running elsewhere or adds one later.
+# This builds, stages and smoke-tests it for every platform of one claim, signed as full Desktop
+# is there (macOS and Windows; the AppImages are unsigned).
+#   - canary: every job is non-gating. A red one keeps that platform's Light feed where it was
+#     (scripts/releases/light.py) and never holds full Desktop back.
+#   - stable: Light is the default download, so a red macOS or Windows build or smoke turns this call
+#     red and stable-release.yml's `publishable` blocks the release. Linux stays non-gating.
+#   - commit: macOS and Windows only, and nothing is published. The build legs run unreviewed code, so
+#     they hold no R2 secret: stage-commit records and stages their packages from the controller's code.
 on:
   workflow_call:
     inputs:
       tag:
-        description: 'Canary tag to build.'
+        description: 'Stable, canary or commit claim tag to build.'
         required: true
         type: string
       claim-tag:
@@ -25,6 +29,11 @@ on:
         required: false
         default: false
         type: boolean
+      bundle_env:
+        description: 'JSON object of baked bundle environment defaults (commit claims).'
+        required: false
+        default: '{}'
+        type: string
     outputs:
       macos-ready:
         description: 'true when the macOS DMG and ZIP staged and each passed its install smoke.'
@@ -58,6 +67,7 @@ jobs:
       sha: ${{ steps.admission.outputs.sha }}
       payload-version: ${{ steps.admission.outputs.payload-version }}
       public-root: ${{ steps.admission.outputs.public-root }}
+      channel: ${{ steps.admission.outputs.channel }}
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -76,18 +86,20 @@ jobs:
           RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+          BUNDLE_ENV_JSON: ${{ inputs.bundle_env }}
         run: |
           set -euo pipefail
-          if [[ "$RELEASE_TAG" != canary.* ]]; then
-            echo "::error::Hermes Light publishes only to canary, not $RELEASE_TAG"
+          python3 -m scripts.releases.stable verify
+          if grep -qx 'legacy-commit-build=true' "$GITHUB_OUTPUT"; then
+            echo "::error::$RELEASE_TAG predates commit-claim packaging, which Hermes Light needs"
             exit 1
           fi
-          python3 -m scripts.releases.stable verify
           echo "public-root=${CLOUDFLARE_R2_PUBLIC_URL%/}" >> "$GITHUB_OUTPUT"
 
   linux-x64:
     name: Linux x64
     needs: [validate]
+    if: ${{ !startsWith(inputs.tag, 'commit.') }}
     permissions:
       contents: write
       actions: read
@@ -106,6 +118,7 @@ jobs:
   linux-arm64:
     name: Linux arm64
     needs: [validate]
+    if: ${{ !startsWith(inputs.tag, 'commit.') }}
     permissions:
       contents: write
       actions: read
@@ -127,16 +140,21 @@ jobs:
     runs-on: ${{ vars.MACOS_BUILD_RUNNER || 'blacksmith-12vcpu-macos-15' }}
     environment: release-signing
     cache-mode: read
-    continue-on-error: true
+    permissions: { contents: read }
+    continue-on-error: ${{ startsWith(inputs.tag, 'canary.') }}
     # Notarization waits on Apple's queue; a stuck one fails here instead of holding the run.
     timeout-minutes: 120
     outputs:
       staged: ${{ steps.stage.outcome }}
+      commit-artifact-id: ${{ steps.commit_artifact.outputs.artifact-id }}
     env: &light-env
       HERMES_DESKTOP_VARIANT: light
       HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
       HERMES_PAYLOAD_VERSION: ${{ needs.validate.outputs.payload-version }}
       HERMES_ARCHIVE_TAG: ${{ inputs.claim-tag }}
+      # A commit claim keeps the Commit<sha7> identity; its tag still versions the packages.
+      HERMES_BUILD_COMMIT: ${{ startsWith(inputs.tag, 'commit.') && needs.validate.outputs.sha || '' }}
+      HERMES_BUNDLE_ENV_JSON: ${{ inputs.bundle_env }}
       RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
       CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
       CLOUDFLARE_R2_PUBLIC_URL: ${{ needs.validate.outputs.public-root }}
@@ -159,6 +177,20 @@ jobs:
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
+
+      # A stable release's Windows version and build time come from its annotated claim tag.
+      - &fetch-claim
+        name: Fetch the admitted stable claim tag
+        if: startsWith(inputs.claim-tag, 'rc.')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
+          git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" \
+            fetch --no-tags --depth=1 --filter=blob:none -- origin "+refs/tags/${RELEASE_CLAIM_TAG}:refs/tags/${RELEASE_CLAIM_TAG}"
+          test "$(git rev-parse "refs/tags/${RELEASE_CLAIM_TAG}")" = "$RELEASE_CLAIM_OBJECT"
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
 
       # Restore only: full Desktop's builds own this cache, and Light prepares a subset of it.
       - &restore-inputs
@@ -267,6 +299,7 @@ jobs:
 
       - name: Stage the macOS packages
         id: stage
+        if: ${{ !startsWith(inputs.tag, 'commit.') }}
         shell: bash
         timeout-minutes: 15
         env: &r2-writer
@@ -275,7 +308,8 @@ jobs:
           CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
         run: |
           root="$GITHUB_WORKSPACE/apps/desktop/release"
-          mv "$root/canary-mac.yml" "$root/arm64-canary-mac.yml"
+          channel=${{ needs.validate.outputs.channel }}
+          mv "$root/$channel-mac.yml" "$root/arm64-$channel-mac.yml"
           python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- \
             -m scripts.bundles.release_artifacts record --platform macos --arch arm64 \
             --root "$root" --tag "$HERMES_PAYLOAD_TAG" --commit "$RELEASE_COMMIT" --out "$root/metadata-macos-arm64.json"
@@ -283,13 +317,27 @@ jobs:
             -m scripts.releases.light --tag "$HERMES_PAYLOAD_TAG" --archive "$HERMES_ARCHIVE_TAG" --commit "$RELEASE_COMMIT" \
             stage --target darwin-arm64 --root "$root"
 
+      - name: Hand a commit claim's packages to stage-commit
+        id: commit_artifact
+        if: startsWith(inputs.tag, 'commit.')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: commit-claim-light-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+            apps/desktop/release/*.blockmap
+          if-no-files-found: error
+          retention-days: 7
+
   build-win32:
     name: light win32-${{ matrix.arch }}
     needs: [validate]
     runs-on: ${{ matrix.runner }}
     environment: release-signing
     cache-mode: read
-    continue-on-error: true
+    permissions: { contents: read, id-token: write }
+    continue-on-error: ${{ startsWith(inputs.tag, 'canary.') }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -303,6 +351,8 @@ jobs:
     outputs:
       staged-x64: ${{ steps.stage.outputs.staged-x64 }}
       staged-arm64: ${{ steps.stage.outputs.staged-arm64 }}
+      commit-artifact-x64: ${{ steps.commit_ids.outputs.x64 }}
+      commit-artifact-arm64: ${{ steps.commit_ids.outputs.arm64 }}
     env: *light-env
     steps:
       - name: Exclude build write paths from Defender scanning
@@ -313,6 +363,7 @@ jobs:
           }
 
       - *admitted-checkout
+      - *fetch-claim
       - *restore-inputs
       - *prepare-light
 
@@ -371,6 +422,7 @@ jobs:
         run: node apps/desktop/scripts/audit-bundle-arch.mjs --arch=${{ matrix.arch }} --root=apps/desktop/release
 
       - name: Record the Windows package
+        if: ${{ !startsWith(inputs.tag, 'commit.') }}
         shell: bash
         env:
           ARCH: ${{ matrix.arch }}
@@ -381,6 +433,7 @@ jobs:
 
       - name: Stage the Windows package
         id: stage
+        if: ${{ !startsWith(inputs.tag, 'commit.') }}
         shell: bash
         timeout-minutes: 15
         env: *r2-writer
@@ -391,20 +444,139 @@ jobs:
             stage --target "win32-$arch" --root "$GITHUB_WORKSPACE/apps/desktop/release"
           echo "staged-$arch=true" >> "$GITHUB_OUTPUT"
 
+      - name: Hand a commit claim's package to stage-commit
+        id: commit_artifact
+        if: startsWith(inputs.tag, 'commit.')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: commit-claim-light-win32-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apps/desktop/release/*.msix
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Name this leg's package
+        id: commit_ids
+        if: startsWith(inputs.tag, 'commit.')
+        shell: bash
+        run: echo "${{ matrix.arch }}=${{ steps.commit_artifact.outputs.artifact-id }}" >> "$GITHUB_OUTPUT"
+
+  # A commit claim's build legs ran unreviewed code. Everything from here on runs only the controller's,
+  # and the R2 secrets reach only the upload, never the steps that read those packages.
+  stage-commit:
+    name: stage light ${{ matrix.target }} commit claim
+    needs: [validate, build-darwin-arm64, build-win32]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && startsWith(inputs.tag, 'commit.') }}
+    runs-on: ${{ matrix.runner }}
+    environment: release-signing
+    cache-mode: read
+    permissions: { contents: read }
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            platform: macos
+            arch: arm64
+            runner: blacksmith-6vcpu-macos-15
+          - target: win32-x64
+            platform: windows
+            arch: x64
+            runner: blacksmith-2vcpu-windows-2025
+          - target: win32-arm64
+            platform: windows
+            arch: arm64
+            runner: blacksmith-2vcpu-windows-2025
+    outputs:
+      darwin-arm64: ${{ steps.stage.outputs.darwin-arm64 }}
+      win32-x64: ${{ steps.stage.outputs.win32-x64 }}
+      win32-arm64: ${{ steps.stage.outputs.win32-arm64 }}
+    env:
+      TARGET: ${{ matrix.target }}
+      COMMIT_ARTIFACT_ID: >-
+        ${{ matrix.target == 'darwin-arm64' && needs.build-darwin-arm64.outputs.commit-artifact-id
+        || matrix.target == 'win32-x64' && needs.build-win32.outputs.commit-artifact-x64
+        || matrix.target == 'win32-arm64' && needs.build-win32.outputs.commit-artifact-arm64 || '' }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      RELEASE_ARCHIVE_TAG: ${{ inputs.claim-tag }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ needs.validate.outputs.public-root }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pm
+        with:
+          toolchain: python
+          archive-inputs: false
+          cache-python: false
+          cache-node: false
+          save-tools-cache: false
+      - name: Require one numeric commit-claim artifact ID
+        shell: bash
+        run: |
+          if [[ ! "${COMMIT_ARTIFACT_ID:-}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::expected one positive numeric commit-claim artifact ID, got '${COMMIT_ARTIFACT_ID:-}'"
+            exit 1
+          fi
+      - name: Download the built packages
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          artifact-ids: ${{ env.COMMIT_ARTIFACT_ID }}
+          merge-multiple: true
+          path: staged-artifacts
+      - name: Record the commit claim's Light packages
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          root="$GITHUB_WORKSPACE/staged-artifacts"
+          python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.light check --target "$TARGET" --root "$root"
+          if [ "$PLATFORM" = macos ]; then
+            mkdir "$root/mac-$ARCH"
+            ditto -x -k "$root"/*-mac-"$ARCH".zip "$root/mac-$ARCH"
+          fi
+          python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- \
+            -m scripts.bundles.release_artifacts record --platform "$PLATFORM" --arch "$ARCH" \
+            --root "$root" --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" --out "$root/metadata-$PLATFORM-$ARCH.json"
+      - name: Stage the commit claim's Light packages to R2
+        id: stage
+        shell: bash
+        env: *r2-writer
+        run: |
+          python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- \
+            -m scripts.releases.light stage --target "$TARGET" --root "$GITHUB_WORKSPACE/staged-artifacts"
+          echo "$TARGET=true" >> "$GITHUB_OUTPUT"
+
   assemble-win32-bundle:
     name: Assemble the Light Windows bundle
-    needs: [validate, build-win32]
-    if: needs.build-win32.outputs.staged-x64 == 'true' && needs.build-win32.outputs.staged-arm64 == 'true'
+    needs: [validate, build-win32, stage-commit]
+    if: >-
+      !cancelled() && needs.validate.result == 'success'
+      && (needs.build-win32.outputs.staged-x64 == 'true' && needs.build-win32.outputs.staged-arm64 == 'true'
+          || needs.stage-commit.outputs.win32-x64 == 'true' && needs.stage-commit.outputs.win32-arm64 == 'true')
     runs-on: blacksmith-32vcpu-windows-2025
     environment: release-signing
     cache-mode: read
-    continue-on-error: true
+    permissions: { contents: read, id-token: write }
+    continue-on-error: ${{ startsWith(inputs.tag, 'canary.') }}
     timeout-minutes: 45
     outputs:
       staged: ${{ steps.stage.outcome }}
     env: *light-env
     steps:
-      - *admitted-checkout
+      # The admitted commit, or the controller for a commit claim: its code must never run beside the signer.
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ startsWith(inputs.tag, 'commit.') && github.sha || needs.validate.outputs.sha }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+      - *fetch-claim
 
       - name: Set up the locked build toolchain
         uses: ./.github/actions/setup-pm
@@ -465,8 +637,10 @@ jobs:
 
   smoke-darwin-arm64-dmg:
     name: Smoke Hermes Light on macOS arm64 (dmg)
-    needs: [validate, build-darwin-arm64]
-    if: inputs.skip-tests != true && needs.build-darwin-arm64.outputs.staged == 'success'
+    needs: [validate, build-darwin-arm64, stage-commit]
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && inputs.skip-tests != true
+      && (needs.build-darwin-arm64.outputs.staged == 'success' || needs.stage-commit.outputs.darwin-arm64 == 'true')
     permissions:
       contents: read
     uses: ./.github/workflows/desktop-bundle-smoke.yml
@@ -481,14 +655,16 @@ jobs:
       controller-sha: ${{ github.sha }}
       public-base: ${{ needs.validate.outputs.public-root }}
       public-root: ${{ needs.validate.outputs.public-root }}
-      diagnostic: true
+      diagnostic: ${{ startsWith(inputs.tag, 'canary.') }}
 
   # Updates install the ZIP, so it needs a verdict of its own. Two jobs, not a matrix: a matrix call
   # hands on only one leg's output.
   smoke-darwin-arm64-zip:
     name: Smoke Hermes Light on macOS arm64 (zip)
-    needs: [validate, build-darwin-arm64]
-    if: inputs.skip-tests != true && needs.build-darwin-arm64.outputs.staged == 'success'
+    needs: [validate, build-darwin-arm64, stage-commit]
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && inputs.skip-tests != true
+      && (needs.build-darwin-arm64.outputs.staged == 'success' || needs.stage-commit.outputs.darwin-arm64 == 'true')
     permissions:
       contents: read
     uses: ./.github/workflows/desktop-bundle-smoke.yml
@@ -503,12 +679,14 @@ jobs:
       controller-sha: ${{ github.sha }}
       public-base: ${{ needs.validate.outputs.public-root }}
       public-root: ${{ needs.validate.outputs.public-root }}
-      diagnostic: true
+      diagnostic: ${{ startsWith(inputs.tag, 'canary.') }}
 
   smoke-win32-x64:
     name: Smoke Hermes Light on Windows x64
     needs: [validate, assemble-win32-bundle]
-    if: inputs.skip-tests != true && needs.assemble-win32-bundle.outputs.staged == 'success'
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && inputs.skip-tests != true
+      && needs.assemble-win32-bundle.outputs.staged == 'success'
     permissions:
       contents: read
     uses: ./.github/workflows/desktop-bundle-smoke.yml
@@ -523,12 +701,14 @@ jobs:
       controller-sha: ${{ github.sha }}
       public-base: ${{ needs.validate.outputs.public-root }}
       public-root: ${{ needs.validate.outputs.public-root }}
-      diagnostic: true
+      diagnostic: ${{ startsWith(inputs.tag, 'canary.') }}
 
   smoke-win32-arm64:
     name: Smoke Hermes Light on Windows arm64
     needs: [validate, assemble-win32-bundle]
-    if: inputs.skip-tests != true && needs.assemble-win32-bundle.outputs.staged == 'success'
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && inputs.skip-tests != true
+      && needs.assemble-win32-bundle.outputs.staged == 'success'
     permissions:
       contents: read
     uses: ./.github/workflows/desktop-bundle-smoke.yml
@@ -543,4 +723,4 @@ jobs:
       controller-sha: ${{ github.sha }}
       public-base: ${{ needs.validate.outputs.public-root }}
       public-root: ${{ needs.validate.outputs.public-root }}
-      diagnostic: true
+      diagnostic: ${{ startsWith(inputs.tag, 'canary.') }}

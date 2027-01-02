@@ -92,10 +92,7 @@ if (!/^\d+\.\d+\.\d+$/.test(electronVersion)) {
 const feedChannel = channel === 'canary' || channel === 'light-canary' ? 'canary' : 'stable'
 const macFeed = channelRequest ? null : feedContract.darwinFeed(feedChannel, light)
 const publicUrl = feedContract.feedBaseUrl(process.env.CLOUDFLARE_R2_PUBLIC_URL)
-// Only Canaries publish a Light AppImage feed; a stable Light would poll one that doesn't exist.
-const linuxFeed = channelRequest || (light && feedChannel !== 'canary')
-  ? null
-  : feedContract.linuxFeed(feedChannel, 'x64', light)
+const linuxFeed = channelRequest ? null : feedContract.linuxFeed(feedChannel, 'x64', light)
 const autoUpdateFeed = sideloadAutoUpdateFeed({
   tag: process.env.HERMES_PAYLOAD_TAG,
   store,

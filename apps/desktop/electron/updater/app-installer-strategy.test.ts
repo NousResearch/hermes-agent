@@ -363,7 +363,8 @@ it.each([
 
 it.each([
   ['stable', false, 'win32/stable/stable.appinstaller'],
-  ['canary', true, 'win32/light/canary/canary.appinstaller']
+  ['canary', true, 'win32/light/canary/canary.appinstaller'],
+  ['stable', true, 'win32/light/stable/stable.appinstaller']
 ] as const)(
   'stages %s light=%s from its feed and reports open errors',
   async (channel: 'stable' | 'canary', light: boolean, suffix: string): Promise<void> => {

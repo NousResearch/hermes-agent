@@ -74,7 +74,10 @@ page, `releases/tag/commit.<stamp>-v<version>/index.html`. Pages list only
 staged, receipt-backed objects; an older run cannot regress a protected channel.
 `scripts/releases/channel_page.py` renders both channel pages. The canary page
 carries its own data as JSON, so the Linux and Hermes Light jobs, which publish
-later, add their downloads to that data and rebuild the page.
+later, add their downloads to that data and rebuild the page. Both pages offer
+Hermes Light first and preselected, and full Desktop second. On stable the
+sequencer adds Light to the page right after promotion, once Light's own feeds
+serve the release (see [Hermes Light on stable](#hermes-light-on-stable)).
 Only the publication controller promotes stable. The standalone
 `python -m scripts.bundles.release_artifacts promote` refuses a stable candidate
 because it skips the published-release check, and
@@ -134,7 +137,7 @@ a test lane is a suite that gates the release. `release` starts from the
 default set and edits it:
 
 ```sh
-# The default: everything except Termux
+# The default: everything except Termux and full Desktop on Linux
 python scripts/release.py release --commit "$(git rev-parse origin/main)" --remote origin
 # Only the signed Windows bundles and the Docker image, no tests
 python scripts/release.py release --commit "$(git rev-parse origin/main)" --only windows,docker --remote origin
@@ -157,8 +160,8 @@ lists every lane.
 | `windows-store` | on | the unsigned Microsoft Store bundle, submitted to Partner Center (needs no Azure signing) |
 | `macos-arm64` | on | macOS Apple Silicon DMG and ZIP |
 | `termux` | off | Termux (Android aarch64) APT package |
-| `linux` | off | diagnostic Linux x64 + arm64 AppImage builds, install/chat smoke, and updater feeds (non-gating; on for canaries, opt-in on stable) |
-| `light` | off | Hermes Light, the remote-only Desktop, for macOS, Windows (both signed) and Linux: builds, install/chat smoke, and updater feeds (non-gating; canaries only, a stable claim refuses it) |
+| `linux` | off | full Desktop's Linux x64 + arm64 updater feeds (non-gating; on for canaries, opt-in on stable). The AppImage builds and smokes also run for `light`, whose Linux app downloads its agent from them |
+| `light` | on | Hermes Light, the default desktop download, for macOS, Windows (both signed) and Linux: builds, install/chat smoke, updater feeds and the agents it downloads. On stable a red macOS or Windows job blocks the release; Linux never gates, and nothing gates a canary |
 | `ci`, `nix`, `docker-tests`, `pm-bundle`, `windows-live`, `install-e2e`, `bootstrap-version` | on | the standalone suites |
 | `termux-checks` | on | Termux verification; runs only with `termux` |
 | `smoke` | on | native install and chat smoke of each built desktop package |
@@ -183,7 +186,10 @@ release. A claim cut before lanes existed (`skipBundles`, `skipTests`,
 `includeMacosIntel`, `includeTermux`) reads as the lane set that gated the same
 jobs. macOS Intel is no longer built, so such a claim reads only while its
 `includeMacosIntel` is absent or `false`. A claim without `lanesRevision` was cut when `windows` also meant the Store
-bundle, so its `windows` reads as `windows` plus `windows-store`.
+bundle, so its `windows` reads as `windows` plus `windows-store`. A claim
+without `light` in its lanes, which is every stable claim cut before Light was a
+stable product, builds and publishes no Light, and its gates require the Light
+job to be skipped.
 
 What a release publishes follows what it built:
 
@@ -661,6 +667,37 @@ the attempt that built it. A failure in either step only warns.
 `apps/desktop/electron/local-agent/real-agent.test.ts` runs the whole life of such an
 agent on macOS, Windows or Linux, given a built payload.
 
+### Hermes Light on stable
+
+Light is the default desktop download, so a stable release treats it like full
+Desktop:
+
+- **It gates.** `publishable` requires `candidates-light`. Its macOS and Windows
+  builds, bundle assembly and install smokes are not `continue-on-error` on a
+  stable claim, so one red job blocks the release, and no waiver clears it. Light's Linux jobs keep
+  `continue-on-error`, as full Desktop's do, so a red AppImage never blocks.
+  `--without light` cuts a release with no Light at all: installed Lights stay on
+  the previous release and the downloads page offers only full Desktop.
+- **Nothing live moves in that run.** It stages packages under
+  `releases/tag/<archive>/`. `stage-light-evidence` records
+  `light-linux-evidence.json` there when both AppImages staged and passed.
+- **The sequencer publishes it.** After the release is public and every other
+  channel is done, `light.publish_stable` publishes the agents Light downloads,
+  then moves `releases/darwin/light/stable/stable-mac.yml` and the unversioned
+  `HermesLight-mac-arm64.dmg` beside it,
+  `releases/win32/light/stable/stable.appinstaller`, and, only with the evidence
+  receipt, `releases/linux/light/stable/stable-linux{,-arm64}.yml`. Then it adds
+  every platform whose feed serves the release to the downloads page. Each pass
+  repeats this for the newest public release that has the lane: a finished one
+  writes nothing, and no feed moves to an older release.
+- **A failure is visible.** A macOS or Windows feed left behind fails the
+  sequencer pass after all its other work; the next pass retries it. Linux only
+  warns.
+
+The Microsoft Store package stays full Desktop. A Store listing has one package
+identity, so submitting Light there would turn every existing Store user's
+install into Light on their next update.
+
 Every gate and every candidate starts straight after `admit`. CI is a gate that
 `acceptance` requires, not a lock the signed builds wait behind, so a slow gate
 cannot delay a bundle; the price is that a broken `main` still pays for signed
@@ -824,14 +861,15 @@ Because a commit build runs arbitrary pushed commits rather than reviewed
 release commits, it enforces four trust-boundary rules:
 
 - **Bundles + smoke only:** it starts from `windows`, `macos-arm64` and `smoke`;
-  `--with termux` adds the Termux `.deb` build, and `--only` / `--without`
-  narrow that set. Shared-cache workflows and release-only lanes (`ci`,
+  `--with termux` adds the Termux `.deb` build, `--with light` adds signed Hermes
+  Light for macOS and Windows, and `--only` / `--without` narrow that set. Shared-cache workflows and release-only lanes (`ci`,
   `docker`, `docker-tests`, `nix`, `pm-bundle`, `install-e2e`, `termux-checks`,
   `windows-live`, `upgrade`, `windows-store`, `linux`, `bootstrap-version`) are
   refused.
 - **Read-only caches and no APT signing key:** every native build leg
-  (Windows, macOS and Termux) routes to its `cache-mode: read` branch and skips
-  every cache-save step. The commit Termux leg has no access to
+  (Windows, macOS and Termux, and Light's) runs with `cache-mode: read` and skips
+  every cache-save step. No build leg of a commit claim gets an R2 secret: a fresh
+  runner with only the controller's code checks, records and stages the packages. The commit Termux leg has no access to
   `TERMUX_APT_GPG_KEY` or `TERMUX_APT_GPG_PASSPHRASE` and stages only the
   downloadable `.deb` (never an APT repository).
 - **Identity & pre-PR compatibility:** its packages are versioned like a
@@ -845,7 +883,8 @@ release commits, it enforces four trust-boundary rules:
   archive; a declared contract the controller doesn't know is refused.
 - **Publication:** none. Its only publication job, `publish-commit`, renders
   the accepted candidate's full downloadable assets (`.msixbundle`, per-arch
-  `.msix`, macOS `.dmg` and `.zip`, and Termux `.deb`) at
+  `.msix`, macOS `.dmg` and `.zip`, Termux `.deb`, and Hermes Light's when its
+  jobs all passed) at
   `releases/tag/commit.<stamp>-v<version>/index.html` and in the run summary
   (waiting for every selected check with `--require-green`, the default, or
   only for the built candidate with `--no-require-green`). Channel and feed
@@ -990,9 +1029,9 @@ See [the bundled update contract](https://github.com/NousResearch/hermes-agent/b
   All applicable source CI jobs still run, regardless of changed paths.
 - OSV vulnerability findings retain their existing advisory policy. Required
   scanner execution failures are failures, not advisory findings.
-- Linux desktop AppImages (canary and opt-in `--with linux` stable builds)
-  and Hermes Light (canary only) remain diagnostic and non-gating until promoted
-  out of `DIAGNOSTIC_LANES`.
+- Linux desktop AppImages, full Desktop's and Hermes Light's, are diagnostic and
+  non-gating on canary and stable. Hermes Light for macOS and Windows gates a
+  stable release and never a canary.
   Native Linux PM bundles, Docker, Nix and install/update checks remain required.
 - Housekeeping, autofix, comment and skills-index/deploy workflows are not
   release acceptance suites.

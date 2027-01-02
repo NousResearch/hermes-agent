@@ -69,7 +69,7 @@ def _linux_sizes(tag: str = CANARY) -> dict[str, int]:
 
 
 LIGHT = (
-    Package("light", "win", ("x64", "arm64"), light.WINDOWS_FEED, (246_000_000, 249_000_000)),
+    Package("light", "win", ("x64", "arm64"), light.windows_feed("canary"), (246_000_000, 249_000_000)),
     Package("light", "mac", ("arm64",), _key(CANARY, "mac-arm64.dmg", "HermesLight"), (155_000_000,)),
 )
 
@@ -122,11 +122,11 @@ def test_every_order_of_the_canary_jobs_ends_in_the_same_page():
     [result] = results
     page = _Page(result)
     assert page.downloads == [
+        _key(CANARY, "mac-arm64.dmg", "HermesLight"), light.windows_feed("canary"),
         _key(CANARY, "mac-arm64.dmg"), "releases/win32/canary/canary.appinstaller",
         _key(CANARY, "linux-x86_64.AppImage"), _key(CANARY, "linux-arm64.AppImage"),
-        _key(CANARY, "mac-arm64.dmg", "HermesLight"), light.WINDOWS_FEED,
     ]
-    assert page.choices == ["pick-desktop", "pick-light"]
+    assert page.choices == ["pick-light", "pick-desktop"]
     assert "December 7, 06:47 UTC" in page.text
 
 
@@ -134,7 +134,8 @@ def test_the_choice_appears_only_when_there_is_one():
     page = channel_page.render_channel_page(CANARY, _desktop_keys(CANARY), BASE)
     assert _Page(page).choices == []
     both = channel_page.with_light(page, tag=CANARY, packages=LIGHT)
-    assert _Page(both).choices == ["pick-desktop", "pick-light"]
+    assert _Page(both).choices == ["pick-light", "pick-desktop"]
+    assert both.count(" checked>") == 1 and 'id="pick-light" checked>' in both  # Light is the default download
     assert channel_page.with_light(both, tag=CANARY, packages=()) == page
 
 

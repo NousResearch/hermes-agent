@@ -45,6 +45,7 @@ _HERMES_CORE_TOOLS = [
     "clarify",
     "execute_code", "delegate_task",
     "cronjob_manage",
+    "goal_manage", "loop_manage", "heartbeat_manage",
     "kanban_show", "kanban_list",
     "kanban_complete", "kanban_block", "kanban_request_review",
     "kanban_request_changes",
@@ -135,6 +136,10 @@ TOOLSETS = {
         "Cronjob management tool - create, list, update, pause, resume, remove, and "
         "trigger scheduled tasks",
         ["cronjob_manage"],
+    ),
+    "automation": _ts(
+        "Per-chat goals, recurring loops and heartbeats",
+        ["goal_manage", "loop_manage", "heartbeat_manage"],
     ),
     "file": _ts(
         "File manipulation tools: read, write, patch (with fuzzy matching), and "

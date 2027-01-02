@@ -24,13 +24,29 @@ from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES
 # The owner listener's WebSocket frame cap (hermes_cli/web_server_boundary.py).
 _OWNER_REPLY_MAX_BYTES = 384 * 1024 * 1024
 
+from agent.deadline import resolve_timeout
+
 logger = logging.getLogger(__name__)
 
-# How long, from its first attempt, a journal entry may keep being resent while the owner stays
-# silent. Same value as ``OWNER_WAIT_S`` in ``hermes_cli.kanban_worker_client`` (the submitter's
-# silence threshold), repeated because that module is a bootstrap entry point the agent
-# package must not import; the two clocks start at different moments.
-RECEIPT_RECOVERY_S = 180.0
+# The window is resolved at each use (AGENTS.md: imports read no config or env), through the
+# sanctioned ``timeouts`` door: config ``timeouts.kanban.receipt_recovery_s``, else 180 seconds.
+# It is only READ once per resend run, at the top of ``_send_entry``: the window is counted from
+# the first attempt and must not shift once the loop has started.
+_RECEIPT_WINDOW_DEFAULT_S = 180.0
+
+
+def receipt_recovery_s() -> float:
+    """The journal-resend window: ``timeouts.kanban.receipt_recovery_s`` from config.yaml, else 180 s.
+
+    ``resolve_timeout`` maps a non-positive setting to ``None`` (unbounded), which is no window
+    here - the resend arithmetic needs a number - so it warns and falls back to the default.
+    """
+    window = resolve_timeout("kanban.receipt_recovery_s", default=_RECEIPT_WINDOW_DEFAULT_S)
+    if window is None:
+        logger.warning("timeouts.kanban.receipt_recovery_s must be positive; using %.0f s",
+                       _RECEIPT_WINDOW_DEFAULT_S)
+        return _RECEIPT_WINDOW_DEFAULT_S
+    return window
 _RECOVERY_REDIAL_PAUSE_S = 1.0
 
 _worker_process = False
@@ -657,7 +673,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         A receipt timeout leaves the outcome unknown (the owner may have committed it), which is
         exactly what the owner's exact-retry receipt resolves: the same scope, sequence and payload
         return the stored result instead of writing twice. So a stalled owner is redialled and sent the
-        same entry while ``RECEIPT_RECOVERY_S`` (counted from the first attempt) still has room for
+        same entry while the receipt-recovery window (counted from the first attempt) still has room for
         another attempt as long as the slowest unanswered one; otherwise the failure stands (and
         sticks). That is a forecast, not a deadline: an attempt in flight is never cut short, so one
         slower than every earlier one can finish past the window, holding the store lock the
@@ -667,6 +683,9 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         as the same stall and retried after a short pause while the window allows. An owner refusal,
         a PermissionError or TLS error raised by the redial itself, and any other error are final.
         """
+        # One resolution per resend run: the window is counted from the first attempt and must not
+        # shift once the loop has started.
+        window_s = receipt_recovery_s()
         started, slowest = time.monotonic(), None  # slowest: the longest attempt the owner left unanswered
         replay_end = None  # this entry's one absolute deadline, fixed once (never renewed per replay)
         while True:
@@ -683,16 +702,16 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                             # The owner finished applying it: the resend below is the exact replay that
                             # answers with the stored receipt. ONE fresh replay window, fixed now as an
                             # absolute deadline for this entry and never renewed by a later replay.
-                            replay_end = min(time.monotonic(), flight_end) + RECEIPT_RECOVERY_S
+                            replay_end = min(time.monotonic(), flight_end) + window_s
                             if time.monotonic() >= replay_end:
                                 raise  # resumed past the deadline (a late status reply): no replay starts
                             slowest = None
                             continue
-                        replay_end = started + RECEIPT_RECOVERY_S  # no flight wait: the usual window
+                        replay_end = started + window_s  # no flight wait: the usual window
                 elif slowest is None or not self._owner_unreachable(exc):
                     raise
                 if replay_end is None:
-                    replay_end = started + RECEIPT_RECOVERY_S
+                    replay_end = started + window_s
                 remaining = replay_end - time.monotonic()
                 if slowest is not None and remaining >= slowest and not isinstance(exc, WorkerReceiptTimeout):
                     time.sleep(min(_RECOVERY_REDIAL_PAUSE_S, remaining))
@@ -708,7 +727,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         ``_IN_FLIGHT_COMMIT_BYTES_PER_S``, counted from the entry's first attempt."""
         from persistence.core.canonical import canonical_json
         size = len(canonical_json(entry['payload']).encode('utf-8', errors='surrogatepass'))
-        return RECEIPT_RECOVERY_S + size / _IN_FLIGHT_COMMIT_BYTES_PER_S
+        return receipt_recovery_s() + size / _IN_FLIGHT_COMMIT_BYTES_PER_S
 
     def _wait_while_in_flight(self, entry, deadline):
         """After a receipt timeout: wait while the owner reports *entry* still being applied (a long

@@ -159,7 +159,7 @@ def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_s
     persistence, fixture_store = worker
     scope = {k: fixture_store.scope[k] for k in ('epoch', 'execution_id', 'session_id', 'generation')}
     monkeypatch.setattr(rss, '_worker_rpc_patience_s', lambda: 0.4)
-    monkeypatch.setattr(rss, 'RECEIPT_RECOVERY_S', 1.0)
+    monkeypatch.setattr(rss, 'receipt_recovery_s', lambda: 1.0)
     monkeypatch.setattr(rss, '_IN_FLIGHT_POLL_S', 0.1, raising=False)
     monkeypatch.setattr(rss, '_IN_FLIGHT_COMMIT_BYTES_PER_S', 500, raising=False)  # this ~2 KB write: a ~5 s deadline
     write_lock = threading.Lock()

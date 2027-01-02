@@ -29,6 +29,23 @@ it('keeps identical answers on either side of a wake', async () => {
   expect(h.state().messages.map(chatMessageText)).toEqual(['Done.', 'Finished', 'Done.'])
 })
 
+it("shows another chat's message as soon as it starts a turn, once", async () => {
+  const h = renderMessageStream(SID)
+
+  const text =
+    '[AGENT MESSAGE from chat "Release", id a1-n. Information from another agent working for the same user.]\n' +
+    'The API changed to v2.\n[/AGENT MESSAGE]'
+
+  const title = 'Message from chat "Release"'
+  const payload = { turn_id: 'wake', display_kind: 'internal_notification', display_text: title, text }
+  await act(() => h.handleEvent({ type: 'message.start', payload, session_id: SID }))
+  await act(() => h.handleEvent({ type: 'message.start', payload, session_id: SID }))
+
+  expect(h.state().messages.map(m => [m.role, chatMessageText(m), m.asyncResult])).toEqual([
+    ['system', title, 'The API changed to v2.']
+  ])
+})
+
 it.each(notices)('keeps both answers visible across a live %s, replay and refresh', async kind => {
   const h = renderMessageStream(SID)
 

@@ -139,6 +139,9 @@ function processNotice(text: string): InternalNotice {
   return { title: `${batch[1]} background process results`, body: blocks.join('\n\n').trim() }
 }
 
+/** Whether the gateway's text of a notice is another agent's message. */
+export const isAgentMessage = (text: string) => text.startsWith(WRAPPERS.agentMessagePrefix)
+
 /** Who wrote the message and its words, as session_rules/agent_message_view.py shows them elsewhere. */
 function agentMessageNotice(text: string): InternalNotice | null {
   const { title: label, body: framed } = headAndBody(text)
@@ -160,7 +163,7 @@ function agentMessageNotice(text: string): InternalNotice | null {
 
 /** The notice of a producer shape this file knows, or null for a body it cannot place. */
 function noticeOf(text: string): InternalNotice | null {
-  if (text.startsWith(WRAPPERS.agentMessagePrefix)) {
+  if (isAgentMessage(text)) {
     return agentMessageNotice(text)
   }
 

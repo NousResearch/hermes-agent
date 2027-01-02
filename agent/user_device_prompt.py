@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from agent.tool_snapshot import agent_tool_names
 from tools.user_device.descriptor import (
     DEVICE_TOOL_NAMES, agent_host_summary, agent_user_device, device_summary, device_tool_names)
 from hermes_cli.machine_facts import hardware_summary
@@ -62,8 +63,14 @@ def _machine_lines(machine: Mapping[str, Any]) -> list[str]:
     return [f"{line}; {known}" if known else line, *([f"  User's note: {note}"] if note else [])]
 
 
-def connected_machines_block(machines: tuple[Mapping[str, Any], ...]) -> str:
-    tools = ", ".join(DEVICE_TOOL_NAMES)
+def connected_machines_block(agent: Any) -> str | None:
+    machines = agent_machines(agent)
+    if not machines:
+        return None
+    available = set(agent_tool_names(agent))
+    tools = ", ".join(name for name in DEVICE_TOOL_NAMES if name in available)
+    if not tools:
+        return None
     lines = [
         CONNECTED_MACHINES_HEADER,
         f"You can also run tools with a `device` parameter ({tools}) on these saved SSH machines by passing "
@@ -76,14 +83,13 @@ def connected_machines_block(machines: tuple[Mapping[str, Any], ...]) -> str:
 
 
 def agent_user_device_block(agent: Any) -> str:
-    """The prompt block(s) for *agent*'s user device and enabled SSH machines; ``""`` when neither exists."""
+    """Describe the user's device and the SSH machines this agent can use."""
     device = agent_user_device(agent)
-    machines = agent_machines(agent)
     blocks = []
     if device:
         blocks.append(user_device_block(device))
-    if machines:
-        blocks.append(connected_machines_block(machines))
+    if machines := connected_machines_block(agent):
+        blocks.append(machines)
     return "\n\n".join(blocks)
 
 
@@ -113,9 +119,8 @@ def stored_prompt_matches_device(agent: Any, prompt: str) -> bool:
     this agent was built for (or none, when absent). New hardware facts or an edited note are for new
     chats: they never rebuild this one's cached prompt."""
     device = agent_user_device(agent)
-    machines = agent_machines(agent)
     u_block = user_device_block(device) if device else None
-    m_block = connected_machines_block(machines) if machines else None
+    m_block = connected_machines_block(agent)
     user_ok = _identity(_prompt_section(prompt, USER_DEVICE_HEADER)) == _identity(u_block)
     machines_ok = _identity(_prompt_section(prompt, CONNECTED_MACHINES_HEADER)) == _identity(m_block)
     return user_ok and machines_ok

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  $clarifyPicks,
   $clarifyRequest,
   $clarifyRequests,
   type ClarifyRequest,
@@ -9,7 +10,8 @@ import {
   normalizeChoices,
   normalizeQuestions,
   setClarifyRequest,
-  skipClarifyRequest
+  skipClarifyRequest,
+  updateClarifyPicks
 } from './clarify'
 import { $gateway } from './gateway'
 import { rememberServerRequest, resetServerRequestsForTests } from './server-requests'
@@ -74,6 +76,44 @@ describe('clarify store', () => {
 
     expect($clarifyRequests.get()['session-a']).toBeUndefined()
     expect($clarifyRequests.get()['session-b']?.requestId).toBe('other')
+  })
+})
+
+describe('updateClarifyPicks', () => {
+  const stage = (requestId: string) =>
+    updateClarifyPicks(requestId, current => ({
+      ...current,
+      staged: { q0: { choices: [], draft: `draft-${requestId}`, other: true } }
+    }))
+
+  afterEach(() => {
+    clearClarifyRequest()
+  })
+
+  it('keeps the picks of every parked request, however many others are staged after it', () => {
+    for (let i = 0; i < 40; i++) {
+      setClarifyRequest(clarify(`session-${i}`, `req-${i}`))
+      stage(`req-${i}`)
+    }
+
+    expect(Object.keys($clarifyPicks.get())).toHaveLength(40)
+    expect($clarifyPicks.get()['req-0']?.staged.q0?.draft).toBe('draft-req-0')
+  })
+
+  it('bounds the picks of requests that are no longer parked, oldest first', () => {
+    setClarifyRequest(clarify('session-open', 'req-open'))
+    stage('req-open')
+
+    for (let i = 0; i < 40; i++) {
+      stage(`gone-${i}`)
+    }
+
+    const kept = Object.keys($clarifyPicks.get())
+
+    expect(kept).toContain('req-open')
+    expect(kept).toContain('gone-39')
+    expect(kept).not.toContain('gone-0')
+    expect(kept.length).toBeLessThan(20)
   })
 })
 

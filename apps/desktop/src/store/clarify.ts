@@ -156,6 +156,56 @@ function settleClarify(request: ClarifyRequest, result: Record<string, unknown>)
   $settledClarifyResults.set({ ...$settledClarifyResults.get(), [request.requestId]: result })
 }
 
+/** What a card has staged for one open request (see `$clarifyPicks`). */
+export interface ClarifyPicks {
+  /** Locked answers the card already staged: qid → answer. */
+  seenLocks: Record<string, null | string>
+  staged: Record<string, { choices: string[]; draft: string; other: boolean }>
+}
+
+export const NO_CLARIFY_PICKS: ClarifyPicks = { seenLocks: {}, staged: {} }
+
+/** How many entries without a parked request are kept (see `updateClarifyPicks`). */
+const CLARIFY_ORPHAN_PICKS_KEPT = 16
+
+/**
+ * What each open request's card has staged, by request id. The card remounts
+ * while its request stays open (the early clarify projection gives way to the
+ * stored row once the transcript reconciles, a session switch re-renders it,
+ * an older history page regroups its turn), and two rows can render the same
+ * request for a moment. A pick belongs to the request, not to one mount. The
+ * entry is dropped when the request is answered here, on the card or from the
+ * composer, or skipped.
+ */
+export const $clarifyPicks = atom<Record<string, ClarifyPicks>>({})
+
+/**
+ * Requests answered elsewhere leave their entries behind, so only the newest of
+ * those are kept. A request still parked on any session is never evicted: its
+ * card can come back at any time and must find its picks.
+ */
+export function updateClarifyPicks(requestId: string, update: (current: ClarifyPicks) => ClarifyPicks): void {
+  const { [requestId]: current = NO_CLARIFY_PICKS, ...others } = $clarifyPicks.get()
+  const parked = new Set(Object.values($clarifyRequests.get()).map(request => request.requestId))
+  const orphans = Object.keys(others).filter(id => !parked.has(id))
+
+  for (const id of orphans.slice(0, -CLARIFY_ORPHAN_PICKS_KEPT)) {
+    delete others[id]
+  }
+
+  $clarifyPicks.set({ ...others, [requestId]: update(current) })
+}
+
+export function forgetClarifyPicks(requestId: string): void {
+  const picks = $clarifyPicks.get()
+
+  if (requestId in picks) {
+    const next = { ...picks }
+    delete next[requestId]
+    $clarifyPicks.set(next)
+  }
+}
+
 export function clearClarifyRequest(requestId?: string, sessionId?: string | null): void {
   const requests = $clarifyRequests.get()
 
@@ -191,6 +241,10 @@ export function clearClarifyRequest(requestId?: string, sessionId?: string | nul
 
   if (changed) {
     $clarifyRequests.set(next)
+  }
+
+  if (!requestId) {
+    $clarifyPicks.set({})
   }
 }
 
@@ -232,6 +286,7 @@ export function skipClarify(request: ClarifyRequest): void {
   // Clear first: the answer is already decided, and an in-flight RPC must not
   // leave a live card the user can answer a second time.
   clearClarifyRequest(request.requestId, request.sessionId)
+  forgetClarifyPicks(request.requestId)
 
   respondToServerRequest(request.requestId, {})
 
@@ -400,6 +455,11 @@ function lockTypedAnswer(request: ClarifyRequest, text: string): null | Promise<
               'clarify.lock',
               { answer, question_id: question.qid, request_id: request.requestId }
             )
+
+        // Only once the final run is through: a failed one brings the card back with its picks.
+        if (last) {
+          forgetClarifyPicks(request.requestId)
+        }
 
         if (reply.status === 'expired') {
           // The wait already ended; the tool's own result says how.

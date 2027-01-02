@@ -259,16 +259,20 @@ class TestCmdGuiOnABundle:
 
         return exit_info.value.code, builds, launches
 
-    def test_launches_the_bundle_and_builds_nothing(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("link", [None, "hermes://plugin/install?repo=owner/repo&enable=1"])
+    def test_launches_the_bundle_and_builds_nothing(self, tmp_path, monkeypatch, capsys, link):
         repo, launcher = _host_bundle(tmp_path)
-        code, builds, launches = self._run(monkeypatch, repo, self._args())
+        code, builds, launches = self._run(monkeypatch, repo, self._args(link=link))
 
         assert code == 0
         # THE regression: repo/apps/desktop/package.json exists in a bundle,
         # so the old probe fell through to npm ci + npm run pack (now pnpm) inside the
         # app's own signed resources.
         assert builds == []
-        assert launches == [[str(launcher)]]
+        expected = [str(launcher), link] if link else [str(launcher)]
+        assert launches == [expected]
+        if link:
+            assert link not in capsys.readouterr().out
 
     def test_a_non_setuid_helper_beside_a_working_userns_sandbox_is_bypassed(self, tmp_path, monkeypatch):
         """The probe passed with --disable-setuid-sandbox, so the real launch must carry it too."""

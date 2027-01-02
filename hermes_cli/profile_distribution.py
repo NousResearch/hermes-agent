@@ -105,6 +105,13 @@ class DistributionManifestError(DistributionError):
     """Malformed distribution metadata."""
 
 
+class NewerHermesRequired(DistributionManifestError, ValueError):
+    """Written for a later Hermes. Also a ValueError, which catalog callers catch. The text is fixed."""
+
+    def __init__(self, *_: object) -> None:
+        super().__init__("This agent needs a newer version of Hermes. Update Hermes first.")
+
+
 class PluginReviewRequired(DistributionError):
     """Required dependencies cannot be silently dropped by generic profile installs."""
 
@@ -118,40 +125,151 @@ class MarketplaceUpdateRequired(DistributionError):
 _DECLARATIONS = ("plugins", "connectors", "mcp_servers", "marketplace")
 
 
-def _declarations(data: dict, *, catalog: bool) -> dict[str, Any]:
+def _written_as_agent(data: dict) -> bool:
+    """Outside the catalog the setup groups may hold an author's own notes. An agent has a title and
+    toolsets under ``marketplace``. A newer format may not, but its number says what it is."""
+    market = data.get("marketplace")
+    if not isinstance(market, dict):
+        return False
+    from hermes_cli.distribution_manifest import newer_format
+
+    version, title, toolsets = data.get("manifest_version"), market.get("title"), market.get("toolsets")
+    return (type(version) is int and newer_format(version)
+            or bool(title and toolsets) and isinstance(title, str) and isinstance(toolsets, list))
+
+
+def _refuse_unread_setup(data: dict) -> None:
+    """A direct install would drop setup it cannot read and still report success. Asked only before
+    copying a package: a copy that is already installed stays readable."""
+    from hermes_cli.distribution_manifest import (
+        ENV_FIELDS, ConnectorRequirement, McpServerRequirement, UnknownFields,
+    )
+    from tools.toolsets import CONFIGURABLE_TOOLSETS, TOOLSETS, UNLISTED_TOOLSETS
+
+    found = UnknownFields()
+    found.refuse(data.get("connectors"), ConnectorRequirement.model_fields, "connectors")
+    found.refuse(data.get("mcp_servers"), McpServerRequirement.model_fields, "mcp_servers")
+    found.refuse(data.get("env_requires"), ENV_FIELDS, "env_requires")
+    # Outside the catalog a package may also name a toolset that no listed agent may have.
+    known = {name for name, *_ in CONFIGURABLE_TOOLSETS} | TOOLSETS.keys() | UNLISTED_TOOLSETS
+    if any(isinstance(name, str) and name not in known for name in data["marketplace"]["toolsets"]):
+        found.newer = True
+    found.settle()
+
+
+def _format_version(data: dict, *, catalog: bool, installing: bool, installed: bool = False) -> int:
+    """Refuse what only a newer Hermes reads, before any other field is parsed. An ``installed`` copy only
+    reports its number."""
+    if "manifest_version" not in data and not installing:
+        return 1
+    if not catalog and not _written_as_agent(data):
+        return 1  # An author's own number
+    from hermes_cli.distribution_manifest import manifest_version, newer_format
+
+    try:
+        version = manifest_version(data)
+    except ValueError as exc:
+        if installed:
+            return 1
+        raise DistributionManifestError(str(exc)) from None
+    if installed:
+        return version
+    if newer_format(version):
+        raise NewerHermesRequired()
+    spec = data.get("hermes_requires")
+    if installing and spec and not isinstance(spec, _CONTAINERS):
+        from hermes_cli.version_info import get_version_info
+        try:
+            current = _parse_semver(get_version_info().base_version)
+            clauses = parse_hermes_requires(str(spec))
+        except DistributionError:
+            return version  # check_hermes_requires reports it later
+        # Only a floor this Hermes is below. An upper limit keeps its own message.
+        if any(op in (">=", "==", ">") and current <= wanted and not _VERSION_OPS[op](current, wanted)
+               for op, _, wanted in clauses):
+            raise NewerHermesRequired()
+    return version
+
+
+def _installed_fields(data: dict, *, catalog: bool, newer: bool) -> dict:
+    """A copy on disk without the values outside the declaration groups that only a newer Hermes reads."""
+    from hermes_cli.distribution_manifest import ENV_FIELDS, validate_catalog_env
+
+    data, env = dict(data), data.get("env_requires")
+    if isinstance(env, list) and (catalog or newer):
+        env = [{k: v for k, v in row.items() if k in ENV_FIELDS} if isinstance(row, dict) else row for row in env]
+        data["env_requires"] = env
+    if newer:
+        for key in ("description", "hermes_requires", "author", "license"):
+            if isinstance(data.get(key), _CONTAINERS):
+                del data[key]
+        owned = data.get("distribution_owned")
+        if owned and not (isinstance(owned, list) and all(isinstance(path, str) for path in owned)):
+            del data["distribution_owned"]  # Unknown owner: without a list the package owns every file.
+        if not isinstance(env, list) or not all(isinstance(r, dict) and isinstance(r.get("name"), str) for r in env):
+            data.pop("env_requires", None)
+    if catalog:
+        try:
+            validate_catalog_env(data.get("env_requires", []))
+        except ValueError as exc:
+            if not newer:
+                raise DistributionManifestError(str(exc)) from None
+            del data["env_requires"]
+    return data
+
+
+def _declarations(data: dict, *, catalog: bool, strict: bool = False, installed: bool = False,
+                  newer: bool = False) -> dict[str, Any]:
     raw = {key: data[key] for key in _DECLARATIONS if key in data}
     if not catalog and not any(raw.values()):
         return {}  # Ordinary profile reads (including SOUL.md ownership) need no catalog models.
     from pydantic import ValidationError
-    from hermes_cli.distribution_manifest import DistributionDeclarations, validate_catalog_env
+    from hermes_cli.distribution_manifest import (
+        DistributionDeclarations, field_names, installed_declarations, parse_declarations,
+    )
 
+    if installed and not catalog and _written_as_agent(data):
+        return installed_declarations(raw, newer=newer, lenient=True)
     if not catalog:
         # Outside the catalog these keys were always free for an author's own notes. A group that is
         # not a declaration is dropped whole, so nothing it names is installed or listed.
-        groups = {}
+        groups, agent = {}, _written_as_agent(data)
         for key, value in raw.items():
-            with contextlib.suppress(ValidationError):
-                groups[key] = getattr(DistributionDeclarations.model_validate({key: value}), key)
+            try:
+                if agent and key in ("plugins", "marketplace"):
+                    # An addition from a later Hermes must not lose the plugins an agent requires.
+                    groups[key] = getattr(parse_declarations({}, {key: value}), key)
+                else:
+                    groups[key] = getattr(DistributionDeclarations.model_validate({key: value}), key)
+            except NewerHermesRequired:
+                raise
+            except ValidationError:
+                continue
+            except ValueError as exc:  # an unknown field whose value cannot be kept
+                if key == "plugins":
+                    raise DistributionManifestError(str(exc)) from None
         # Bare names are an author's notes, unless the package is written as an agent.
-        if not groups.get("marketplace") and not all(p.ref for p in groups.get("plugins", ())):
+        if not agent and not groups.get("marketplace") and not all(p.ref for p in groups.get("plugins", ())):
             del groups["plugins"]
         return groups
 
-    if data.keys() & {"pack", "plugin_pack", "plugin_packs"}:
+    if data.keys() & {"pack", "plugin_pack", "plugin_packs"} and not newer:
         raise DistributionManifestError("Declare plugins only in the top-level plugins list")
+    if strict and (unknown := data.keys() - {
+            name for name in DistributionManifest.__dataclass_fields__ if not name.startswith("_")}):
+        raise DistributionManifestError(f"Unknown field in {MANIFEST_FILENAME}: {field_names(unknown)}")
     try:
-        validate_catalog_env(data.get("env_requires", []))
-    except ValueError as exc:
-        raise DistributionManifestError(str(exc)) from exc
-
-    if "marketplace" in raw and not isinstance(raw["marketplace"], dict):
-        raise DistributionManifestError("marketplace must be a mapping")
-    try:
-        return dict(DistributionDeclarations.model_validate(raw))
+        if installed:
+            return installed_declarations(raw, newer=newer, lenient=newer)
+        return dict(parse_declarations(data, raw, strict=strict))
+    except NewerHermesRequired:
+        raise
     except ValidationError as exc:
         error = exc.errors(include_input=False, include_context=False)[0]
         field = error["loc"][0] if error["loc"] else "declarations"
         raise DistributionManifestError(f"Invalid distribution {field}: {error['msg']}") from None
+    except ValueError as exc:
+        raise DistributionManifestError(str(exc)) from exc
 
 
 def _validate_origin(catalog_id: str, source: str, revision: str, subdir: str) -> None:
@@ -269,14 +387,24 @@ class DistributionManifest:
     catalog_id: str = ""
     revision: str = ""
     subdir: str = ""
+    manifest_version: int = field(default=1, kw_only=True)
     # Keep an explicit [] distinct from an omitted group without adding fields to old files.
     _declared: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False, kw_only=True)
+    # An installed copy is read in part: never written back. ``_unread`` names the groups left out.
+    _installed: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unread: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False, kw_only=True)
 
     @classmethod
-    def from_dict(cls, data: Any, *, catalog: bool = False) -> DistributionManifest:
+    def from_dict(cls, data: Any, *, catalog: bool = False, strict: bool = False,
+                  installing: bool = False, installed: bool = False) -> DistributionManifest:
+        """``strict`` refuses unknown fields, for authors. ``installing`` also checks ``hermes_requires`` first.
+        ``installed`` is for a copy already on disk, never for a package: a newer Hermes may have written it, so
+        what this one cannot read is left out. Identity, ownership and provenance are still checked."""
         if not isinstance(data, dict):
             raise DistributionManifestError(f"{MANIFEST_FILENAME} must be a mapping, got {type(data).__name__}")
         _check_size(data)
+        version = _format_version(data, catalog=catalog or "catalog_id" in data, installing=installing,
+                                  installed=installed)
         name = _str(data, "name").strip()
         if not name:
             raise DistributionManifestError(f"{MANIFEST_FILENAME} missing 'name'")
@@ -285,6 +413,11 @@ class DistributionManifest:
         if catalog and any(key in data for key in ("catalog_id", "revision", "subdir")):
             _validate_origin(data.get("catalog_id", ""), data.get("source", ""),
                              data.get("revision", ""), data.get("subdir", ""))
+        newer = False
+        if installed:
+            from hermes_cli.distribution_manifest import newer_format
+            newer = newer_format(version)
+            data = _installed_fields(data, catalog=catalog, newer=newer)
         env_raw = data.get("env_requires") or []
         if not isinstance(env_raw, list):
             raise DistributionManifestError("env_requires must be a list")
@@ -293,7 +426,7 @@ class DistributionManifest:
             raise DistributionManifestError("distribution_owned must be a list")
         if catalog:
             _check_text(data)
-        groups = _declarations(data, catalog=catalog)
+        groups = _declarations(data, catalog=catalog, strict=strict, installed=installed, newer=newer)
         return cls(
             name=name, version=_str(data, "version", "0.1.0"), description=_str(data, "description"),
             hermes_requires=_str(data, "hermes_requires"), author=_str(data, "author"),
@@ -302,18 +435,31 @@ class DistributionManifest:
             source=_str(data, "source"), installed_at=_str(data, "installed_at"),
             catalog_id=_str(data, "catalog_id"), revision=_str(data, "revision") if catalog else "",
             subdir=_str(data, "subdir") if catalog else "",
-            _declared=frozenset(groups.keys() & data.keys()),
+            manifest_version=version, _declared=frozenset(groups.keys() & data.keys()), _installed=installed,
+            _unread=frozenset(key for key in _DECLARATIONS if installed and data.get(key) and key not in groups),
             **groups,
         )
 
+    @property
+    def unread_plugins(self) -> bool:
+        return "plugins" in self._unread
+
+    def lists_plugins(self, names: Sequence[str]) -> bool:
+        """Whether these are the receipt's plugin names. A list that only a newer Hermes reads names none
+        here, and the receipt already covers its bytes."""
+        return self.unread_plugins or tuple(sorted(p.name for p in self.plugins)) == tuple(names)
+
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"name": self.name, "version": self.version}
+        if self.manifest_version != 1:
+            out["manifest_version"] = self.manifest_version
         # Key order is the on-disk YAML order (write_manifest uses sort_keys=False).
         optional = (
             ("description", self.description), ("hermes_requires", self.hermes_requires),
             ("author", self.author), ("license", self.license),
             ("env_requires", [e.to_dict() for e in self.env_requires]),
-            ("plugins", [p.model_dump() for p in self.plugins]),
+            # Unknown fields stay on disk for the Hermes that understands them.
+            ("plugins", [{**p.model_dump(), **p.extra} for p in self.plugins]),
             ("connectors", [c.model_dump(exclude_unset=True) for c in self.connectors]),
             ("mcp_servers", [m.model_dump(exclude_unset=True) for m in self.mcp_servers]),
             ("distribution_owned", self.distribution_owned), ("source", self.source),
@@ -322,28 +468,40 @@ class DistributionManifest:
         )
         out.update((k, v) for k, v in optional if v or k in self._declared)
         if self.marketplace is not None:
-            out["marketplace"] = self.marketplace.model_dump(exclude_unset=True)
+            out["marketplace"] = {**self.marketplace.model_dump(exclude_unset=True), **self.marketplace.extra}
         return out
 
 
-def read_manifest(profile_dir: Path, *, catalog: bool = False) -> Optional[DistributionManifest]:
-    """Return the manifest, or None if absent. Use ``catalog=True`` for a reviewed
-    source to enforce setup declaration rules even without a marketplace section."""
+def _manifest_data(profile_dir: Path) -> Any:
+    """What the manifest file holds, or None if it is absent."""
     mf_path = profile_dir / MANIFEST_FILENAME
     if not mf_path.is_file():
         return None
     try:
-        data = yaml.safe_load(mf_path.read_text(encoding="utf-8-sig"))
+        return yaml.safe_load(mf_path.read_text(encoding="utf-8-sig")) or {}
     except YAML_READ_ERRORS as exc:
         # Parser diagnostics can include the offending YAML line, including credential values.
         raise DistributionManifestError(f"Failed to parse {mf_path}: {type(exc).__name__}") from None
-    return DistributionManifest.from_dict(data or {}, catalog=catalog)
+
+
+def read_manifest(profile_dir: Path, *, catalog: bool = False, strict: bool = False,
+                  installing: bool = False, installed: bool = False) -> Optional[DistributionManifest]:
+    """Return the manifest, or None if absent. Use ``catalog=True`` for a reviewed
+    source to enforce setup declaration rules even without a marketplace section, and
+    ``installed=True`` for a profile's own copy, which a newer Hermes may have written."""
+    data = _manifest_data(profile_dir)
+    if data is None:
+        return None
+    return DistributionManifest.from_dict(data, catalog=catalog, strict=strict, installing=installing,
+                                          installed=installed)
 
 
 def write_manifest(profile_dir: Path, manifest: DistributionManifest) -> Path:
     """Atomically write ``distribution.yaml``. A bare write_text() truncates before the dump
     lands and read_manifest() treats a missing/unparseable manifest as "not a distribution",
     so an interrupted install/update would silently demote the profile."""
+    if manifest._installed:
+        raise DistributionError("An installed manifest is read in part and cannot be written back")
     mf_path = profile_dir / MANIFEST_FILENAME
     from utils import atomic_yaml_write
 
@@ -519,13 +677,16 @@ def _plan_install(staged: Path, provenance: str, override_name: str | None, *,
     from hermes_cli.version_info import get_version_info
 
     _reject_distribution_symlinks(staged)
-    manifest = read_manifest(staged, catalog=bool(catalog_id))
-    if manifest is None:
+    data = _manifest_data(staged)
+    if data is None:
         raise DistributionError(
             f"No {MANIFEST_FILENAME} found at the distribution root — this source is not a Hermes distribution."
         )
+    manifest = DistributionManifest.from_dict(data, catalog=bool(catalog_id), installing=bool(catalog_id))
     if manifest.catalog_id:
         raise MarketplaceUpdateRequired("Use Agents Marketplace, not an installed copy, as the source.")
+    if not catalog_id and _written_as_agent(data):
+        _refuse_unread_setup(data)
     if catalog_id and manifest.name != catalog_id:
         raise DistributionManifestError("Distribution name does not match the catalog entry")
     check_hermes_requires(manifest.hermes_requires, get_version_info().base_version)  # fail fast
@@ -1184,7 +1345,7 @@ def update_distribution(
     substitute a generic update if the callback is absent or fails.
     """
     canon, target = _existing_profile(profile_name)
-    existing_manifest = read_manifest(target)
+    existing_manifest = read_manifest(target, installed=True)
     if existing_manifest is None:
         raise DistributionError(
             f"Profile '{canon}' is not a distribution (no {MANIFEST_FILENAME}). "
@@ -1213,5 +1374,5 @@ def update_distribution(
 
 def describe_distribution(profile_name: str) -> dict[str, Any]:
     """Return a structured view of a profile's distribution metadata ({} if not a distribution)."""
-    manifest = read_manifest(_existing_profile(profile_name)[1])
+    manifest = read_manifest(_existing_profile(profile_name)[1], installed=True)
     return {} if manifest is None else manifest.to_dict()

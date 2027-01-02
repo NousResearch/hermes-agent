@@ -35,6 +35,7 @@ from hermes_cli.agent_catalog import (
 from hermes_cli.config import DEFAULT_CONFIG, atomic_config_write, read_user_config_raw
 from hermes_cli.config_backend import ConfigBackendUnavailable, require_file_tooling
 from hermes_cli.config_model_section import _normalize_root_model_keys
+from hermes_cli.distribution_manifest import reviewed_plugin
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.marketplace import lifecycle, ownership, recall
 from hermes_cli.profile_distribution import DistributionManifest, InstallPlan
@@ -146,7 +147,7 @@ def _installed_starters(home: Path) -> list[dict[str, str]]:
         if not text or _has_yaml_alias(text):
             return []
         manifest = DistributionManifest.from_dict(
-            hermes_yaml.safe_load(text) or {}, catalog=True
+            hermes_yaml.safe_load(text) or {}, catalog=True, installed=True
         )
     except (
         *profile_distribution.YAML_READ_ERRORS,
@@ -278,6 +279,7 @@ def _reviewed_package(
     entry: AgentCatalogEntry,
 ) -> Generator[tuple[Path, AgentPackage, DistributionManifest | None], None, None]:
     """Keep the exact checkout alive from review through materialization."""
+    entry.require_supported()
     if config.is_managed():
         raise ValueError(
             "Agent installation is unavailable with managed configuration."
@@ -293,10 +295,8 @@ def _reviewed_package(
                 _inside(root, name).exists() for name in ("config.yaml", "mcp.json")
             ):
                 raise ValueError("Unreviewed configuration in the agent distribution.")
-            reviewed = [
-                p.model_dump(include={"name", "ref", "required"}) for p in pkg.plugins
-            ]
-            if [p.model_dump() for p in manifest.plugins] != reviewed:
+            reviewed = [reviewed_plugin(p) for p in pkg.plugins]
+            if [reviewed_plugin(p) for p in manifest.plugins] != reviewed:
                 raise ValueError(
                     "The agent's plugin requirements changed after review."
                 )

@@ -118,6 +118,7 @@ hermes skills uninstall <skill-name>
 | Skill | Description |
 |-------|-------------|
 | [**agentmail**](../user-guide/skills/optional/email/email-agentmail.md) | Use when an agent needs AgentMail CLI email inboxes. |
+| [**subscription-mail-triage**](../user-guide/skills/optional/email/email-subscription-mail-triage.md) | Sort paid subscriptions apart from newsletter mail, offline. |
 
 ## finance
 

@@ -2139,7 +2139,7 @@ def sanitize_env_file() -> int:
             return 0
         fixes = abs(len(sanitized) - len(original_lines)) or sum(
             1 for a, b in zip(original_lines, sanitized) if a != b)
-        _write_env_lines(env_path, sanitized, preserve_mode=_container_or_chmod_skipped())
+        _write_env_lines(env_path, sanitized, preserve_mode=bool(file_mode_manager(env_path)) or _container_or_chmod_skipped())
     invalidate_env_cache()
     return fixes
 

@@ -1,0 +1,27 @@
+name: authichain-keyai
+repo: https://github.com/undone0603/hermes-authichain-keyai
+sha: aa5115bfa84c0f795668938936bc22359d5cb7e5
+description: >-
+  AuthiChain Signal endpoint verifier and KeyAI three-tier egress gate with offline fixtures,
+  local hygiene scans, and redacted append-only audit/outbox logs. Defaults to airplane mode
+  with zero spend caps and blocks recognized external tools; only allowlisted read-only HTTPS
+  GET probes are supported when explicitly enabled. No payment signing, credential storage,
+  self-updating code, or Hermes core overrides; the plugin is not an OS-level network sandbox.
+maintainer: undone0603
+tier: community
+category: tools
+docs_url: https://github.com/undone0603/hermes-authichain-keyai#readme
+requires_hermes: ">=1.1.3"
+version: "0.1.0"
+capabilities:
+  provides_tools:
+    - signal_verify_endpoint
+    - keyai_status
+    - keyai_hygiene_scan
+    - keyai_outbox_list
+  provides_hooks:
+    - pre_tool_call
+    - post_tool_call
+    - transform_tool_result
+  provides_middleware: []
+  requires_env: []

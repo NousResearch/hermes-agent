@@ -8,12 +8,14 @@ and the PINNED_THRESHOLDS escape-hatch for read_file.
 from unittest.mock import patch
 
 
+from tools.mcp.models import _store
 from tools.results import (
     DEFAULT_BUDGET,
     DEFAULT_RESULT_SIZE_CHARS,
     PINNED_THRESHOLDS,
     BudgetConfig,
     budget_for_context_window,
+    enforce_turn_budget,
 )
 
 
@@ -175,3 +177,43 @@ class TestMcpPrefixThreshold:
         cfg = budget_for_context_window(16_384)  # scaled default < 50K
         assert cfg.default_result_size < 50_000
         assert cfg.resolve_threshold("mcp_tool") == cfg.default_result_size
+
+
+class TestConfiguredCaps:
+    """``tool_budget`` caps / ``unlimited_tools`` and ``mcp_servers.<name>.max_result_chars``."""
+
+    def test_user_caps_apply_and_still_scale_down_for_small_windows(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text(
+            "tool_budget:\n  default_result_size_chars: 400000\n  turn_budget_chars: 900000\n"
+            "  unlimited_tools: [search_code]\n  mcp_result_size_chars: oops\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        big, small = budget_for_context_window(None), budget_for_context_window(16_384)
+        assert (big.default_result_size, big.turn_budget) == (400_000, 900_000)
+        assert big.resolve_threshold("search_code") == float("inf")
+        assert big.mcp_result_size == DEFAULT_BUDGET.mcp_result_size  # a bad value keeps the default
+        assert small.default_result_size < DEFAULT_RESULT_SIZE_CHARS  # a raised cap never outgrows the window
+
+    def test_server_limit_follows_registration_not_name_shape(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text(
+            "mcp_servers:\n  code:\n    command: x\n    max_result_chars: 300000\n"
+            "  code_b:\n    command: y\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        # Both names start with ``mcp_code_``; only the tool ``code`` registered gets its limit.
+        monkeypatch.setattr(_store, "tool_server_names", {"mcp_code_search": "code", "mcp_code_b_search": "code_b"})
+        cfg = budget_for_context_window(None)
+        assert cfg.resolve_threshold("mcp_code_search") == 300_000
+        assert cfg.resolve_threshold("mcp_code_b_search") == cfg.mcp_result_size
+        # A small model's window still bounds the server's raised limit (#23767).
+        assert budget_for_context_window(16_384).resolve_threshold("mcp_code_search") < 300_000
+
+    def test_unlimited_tool_is_outside_the_turn_budget(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text("tool_budget:\n  unlimited_tools: [search_code]\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        cfg = budget_for_context_window(None)
+        whole = "x" * (cfg.turn_budget + 1)
+        rows = [{"role": "tool", "name": name, "tool_call_id": name, "content": content}
+                for name, content in (("search_code", whole), ("terminal", "small"))]
+        assert [row["content"] for row in enforce_turn_budget(rows, config=cfg)] == [whole, "small"]
+        # A tool that is not listed still spills at the same size.
+        rows = [{"role": "tool", "name": "other", "tool_call_id": "other", "content": whole}]
+        assert enforce_turn_budget(rows, config=cfg)[0]["content"] != whole

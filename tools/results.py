@@ -38,7 +38,7 @@ import shlex
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import PurePath
 from collections.abc import Iterable
@@ -78,26 +78,6 @@ DEFAULT_MCP_RESULT_SIZE_CHARS: int = 50_000
 MCP_TOOL_PREFIX: str = "mcp_"
 
 
-def _configured_mcp_result_size() -> int:
-    """Read ``tool_budget.mcp_result_size_chars`` via ``load_config_readonly`` (the
-    sanctioned path; raw config.yaml parsing outside owner modules is test-guarded).
-    Any error, missing key or non-positive value returns the built-in default.
-
-    The ``tool_budget:`` block name is shared with the wider configurable-caps proposal (#80508) so the two
-    can merge without a key rename.
-    """
-    try:
-        from hermes_cli.config import load_config_readonly
-        data = load_config_readonly()
-        block = data.get("tool_budget") if isinstance(data, dict) else None
-        raw = block.get("mcp_result_size_chars") if isinstance(block, dict) else None
-        if raw is not None and int(raw) > 0:
-            return int(raw)
-    except Exception:
-        pass
-    return DEFAULT_MCP_RESULT_SIZE_CHARS
-
-
 @dataclass(frozen=True)
 class BudgetConfig:
     """Immutable budget constants: per-result threshold (``resolve_threshold``),
@@ -107,7 +87,7 @@ class BudgetConfig:
     turn_budget: int = DEFAULT_TURN_BUDGET_CHARS
     preview_size: int = DEFAULT_PREVIEW_SIZE_CHARS
     mcp_result_size: int = DEFAULT_MCP_RESULT_SIZE_CHARS
-    tool_overrides: dict[str, int] = field(default_factory=dict)
+    tool_overrides: dict[str, int | float] = field(default_factory=dict)
 
     def resolve_threshold(self, tool_name: str) -> int | float:
         """Priority: pinned -> tool_overrides -> mcp_ prefix -> registry per-tool -> default.
@@ -144,6 +124,43 @@ _MIN_RESULT_SIZE_CHARS: int = 8_000
 _MIN_TURN_BUDGET_CHARS: int = 16_000
 
 
+def _configured_budget() -> BudgetConfig:
+    """The user's caps before window scaling, read per build via ``load_config_readonly`` (the
+    sanctioned path; raw config.yaml parsing outside owner modules is test-guarded). A value that is
+    not a positive number keeps its built-in default.
+
+    ``tool_budget.unlimited_tools`` names map to ``inf``. ``mcp_servers.<name>.max_result_chars`` maps
+    onto the tools that server registered, never the ``mcp__<server>__`` name shape, which two
+    servers can share.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly  # health: allow PLC0415 -- lazy like the other config readers here
+        data = load_config_readonly()
+    except Exception:  # health: allow BLE001 -- a broken config must never block a tool result
+        logger.debug("tool_budget: config unreadable, using built-in caps", exc_info=True)
+        return DEFAULT_BUDGET
+    block = data.get("tool_budget")
+    block = block if isinstance(block, dict) else {}
+    servers = data.get("mcp_servers")
+    limits = {name: limit for name, cfg in (servers.items() if isinstance(servers, dict) else ())
+              if isinstance(cfg, dict) and (limit := _coerce_int(cfg.get("max_result_chars"), 0, 1))}
+    overrides: dict[str, int | float] = {}
+    if limits:
+        from tools.mcp.models import _store  # health: allow PLC0415 -- only a configured server limit needs MCP state
+        with _store.lock:
+            overrides = {tool: limits[server] for tool, server in _store.tool_server_names.items() if server in limits}
+    unlimited = block.get("unlimited_tools")
+    overrides.update({name.strip(): float("inf") for name in (unlimited if isinstance(unlimited, list) else ())
+                      if isinstance(name, str)})
+    caps = BudgetConfig(
+        default_result_size=_coerce_positive_int(block.get("default_result_size_chars"), DEFAULT_RESULT_SIZE_CHARS),
+        turn_budget=_coerce_positive_int(block.get("turn_budget_chars"), DEFAULT_TURN_BUDGET_CHARS),
+        mcp_result_size=_coerce_positive_int(block.get("mcp_result_size_chars"), DEFAULT_MCP_RESULT_SIZE_CHARS),
+        tool_overrides=overrides,
+    )
+    return DEFAULT_BUDGET if caps == DEFAULT_BUDGET else caps
+
+
 def budget_for_context_window(context_length: int | None) -> BudgetConfig:
     """Return a BudgetConfig scaled to the model's context window: the fixed
     defaults suit 200K+ models but on 65K one result/turn can fill the window.
@@ -153,19 +170,21 @@ def budget_for_context_window(context_length: int | None) -> BudgetConfig:
     The fixed defaults (100K result / 200K turn chars) are correct for large (200K+ token) models but blind
     to small ones: on a 65K-token model a single tool result persisted at the 100K-char threshold, or a
     200K-char turn budget (~50K tokens), can by itself approach or exceed the whole window and force an
-    oversized request (#23767).
+    oversized request (#23767). A cap the user raised is bounded by the window the same way; only an
+    ``unlimited_tools`` entry is not.
     """
-    mcp_result_size = _configured_mcp_result_size()
+    caps = _configured_budget()
     if not context_length or context_length <= 0:
-        if mcp_result_size == DEFAULT_MCP_RESULT_SIZE_CHARS:
-            return DEFAULT_BUDGET
-        return BudgetConfig(mcp_result_size=mcp_result_size)
+        return caps
     window_chars = context_length * _CHARS_PER_TOKEN
-    return BudgetConfig(
-        default_result_size=max(_MIN_RESULT_SIZE_CHARS, min(int(window_chars * _PER_RESULT_WINDOW_FRACTION), DEFAULT_RESULT_SIZE_CHARS)),
-        turn_budget=max(_MIN_TURN_BUDGET_CHARS, min(int(window_chars * _PER_TURN_WINDOW_FRACTION), DEFAULT_TURN_BUDGET_CHARS)),
-        preview_size=DEFAULT_PREVIEW_SIZE_CHARS,
-        mcp_result_size=mcp_result_size,
+    window_result = max(_MIN_RESULT_SIZE_CHARS, int(window_chars * _PER_RESULT_WINDOW_FRACTION))
+    window_turn = max(_MIN_TURN_BUDGET_CHARS, int(window_chars * _PER_TURN_WINDOW_FRACTION))
+    return replace(
+        caps,
+        default_result_size=min(window_result, caps.default_result_size),
+        turn_budget=min(window_turn, caps.turn_budget),
+        tool_overrides={name: cap if cap == float("inf") else min(cap, window_result)
+                        for name, cap in caps.tool_overrides.items()},
     )
 
 
@@ -1433,11 +1452,13 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
     text characters and spills its largest text part; its images stay inline."""
     # skill_view loads whole (see PINNED_THRESHOLDS) and is outside this budget entirely: counting it
     # would spill every other result in the batch, however small, to make room it can never free.
-    sizes = [0 if msg.get("name") == "skill_view" else _content_text_size(msg.get("content", ""))
+    # A tool the user listed in ``unlimited_tools`` gets the same treatment.
+    exempt = {"skill_view", *(name for name, cap in config.tool_overrides.items() if cap == float("inf"))}
+    sizes = [0 if msg.get("name") in exempt else _content_text_size(msg.get("content", ""))
              for msg in tool_messages]
     total_size = sum(sizes)
     candidates = [(i, size) for i, size in enumerate(sizes)
-                  if tool_messages[i].get("name") != "skill_view"
+                  if tool_messages[i].get("name") not in exempt
                   and (isinstance(tool_messages[i].get("content"), list)
                        or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", ""))]
     if total_size <= config.turn_budget:

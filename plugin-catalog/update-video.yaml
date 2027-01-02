@@ -1,0 +1,34 @@
+name: update-video
+title: Update Video
+repo: https://github.com/mojomast/hermes-update-video
+sha: e2938d220502bd3b3a72ae8d414f290047542018
+subdir: ""
+description: >-
+  A short, silent, looping clip for the Hermes Desktop "Updating Hermes"
+  window. It plays above the loader while an update runs, and under reduced
+  motion it shows a still frame instead. The plugin ships only media: a VP9
+  WebM, an H.264 MP4 and a poster JPEG under updater-video/, which the core
+  desktop update hand-off reads from disk. It needs core support from
+  NousResearch/hermes-agent#165662; until that is merged and released,
+  installing it has no effect. Remove the plugin to turn the clip off.
+  Disclosure: no tools, hooks, middleware, skills or settings, no code that
+  runs at update time, no network, no subprocesses, no background threads,
+  no credentials, no telemetry, no self-update.
+maintainer: mojomast
+tier: community
+category: desktop
+docs_url: https://github.com/mojomast/hermes-update-video#readme
+version: "0.1.0"
+image: https://raw.githubusercontent.com/mojomast/hermes-update-video/e2938d220502bd3b3a72ae8d414f290047542018/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/mojomast/hermes-update-video/e2938d220502bd3b3a72ae8d414f290047542018/docs/screenshots/updater-window-dark.png
+readme: true
+platforms: []
+known_issues:
+  - "Has no effect until NousResearch/hermes-agent#165662 (plugin-supplied updater video) is merged and in a Hermes release."
+  - "The Windows fallback card and the macOS native panel paths are untested; the browser update window is tested on Linux."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

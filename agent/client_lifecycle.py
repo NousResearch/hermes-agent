@@ -392,6 +392,35 @@ class ClientLifecycleMixin:
         except Exception as exc:
             logger.debug("Shared OpenAI client retire failed (%s) %s error=%s", reason, self._client_log_context(), exc)
 
+    def _close_shared_anthropic_client(self, client: Any, *, reason: str) -> None:
+        """Hard-close the shared native Anthropic SDK client (agent teardown): force-close TCP sockets, then SDK close."""
+        if client is None:
+            return
+        ctx = self._anthropic_log_context()
+        force_closed = self._force_close_tcp_sockets(client)
+        try:
+            client.close()
+            logger.info("Anthropic client closed (%s, shared=True, tcp_force_closed=%d) %s", reason, force_closed, ctx)
+        except Exception:
+            logger.debug("Anthropic client close failed (%s, shared=True) %s", reason, ctx, exc_info=True)
+
+    def _retire_shared_anthropic_client(self, client: Any, *, reason: str) -> None:
+        """Ownership-safe retirement of the shared Anthropic client (cache eviction): ``shutdown()`` sockets only, FDs to GC.
+
+        Same reasoning as :meth:`_retire_shared_openai_client`: eviction runs on the gateway memory-manager thread,
+        and a hard close there can release an fd another thread still holds in an SSL BIO (#29507/#70773).
+        """
+        if client is None:
+            return
+        try:
+            shutdown_count = self._force_close_tcp_sockets(client)
+            logger.info(
+                "Shared Anthropic client retired (%s, tcp_shutdown=%d, fd_release=deferred_to_gc) %s",
+                reason, shutdown_count, self._anthropic_log_context(),
+            )
+        except Exception:
+            logger.debug("Shared Anthropic client retire failed (%s) %s", reason, self._anthropic_log_context(), exc_info=True)
+
     def _drain_transports_after_abandonment(self, *, reason: str) -> int:
         """FD-safe transport drain for an abandoned (timed-out) worker; returns sockets shut down.
 

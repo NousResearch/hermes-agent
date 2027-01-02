@@ -1021,6 +1021,7 @@ class AIAgent(
         # Retire (don't hard-close) the shared client: eviction runs on the gateway memory-manager thread,
         # and a cross-thread close can release TLS FDs under a still-unwinding worker.
         _quietly(self._drop_shared_client, lambda c: self._retire_shared_openai_client(c, reason="cache_evict"))
+        _quietly(self._drop_shared_anthropic_client, lambda c: self._retire_shared_anthropic_client(c, reason="cache_evict"))
         self._close_request_clients("cache_evict")
         # The Codex app-server child is an LLM client, not session tool state: the evicted instance is popped
         # from the cache and a rebuilt agent spawns its own child, so an unclosed one leaks for the gateway's life.
@@ -1045,12 +1046,24 @@ class AIAgent(
         session_messages = getattr(self, "_session_messages", None)
         _quietly(self.shutdown_memory_provider, session_messages if isinstance(session_messages, list) else None)
         from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming
-        _quietly(cancel_prompt_cache_warming, self, "agent_close")
+        try:
+            warming_in_flight = bool(cancel_prompt_cache_warming(self, "agent_close"))
+        except Exception:  # health: allow BLE001 -- a warmer failure must never block agent teardown
+            warming_in_flight = False
         self._close_task_resources(getattr(self, "session_id", None) or "")
         self._close_active_children(soft=False)
         from agent.compaction.modes.prepared import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
+        if warming_in_flight:
+            # The prompt-cache warmer's timer thread may still be inside a keep-alive send on this
+            # client: retire it (shut pooled sockets down, defer FDs to GC) instead of hard-closing
+            # under a live send, the same rule eviction follows.
+            _quietly(self._drop_shared_anthropic_client,
+                      lambda c: self._retire_shared_anthropic_client(c, reason="agent_close_in_flight"))
+        else:
+            _quietly(self._drop_shared_anthropic_client,
+                      lambda c: self._close_shared_anthropic_client(c, reason="agent_close"))
         self._close_request_clients("agent_close")
         _quietly(self._close_retired_wire_clients)
         _quietly(self._close_codex_session)
@@ -1099,6 +1112,17 @@ class AIAgent(
             retire_moa_facade(self, client, None)
             close_fn(client)
             self.client = None
+
+    def _drop_shared_anthropic_client(self, close_fn: Callable[[Any], None]) -> None:
+        """Hand the shared native Anthropic SDK client to ``close_fn`` and clear the attribute.
+
+        The attribute is cleared BEFORE close_fn so a concurrent reader can't grab a half-closed client and
+        a raising close can't strand a dead client on the agent.
+        """
+        anthropic_client = getattr(self, "_anthropic_client", None)
+        if anthropic_client is not None:
+            self._anthropic_client = None
+            close_fn(anthropic_client)
 
     def _close_request_clients(self, reason: str) -> None:
         """Drop the cached per-request wire clients (reused across sequential LLM calls)."""

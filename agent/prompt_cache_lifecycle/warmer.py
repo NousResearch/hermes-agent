@@ -488,16 +488,34 @@ class PromptCacheWarmer:
         request or turn end) is routine and logs at INFO only when the run sent refreshes."""
         with self._lock:
             run = self._clear_run()
-            sent = run.warm_count if run else 0
-            routine = lifecycle and not sent
-            if not routine and reason != self._logged_reason:
-                logger.info("%sprompt cache warming stopped: %s (refreshes=%d, spent=$%.4f)",
-                            self._prefix(), reason, sent, run.budget.spent_usd if run else 0.0)
-                self._logged_reason = reason
-            elif routine:
-                logger.debug("%sprompt cache warming ended: %s", self._prefix(), reason)
-            self._inactive_reason = reason
+            self._log_stop(run, reason, lifecycle=lifecycle)
         return reason
+
+    def cancel_and_report_in_flight(self, reason: str = "inactive") -> bool:
+        """Cancel warming and report whether an admitted keep-alive request may still be in flight.
+
+        The cancel and the check are one step under the lock :meth:`_admit` takes: a refresh was
+        either already admitted (``run.refreshing``) and may still hold the agent's shared client,
+        or it will see the run cleared and send nothing. A caller that owns the client's hard close
+        must retire it (shut pooled sockets down, defer FDs to GC) instead while this is ``True``.
+        """
+        with self._lock:
+            run = self._clear_run()
+            in_flight = run is not None and run.refreshing
+            self._log_stop(run, reason, lifecycle=True)
+        return in_flight
+
+    def _log_stop(self, run: Optional[_Run], reason: str, *, lifecycle: bool) -> None:
+        """Log why warming stopped (caller holds ``self._lock``)."""
+        sent = run.warm_count if run else 0
+        routine = lifecycle and not sent
+        if not routine and reason != self._logged_reason:
+            logger.info("%sprompt cache warming stopped: %s (refreshes=%d, spent=$%.4f)",
+                        self._prefix(), reason, sent, run.budget.spent_usd if run else 0.0)
+            self._logged_reason = reason
+        elif routine:
+            logger.debug("%sprompt cache warming ended: %s", self._prefix(), reason)
+        self._inactive_reason = reason
 
     def _stop_if_current(self, run: _Run, reason: str) -> None:
         """Timer-thread stop: never cancels a newer run the loop armed during the warm call."""
@@ -1261,7 +1279,13 @@ def end_turn_prompt_cache_warming(agent: Any) -> None:
         warmer.end_turn()
 
 
-def cancel_prompt_cache_warming(agent: Any, reason: str = "inactive") -> None:
+def cancel_prompt_cache_warming(agent: Any, reason: str = "inactive") -> bool:
+    """Cancel warming; report whether an admitted keep-alive send may still hold the agent's client."""
     warmer = getattr(agent, "_prompt_cache_warmer", None)
-    if warmer is not None:
-        warmer.cancel(reason)
+    if warmer is None:
+        return False
+    report = getattr(warmer, "cancel_and_report_in_flight", None)
+    if callable(report):
+        return bool(report(reason))
+    warmer.cancel(reason)
+    return False

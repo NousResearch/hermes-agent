@@ -613,6 +613,7 @@ def _dispatch_background(batch: _Batch) -> str:
     dispatched: list[tuple[_Batch, str]] = []
     inline_results: list[dict] = []
     unwithdrawn: list[str] = []
+    deferred: list[_Batch] = []
     start = 0
     while start < len(units):
         # Registration publishes the whole round as running, so a turn stop from then on must miss its children;
@@ -630,21 +631,46 @@ def _dispatch_background(batch: _Batch) -> str:
         if fallback is None:
             break
         # Later units are still attached to the parent, so a stop during this inline run reaches them as well;
-        # they register again only once it ends.
-        inline_results.extend(_run_inline_unit(batch, units[fallback], call_task_indexes, routing))
+        # they register again only once it ends. A unit that waits for a task would hold this thread before that task
+        # was offered, so it runs after the others.
+        if _waits(units[fallback]):
+            deferred.append(units[fallback])
+        else:
+            inline_results.extend(_run_inline_unit(batch, units[fallback], call_task_indexes, routing))
         start = fallback + 1
         if unwithdrawn:
             # A later unit may still hold its row, so a new registration round would refuse it: run the rest inline.
             logger.warning("delegate_task: could not withdraw unit(s) %s; running the remaining %d unit(s) inline.",
                            ", ".join(unwithdrawn), len(units) - start)
+            ready: list[_Batch] = []
             for unit in units[start:]:
+                (deferred if _waits(unit) else ready).append(unit)
+            for unit in ready:
                 inline_results.extend(_run_inline_unit(batch, unit, call_task_indexes, routing,
                                                        record=unit.unit_id not in unwithdrawn))
             break
+    inline_results.extend(_run_deferred_units(batch, deferred, call_task_indexes, routing, unwithdrawn))
     payload = _dispatched_payload(batch, dispatched)
     if inline_results:
         payload["inline_results"] = inline_results
     return json.dumps(payload, ensure_ascii=False)
+
+def _waits(unit: _Batch) -> bool:
+    return any(after.pending_of(child) for _, _, child in unit.children)
+
+
+def _run_deferred_units(batch: _Batch, units: list[_Batch], call_task_indexes: Optional[list[int]], routing: dict,
+                        unwithdrawn: list[str]) -> list:
+    """Run the inline units that wait for other tasks, side by side: they may wait for each other."""
+    if not units:
+        return []
+    from agent.daemon_pool import DaemonThreadPoolExecutor
+    with DaemonThreadPoolExecutor(max_workers=len(units)) as pool:
+        runs = [pool.submit(contextvars.copy_context().run, partial(
+            _run_inline_unit, batch, unit, call_task_indexes, routing, record=unit.unit_id not in unwithdrawn))
+            for unit in units]
+        return [entry for run in runs for entry in run.result()]
+
 
 def _run_inline_unit(batch: _Batch, unit: _Batch, call_task_indexes: Optional[list[int]], routing: dict, *,
                      record: bool = True) -> list:

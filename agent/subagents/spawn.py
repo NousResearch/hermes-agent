@@ -31,6 +31,7 @@ from agent.subagents import config as delegate_tool_config
 from agent.subagents.auto_resume import refuse_waiting_duplicates
 from agent.subagents.dispatch_receipts import admit
 from agent.subagents import after, shared_start
+from agent.subagents.resumable import release_unstarted
 from agent.subagents import live_log  # called through its owner so a rebinding of live_log.create_live_transcripts applies
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
@@ -487,7 +488,22 @@ def _run_single_child(
       truncated   == (exit_reason == "max_iterations").
 
     * ``"completed"``       — normal finish. See #97655.
+
+    However it ends, the tasks that wait for this child (``after``) are told: plugins call this outside a batch.
     """
+    try:
+        entry = _run_child(task_index, goal, child, parent_agent, owner_session_id=owner_session_id,
+                           owner_transport=owner_transport, owner_session_record=owner_session_record)
+    except BaseException as exc:
+        after.publish(child, {"status": "error", "error": str(exc)})
+        raise
+    after.publish(child, entry)
+    return entry
+
+
+def _run_child(task_index: int, goal: str, child: Any, parent_agent: Any, *, owner_session_id: Optional[str],
+               owner_transport: Any, owner_session_record: Any) -> dict[str, Any]:
+    """The run itself, from the queued start to the child's teardown."""
     child_progress_cb = getattr(child, "tool_progress_callback", None)
     # Queued -> starting is linearized against stop by id BEFORE any acquisition: a stop that already landed keeps
     # this run from starting; one landing after this claim is no longer promised "never starts".
@@ -508,7 +524,6 @@ def _run_single_child(
         )
     except BaseException as exc:
         # Nothing below runs, so a continued child's durable claim is handed back here.
-        from agent.subagents.resumable import release_unstarted
         if child_pool is not None and leased_cred_id is not None:
             with _quiet("Failed to release credential lease: %s"):
                 child_pool.release_lease(leased_cred_id)

@@ -271,3 +271,126 @@ def test_a_task_can_wait_for_a_continued_subagent(tmp_path, monkeypatch):
             release.set()
         srv.wait_for_requests(3)
     assert "CONTINUED-RESULT" in _first_turn(srv.main_requests()[2])
+
+
+def _waiting_child(entry_source, **attrs):
+    """A child that waits for *entry_source* and has nothing else."""
+    from types import SimpleNamespace
+
+    from agent.subagents import after
+
+    child = SimpleNamespace(_delegate_context=None, _delegate_profile_home=None, session_id="waiting", **attrs)
+    child._delegate_after = after.Waiting([after.Source("task 0 (x)", entry_source._delegate_outcome)])
+    return child
+
+
+def test_a_report_reaches_the_waiting_task_as_the_source_gave_it():
+    from types import SimpleNamespace
+
+    from agent.subagents import after
+    from agent.subagents.receipts import mark_shared_workspace
+
+    source = SimpleNamespace()
+    after.track(source)
+    entry = {"status": "completed", "summary": "THE-WHOLE-REPORT", "checks": {"runs": [{"command": "pytest", "current": True}]}}
+    after.publish(source, entry)
+    entry["summary"] = "cut for the parent"  # what the call's own finalizing does to the entry it returns
+    mark_shared_workspace([entry, {"checks": {}}])
+    child = _waiting_child(source)
+    assert after.wait(child) is None
+    assert "THE-WHOLE-REPORT" in child._delegate_context and '"current": true' in child._delegate_context
+
+
+def test_an_oversized_report_is_saved_in_the_waiting_childs_profile(tmp_path):
+    from types import SimpleNamespace
+
+    from agent.subagents import after
+
+    home = tmp_path / "other-home"
+    home.mkdir()
+    (home / "config.yaml").write_text("delegation:\n  max_summary_chars: 3000\n", encoding="utf-8")
+    source = SimpleNamespace()
+    after.track(source)
+    after.publish(source, {"status": "completed", "summary": "line of the report\n" * 1000, "task_index": 0})
+    child = _waiting_child(source)
+    child._delegate_profile_home = str(home)
+    assert after.wait(child) is None
+    saved = list(home.rglob("subagent-summary-*.txt"))
+    assert len(saved) == 1 and str(saved[0]) in child._delegate_context
+    assert len(child._delegate_context) < 6000
+
+
+@pytest.mark.parametrize("how", ["single", "lifecycle", "crash", "stopped"])
+def test_every_way_to_run_a_child_reports_its_end_to_the_tasks_that_wait(tmp_path, monkeypatch, how):
+    """Plugins run children outside a batch; the report they publish is the whole one."""
+    from agent.subagents import after, config, results, spawn
+    from agent.subagents.child_run import _ChildRun
+
+    report = "\n".join(f"Finding {i}: module {i * 7} needs attention." for i in range(400))
+    load = config._load_config
+    with _parent(lambda record: Text(report), tmp_path, "delegation:\n  max_summary_chars: 3000\n") as (parent, _):
+        assert load()["max_summary_chars"] == 3000
+        child = spawn._build_child_agent(
+            task_index=0, goal="a plugin's own task", context=None, toolsets=None, model=None, max_iterations=5,
+            task_count=1, parent_agent=parent)
+        after.track(child)
+        if how == "crash":
+            monkeypatch.setattr(_ChildRun, "cleanup", lambda self, **kw: (_ for _ in ()).throw(RuntimeError("cleanup broke")))
+            with pytest.raises(RuntimeError):
+                spawn._run_single_child(0, "a plugin's own task", child, parent)
+        elif how == "stopped":
+            monkeypatch.setattr(spawn, "_claim_queued_start", lambda *args: False)
+            spawn._run_single_child(0, "a plugin's own task", child, parent)
+        elif how == "single":
+            spawn._run_single_child(0, "a plugin's own task", child, parent)
+        else:
+            results._run_child_lifecycle(0, "a plugin's own task", child, parent)
+        outcome = child._delegate_outcome
+    assert outcome.settled.is_set()
+    expected = {"single": "completed", "lifecycle": "completed", "crash": "error", "stopped": "cancelled"}[how]
+    assert outcome.entry["status"] == expected
+    if expected == "completed":
+        assert outcome.entry["summary"].strip() == report.strip()
+
+
+@pytest.mark.parametrize("withdrawn", [True, False])
+def test_an_inline_fallback_runs_waiting_tasks_after_what_they_wait_for(tmp_path, monkeypatch, withdrawn):
+    """Task 1 and 2 are refused by the scheduler; 1 waits for 2, and 2 for 3, which was not offered yet."""
+    from agent.subagents import background, batch
+    from agent.subagents.spawn import delegate_task
+    from gateway import session_context
+
+    monkeypatch.setattr(session_context, "async_delivery_supported", lambda: True)
+    hand_off, offers, returned = batch._hand_off, [], threading.Event()
+
+    def refusing(call, fields, registration, unit):
+        offers.append(unit.children[0][0])
+        if unit.children[0][0] in (1, 2):
+            return {"status": "rejected", "error": "Failed to schedule async delegation batch: boom"}
+        return hand_off(call, fields, registration, unit)
+
+    monkeypatch.setattr(batch, "_hand_off", refusing)
+    if not withdrawn:
+        drop = background._drop_unsubmitted
+        monkeypatch.setattr(background, "_drop_unsubmitted", lambda *a, **kw: drop(*a, **kw) and False)
+    extra = "delegation:\n  independent_completions: true\n  max_concurrent_children: 8\n"
+    out = {}
+    with _parent(lambda record: Text(f"REPORT of {_goal(record['body'])}"), tmp_path, extra) as (parent, srv):
+        tasks = [{"goal": "zero works alone"}, {"goal": "one is last", "after": ["2"]},
+                 {"goal": "two is third", "after": ["3"]}, {"goal": "three is a source"}]
+
+        def call():
+            out.update(json.loads(delegate_task(tasks=tasks, background=True, parent_agent=parent)))
+            returned.set()
+
+        from tools.context import propagate_context_to_thread
+        threading.Thread(target=propagate_context_to_thread(call), daemon=True).start()
+        try:
+            assert returned.wait(30), f"the parent's turn is blocked; offered {offers}"
+        finally:
+            for child in list(parent._active_children):
+                child.interrupt("test over")
+        wait_until(lambda: background.active_count() == 0, timeout=30)
+        goals = [_goal(r) for r in srv.main_requests()]
+    assert [r["status"] for r in out["inline_results"] if r["task_index"] in (1, 2)] == ["completed"] * 2
+    assert goals.index("three is a source") < goals.index("two is third") < goals.index("one is last")

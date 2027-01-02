@@ -13,6 +13,7 @@ task waits for never finds the slots held by tasks that wait for it.
 
 from __future__ import annotations
 
+import copy
 import json
 import threading
 import time
@@ -77,10 +78,11 @@ def holds_slot(children: tuple) -> bool:
 
 
 def publish(child: Any, entry: dict[str, Any]) -> None:
-    """Record how *child* ended for the tasks that wait for it. The first report stands."""
+    """Record how *child* ended for the tasks that wait for it. The first report stands, as a copy: the caller's entry
+    is cut down for the parent afterwards."""
     outcome = getattr(child, "_delegate_outcome", None)
     if isinstance(outcome, Outcome) and not outcome.settled.is_set():
-        outcome.entry = entry
+        outcome.entry = copy.deepcopy(entry)
         outcome.settled.set()
 
 
@@ -193,8 +195,10 @@ def _results(sources: list[Source], child: Any) -> str:
     """The sources' reports, framed like the ones a parent receives: information, never the user's words."""
     from agent.completion_notices.rendering import _frame_subagent_text
     from agent.subagents.results import _apply_summary_budget
+    from agent.subagents.routes import child_profile_scope
     entries = [dict(s.outcome.entry) for s in sources]
-    _apply_summary_budget(entries, child)  # an oversized report is trimmed with a pointer to the whole text
+    with child_profile_scope(child):  # its limits, and its own copy of a report too long for them
+        _apply_summary_budget(entries, child)
     parts = ["RESULTS OF THE TASKS THIS ONE WAITED FOR:"]
     for source, entry in zip(sources, entries):
         facts = {k: entry[k] for k in ("checks", "worktree") if entry.get(k)}

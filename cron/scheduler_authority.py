@@ -5,6 +5,10 @@ import json
 import uuid
 from typing import Any
 
+from cron import scheduler_gateway_gate
+from cron.constants import is_recurring
+from cron.execution_identity import current_cron_execution
+
 
 class CronExecutionUnknown(RuntimeError):
     """The owner may have accepted this fire; never book it as failed or re-fire."""
@@ -73,6 +77,30 @@ def _lift_pause(job_id, pause):
             pass
 
 
+def _can_defer(record: dict) -> bool:
+    """A missing admission rules out a gateway turn, not side effects of the firer's script."""
+    prepared = record.get('prepared')
+    return record.get('receipt') is None and (
+        prepared is None or isinstance(prepared, dict) and prepared.get('prerun_script') is None)
+
+
+def _note_drain_refusal(job, exc):
+    """Only a definite refusal can give a scheduled occurrence back to the ticker."""
+    from hermes_cli.gateway_client import GatewayRPCError, GatewayUnavailableError
+    from persistence.core.errors import AuthorityRefusal
+
+    draining = (
+        isinstance(exc, GatewayUnavailableError) and exc.state == 'draining'
+        or isinstance(exc, (AuthorityRefusal, GatewayRPCError)) and str(exc) == 'runtime_draining'
+    )
+    if not draining or not is_recurring(job) or not job.get('fire_claim'):
+        return
+    fire = current_cron_execution()
+    if (fire and fire.source == 'builtin' and fire.scheduled_instant
+            and fire.execution_id == job.get('execution_id') and fire.job_id == job['id']):
+        job['_drain_refused_slot'] = fire.scheduled_instant
+
+
 def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id=None, pregate=None, booked=None):
     """Admit and observe one agent fire.
 
@@ -107,6 +135,14 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         root.mkdir(parents=True, exist_ok=True)
         atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
 
+    def refusal(exc):
+        if booked is None and _can_defer(record):
+            _note_drain_refusal(job, exc)
+        error = f'{error_type_name(exc)}: {exc}'
+        result = (False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error)
+        record.update(refusal=result, job=dict(job))
+        return result
+
     async def save():
         # ``observe`` runs on the owner loop when this process owns the profile: the fsynced journal
         # write (file and directory) waits in a worker, and still completes before the next step.
@@ -136,12 +172,9 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             if owner is not None or isinstance(exc, GatewayRPCError):
                 state = await call('recover', params)
                 if state['status'] == 'missing':
-                    error = f'{error_type_name(exc)}: {exc}'
-                    result = [False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error]
-                    record['refusal'] = result
-                    record['job'] = dict(job)
+                    result = refusal(exc)
                     await save()
-                    return tuple(result)
+                    return result
                 if state['status'] not in {'queued', 'started', 'terminal'}:
                     raise
                 # Admitted before the answer was lost: observe it through the recovered receipt.
@@ -215,8 +248,42 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
     except Exception as exc:
         if attempted:
             raise CronExecutionUnknown(f'Cron execution unverified; reconcile {journal}: {exc}') from exc
-        error = f'{error_type_name(exc)}: {exc}'
-        return False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error
+        result = refusal(exc)
+        if job.get('_drain_refused_slot'):
+            write_journal()  # a restart may interrupt the firer before it returns the slot
+        return result
+
+
+def _recover_refused_slot(record, row) -> bool:
+    """Only the matching scheduled attempt can give its occurrence back after a crash."""
+    if not row or row['source'] != 'builtin' or row['status'] not in {'running', 'unknown'}:
+        return False
+    job, params = record.get('job'), record.get('params')
+    if not isinstance(job, dict) or not isinstance(params, dict):
+        return False
+    claim = job.get('fire_claim')
+    if not isinstance(claim, dict) or not claim.get('by') or not record.get('refusal') or not _can_defer(record):
+        return False
+    if not (row['scheduled_instant'] and row['scheduled_instant'] == job.get('_drain_refused_slot')
+            and row['id'] == params.get('request_id') == job.get('execution_id')
+            and row['job_id'] == params.get('job_id') == job.get('id')):
+        return False
+    # A busy fire fence leaves the journal for the next tick. Don't clear the claim as unknown.
+    scheduler_gateway_gate.defer_refused_slot(job, row['id'], recovered=True)
+    return True
+
+
+def recover_worker_refusal(row: dict) -> bool:
+    """The waiter saw the worker exit. Check its durable refusal before booking a crash."""
+    if not row.get('scheduled_instant'):
+        return False
+    journal = journal_path(row['job_id'], row['id'])
+    try:
+        record = json.loads(journal.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and _recover_refused_slot(record, row)
+
 
 def _retire_deleted_job(state, params, journal):
     """Retire the admission of a job deleted before its receipt was recovered, publishing nothing.
@@ -272,6 +339,8 @@ def reconcile_pending(*, allow_connect=True):
                 journal.unlink(missing_ok=True)
                 continue
             if 'refusal' in record:
+                if _recover_refused_slot(record, row):
+                    continue
                 state = {'status': 'terminal', 'result': record['refusal'], 'job': record['job']}
             else:
                 owner = owner_for_home(get_hermes_home())

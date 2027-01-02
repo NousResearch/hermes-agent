@@ -461,6 +461,13 @@ def _update_fenced(homes) -> bool:
     return False
 
 
+def gateway_update_fenced(home: Path) -> bool:
+    """Whether an update fences this gateway's profile, launch home or install root."""
+    from hermes_constants import get_default_hermes_root, get_process_hermes_home
+
+    return _update_fenced({home, get_process_hermes_home(), get_default_hermes_root()})
+
+
 def _fenced_verdict(home: Path, timeout: float, *, elsewhere: bool) -> GatewayDiscovery:
     """What ensure answers while an update owns the install: the owner the update is waiting for,
     which still runs its turns and may hold one parked on approval/clarify (#139041), else
@@ -555,10 +562,9 @@ def _spawn_mode(sessions_only: bool) -> dict:
 def ready_owner(profile_home: str | Path, *, timeout: float) -> GatewayDiscovery | None:
     """What a full-gateway ``ensure`` returns on its first look at a ready owner, else None: anything it
     would wait for, start, replace or refuse is ``ensure``'s own. Loads no service or start machinery."""
-    from hermes_constants import get_default_hermes_root, get_process_hermes_home
     with lock_decision(profile_home) as repair:
         home = _overlay_owner_home(Path(_canonical_home(profile_home)), repair=repair)
-        if _update_fenced({home, get_process_hermes_home(), get_default_hermes_root()}):
+        if gateway_update_fenced(home):
             return None
         if run_elsewhere_verdict(profile_home) is not None or run_elsewhere_verdict(home) is not None:
             return None
@@ -644,8 +650,6 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
         RuntimeStartError, discover_existing_gateway_service, remaining,
         start_existing_gateway_service,
     )
-    from hermes_constants import get_default_hermes_root, get_process_hermes_home
-
     from hermes_cli.gateway_launchd_runtime import GatewayJob
     from hermes_cli.gateway_runtime_progress import StartRunway
     runway = StartRunway(timeout, DEFAULT_ENSURE_TIMEOUT)
@@ -667,7 +671,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
     try:
         while True:
             # The install-root marker also covers profiles.
-            if _update_fenced({home, get_process_hermes_home(), get_default_hermes_root()}):
+            if gateway_update_fenced(home):
                 elsewhere = run_elsewhere_verdict(profile_home) or run_elsewhere_verdict(home)
                 return _fenced_verdict(home, remaining(deadline), elsewhere=elsewhere is not None)
             # Sampled before every probe, for the starts this call awaits (``waiting``: one it saw

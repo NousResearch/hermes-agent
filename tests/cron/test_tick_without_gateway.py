@@ -1,18 +1,22 @@
-"""``hermes cron tick`` with no live gateway refuses agent jobs instead of spawning one.
+"""A gateway update holds agent jobs. A headless tick with no live gateway never spawns one.
 
 The external-scheduler mode (system crontab calling ``hermes cron tick``) used to reach
 ``run_canonical_job`` -> ``connect_gateway`` -> ``ensure_gateway_runtime``, which spawns an
 unmanaged daemon when nothing owns the profile. Headless surfaces refuse rather than spawn:
 the agent job is skipped (not failed), keeps its due instant, and one warning names the fix.
 """
+from contextlib import asynccontextmanager
 from datetime import timedelta
 import os
+import sys
+import time
 
 import pytest
 
 import cron.jobs as J
 import cron.scheduler as S
-from cron import scheduler_authority
+from cron import executions, scheduler_authority
+from hermes_cli import gateway_client, update_lock
 
 
 @pytest.fixture
@@ -36,6 +40,183 @@ def _make_due(job_id: str) -> None:
     slot = (J._hermes_now() - timedelta(minutes=1)).replace(microsecond=0).isoformat()
     next(r for r in stored if r["id"] == job_id)["next_run_at"] = slot
     J.save_jobs(stored)
+
+
+def _counter_script(home):
+    counter = home / "fires.txt"
+    (home / "scripts" / "fire.py").write_text(
+        f"with open({str(counter)!r}, 'a') as f:\n    f.write('fired\\n')\nprint('fired')\n", encoding="utf-8")
+    return counter
+
+
+def _due_script(home):
+    counter = _counter_script(home)
+    job = J.create_job(prompt=None, schedule="every 1h", script="fire.py", no_agent=True, deliver="local")
+    _make_due(job["id"])
+    return counter
+
+
+def test_update_fence_holds_agent_slot_but_not_script_until_next_tick(cron_home, monkeypatch):
+    """A live updater can own the install before the gateway starts draining (#164655)."""
+    agent = J.create_job(prompt="daily report", schedule="every 24h", deliver="local")
+    _make_due(agent["id"])
+    counter = _due_script(cron_home)
+    slot = J.get_job(agent["id"])["next_run_at"]
+    marker = cron_home / update_lock.MARKER_NAME
+    marker.write_text(f"{os.getpid()}\n{int(time.time())}\nct:{update_lock.process_create_time():.3f}\n",
+                      encoding="utf-8")
+    ran = []
+
+    def run(job, **kwargs):
+        ran.append(job["id"])
+        return True, "report", "done", None
+
+    monkeypatch.setattr(scheduler_authority, "run_canonical_job", run)
+    assert S.tick(verbose=False) == 1
+    assert counter.read_text(encoding="utf-8").splitlines() == ["fired"]
+    assert executions.latest_execution(agent["id"]) is None
+    held = J.get_job(agent["id"])
+    assert held["next_run_at"] == slot and not held.get("pending_slot")
+    marker.unlink()
+    assert S.tick(verbose=False) == 1
+    assert S.tick(verbose=False) == 0
+    assert ran == [agent["id"]]
+
+
+@pytest.mark.parametrize("refusal", ["update_paused", "runtime_draining", "already_admitted"])
+def test_drain_between_scan_and_admission_restores_only_the_refused_slot(cron_home, monkeypatch, refusal):
+    """The worker can still meet a drain after the due scan. Only a proven non-admission is safe."""
+    job_id = J.create_job(prompt="daily report", schedule="every 24h", deliver="local")["id"]
+    _make_due(job_id)
+    before = J.get_job(job_id)
+    draining = True
+    admitted = []
+    receipt = {"session_id": "session", "admission_id": "admission"}
+
+    class Owner:
+        async def rpc(self, method, **params):
+            if method == "cron.submit":
+                if not draining or refusal == "already_admitted":
+                    admitted.append(params["request_id"])
+                if draining:
+                    raise gateway_client.GatewayRPCError("runtime_draining")
+                return receipt
+            if method == "cron.recover":
+                return {"status": "started", **receipt} if admitted else {"status": "missing"}
+            assert method == "cron.status"
+            return {"status": "terminal", "result": [True, "report", "done", None]}
+
+    @asynccontextmanager
+    async def connect():
+        if draining and refusal == "update_paused":
+            raise gateway_client.GatewayUnavailableError("updating", "draining", "update_paused")
+        yield Owner()
+
+    monkeypatch.setattr(gateway_client, "connect_gateway", connect)
+    S.tick(verbose=False)
+    draining = False
+    if refusal != "already_admitted":
+        held = J.get_job(job_id)
+        assert held["next_run_at"] == before["next_run_at"]
+        assert held["last_run_at"] is None and not held.get("failure_streak")
+        assert held["repeat"] == before["repeat"] and not held.get("fire_claim")
+        missed = executions.latest_execution(job_id)
+        assert missed["status"] == "missed"
+        assert S.tick(verbose=False) == 1
+        assert executions.latest_execution(job_id)["scheduled_instant"] == missed["scheduled_instant"]
+    assert S.tick(verbose=False) == 0
+    assert len(admitted) == 1
+    assert J.get_job(job_id)["last_status"] == "ok"
+    assert executions.latest_execution(job_id)["status"] == "completed"
+
+
+def test_refused_submit_does_not_repeat_a_prepared_script(cron_home, monkeypatch):
+    counter = _counter_script(cron_home)
+    job_id = J.create_job(prompt="report", script="fire.py", schedule="every 24h", deliver="local")["id"]
+    _make_due(job_id)
+    submits = []
+
+    class Owner:
+        async def rpc(self, method, **params):
+            if method == "cron.recover":
+                marker = scheduler_authority.journal_path(job_id, params["request_id"]).with_suffix(".pregate")
+                if marker.exists():
+                    return {"status": "missing", "consumes_prepared": marker.read_text(encoding="utf-8")}
+                return {"status": "missing"}
+            assert method == "cron.submit"
+            submits.append(params["request_id"])
+            raise gateway_client.GatewayRPCError("runtime_draining")
+
+    @asynccontextmanager
+    async def connect():
+        yield Owner()
+
+    monkeypatch.setattr(gateway_client, "connect_gateway", connect)
+    S.tick(verbose=False)
+    S.tick(verbose=False)
+    assert counter.read_text(encoding="utf-8").splitlines() == ["fired"]
+    assert len(submits) == 1
+    assert executions.latest_execution(job_id)["status"] == "failed"
+    assert not J.get_job(job_id).get("fire_claim")
+
+
+@pytest.mark.parametrize("crash", ["after_refusal", "during_submit"])
+def test_live_parent_recovers_only_a_journaled_refusal(cron_home, monkeypatch, crash):
+    from gateway.systemd_scope import GatewayChildDispatch
+
+    job_id = J.create_job(prompt="daily report", schedule="every 24h", deliver="local")["id"]
+    _make_due(job_id)
+    before = J.get_job(job_id)
+    worker = """
+import os, sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from cron import scheduler, scheduler_gateway_gate
+from hermes_cli import gateway_client
+
+class Owner:
+    async def rpc(self, method, **params):
+        if method == "cron.submit":
+            if sys.argv[3] == "during_submit":
+                os._exit(137)
+            raise gateway_client.GatewayRPCError("runtime_draining")
+        assert method == "cron.recover"
+        return {"status": "missing"}
+
+@asynccontextmanager
+async def connect():
+    yield Owner()
+
+gateway_client.connect_gateway = connect
+scheduler_gateway_gate.defer_refused_slot = lambda *a, **kw: os._exit(137)
+scheduler._run_external_worker_payload(Path(sys.argv[1]), Path(sys.argv[2]))
+"""
+
+    def dispatch(command, **kwargs):
+        payload = command[command.index("--external-worker-file") + 1]
+        ack = command[command.index("--ack-file") + 1]
+        return GatewayChildDispatch("degraded", [sys.executable, "-c", worker, payload, ack, crash])
+
+    with monkeypatch.context() as child:
+        child.setattr("gateway.systemd_scope.restart_safe_gateway_child_argv", dispatch)
+        S.tick(verbose=False)
+    held = J.get_job(job_id)
+    attempt = executions.latest_execution(job_id)
+    journal = scheduler_authority.journal_path(job_id, attempt["id"])
+    if crash == "during_submit":
+        assert attempt["status"] == "unknown" and journal.exists()
+        assert held["next_run_at"] != before["next_run_at"]
+        return
+    assert attempt["status"] == "missed", attempt
+    assert not journal.exists()
+    assert held["next_run_at"] == before["next_run_at"] and not held.get("fire_claim")
+    assert held["last_run_at"] is None and not held.get("failure_streak")
+    assert held["repeat"] == before["repeat"]
+    monkeypatch.setattr(scheduler_authority, "run_canonical_job", lambda *a, **kw: (True, "report", "done", None))
+    assert S.tick(verbose=False) == 1
+    assert S.tick(verbose=False) == 0
+    assert executions.latest_execution(job_id)["scheduled_instant"] == attempt["scheduled_instant"]
+    assert J.get_job(job_id)["last_status"] == "ok"
 
 
 def test_tick_without_gateway_skips_agent_jobs_without_spawning_or_drift(cron_home, monkeypatch, caplog):
@@ -79,7 +260,6 @@ def test_tick_holds_agent_jobs_while_gateway_is_starting_or_silent(cron_home, mo
     import fcntl
     import socket
     import threading
-    import time
 
     from hermes_cli import gateway_runtime_start
 
@@ -135,7 +315,6 @@ def test_tick_holds_agent_jobs_while_gateway_is_starting_or_silent(cron_home, mo
 
 def test_headless_receipt_recovery_never_connects_or_spawns(cron_home, monkeypatch):
     import json
-    from hermes_cli import gateway_client
 
     job = J.create_job(prompt="summarise inbox", schedule="every 1h", name="agent", deliver="local")
     request_id = "prepared-fire"
@@ -157,16 +336,9 @@ def test_headless_receipt_recovery_never_connects_or_spawns(cron_home, monkeypat
 
 
 def test_no_agent_jobs_still_fire_without_a_gateway(cron_home, monkeypatch):
-    counter = cron_home / "fires.txt"
-    script = cron_home / "scripts" / "fire.sh"
-    script.write_text(f"#!/bin/sh\necho fired >> {counter}\necho fired\n", encoding="utf-8")
-    script.chmod(0o755)
+    counter = _due_script(cron_home)
     monkeypatch.setattr(
         scheduler_authority, "reconcile_pending",
         lambda *, allow_connect=True: None)
-    job = J.create_job(prompt=None, schedule="every 1h", name="script", script="fire.sh",
-                       no_agent=True, deliver="local")
-    _make_due(job["id"])
-
     assert S.tick(verbose=False, headless=True) == 1
     assert counter.read_text(encoding="utf-8").count("fired") == 1

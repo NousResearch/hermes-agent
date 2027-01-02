@@ -543,7 +543,7 @@ from cron.jobs import (
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
-from cron import job_args as _job_args, store_health
+from cron import job_args as _job_args, scheduler_authority, scheduler_gateway_gate, store_health
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.executions import (
     FIRER_FINISHED_STATES, _TERMINAL_STATES, HANDOFF_ADOPTION_GRACE_SECONDS, create_execution, finish_execution,
@@ -3168,21 +3168,15 @@ def _run_one_job_body(
         _deferred_agents: list = []
 
         def _teardown_deferred() -> None:
-            # run_job's finally still hands back the agent when it raises; tear it down here so a failed run
-            # never leaks its async resources (#10200), then re-raise into the outer handler. BaseException
-            # (not just Exception) so a KeyboardInterrupt/SystemExit mid-run still triggers teardown before
-            # propagating.
-            # Tear down the deferred agent(s) now that save + delivery have run (or raised). Must happen on
-            # every path so cron agents never leak their subprocesses/clients (#10200).
+            # Even when run_job raises, its finally hands back the agent for teardown (#10200).
             for _deferred_agent in _deferred_agents:
                 _teardown_cron_agent(_deferred_agent, job["id"])
 
         _run_kwargs = {
             "defer_agent_teardown": _deferred_agents,
             "extra_prompt": extra_prompt,
+            "cancel_event": fence.cancel_event,
             "execution_id": execution_id}
-        if fence.cancel_event is not None:
-            _run_kwargs["cancel_event"] = fence.cancel_event
         outcome = _run_job_unless_cancelled(
             run_job, job, _run_kwargs, _teardown_deferred, fence, execution_id, fire_owner)
         if outcome is None:  # an operator cancel stopped it and is already booked
@@ -3193,6 +3187,9 @@ def _run_one_job_body(
             _teardown_deferred()
             _record_fire_ownership_lost(job, fire_owner, execution_id)
             return True
+
+        if job.get("_drain_refused_slot"):
+            return scheduler_gateway_gate.defer_refused_slot(job, execution_id)
 
         success, error, agent_declared = _apply_agent_failure_marker(job, success, error, final_response)
 
@@ -3370,7 +3367,8 @@ def _wait_for_external_cron_worker_body(
         # read and wait(). Re-read the exact attempt before declaring that
         # it died without terminalizing.
         current = get_execution(execution_id)
-        if current and current.get("status") in FIRER_FINISHED_STATES:
+        if current and (current.get("status") in FIRER_FINISHED_STATES
+                        or scheduler_authority.recover_worker_refusal(current)):
             return True
         from cron.scheduler_adoption import raise_if_never_adopted
         from cron.scheduler_diagnostics import external_worker_stderr_tail

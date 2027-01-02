@@ -636,7 +636,7 @@ def _print_key_banner(key, label: str, warn_missing: bool = False) -> None:
 def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
     """anthropic_messages: native Anthropic SDK (or AnthropicBedrock for Bedrock+Claude)."""
     from agent.anthropic_adapter import build_anthropic_client
-    from agent.anthropic_credentials import native_anthropic_fallback_token
+    from agent.anthropic_credentials import resolve_effective_anthropic_key
     agent.client = None
     agent._client_kwargs = {}
     agent._anthropic_base_url = base_url
@@ -648,10 +648,9 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
             print(f"🤖 AI Agent initialized with model: {agent.model} (AWS Bedrock + AnthropicBedrock SDK, {agent._bedrock_region})")
         return
     # ANTHROPIC_TOKEN fallback only for native Anthropic — other anthropic_messages providers
-    # must use their own key or Anthropic credentials leak to third-party endpoints.
-    # Falling back would send Anthropic credentials to third-party endpoints (Fixes #1739, #minimax-401).
-    _is_native_anthropic = agent.provider == "anthropic"
-    effective_key = api_key or (native_anthropic_fallback_token(base_url, model=getattr(agent, "model", None)) if _is_native_anthropic else None) or ""
+    # must use their own key or Anthropic credentials leak to third-party endpoints (Fixes #1739, #minimax-401).
+    # Mantle endpoints resolve AWS_BEARER_TOKEN_BEDROCK before accepting any supplied api_key.
+    effective_key = resolve_effective_anthropic_key(agent.provider, base_url, api_key, model=getattr(agent, "model", None))
 
     # MiniMax OAuth tokens live ~15 min and the SDK freezes api_key at construction, so use a
     # callable provider: build_anthropic_client mints a fresh bearer per request (re-reading

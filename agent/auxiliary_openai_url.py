@@ -70,6 +70,9 @@ def _is_anthropic_compatible_host(url: str) -> bool:
     whose gateway holds auth is not discarded. A bare non-Anthropic base_url is False."""
     if not url:
         return False
+    from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+    if _is_bedrock_mantle_endpoint(url):
+        return True
     try:
         parsed = urlparse(url)
         if (parsed.hostname or "").strip().lower().rstrip(".") in _ANTHROPIC_COMPATIBLE_HOSTS:

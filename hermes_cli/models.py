@@ -2090,22 +2090,22 @@ def _resolve_anthropic_pool_catalog_credentials() -> tuple[str, str]:
     return "", ""
 
 
-def _fetch_anthropic_models(
-    timeout: float = 5.0, *, base_url: Optional[str] = None, api_key: Optional[str] = None
-) -> Optional[list[str]]:
+def _fetch_anthropic_models(timeout: float = 5.0, *, base_url: Optional[str] = None, api_key: Optional[str] = None) -> Optional[list[str]]:
     """Sorted model ids from the Anthropic /v1/models endpoint, or None. Credentials: explicit
-    ``api_key``, else ``anthropic_discovery_token`` (the Foundry key at azure.com, else env / OAuth /
-    Claude Code), else (off Foundry) a read-only API-key credential_pool entry."""
+    ``api_key``, else ``anthropic_discovery_token`` (Foundry/Mantle boundary, else env / OAuth /
+    Claude Code), else (off Foundry/Mantle) a read-only API-key credential_pool entry."""
     from agent.anthropic_credentials import _is_oauth_token
     from hermes_cli.config import get_custom_provider_extra_headers
-    from hermes_cli.runtime_provider import anthropic_discovery_token  # Foundry: never the OAuth token (#154242)
+    from hermes_cli.model_setup_flows_bedrock import maybe_fetch_mantle_claude_models
+    from hermes_cli.runtime_provider import anthropic_discovery_token  # Foundry/Mantle: never OAuth (#154242)
     resolved_base_url, token = base_url, anthropic_discovery_token(api_key, base_url)
-    if token == "":
-        # A pool credential and its endpoint are one security boundary — never pair the pool key
-        # with a caller-provided endpoint.
+    if token == "":  # never pair a pool credential with a caller-provided endpoint
         token, resolved_base_url = _resolve_anthropic_pool_catalog_credentials()
     if not token:
         return None
+    handled, mantle_models = maybe_fetch_mantle_claude_models(token, resolved_base_url, timeout=timeout)
+    if handled:
+        return mantle_models
 
     headers: dict[str, str] = {"anthropic-version": "2023-06-01"}
     is_oauth = _is_oauth_token(token)

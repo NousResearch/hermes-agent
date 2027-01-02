@@ -2991,16 +2991,17 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
     override_url = (explicit_base_url or "").strip().rstrip("/")
     if override_url:
         if not _is_aux_anthropic_target(override_url):
-            logger.warning(
-                "Auxiliary client: refusing anthropic explicit base_url %r — not an "
-                "Anthropic-compatible host; no client built and no request sent.", override_url,
-            )
+            logger.warning("Auxiliary client: refusing anthropic explicit base_url %r — not an "
+                           "Anthropic-compatible host; no client built and no request sent.", override_url)
             return None, None
         base_url = override_url
-    from hermes_cli.runtime_provider import anthropic_foundry_key  # Foundry: never the OAuth token (#154242)
-    if explicit_api_key or base_url_host_matches(base_url, "azure.com"):
+    from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+    from hermes_cli.runtime_provider import anthropic_foundry_key  # Foundry/Mantle: never OAuth (#154242)
+    if _is_bedrock_mantle_endpoint(base_url):
+        token = resolve_anthropic_token(base_url)
+    elif explicit_api_key or base_url_host_matches(base_url, "azure.com"):
         token = explicit_api_key or anthropic_foundry_key(model_cfg, base_url, requested_model or model)
-    else:  # the selected row, else the legacy resolver; a caller-named model gates a benched token
+    else:
         token = _pool_runtime_api_key(entry) if entry is not None else resolve_anthropic_token(model=_normalize_resolved_model(requested_model, "anthropic"))
     if not token:
         return None, None

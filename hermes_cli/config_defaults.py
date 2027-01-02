@@ -662,8 +662,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # stronger/pricier coders, 0.65 = mid-tier, "" = let OpenRouter pick the strongest. Docs:
     # openrouter.ai/docs/guides/routing/routers/pareto-router
     "openrouter": {"response_cache": True, "response_cache_ttl": 300, "min_coding_score": 0.65},
-    "bedrock": {  # AWS Bedrock; only used when model.provider is "bedrock".
-        "region": "",  # empty = AWS_REGION env var → us-east-1
+    "bedrock": {  # AWS Bedrock (native provider and Bedrock Mantle API-key routes).
+        "region": "", "mantle_workspace_id": "",  # region: AWS_REGION → us-east-1; workspace: optional proj_...
         "discovery": {
             "enabled": True,           # auto-discover models via ListFoundationModels
             "provider_filter": [],     # restrict to these providers, e.g. ["anthropic", "amazon"]

@@ -233,10 +233,10 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
     credential = key_provider if callable(key_provider) else fb_client.api_key
     if fb_api_mode == "anthropic_messages":
         from agent.anthropic_adapter import build_anthropic_client
-        from agent.anthropic_credentials import native_anthropic_fallback_token, anthropic_route_is_oauth
-        is_anthropic = fb_provider == "anthropic"
-        effective_key = credential or (native_anthropic_fallback_token(fb_base_url, model=getattr(agent, "model", None))
-                                       if is_anthropic else None) or ""
+        from agent.anthropic_credentials import anthropic_route_is_oauth, resolve_effective_anthropic_key
+        effective_key = resolve_effective_anthropic_key(
+            fb_provider, fb_base_url, credential, model=getattr(agent, "model", None),
+        )
         agent.api_key = agent._anthropic_api_key = effective_key
         agent._anthropic_base_url = fb_base_url
         agent._anthropic_client = build_anthropic_client(effective_key, fb_base_url, timeout=timeout, provider=fb_provider)
@@ -1098,6 +1098,10 @@ class ClientLifecycleMixin:
             or self.provider != "anthropic" or base_url_host_matches(anthropic_base_url, "azure.com")
         ):
             return False
+        from agent.anthropic_endpoints import _is_bedrock_mantle_endpoint
+        if _is_bedrock_mantle_endpoint(anthropic_base_url):
+            from agent.anthropic_credentials import resolve_anthropic_token
+            return self._adopt_anthropic_token(resolve_anthropic_token(anthropic_base_url) or "")
         # A key the route was bound with explicitly (fallback entry api_key/key_env) is the operator's choice:
         # re-resolving globally would swap in the ~/.claude OAuth token and silently undo the fallback, so it
         # follows only its own source. An explicit OAuth token is still the rotating kind, so it keeps refreshing

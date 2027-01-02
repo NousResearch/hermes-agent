@@ -57,7 +57,10 @@ def current_provider_owns_vendor(model_name: str, current_provider: str) -> bool
     switch there". Aggregators, custom endpoints and multi-vendor resellers (nvidia, alibaba, ...)
     have no single native vendor and are skipped."""
     from hermes_cli.model_normalize import detect_vendor
+    from hermes_cli.models import normalize_provider
 
+    if (model_name or "").strip().lower().startswith("anthropic.claude-") and normalize_provider(current_provider) == "anthropic":
+        return True
     vendor = detect_vendor(model_name or "")
     return bool(vendor) and native_vendor(current_provider) == vendor
 

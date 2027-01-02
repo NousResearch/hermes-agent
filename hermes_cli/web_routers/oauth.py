@@ -822,9 +822,15 @@ async def disconnect_oauth_provider(
             return {"ok": True, "provider": provider_id}
         try:
             from hermes_cli.auth import clear_provider_auth, invalidate_nous_auth_status_cache
-            cleared = clear_provider_auth(provider_id)
+            left_behind = None
             if provider_id == "nous":
+                from hermes_cli import nous_logout
+                cleared, left_behind = nous_logout.disconnect()
                 invalidate_nous_auth_status_cache()
+            else:
+                cleared = clear_provider_auth(provider_id)
+            if left_behind:
+                raise HTTPException(500, left_behind)
             if not cleared:
                 raise _disconnect_http_error(409, provider["name"])
             _log.info("oauth/disconnect: %s (cleared=%s)", provider_id, cleared)

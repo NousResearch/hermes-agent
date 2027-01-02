@@ -433,7 +433,14 @@ def _(rid, params: dict) -> dict:
         elif managed_scope.is_env_managed(ev) or os.environ.get(ev) or load_env().get(ev):
             return _err(rid, 5035, refusal)
     cleared_env = any([remove_provider_env_credential(ev).get("found") for ev in removable])
-    cleared_auth = clear_provider_auth(slug)  # full disconnect: OAuth grants go too
+    # full disconnect: OAuth grants go too
+    if slug == "nous":
+        from hermes_cli import nous_logout
+        cleared_auth, left_behind = nous_logout.disconnect()
+        if left_behind:
+            return _err(rid, 5035, left_behind)
+    else:
+        cleared_auth = clear_provider_auth(slug)
     if not cleared_env and not cleared_auth:
         return _err(rid, 4005, f"no credentials found for {slug}")
     return _ok(rid, {"slug": slug, "name": pconfig.name if pconfig else slug, "disconnected": True})

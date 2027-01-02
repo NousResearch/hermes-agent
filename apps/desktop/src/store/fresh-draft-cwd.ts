@@ -32,9 +32,21 @@ export function resolveFreshDraftCwd(
 // project, so the live cwd alone cannot tell a Home draft from a project draft.
 export const $draftTabFolders = atom<Readonly<Record<string, string>>>({})
 
-export function noteDraftTabFolder(runtimeId: string, cwd: string): void {
+// The default folder a tab's older gateway refused, so the tab is in Home instead. A "+" that names no
+// folder asks for that default again, and goes back to this tab rather than stacking another blank one.
+const refusedDefaults = new Map<string, string>()
+
+export function noteDraftTabFolder(runtimeId: string, cwd: string, refusedDefault = ''): void {
   $draftTabFolders.set({ ...$draftTabFolders.get(), [runtimeId]: cwd.trim() })
+
+  if (refusedDefault) {
+    refusedDefaults.set(runtimeId, refusedDefault)
+  } else {
+    refusedDefaults.delete(runtimeId)
+  }
 }
+
+export const refusedDefaultFolder = (runtimeId: string): string | undefined => refusedDefaults.get(runtimeId)
 
 /** The folder a tab was last asked to use in this run; undefined for a tab set up elsewhere. */
 export function draftTabFolder(

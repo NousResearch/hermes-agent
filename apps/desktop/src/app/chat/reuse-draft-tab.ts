@@ -2,7 +2,7 @@ import { newChatProject } from '@/app/session/hooks/use-session-actions/pending-
 import { defaultNewSessionTarget } from '@/app/session/new-session-route'
 import { freshDraftScope, requestComposerDraftSync, takeSessionDraft } from '@/store/composer'
 import { $queuedPromptsBySession } from '@/store/composer-queue'
-import { draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { draftTabFolder, refusedDefaultFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { frontPane } from '@/store/fronted-chat'
 import { draftProjectChanging } from '@/store/portal-project-draft'
 import {
@@ -137,6 +137,26 @@ const projectOf = (cwd: string): null | string => (cwd.trim() ? projectIdForCwd(
 const inNewChatProject = (cwd: string, profile?: string): boolean =>
   projectOf(cwd) === projectOf(resolveNewSessionCwd(profile))
 
+/** The folder a "+" finds a blank tab in; null when it is no place for that "+". A tab whose gateway refused
+ *  the default folder works in Home. A "+" that names no folder would land there too, but only while that same
+ *  default is set, or none is: a corrected default is another place, inside a project or outside them all. */
+function draftTabPlace(
+  runtimeId: string,
+  liveCwd: string | undefined,
+  target: DraftTabTarget,
+  profile: string | undefined
+): null | string {
+  const refused = target.cwd === undefined ? refusedDefaultFolder(runtimeId) : undefined
+
+  if (!refused) {
+    return draftTabFolder(runtimeId) ?? liveCwd ?? ''
+  }
+
+  const asked = resolveNewSessionCwd(profile)
+
+  return !asked || folderKey(asked) === folderKey(refused) ? asked : null
+}
+
 /**
  * A Sessions tab nobody has used: no listed row, a bound runtime whose state
  * reads zero messages and idle, nothing typed, nothing queued. A tab whose
@@ -157,16 +177,17 @@ export function isUntouchedDraftTile(tile: SessionTile, target: DraftTabTarget =
 
   const hints = getSessionOwnerHints(tile.storedSessionId)
   const legacyProfile = tile.ownerProfile || 'default'
-  const folder = draftTabFolder(tile.runtimeId) ?? state.cwd ?? ''
   const owner = ownerOfTarget(target)
+  const profile = owner ? owner.profile : tile.ownerRoute?.profile || tile.ownerProfile
+  const folder = draftTabPlace(tile.runtimeId, state.cwd, target, profile)
 
   return (
     // A project's New chat stays that project's: only its own "+" goes back to it.
     Boolean(newChatProject(tile.storedSessionId)) === Boolean(target.projectId) &&
+    folder !== null &&
     (owner
       ? ownedBy(hints, legacyProfile, owner) && inTargetPlace(tile, folder, target, owner.profile)
-      : ownedByDefault(hints, legacyProfile) &&
-        inNewChatProject(folder, tile.ownerRoute?.profile || tile.ownerProfile)) &&
+      : ownedByDefault(hints, legacyProfile) && inNewChatProject(folder, profile)) &&
     !$sessions.get().some(session => sessionMatchesStoredId(session, tile.storedSessionId)) &&
     draftIsEmpty(`tile:${tile.storedSessionId}`, tile.storedSessionId) &&
     !hasQueued(tile.storedSessionId, tile.runtimeId)

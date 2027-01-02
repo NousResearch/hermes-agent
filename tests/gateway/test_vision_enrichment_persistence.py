@@ -266,7 +266,7 @@ async def test_image_only_turn_with_other_context_has_no_blank_run(monkeypatch, 
     assert persist.endswith(f"\n@image:{image}")
 
 
-@pytest.mark.parametrize("recovery", ["tool_tail", "resume_pending"])
+@pytest.mark.parametrize("recovery", ["tool_tail", "agent_message_tail", "resume_pending"])
 def test_recovery_turn_keeps_the_durable_text(monkeypatch, recovery):
     """An interrupted-turn recovery wraps the model text but stores the inbound durable form."""
     from gateway.run_turn_runner import TurnRunner
@@ -282,7 +282,10 @@ def test_recovery_turn_keeps_the_durable_text(monkeypatch, recovery):
                       persist_user_message="check this photo\n@image:/x.png", persist_user_timestamp=STAMP)
     turn = TurnRunner(runner, ctx)
     turn._prepend_pending_note = lambda _attr: None
-    tail = [{"role": "tool", "content": "ok"}] if recovery == "tool_tail" else [{"role": "assistant", "content": "hi"}]
+    agent_message = {"role": "user", "content": "x", "display_metadata": {"agent_message": {"id": "m1", "sender": "a"}}}
+    tail = {"tool_tail": [{"role": "tool", "content": "ok"}],
+            "agent_message_tail": [{"role": "tool", "content": "ok"}, agent_message]}.get(
+                recovery, [{"role": "assistant", "content": "hi"}])
     persist, _ts = turn._prepare_turn_message(tail)
     assert persist == "check this photo\n@image:/x.png"
     assert note in ctx.message and ctx.message != f"{note}\n\ncheck this photo"

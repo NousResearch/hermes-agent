@@ -426,10 +426,12 @@ class AIAgent(
         With ``previous_messages`` / ``old_session_id`` / ``carry_over_context`` the context engine gets the
         full transition lifecycle instead of a bare reset.
         """
+        from agent.peer_messages import take_undelivered
         from agent.prompt_cache_lifecycle import reset_prompt_cache_session, session_totals_lock
         from agent.turn_usage import flush_pending_moa_usage
 
         flush_pending_moa_usage(self, session_id=old_session_id)
+        take_undelivered(self)  # another agent's unread message belongs to the session it was sent to
         with session_totals_lock(self):  # a keep-alive or late MoA callback adds under the same lock
             reset_prompt_cache_session(self)  # a fresh session: an old keep-alive miss no longer stops warming
             for counter in (

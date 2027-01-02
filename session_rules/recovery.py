@@ -2,6 +2,7 @@
 import json
 from collections import Counter
 
+from session_rules.display_kinds import is_agent_message
 from session_rules.plain_batches import plain_run_end
 from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES, TOOL_CALL_NAME, normalize_tool_call_entries
 
@@ -438,8 +439,19 @@ def without_projected_orphans(messages):
     return [m for m in messages if not is_projected_orphan(m)]
 
 
+def without_trailing_agent_messages(messages) -> list:
+    """*messages* up to the other agents' messages that end it: those join a turn after a tool result, so the
+    turn still waits at that result."""
+    end = len(messages or ())
+    while end and is_agent_message(messages[end - 1]):
+        end -= 1
+    return messages[:end] if messages else []
+
+
 def trailing_tool_run_has_receipt(messages) -> bool:
-    """True when the trailing contiguous tool run contains at least one real (non-projected) receipt."""
+    """True when the trailing contiguous tool run contains at least one real (non-projected) receipt.
+    Agent messages after the run do not end it."""
+    messages = without_trailing_agent_messages(messages)
     start = trailing_tool_run_start(messages)
     return any(not is_projected_orphan(msg) for msg in (messages or ())[start:])
 

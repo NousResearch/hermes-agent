@@ -85,14 +85,18 @@ def take_undelivered(agent: Any) -> list[PeerMessage]:
 
 def deliver_to_running(agent: Any, message: PeerMessage) -> bool:
     """Queue *message* for the turn *agent* is running; its tools and model request are never cut. False when the
-    body is empty or no turn runs. A turn that ends first keeps the message for the next turn's first tool result,
-    unless the owner collects it with :func:`take_undelivered`."""
+    body is empty, no turn runs or a Codex app-server turn cannot take it yet: the sender retries or reports it.
+    A turn that ends first, a user's Stop included, keeps the message for the same session's next tool result,
+    unless the owner collects it with :func:`take_undelivered`. It never enters another session
+    (``AIAgent.reset_session_state`` drops it)."""
     if not message.body.strip() or agent._execution_thread_id is None:
         return False
     from agent.interrupt_control import _ic_codex_method
 
     # A Codex app-server turn runs its own tool loop, so the append points below never come up in it.
-    if native := _ic_codex_method(agent, "request_steer"):
+    if getattr(agent, "api_mode", None) == "codex_app_server":
+        if not (native := _ic_codex_method(agent, "request_steer")):
+            return False
         from agent.transports.codex_app_server import CodexAppServerTransportError
         try:
             return bool(native(render(message)))

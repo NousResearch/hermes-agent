@@ -331,8 +331,12 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     ``stopped`` (an interrupted turn: a user stop or any other interrupt, not a truncation or
     overflow exit) puts the stopped mark and ``finish_reason="interrupted"`` on the closing row, as
     ``turn_api_call.py`` does on every interrupted partial reply: it is the turn's last stored row,
-    so a reopened transcript and the session's lifecycle status still say the turn was stopped."""
-    last = messages[-1] if messages else None
+    so a reopened transcript and the session's lifecycle status still say the turn was stopped.
+
+    Another agent's messages after the tool result stay, and the closing row goes after them."""
+    from session_rules.recovery import without_trailing_agent_messages
+
+    last = next(reversed(without_trailing_agent_messages(messages)), None)
     if not isinstance(last, dict) or last.get("role") != "tool":
         return False
     text = final_response if isinstance(final_response, str) else ""

@@ -734,12 +734,20 @@ def test_a_full_pool_queues_spawns_and_continues_outside_the_turn(full_pool):
         assert [(e["status"], e["running_seconds"]) for e in listed] == [("queued", None)] * 3
 
         delegate_task(action="stop", subagent_id=stopped["subagent_ids"][0], parent_agent=parent)
-        assert _completion(stopped["delegation_id"])["results"][0]["not_started"] is True
+        never_ran = _completion(stopped["delegation_id"])
+        assert never_ran["results"][0]["not_started"] is True and never_ran["total_duration_seconds"] == 0
         assert len(model.turns) == 1, "nothing may start while the slot is taken"
 
         release.set()
-        assert _completion(follow_up["delegation_id"])["results"][0]["status"] == "completed"
-        assert _completion(spawned["delegation_id"])["results"][0]["status"] == "completed"
+        finished = {}  # a call may publish before the one it waited for: keep every event
+
+        def both_reported():
+            while not process_registry.completion_queue.empty():
+                evt = process_registry.completion_queue.get_nowait()
+                finished[evt.get("delegation_id")] = evt
+            return {follow_up["delegation_id"], spawned["delegation_id"]} <= finished.keys()
+        wait_until(both_reported, what="both waiting calls to report")
+        assert [finished[call["delegation_id"]]["results"][0]["status"] for call in (follow_up, spawned)] == ["completed"] * 2
     assert [turn["message"].splitlines()[-1] for turn in model.turns[1:]] == ["follow up", "last"]
 
 

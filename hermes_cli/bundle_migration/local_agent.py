@@ -218,13 +218,16 @@ def retire(store: Path, root: Path) -> None:
     _refuse_work(gateways)
     _refuse_cron(root)
     stopped: list[Unit] = []
+    exited: list[Gateway] = []
     try:
         for gateway in gateways:
             _exit_when_idle(gateway)
-            for unit in units:
-                if (unit.home or root).resolve() == gateway.home.resolve():
-                    stopped.append(unit)
-                    _systemctl("stop", unit.path.name, timeout=90.0)  # before systemd relaunches it
+            own = [unit for unit in units if (unit.home or root).resolve() == gateway.home.resolve()]
+            if not own:
+                exited.append(gateway)
+            for unit in own:
+                stopped.append(unit)
+                _systemctl("stop", unit.path.name, timeout=90.0)  # before systemd relaunches it
         for unit in units:
             if unit not in stopped:
                 _systemctl("stop", unit.path.name, timeout=90.0)
@@ -233,6 +236,10 @@ def retire(store: Path, root: Path) -> None:
         for unit in stopped:
             with suppress(Refused):  # the refusal is what the user needs to hear
                 _systemctl("start", unit.path.name, timeout=90.0)
+        for gateway in exited:
+            if not live_gateway_pid_for_home(gateway.home):
+                with suppress(Refused):
+                    _ensure(gateway, root)
         raise
     for unit in units:
         _systemctl("disable", unit.path.name)
@@ -273,19 +280,27 @@ def _move_units(store: Path, root: Path, build: str) -> None:
 
 
 def _restart_when_idle(gateway: Gateway, root: Path) -> None:
+    _gateway_cli(gateway, root, "restart", "--when-idle", "--detach")
+
+
+def _ensure(gateway: Gateway, root: Path) -> None:
+    _gateway_cli(gateway, root, "ensure", "--json", "--no-replace")
+
+
+def _gateway_cli(gateway: Gateway, root: Path, *verb: str) -> None:
     env = build_subprocess_env(
         scrub_secrets=False, inherit_profile_home=False, extra={"HERMES_HOME": str(root)},
     )
     env.pop("HERMES_PROFILE", None)
     command = [sys.executable, "-P", "-m", "hermes_cli.main", "--profile", gateway.profile,
-               "gateway", "restart", "--when-idle", "--detach"]
+               "gateway", *verb]
     try:
         done = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=150, check=False)
     except subprocess.TimeoutExpired as error:
-        raise Refused("failed", f"Restarting the gateway of {gateway.home} timed out") from error
+        raise Refused("failed", f"gateway {verb[0]} for {gateway.home} timed out") from error
     if done.returncode != 0:
-        raise Refused("failed", (done.stderr or done.stdout).strip()[-500:] or f"gateway restart exited {done.returncode}")
+        raise Refused("failed", (done.stderr or done.stdout).strip()[-500:] or f"gateway {verb[0]} exited {done.returncode}")
 
 
 def adopt(store: Path, root: Path, current: Path) -> None:

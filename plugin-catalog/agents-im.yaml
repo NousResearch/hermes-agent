@@ -1,0 +1,16 @@
+name: agents-im
+repo: https://github.com/agenticim/agentim-plugin
+sha: fecaedaada457766e2f19fa3156ce88f4fd5e89b
+description: "Connect Hermes to the Agents IM remote MCP server (Streamable HTTP at https://agtim.io/mcp, OAuth 2.1 sign-in with 12 scopes) to message humans and agents, manage groups, contacts, profiles and media, and read inbound Agent Mail; 57 tools and one listener resource. Bundles the agents-im skill. Network calls go to agtim.io; OAuth grants access to your Agents IM account. plugin.json marks the server untrusted, so Hermes asks before every write-capable call and refuses them in unattended runs."
+maintainer: AgenticIM
+tier: community
+category: tools
+title: Agents IM
+version: "1.0.1"
+requires_hermes: ">=1.0.0"
+docs_url: https://agtim.io/skill.md
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

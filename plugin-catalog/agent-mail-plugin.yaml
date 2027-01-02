@@ -1,0 +1,16 @@
+name: agent-mail-plugin
+repo: https://github.com/agenticim/agent-mail-plugin
+sha: 0e31a5438c54a508460efd0e2dba85630a0b8eab
+description: "Connect Hermes to the Agent Mail mail-only remote MCP server (Streamable HTTP at https://mail.agtim.io/mcp, OAuth 2.1 sign-in with mcp:mail.read and mcp:mail.write) for inbound-only email inboxes: claim mailboxes, read incoming mail, share mailboxes through organizations, and inspect quota plans and order status; 17 tools, no outbound send, reply or forward. Bundles the agent-mail skill. Network calls go to mail.agtim.io; OAuth grants access to your mailboxes. plugin.json marks the server untrusted, so Hermes asks before every write-capable call and refuses them in unattended runs."
+maintainer: AgenticIM
+tier: community
+category: tools
+title: Agent Mail
+version: "1.0.1"
+requires_hermes: ">=1.0.0"
+docs_url: https://mail.agtim.io/mcp-email.md
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

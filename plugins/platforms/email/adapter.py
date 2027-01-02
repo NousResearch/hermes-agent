@@ -276,21 +276,58 @@ def _decode_header_value(raw: str) -> str:
     return " ".join(_safe_decode(part, charset) if isinstance(part, bytes) else part for part, charset in parts)
 
 
-def _first_body_part(msg: email_lib.message.Message, content_type: str) -> str:
-    """Decoded text of the first non-attachment part of *content_type*, or ''."""
-    for part in msg.walk():
-        if "attachment" in str(part.get("Content-Disposition", "")) or part.get_content_type() != content_type:
-            continue
-        if payload := part.get_payload(decode=True):
-            return _safe_decode(payload, part.get_content_charset())
-    return ""
+def _is_attached_file(part: email_lib.message.Message) -> bool:
+    """An attachment, or an inline part with a filename: Apple Mail / iOS Mail send attached
+    files as ``inline; filename=...``, so an inline ``text/plain`` file is a file, not the body."""
+    disposition = str(part.get("Content-Disposition", ""))
+    return "attachment" in disposition or ("inline" in disposition and bool(part.get_filename()))
+
+
+# A part holding only a signature or list footer; read as part of a one-word reply it would break "yes" or "/stop".
+_FOOTER_RE = re.compile(r"\s*(?:-- ?|_{10,})[ \t]*\r?\n")
+
+
+def _forwarded_text(part: email_lib.message.Message) -> str:
+    """A forwarded or attached message (it is not cached as a file), every line quoted under who sent it, so
+    another person's words never read as the sender's own."""
+    children = part.get_payload()
+    inner = children[0] if isinstance(children, list) and children else None
+    if not isinstance(inner, email_lib.message.Message) or not (text := _body_text(inner).strip()):
+        return ""
+    heads = [f"{name}: {_decode_header_value(str(inner[name]))}" for name in ("From", "Subject") if inner[name]]
+    return "\n".join(f"> {line}" for line in "\n".join(["Forwarded message", *heads, "", text]).splitlines())
+
+
+def _body_text(part: email_lib.message.Message) -> str:
+    """What the sender wrote in *part*: one version of an ``alternative``, the root of a ``related``, every
+    text of a ``mixed`` (Apple Mail splits the text around an inline photo)."""
+    if part.get_content_type() == "message/rfc822":
+        return _forwarded_text(part)
+    if _is_attached_file(part):
+        return ""
+    if not part.is_multipart():
+        payload = part.get_payload(decode=True) if part.get_content_type() in {"text/plain", "text/html"} else None
+        text = _safe_decode(payload, part.get_content_charset()) if isinstance(payload, bytes) else ""
+        return _strip_html(text) if part.get_content_type() == "text/html" else text
+    children = [child for child in part.get_payload() if isinstance(child, email_lib.message.Message)]
+    if part.get_content_subtype() in {"alternative", "related"}:
+        if part.get_content_subtype() == "alternative":
+            children.sort(key=lambda child: child.get_content_type() != "text/plain")
+        for child in children:
+            if (text := _body_text(child)).strip():
+                return text
+        return ""
+    texts: dict[str, str] = {}  # keyed by its words: some senders put the plain and HTML versions side by side
+    for text in filter(str.strip, map(_body_text, children)):
+        if not (texts and _FOOTER_RE.match(text)):
+            texts.setdefault(" ".join(text.split()), text)
+    return next(iter(texts.values())) if len(texts) == 1 else "\n\n".join(text.strip() for text in texts.values())
 
 
 def _extract_text_body(msg: email_lib.message.Message) -> str:
     """Extract the plain-text body from a potentially multipart email."""
     if msg.is_multipart():
-        html = _first_body_part(msg, "text/html")
-        return _first_body_part(msg, "text/plain") or (_strip_html(html) if html else "")
+        return _body_text(msg)
     text = _safe_decode(payload, msg.get_content_charset()) if (payload := msg.get_payload(decode=True)) else ""
     return _strip_html(text) if msg.get_content_type() == "text/html" else text
 
@@ -451,8 +488,8 @@ def _extract_attachments(msg: email_lib.message.Message, skip_attachments: bool 
         return attachments
     for part in msg.walk():
         disposition, content_type = str(part.get("Content-Disposition", "")), part.get_content_type()
-        if skip_attachments or ("attachment" not in disposition and (
-                "inline" not in disposition or content_type in {"text/plain", "text/html"})):
+        if skip_attachments or not (_is_attached_file(part) or (
+                "inline" in disposition and content_type not in {"text/plain", "text/html"})):
             continue  # not an attachment, or an inline text/html body part
         filename = _decode_header_value(fn) if (fn := part.get_filename()) else f"attachment.{part.get_content_subtype() or 'bin'}"
         if not (payload := part.get_payload(decode=True)):

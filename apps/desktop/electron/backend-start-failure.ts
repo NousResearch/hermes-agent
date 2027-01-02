@@ -247,8 +247,10 @@ export function isRetryableRemoteBootFailure(context: RemoteBootRetryContext): b
   )
 }
 
-/** `gateway ensure`'s reason_code for a gateway that refused saved work it cannot read (session_rules/state_compat.py). */
-export const SAVED_STATE_REFUSED = 'incompatible_saved_state'
+/** `gateway ensure`'s reason_codes for a gateway that refused its chat database: saved work it cannot read
+ *  (session_rules/state_compat.py) or a damaged file (gateway/run_runtime.py). A parked profile's refusal is not one:
+ *  its gateway runs, so a later try opens the app on another agent. */
+export const SAVED_STATE_REFUSED: ReadonlySet<unknown> = new Set(['incompatible_saved_state', 'storage_corrupt'])
 
 /**
  * Whether a boot ended on that refusal (`reasonCode` from ensureLocalGateway). Only another version
@@ -257,7 +259,7 @@ export const SAVED_STATE_REFUSED = 'incompatible_saved_state'
  * startup screen offers a Retry that clears a latch, so the reconnect stays retryable.
  */
 export function isSavedStateRefusedBoot(error: unknown, context: { canonicalReattach: boolean }): boolean {
-  return !context.canonicalReattach && (error as { reasonCode?: unknown } | null | undefined)?.reasonCode === SAVED_STATE_REFUSED
+  return !context.canonicalReattach && SAVED_STATE_REFUSED.has((error as { reasonCode?: unknown } | null | undefined)?.reasonCode)
 }
 
 export interface BootProgressUpdateLike {

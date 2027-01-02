@@ -5,7 +5,7 @@ from typing import Any
 
 from gateway.session_envelope import restore_native_source
 from gateway.session_persistence import authority_persistence
-from persistence.core.errors import AuthorityRefusal
+from persistence.core.errors import AuthorityRefusal, CorruptStoreError
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,12 @@ def verified_restored_relay_source(runner: Any, entry: Any) -> Any:
     from gateway.session_authorities import serving_authorities
 
     for authority in serving_authorities(runner):
-        payload = _latest_native(authority, authority.logical_owner(entry.session_id))
+        try:
+            payload = _latest_native(authority, authority.logical_owner(entry.session_id))
+        except CorruptStoreError:  # keep looking, even past the launch profile's store: another one may have the chat
+            logger.error('The chat database of %s is damaged, skipping its record of a Relay chat',
+                         authority.profile_id, exc_info=True)
+            continue
         if payload is None:
             continue
         envelope = payload['native_text_v1']

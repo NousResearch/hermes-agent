@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from gateway.app_events import AppEvent, AppItem, AppMissed, AppNotice, AppTrigger, NotChecked
-from hermes_constants import get_default_hermes_root
+from hermes_constants import get_default_hermes_root, get_hermes_home, profile_layout_root
 from persistence.housekeeping.profile_identity import profile_namespace
 from sqlite_support import open_db, secure_db_files
 from tools.connectors.gateway.wire import SUPPORTED_DATA_USE
@@ -55,7 +55,14 @@ CREATE TABLE IF NOT EXISTS event_ask (one INTEGER PRIMARY KEY CHECK (one = 1), t
 
 
 def inbox_path() -> Path:
-    return get_default_hermes_root() / "event_inbox.db"
+    """One for a root and its profiles. ``get_default_hermes_root`` counts every home below ``~/.hermes`` as part of it,
+    also a separate one such as a test home in its scratch folder: that one keeps its own."""
+    home = get_hermes_home()
+    root = get_default_hermes_root(home=home)
+    real, real_root = home.resolve(), root.resolve()
+    if real != real_root and real.parent != real_root / "profiles":
+        root = profile_layout_root(home)
+    return root / "event_inbox.db"
 
 
 @functools.cache

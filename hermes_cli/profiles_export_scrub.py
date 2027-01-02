@@ -321,8 +321,13 @@ def scrub_export_secrets(staged: Path) -> None:
         if source.startswith(codecs.BOM_UTF8):
             data = codecs.BOM_UTF8 + data
         if is_link:
-            path.unlink()
-            path.write_bytes(data)
+            parent_mode = path.parent.stat().st_mode  # replacing the link needs a writable directory
+            os.chmod(path.parent, parent_mode | stat.S_IWUSR)
+            try:
+                path.unlink()
+                path.write_bytes(data)
+            finally:
+                os.chmod(path.parent, parent_mode)
             continue
         mode = path.stat().st_mode  # copytree kept the source's mode: a read-only file stays one
         os.chmod(path, mode | stat.S_IWUSR)

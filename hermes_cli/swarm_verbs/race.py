@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import sys
 
 from agent.i18n import t
 from hermes_cli.swarm_verbs._shared import fail, refusal
@@ -82,7 +83,9 @@ def _run(args) -> int:
     env = process_env(os.environ)
     os.environ.clear()
     os.environ.update(env)
-    signal.signal(signal.SIGTERM, signal.default_int_handler)  # a plain kill ends the race like Ctrl-C
+    signal.signal(signal.SIGTERM, _end_race)  # a plain kill ends the race like Ctrl-C
+    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) == signal.SIG_DFL:
+        signal.signal(signal.SIGHUP, _end_race)  # so does a closed terminal, except under nohup
     spec = RaceSpec(goal=args.goal, command=args.score, direction=args.direction, lanes=args.lanes, rounds=args.rounds,
                     patience=args.patience, target=args.target, protect=args.protect, editable=args.editable,
                     score_timeout=args.score_timeout)
@@ -117,5 +120,13 @@ def _introduce(race, at_once: int) -> None:
         _say(t("swarm_race.few_slots", count=at_once))
 
 
+def _end_race(number: int, _frame) -> None:
+    signal.signal(number, signal.SIG_IGN)  # a closing terminal signals twice; the second would cut the cleanup
+    raise KeyboardInterrupt
+
+
 def _say(line: str) -> None:
-    print(line, flush=True)
+    try:
+        print(line, flush=True)
+    except OSError:  # the terminal is gone; the scoreboard file has it all
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")

@@ -100,8 +100,7 @@ cd "$GITNEXUS_DIR/gitnexus-web" && npx vite build
 
 ```bash
 cd /path/to/target-repo
-npx gitnexus analyze --skip-agents-md
-rm -rf .claude/    # remove Claude Code-specific artifacts
+npx gitnexus analyze --index-only    # index only, no AGENTS.md, CLAUDE.md or .claude/skills files
 ```
 
 Add `--embeddings` for semantic search (slower — minutes instead of seconds).
@@ -218,7 +217,6 @@ pkill -f cloudflared
 # Remove index from the target repo
 cd /path/to/target-repo
 npx gitnexus clean
-rm -rf .claude/
 ```
 
 ## Pitfalls
@@ -231,10 +229,10 @@ rm -rf .claude/
   non-localhost hosts by default (`allowedHosts`). The production build + Node
   proxy avoids this entirely.
 
-- **The web UI does NOT create `.claude/` or `CLAUDE.md`.** Those are created by
-  `npx gitnexus analyze`. Use `--skip-agents-md` to suppress the markdown files,
-  then `rm -rf .claude/` for the rest. These are Claude Code integrations that
-  hermes-agent users don't need.
+- **Never delete the target repo's `.claude/` folder.** It can hold the user's own Claude Code
+  settings, commands and skills. `npx gitnexus analyze --index-only` writes none of the Claude Code
+  files, so there is nothing to remove. An earlier run without that flag may have left
+  `.claude/skills/gitnexus-*`; show the user those folders and ask before removing them.
 
 - **Browser memory limit.** The web UI loads the entire graph into browser memory.
   Repos with 5k+ files may be sluggish. 30k+ files will likely crash the tab.

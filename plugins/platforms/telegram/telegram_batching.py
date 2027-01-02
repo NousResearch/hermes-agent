@@ -1,11 +1,52 @@
 """Telegram inbound album and photo-burst event merging."""
 
+import asyncio
 from typing import Any, Optional
 
 from gateway.platforms.event import MessageEvent
 from gateway.platforms.helpers import caption_is_command
+from plugins.platforms.telegram.telegram_held_inbound import _ARRIVAL_ATTR
 from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, caption_text, item_notes
 from plugins.platforms.telegram.telegram_media_fetch import sender_text
+
+
+def dispatch_lanes(where: str, key, event) -> set[tuple[str, str]]:
+    """Overflow slots share the dispatch queue of the batch they split from.
+    A question absorbed into a burst or album still occupies its text lane too."""
+    if where == "text":
+        return {("text", key[0] if isinstance(key, tuple) else key)}
+    lanes = {(where, key.partition("|")[0])}  # before the route and reply suffixes
+    if lane := getattr(event, "_telegram_text_lane", None):
+        lanes.add(("text", lane))
+    return lanes
+
+
+async def wait_earlier_batches(adapter: Any, event, lanes) -> None:
+    """Wait for older timers in these lanes, including a question whose timer
+    was replaced by its photo's. Recheck after a timer is cancelled or rearmed."""
+    arrival = getattr(event, _ARRIVAL_ATTR, None)
+    if arrival is None:
+        return
+    buffers = (
+        ("text", getattr(adapter, "_pending_text_batches", {}), getattr(adapter, "_pending_text_batch_tasks", {})),
+        ("photo", getattr(adapter, "_pending_photo_batches", {}), getattr(adapter, "_pending_photo_batch_tasks", {})),
+        ("media-group", getattr(adapter, "_media_group_events", {}), getattr(adapter, "_media_group_tasks", {})),
+    )
+    while earlier := {
+        tasks[slot] for kind, pending, tasks in buffers for slot, other in pending.items()
+        if getattr(other, _ARRIVAL_ATTR, arrival) < arrival and slot in tasks
+        and not tasks[slot].done() and lanes.intersection(dispatch_lanes(kind, slot, other))
+    }:
+        await asyncio.wait(earlier)
+
+
+async def wait_committed_batches(committed, lanes, *, flush_task=None) -> None:
+    """Register a popped timer before yielding. Direct handlers only wait on the timers."""
+    prior = {task for task, active in committed.items() if lanes & active}
+    if flush_task is not None:
+        committed[flush_task] = lanes
+    if prior:
+        await asyncio.wait(prior)
 
 
 def pad_inline_flags(event: MessageEvent) -> list[Optional[bool]]:
@@ -60,18 +101,33 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
     question+photo pair, and the plain photos after it, stay in topic 20 when topic 10 opened the burst.
     A base-lane batch whose routing found no topic is routed again first (``reroute``): a burst or album
     straddling the user's first topic binding is one turn in that topic, as dispatch would route it.
+    A conflicting reply opens a new lane under that route, and later attachments continue its latest lane.
     """
     route = route_key(event)
     lane = f"{key}|{route}"
-    if key in pending and route_key(pending[key]) != route:
-        reroute(pending[key])
-    if lane not in pending and (key not in pending or route_key(pending[key]) == route):
-        lane = key
-    key, existing = lane, pending.get(lane)
+    if (base := pending.get(key)) is not None and route_key(base) != route:
+        reroute(base)
+    primary = key if lane not in pending and (base is None or route_key(base) == route) else lane
+    reply_prefix = f"{lane}|reply:"
+    slot = next((slot for slot in reversed(pending) if slot == primary or slot.startswith(reply_prefix)), primary)
+    existing = pending.get(slot)
+    if existing is not None and existing.reply_context_conflicts(event):
+        index = int(slot.removeprefix(reply_prefix)) + 1 if slot.startswith(reply_prefix) else 1
+        slot, existing = f"{reply_prefix}{index}", None
     if existing is None:
-        pending[key] = event
-        return key
+        pending[slot] = event
+        return slot
+    # Both live dispatch and held replay use this stamp. An unquoted burst adopting
+    # a later reply must not jump ahead of an intervening question, while an already-
+    # paired reply keeps its original position when later attachments join it.
+    if not existing._replies_to_message() and event._replies_to_message():
+        arrival = getattr(event, _ARRIVAL_ATTR, None)
+        if arrival is not None and arrival > getattr(existing, _ARRIVAL_ATTR, -1):
+            setattr(existing, _ARRIVAL_ATTR, arrival)
+    if lane := getattr(event, "_telegram_text_lane", None):
+        existing.__dict__["_telegram_text_lane"] = lane
     existing.absorb_reply_expected(event)
+    existing.absorb_reply_context(event)
     existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
     typed = None if existing.typed_text is None and event.typed_text is None else merged_text(
         sender_text(existing), event, sender_text(event), merge_caption)
@@ -88,7 +144,7 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
             # stay attached and the agent is told to read them.
             existing.text = captions
             existing.media_text_inlined = [False if flag else flag for flag in pad_inline_flags(existing)]
-    return key
+    return slot
 
 
 def command_first(captions: str, incoming: str, merge_caption) -> Optional[str]:

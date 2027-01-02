@@ -315,7 +315,8 @@ async def _webhook_retry(authority, event, payload, rows):
 def _same_delivery(row, payload, event):
     """``row`` committed this delivery, *payload* as prepared now (fields a pre-destination receipt
     or an earlier build's row lacks are dropped from it)."""
-    from gateway.session_ingress_media import ingress_fingerprint
+    from gateway.session_ingress_media import ingress_fingerprint, omit_unrecorded_reply_context
+    payload = omit_unrecorded_reply_context(payload, row['payload'])
     retained = row['payload']['native_text_v1']
     if _IDENTITY_MARK not in retained:
         payload['native_text_v1'].pop(_IDENTITY_MARK)

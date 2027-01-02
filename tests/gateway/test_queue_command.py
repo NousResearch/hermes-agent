@@ -108,7 +108,8 @@ async def test_queue_preserves_photo_media():
 
 
 @pytest.mark.asyncio
-async def test_queue_preserves_reply_context():
+@pytest.mark.parametrize("quote, explicit", [("the original message", True), (None, False)])
+async def test_queue_preserves_reply_context(quote, explicit):
     runner, adapter = _make_runner(_session_entry())
     sk = _running(runner)
 
@@ -117,7 +118,8 @@ async def test_queue_preserves_reply_context():
         source=_make_source(),
         message_id="q-reply",
         reply_to_message_id="orig-7",
-        reply_to_text="the original message",
+        reply_to_text=quote,
+        reply_to_context_explicit=explicit,
         reply_to_author_id="a1",
         reply_to_author_name="alice",
     )
@@ -126,7 +128,8 @@ async def test_queue_preserves_reply_context():
     assert result is not None and "queued" in result.lower()
     queued = adapter._pending_messages[sk]
     assert queued.reply_to_message_id == "orig-7"
-    assert queued.reply_to_text == "the original message"
+    assert queued.reply_to_text == quote
+    assert queued.reply_to_context_explicit is explicit
     assert queued.reply_to_author_id == "a1"
     assert queued.reply_to_author_name == "alice"
 

@@ -2060,7 +2060,7 @@ class MatrixAdapter(BasePlatformAdapter):
             text=body, source=source, raw_message=source_content, message_id=event_id,
             reply_to_message_id=reply_to, reply_to_text=reply_to_text, reply_to_author_id=reply_to_author_id,
             reply_to_author_name=reply_to_author_name,
-            # Top-level sender fields mirror source.* — downstream prompt code reads them.
+            reply_to_context_explicit=not relates_to.get("is_falling_back"),
             user_id=sender, user_name=display_name, **extra)
 
     async def _handle_text_message(

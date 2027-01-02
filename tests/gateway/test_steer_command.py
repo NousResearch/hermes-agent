@@ -170,6 +170,33 @@ async def test_steer_agent_without_steer_method_falls_back():
 
 
 @pytest.mark.asyncio
+async def test_steer_pending_agent_queues_reply_context():
+    from gateway.run import _AGENT_PENDING_SENTINEL
+
+    runner, adapter = _make_runner(_session_entry())
+    sk = build_session_key(_make_source())
+    runner._running_agents[sk] = _AGENT_PENDING_SENTINEL
+    event = _make_event("/steer follow up")
+    event.reply_to_message_id = "reply-1"
+    event.reply_to_text = "quoted text"
+    event.reply_to_author_id = "author-1"
+    event.reply_to_author_name = "Alice"
+    event.reply_to_is_own_message = True
+    event.reply_to_context_explicit = False
+
+    await runner._handle_message(event)
+
+    queued = adapter._pending_messages[sk]
+    assert queued.text == "follow up"
+    assert queued.reply_to_message_id == "reply-1"
+    assert queued.reply_to_text == "quoted text"
+    assert queued.reply_to_author_id == "author-1"
+    assert queued.reply_to_author_name == "Alice"
+    assert queued.reply_to_is_own_message is True
+    assert queued.reply_to_context_explicit is False
+
+
+@pytest.mark.asyncio
 async def test_steer_with_media_queues_whole_event_instead_of_dropping_the_photo():
     """/steer sent as a photo caption must not steer only the caption while silently
     dropping the photo: the whole event (caption + media) is queued as its own

@@ -250,6 +250,11 @@ def test_start_user_prompt_payload_defers_native_messages_enriched_after_admissi
         "user_submission_id": "tg-msg-43",
         "user_prompt_deferred": True,
     }
+    reply = reply_row["payload"]["native_text_v1"]["event"]
+    reply.update(reply_to_text=None, reply_to_context_explicit=True)
+    assert start_user_prompt_payload(reply_row)["user_prompt_deferred"] is True
+    reply["reply_to_context_explicit"] = False
+    assert start_user_prompt_payload(reply_row)["user_text"] == "Yes, please"
     assert start_user_prompt_payload(group_row) == {
         "user_submission_id": "tg-msg-44",
         "user_prompt_deferred": True,

@@ -292,14 +292,31 @@ _ARRIVAL_EVENT_FIELDS = ('channel_context', 'attachment_note')
 _ARRIVAL_DM_SOURCE_FIELDS = ('shared_session', 'shared_session_assumed')
 
 
-def _committed_arrival_context(payload, retained):
-    """Keep committed arrival context, a "dm"'s shared flag and native Slack's re-fetched sender name."""
+def omit_unrecorded_reply_context(payload, retained):
+    """Compare a retry at the committed row's reply context version."""
+    envelope = payload['native_text_v1']
+    event = envelope.get('event', {})
+    field = 'reply_to_context_explicit'
+    if field not in event or field in retained.get('native_text_v1', {}).get('event', {}):
+        return payload
+    # A legacy receipt never recorded this distinction. All other fields still compare as usual.
+    legacy_event = dict(event)
+    del legacy_event[field]
+    return {**payload, 'native_text_v1': {**envelope, 'event': legacy_event}}
+
+
+def reconcile_native_context(payload, retained):
+    """Compare native retries using the original arrival context and recorded reply fields."""
+    if 'native_text_v1' not in retained or 'native_text_v1' not in payload:
+        return payload
     envelope = payload['native_text_v1']
     event = {key: value for key, value in envelope.get('event', {}).items()
              if key not in _ARRIVAL_EVENT_FIELDS}
     committed = retained['native_text_v1'].get('event', {})
     event.update({key: committed[key] for key in _ARRIVAL_EVENT_FIELDS if key in committed})
     envelope = {**envelope, 'event': event}
+    if 'timestamp' in retained['native_text_v1']:
+        envelope['timestamp'] = retained['native_text_v1']['timestamp']
     source = envelope.get('source', {})
     prior = retained['native_text_v1'].get('source', {})
     if (source.get('chat_type') == prior.get('chat_type') == 'dm'
@@ -316,7 +333,18 @@ def _committed_arrival_context(payload, retained):
         if 'user_name' in prior:
             source['user_name'] = prior['user_name']
         envelope['source'] = source
-    return {**payload, 'native_text_v1': envelope}
+    return omit_unrecorded_reply_context({**payload, 'native_text_v1': envelope}, retained)
+
+
+def reconcile_native_media(payload, retained):
+    """Use the committed references when the ordered media digests and sizes match."""
+    envelope = payload.get('native_text_v1', {})
+    fresh = envelope.get('media')
+    committed = retained.get('native_text_v1', {}).get('media')
+    if not fresh or not committed or [(r['sha256'], r['size']) for r in committed] != [
+            (r['sha256'], r['size']) for r in fresh]:
+        return payload
+    return {**payload, 'native_text_v1': {**envelope, 'media': committed}}
 
 
 def reconcile_native_retry(store, *, principal_id, session_id, request_id, payload, raw=None):
@@ -342,20 +370,14 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
     fresh = payload.get('native_text_v1', {}).get('media') or []
     row = store.admissions.find(principal_id=principal_id, session_id=session_id, request_id=request_id)
     retained = row.payload if row is not None else {}
-    if 'timestamp' in retained.get('native_text_v1', {}) and 'native_text_v1' in payload:
-        payload = {**payload, 'native_text_v1': {**payload['native_text_v1'],
-                                                 'timestamp': retained['native_text_v1']['timestamp']}}
-    if row is not None and 'native_text_v1' in retained and 'native_text_v1' in payload:
-        payload = _committed_arrival_context(payload, retained)
+    payload = reconcile_native_context(payload, retained)
     recorded = retained.get('native_text_v1', {}).get('ingress_sha256')
     if recorded is not None and recorded == ingress_fingerprint(payload, raw):
         resolved = retained
     else:
-        committed = retained.get('native_text_v1', {}).get('media')
-        if not fresh or not committed or [(r['sha256'], r['size']) for r in committed] != [
-                (r['sha256'], r['size']) for r in fresh]:
+        resolved = reconcile_native_media(payload, retained)
+        if resolved is payload:
             return payload
-        resolved = {**payload, 'native_text_v1': {**payload['native_text_v1'], 'media': committed}}
     committed = resolved['native_text_v1'].get('media', [])
     if committed and row.status != 'terminal':
         # A live row still executes these bytes, so they must verify (a terminal one is digest evidence).

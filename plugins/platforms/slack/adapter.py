@@ -4893,8 +4893,8 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
             channel_prompt=self._channel_prompt_with_identity(channel_id, team_id),
             channel_context=channel_context,
             reply_expected=reply_expected,
-            # thread_ts is the thread root, not an explicit reply (root is in channel_context).
-            reply_to_text=None,
+            # The thread root serves as a routing anchor and is included in channel_context.
+            reply_to_context_explicit=False,
             auto_skill=resolve_channel_skills(self.config.extra, channel_id, None))
 
     def _note_attachment_failure(

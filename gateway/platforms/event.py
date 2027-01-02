@@ -217,6 +217,8 @@ class MessageEvent:
     # Whose file a ``media_urls`` entry is, by path: "quoted" (it hangs on the message replied to, or on
     # the thread's first one) or "forwarded". A path not listed is the sender's own upload.
     media_origin: dict[str, str] = field(default_factory=dict)
+    # False when reply_to_message_id only routes delivery (e.g. a Slack thread root).
+    reply_to_context_explicit: bool = True
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -378,13 +380,11 @@ class MessageEvent:
         return mine is not None and mine == other._burst_sender()
 
     def _replies_to_message(self) -> bool:
-        # The quote is what reaches the model; an id alone (a Matrix thread's falling-back
-        # in_reply_to, a Telegram quote nothing could recover) carries no reply context.
-        return bool(self.reply_to_text)
+        return bool(self.reply_to_text or (self.reply_to_message_id and self.reply_to_context_explicit))
 
     def reply_context(self) -> tuple:
         return (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
-                self.reply_to_author_name, bool(self.reply_to_is_own_message))
+                self.reply_to_author_name, bool(self.reply_to_is_own_message), self.reply_to_context_explicit)
 
     def reply_context_conflicts(self, other: "MessageEvent") -> bool:
         """True when both events reply to a message and their reply contexts differ. A merged
@@ -394,10 +394,14 @@ class MessageEvent:
 
     def absorb_reply_context(self, other: "MessageEvent") -> None:
         """One turn now answers *other* too: take its reply context if this event has none."""
-        if self._replies_to_message() or not other._replies_to_message():
+        # Keep a routing anchor when pairing text with media, but let a real reply replace it.
+        if self._replies_to_message():
+            return
+        if not other._replies_to_message() and (self.reply_to_message_id or not other.reply_to_message_id):
             return
         (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
-         self.reply_to_author_name, self.reply_to_is_own_message) = other.reply_context()
+         self.reply_to_author_name, self.reply_to_is_own_message,
+         self.reply_to_context_explicit) = other.reply_context()
 
     def absorb_debounced_text(self, other: "MessageEvent") -> None:
         """This held (debounced) turn now carries *other*'s text as well."""
@@ -513,14 +517,31 @@ def shared_sender_suffix(event: MessageEvent) -> str:
     return f":from:{actor}" if actor else ""
 
 
-TextBatchKey = str | tuple[str, str]
+TextBatchKey = str | tuple[str, str] | tuple[str, str, int]
 
 
 def text_batch_slot(pending: dict[TextBatchKey, MessageEvent], key: str, event: MessageEvent) -> TextBatchKey:
-    """Keep adapter keys and sender overflow slots in disjoint namespaces."""
+    """Keep sender and conflicting reply batches separate. Continue the latest batch for this sender."""
     sender = shared_sender_suffix(event)
     alternate = (key, sender)
-    if alternate in pending:
-        return alternate
     held = pending.get(key)
-    return alternate if held is not None and shared_sender_suffix(held) != sender else key
+    primary = alternate if alternate in pending or (held is not None and shared_sender_suffix(held) != sender) else key
+    for slot in reversed(pending):
+        if slot == primary:
+            break
+        if isinstance(slot, tuple) and len(slot) == 3 and slot[:2] == alternate:
+            return (*alternate, slot[2] + 1) if pending[slot].reply_context_conflicts(event) else slot
+    existing = pending.get(primary)
+    return (*alternate, 1) if existing is not None and existing.reply_context_conflicts(event) else primary
+
+
+async def wait_text_batch(tasks: dict[TextBatchKey, asyncio.Task], key: TextBatchKey, delay: float) -> None:
+    """A short reply can finish its quiet period before an earlier split-length reply."""
+    await asyncio.sleep(delay)
+    if isinstance(key, tuple) and len(key) == 3:
+        lane, sender, index = key
+        earlier = {task for slot, task in tasks.items()
+                   if slot == lane or slot == (lane, sender) or (
+                       isinstance(slot, tuple) and len(slot) == 3 and slot[:2] == key[:2] and slot[2] < index)}
+        if earlier:
+            await asyncio.wait(earlier)

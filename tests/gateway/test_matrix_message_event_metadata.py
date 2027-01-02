@@ -170,6 +170,21 @@ async def test_reply_carries_target_text_and_author(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [True, False])
+async def test_thread_fallback_is_not_an_explicit_reply(monkeypatch, fallback):
+    from gateway.run import GatewayRunner
+
+    adapter = _make_adapter(monkeypatch=monkeypatch)
+    event = _make_event("next", thread_id="$root", in_reply_to_event_id="$prev")
+    event.content["m.relates_to"]["is_falling_back"] = fallback
+    await adapter._on_room_message(event)
+    msg = adapter.handle_message.await_args.args[0]
+    assert msg.reply_to_message_id == "$prev"
+    prepared = GatewayRunner._prepend_inbound_reply_context(msg, msg.source, msg.text)
+    assert prepared == ("next" if fallback else "[Reply target message_id: $prev]\n\nnext")
+
+
+@pytest.mark.asyncio
 async def test_non_reply_message_has_no_reply_context(monkeypatch):
     """A non-reply message must not spuriously set reply_to_* fields."""
     adapter = _make_adapter(monkeypatch=monkeypatch)

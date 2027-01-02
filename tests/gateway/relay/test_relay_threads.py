@@ -194,6 +194,15 @@ def test_event_from_wire_reply_to_absent_and_partial():
     )
     assert partial.reply_to_author_name == "Alice"
     assert partial.reply_to_text is None
+    assert partial.reply_to_context_explicit
+
+
+@pytest.mark.parametrize("platform", ["slack", "telegram"])
+def test_inbound_thread_root_is_only_a_routing_anchor(platform):
+    raw = {"text": "hi", "source": {"platform": platform, "chat_id": "5", "thread_id": "42"}}
+    root = _event_from_wire({**raw, "reply_to_message_id": "42"})
+    assert root.reply_to_message_id == "42" and not root.reply_to_context_explicit
+    assert _event_from_wire({**raw, "reply_to_message_id": "43"}).reply_to_context_explicit
 
 
 # ── hello command manifest ───────────────────────────────────────────────

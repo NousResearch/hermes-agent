@@ -11,9 +11,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
+from gateway import session
+from gateway.config import Platform
 from gateway.telegram_identity import message_chat
+
+if TYPE_CHECKING:
+    from gateway.platforms.event import MessageEvent
 
 # The ``cron.wrap_response`` header (cron/scheduler_delivery.py); unwrapped deliveries carry no marker.
 CRON_DELIVERY_PREFIX = "Cronjob Response: "
@@ -112,3 +117,32 @@ def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Opt
         )
     who = " your previous message" if own_message else ""
     return f'[Replying to{who}: "{quote}"]'
+
+
+def discord_triggering_note(message_id: Any) -> str:
+    """Model-facing routing note for a Discord turn (rides the API-bound user message only)."""
+    return (
+        f"[Triggering message id: `{message_id}` — use as `message_id` for reply/react/pin "
+        f"via the discord tools.]"
+    )
+
+
+def prepend_inbound_reply_context(event: MessageEvent, source: session.SessionSource, message_text: str) -> str:
+    """Keep the reply pointer on this turn, even when the quote already appears in history."""
+    target = getattr(event, "reply_to_message_id", None)
+    if target and getattr(event, "reply_to_text", None):
+        own = bool(getattr(event, "reply_to_is_own_message", False))
+        pointer = reply_pointer(str(event.reply_to_text), own_message=own,
+                                replied_to=(source.platform, source.chat_id, target))
+        message_text = f"{pointer}\n\n{message_text}"
+    elif target and event.reply_to_context_explicit:
+        # A transport ID (e.g. a folded email In-Reply-To header) stays on one line.
+        target = session.neutralize_untrusted_inline_text(target, max_chars=0)
+        message_text = f"[Reply target message_id: {target}]\n\n{message_text}"
+
+    # The triggering id is distinct from the reply target. Keep it outermost so the
+    # transcript can strip this tools-only note without losing the reply pointer.
+    if (getattr(source, "platform", None) == Platform.DISCORD and getattr(event, "message_id", None)
+            and session._discord_tools_loaded()):
+        message_text = f"{discord_triggering_note(event.message_id)}\n\n{message_text}"
+    return message_text

@@ -127,7 +127,7 @@ class TelegramHeldInboundMixin:
         while True:
             tasks = {task for task in (
                 *self._pending_text_batch_tasks.values(), *self._pending_photo_batch_tasks.values(),
-                *self._media_group_tasks.values(), *self._committed_flush_tasks.values(),
+                *self._media_group_tasks.values(), *self._committed_flush_tasks,
                 self._held_inbound_redispatch_task,
             ) if task is not None and not task.done()}
             if not tasks:
@@ -162,7 +162,7 @@ class TelegramHeldInboundMixin:
 
     @staticmethod
     def _note_arrival(event: MessageEvent) -> None:
-        """Stamp an inbound update with its arrival position; a batch keeps its first update's stamp."""
+        """Stamp an inbound update once, preserving a position inherited from paired text."""
         if getattr(event, _ARRIVAL_ATTR, None) is None:
             setattr(event, _ARRIVAL_ATTR, next(_ARRIVALS))
 

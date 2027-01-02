@@ -23,6 +23,7 @@ from typing import Any, Optional
 from gateway.platforms.event import MessageEvent, MessageType, TextBatchKey
 from gateway.platforms.helpers import caption_is_command
 from plugins.platforms.telegram.telegram_batching import adopt_routing
+from plugins.platforms.telegram.telegram_held_inbound import _ARRIVAL_ATTR
 from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, is_forwarded, tracking_album_items
 from plugins.platforms.telegram.telegram_media_fetch import sender_text
 
@@ -30,7 +31,7 @@ from plugins.platforms.telegram.telegram_media_fetch import sender_text
 CLAIM_MAX_WAIT_SECONDS = 8.0
 
 
-def _claims(adapter: Any) -> dict[int, tuple[str, MessageEvent, asyncio.Event]]:
+def _claims(adapter: Any) -> dict[int, tuple[TextBatchKey, MessageEvent, asyncio.Event]]:
     return adapter.__dict__.setdefault("_photo_text_claims", {})
 
 
@@ -62,10 +63,11 @@ def claim_pending_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
     sender = getattr(getattr(msg, "from_user", None), "id", None)
     if not _carries_media(msg) or sender is None:
         return
-    key = adapter._text_batch_key(copy.copy(event))  # topic recovery rewrites in place
+    key = adapter._text_batch_slot(copy.copy(event))  # topic recovery rewrites in place
     pending = adapter._pending_text_batches.get(key)
     if (pending is None or str(pending.sender_id()) != str(sender)  # observed groups keep the sender off the source
             or pending.message_type != MessageType.TEXT or pending.media_urls
+            or pending.reply_context_conflicts(event)
             or getattr(pending, "_photo_claim", None) is not None):
         return
     done = pending._photo_claim = asyncio.Event()  # type: ignore[attr-defined]
@@ -96,10 +98,17 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
         return
     key, pending, _done = claim
     routed = copy.copy(event)
-    if adapter._pending_text_batches.get(key) is not pending or adapter._text_batch_key(routed) != key:
-        return  # flushed already (claim wait expired), or another lane
+    lane = key[0] if isinstance(key, tuple) else key
+    if (adapter._pending_text_batches.get(key) is not pending or adapter._text_batch_key(routed) != lane
+            or pending.reply_context_conflicts(event)):
+        return  # flushed, rerouted, or no longer compatible
     adopt_routing(event, routed)
     adapter._pending_text_batches.pop(key, None)
+    # The paired turn keeps the question's place, even if the photo debounces
+    # faster than an earlier reply or slower than the next one.
+    event.__dict__["_telegram_text_lane"] = lane
+    if _ARRIVAL_ATTR in pending.__dict__:
+        event.__dict__[_ARRIVAL_ATTR] = pending.__dict__[_ARRIVAL_ATTR]
     task = adapter._pending_text_batch_tasks.pop(key, None)
     if task is not None and not task.done():
         task.cancel()
@@ -109,10 +118,7 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
     if CAPTION_TEXT_ATTR in event.__dict__:  # a document inlined its text: an album merge rebuilds from the caption
         event.__dict__[CAPTION_TEXT_ATTR] = with_comment(adapter, pending.text, event.__dict__[CAPTION_TEXT_ATTR])
     event.absorb_reply_expected(pending)
-    if pending.reply_to_message_id and not event.reply_to_message_id:
-        for attr in ("reply_to_message_id", "reply_to_text", "reply_to_author_id",
-                     "reply_to_author_name", "reply_to_is_own_message"):
-            setattr(event, attr, getattr(pending, attr))
+    event.absorb_reply_context(pending)
 
 
 def tracking_media_items(handler):
@@ -134,10 +140,8 @@ def release_text_claim(adapter: Any, msg: Any) -> None:
         claim[2].set()
 
 
-async def wait_text_flush(adapter: Any, key: TextBatchKey, delay: float) -> None:
-    """The text batch's quiet period, then (if an image claimed it) that image's handler, bounded."""
-    await asyncio.sleep(delay)
-    pending: Optional[MessageEvent] = adapter._pending_text_batches.get(key)
+async def wait_photo_claim(pending: MessageEvent) -> None:
+    """A photo may claim the text while its timer is waiting for an earlier reply."""
     done = getattr(pending, "_photo_claim", None)
     if done is not None:
         with contextlib.suppress(asyncio.TimeoutError):

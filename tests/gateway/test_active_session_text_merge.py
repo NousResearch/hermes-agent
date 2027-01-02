@@ -174,6 +174,37 @@ async def test_rapid_text_followups_accumulate_instead_of_replacing():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("photo", [False, True])
+async def test_busy_replies_without_debounce_wait_for_separate_turns(photo):
+    adapter = _make_adapter()
+    adapter._busy_text_mode = ""
+    key = build_session_key(_make_event("one").source)
+    adapter._active_sessions[key] = asyncio.Event()
+    for target in ("43", "44", "45"):
+        event = _make_event(f"about {target}")
+        event.reply_to_message_id = target
+        if photo:
+            event.message_type = MessageType.PHOTO
+            event.media_urls = [f"{target}.jpg"]
+        await adapter.handle_message(event)
+
+    if photo:
+        continuation = _make_event("")
+        continuation.message_type = MessageType.PHOTO
+        continuation.media_urls = ["more.jpg"]
+        await adapter.handle_message(continuation)
+
+    for target in ("43", "44", "45"):
+        await adapter._flush_text_debounce_now(key)
+        turn = adapter.get_pending_message(key)
+        assert (turn.text, turn.reply_to_message_id) == (f"about {target}", target)
+        expected = [f"{target}.jpg"] if photo else []
+        if photo and target == "45":
+            expected.append("more.jpg")
+        assert turn.media_urls == expected
+
+
+@pytest.mark.asyncio
 async def test_debounce_resets_timer_on_new_arrival():
     adapter = _make_adapter()
     adapter._busy_text_debounce_seconds = 0.1
@@ -206,7 +237,8 @@ async def test_debounce_resets_timer_on_new_arrival():
 
 
 @pytest.mark.asyncio
-async def test_debounced_replies_to_different_messages_keep_each_reply():
+@pytest.mark.parametrize("quoted", [True, False])
+async def test_debounced_replies_to_different_messages_keep_each_reply(quoted):
     """A merged turn keeps one reply: a plain message joined by a reply takes that reply, and a
     reply to another message waits as its own turn instead of losing its quote."""
     adapter = _make_adapter()
@@ -215,17 +247,23 @@ async def test_debounced_replies_to_different_messages_keep_each_reply():
 
     def reply(text, target):
         event = _make_event(text)
-        event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
+        event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}" if quoted else None
         return event
 
-    for event in (_make_event("one"), reply("two", "x"), reply("three", "y"), reply("four", "x")):
+    first = _make_event("one")
+    if not quoted:
+        first.reply_to_message_id, first.reply_to_context_explicit = "topic", False
+    for event in (first, reply("two", "x"), reply("three", "y"), reply("four", "x")):
         await adapter.handle_message(event)
     assert await adapter._flush_text_debounce_now(session_key) is False  # the slot holds x
     pending = adapter._pending_messages.pop(session_key)  # the drain takes the next turn
-    assert (pending.text, pending.reply_to_message_id, pending.reply_to_text) == ("one\ntwo\nfour", "x", "quoted x")
+    assert (pending.text, pending.reply_to_message_id) == ("one\ntwo\nfour", "x")
+    assert pending.reply_to_text == ("quoted x" if quoted else None)
+    assert pending.reply_to_context_explicit
     assert await adapter._flush_text_debounce_now(session_key) is True
     queued = adapter._pending_messages[session_key]
-    assert (queued.text, queued.reply_to_message_id, queued.reply_to_text) == ("three", "y", "quoted y")
+    assert (queued.text, queued.reply_to_message_id) == ("three", "y")
+    assert queued.reply_to_text == ("quoted y" if quoted else None)
 
 
 @pytest.mark.asyncio
@@ -300,3 +338,27 @@ async def test_control_and_clarify_messages_bypass_text_debounce():
     adapter._message_handler.assert_awaited_once_with(answer)
     assert session_key not in adapter._text_debounce
     assert session_key not in adapter._pending_messages
+
+
+@pytest.mark.parametrize("photo_first", [False, True])
+def test_failed_photo_after_overflow_text_preserves_fifo_and_caption(photo_first):
+    from gateway.run import GatewayRunner
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    adapter = _make_adapter()
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    first = _make_event("first")
+    first.message_type = MessageType.LOCATION
+    key = build_session_key(first.source)
+    second = _make_event("second")
+    photo = _make_event("photo caption")
+    photo.message_type = MessageType.PHOTO  # download failed: no media URLs
+    runner._BUSY_QUEUE_MAX_PENDING = 2
+    for event in (first, photo, second) if photo_first else (first, second, photo):
+        runner._queue_or_replace_pending_event(key, event)
+
+    queued = [adapter._pending_messages[key], *runner._overflow_queue(key)]
+    expected = "photo caption\n\nsecond" if photo_first else "second\n\nphoto caption"
+    assert [event.text for event in queued] == ["first", expected]
+    assert queued[-1].message_type == MessageType.PHOTO
+    assert photo._gateway_accepted and second._gateway_accepted

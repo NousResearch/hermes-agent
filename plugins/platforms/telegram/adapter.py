@@ -192,6 +192,8 @@ _MEDIA_KIND_KEYS = {
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, shared_sender_suffix
 from plugins.platforms.telegram.telegram_audio_meta import (
     _coerce_duration_seconds, _probe_video_geometry, _probe_voice_duration_seconds, _video_thumbnail_jpeg, audio_player_fields)
+from plugins.platforms.telegram.telegram_batching import (
+    dispatch_lanes, merge_batched_event, pad_inline_flags, resolve_routing, wait_committed_batches, wait_earlier_batches)
 from plugins.platforms.telegram.telegram_dm_topic_send import dead_topic_may_reroute, dead_topic_retry_kwargs, private_chat, topic_gone
 from plugins.platforms.telegram.telegram_entities import (
     addressing_sources, addressing_text, expand_link_entities, expand_quote_link_entities, rich_message_filter, rich_message_text)
@@ -206,7 +208,7 @@ from plugins.platforms.telegram.telegram_media_group import (
 from plugins.platforms.telegram.telegram_live_location import is_redundant_live_refresh
 from plugins.platforms.telegram.telegram_text_photo_pairing import (
     IMAGE_EXTENSIONS as _TELEGRAM_IMAGE_EXTENSIONS, absorb_claimed_text, claim_pending_text, is_image_document, tracking_media_items,
-    wait_text_flush)
+    wait_photo_claim)
 from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMixin
 from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result as _unconfirmed
 from plugins.platforms.telegram import telegram_flood_window as _flood_window, telegram_rich_media as _rich_media
@@ -536,8 +538,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._pending_photo_batch_tasks: dict[str, asyncio.Task] = {}
         self._media_group_events: dict[str, MessageEvent] = {}
         self._media_group_tasks: dict[str, asyncio.Task] = {}
-        # Flushes past their pop, by (family, key): a newer chunk must not cancel them (teardown still does).
-        self._committed_flush_tasks: dict[tuple[str, TextBatchKey], asyncio.Task] = {}
+        # Track every popped flush for teardown, including one stalled ahead of a newer flush.
+        self._committed_flush_tasks: dict[asyncio.Task, set[tuple[str, str]]] = {}
         # Aggregate client-side splits of long messages into one MessageEvent; bounds are conservative
         # for Telegram's ~1 edit/s flood envelope.
         self._text_batch_delay_seconds = self._env_float_clamped(
@@ -3063,7 +3065,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         pending_tasks = self._collect_live_tasks(
             [
                 *self._media_group_tasks.values(), *self._pending_photo_batch_tasks.values(), *self._pending_text_batch_tasks.values(),
-                *getattr(self, "_committed_flush_tasks", {}).values(),
+                *getattr(self, "_committed_flush_tasks", {}),
                 getattr(self, "_polling_error_task", None), getattr(self, "_polling_progress_verifier_task", None),
                 # Hold-queue redispatch must be cancellable+awaitable on teardown too.
                 getattr(self, "_held_inbound_redispatch_task", None),
@@ -5694,7 +5696,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _attach_cached(self, event: MessageEvent, cached, note: str, log_fmt: str, *, retype: bool = True) -> None:
         """Append a cached attachment to the event (with ``retype``, the first one's kind sets the message type)."""
-        from plugins.platforms.telegram.telegram_batching import pad_inline_flags
         event.media_text_inlined = pad_inline_flags(event) + [False]
         event.media_urls.append(cached.path)
         event.media_types.append(cached.media_type)
@@ -5958,7 +5959,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if self._should_drop_delayed_delivery():
             self._hold_inbound_event(event, where="text-enqueue")
             return
-        existing = self._pending_text_batches.get(self._text_batch_key(event))
+        existing = self._pending_text_batches.get(self._text_batch_slot(event))
         before, merged = getattr(existing, "text", None), merged_typed_text(existing, event)
         super()._enqueue_text_event(event)
         if merged is not None and existing.text != before:  # merged (not dropped)
@@ -5973,21 +5974,19 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         event = None
         try:
             await (pause or asyncio.sleep)(delay)
-            # Superseded flush (a newer chunk re-armed the timer while our sleep was already done):
-            # CancelledError only lands at the next await, so check synchronously before the pop.
-            owner = tasks.get(key)
-            if owner is not None and owner is not current_task:
+            batch = pending.get(key)
+            if batch is None:
                 return
-            event = pending.pop(key, None)
-            if not event:
+            lanes = dispatch_lanes(where, key, batch)
+            await wait_earlier_batches(self, batch, lanes)
+            if where == "text":
+                await wait_photo_claim(batch)
+            # A paired or superseded timer must not pop its successor's batch.
+            if tasks.get(key, current_task) is not current_task or pending.get(key) is not batch:
                 return
-            # Committed: leave the per-key slot so a newer chunk re-arms without cancelling this
-            # dispatch mid-flight (e.g. during a root-DM createForumTopic, whose ID would be lost).
-            tasks.pop(key, None)
-            prior = committed.get((where, key))
-            committed[(where, key)] = current_task
-            if prior is not None and not prior.done():
-                await asyncio.wait({prior})  # dispatch in order, after the earlier batch settles
+            event = pending.pop(key)
+            tasks.pop(key, None)  # rearming this slot must not cancel a committed dispatch
+            await wait_committed_batches(committed, lanes, flush_task=current_task)
             if self._should_drop_delayed_delivery():
                 self._hold_inbound_event(event, where=f"{where}-flush")
                 event = None
@@ -6006,8 +6005,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 self._hold_inbound_event(event, where=f"{where}-flush-failed")
             raise
         finally:
-            if committed.get((where, key)) is current_task:
-                committed.pop((where, key), None)
+            committed.pop(current_task, None)
             if tasks.get(key) is current_task:
                 tasks.pop(key, None)
 
@@ -6029,8 +6027,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await self._flush_buffered(
             self._pending_text_batches, self._pending_text_batch_tasks, key,
             self._text_batch_delay_for(self._pending_text_batches.get(key)), "text",
-            lambda ev: logger.info("[Telegram] Flushing text batch %s (%d chars)", hash_for_log(key), len(ev.text or "")),
-            pause=lambda delay: wait_text_flush(self, key, delay))
+            lambda ev: logger.info("[Telegram] Flushing text batch %s (%d chars)", hash_for_log(key), len(ev.text or "")))
 
     # -- Photo batching --
 
@@ -6049,7 +6046,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _merge_into_pending(self, pending: dict, key: str, event: MessageEvent) -> str:
         """Merge ``event`` into ``pending[key]`` (media, caption, reply expectation) or seed it; return the lane used."""
-        from plugins.platforms.telegram.telegram_batching import merge_batched_event, resolve_routing
         resolve_routing(self, event)  # routed BEFORE it may join a batch: one resolved session key per batch
         return merge_batched_event(pending, key, event, merge_caption=self._merge_caption,
                                    route_key=lambda ev: ev.source and self._event_session_key(ev),
@@ -6258,6 +6254,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if media_group_id:
             await self._queue_media_group_event(str(media_group_id), event)
             return
+        if getattr(event, "_telegram_text_lane", None):
+            lanes = dispatch_lanes("photo", self._photo_batch_key(event, msg), event)
+            await wait_earlier_batches(self, event, lanes)
+            await wait_committed_batches(self._committed_flush_tasks, lanes)
+            if self._should_drop_delayed_delivery():
+                return self._hold_inbound_event(event, where="paired-media")
         await self.handle_message(event)
 
     async def _queue_media_group_event(self, media_group_id: str, event: MessageEvent) -> None:
@@ -6399,8 +6401,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return chat_topic, topic_skill
 
     def _reply_context(self, message: Message) -> tuple:
-        """``(reply_to_id, reply_to_text)`` for the replied-to message: Telegram's native partial quote
-        first, then text/caption (hidden link URLs inlined), rich echo, then the sent index."""
+        """Prefer the user's native partial quote (#22619), then text/caption with links
+        expanded, rich echo, and the sent index."""
         if not message.reply_to_message:
             return None, None
         reply_to_id = str(message.reply_to_message.message_id)
@@ -6416,12 +6418,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 from gateway import rich_sent_store
                 reply_to_text = rich_sent_store.lookup(str(message.chat.id), reply_to_id)
             except Exception:
-                # Extract reply context if this message is a reply. Prefer Telegram's native partial quote
-                # (message.quote, TextQuote) so a user replying to a single selected substring of a prior
-                # multi-section message doesn't get the whole replied-to message injected into the agent's
-                # context — which can cause the agent to act on unrelated actionable-looking text the user
-                # didn't quote (#22619). Fall back to the full replied-to message text / caption when no
-                # native quote is present.
                 reply_to_text = None
         if not reply_to_text:
             # The quoted body is unrecoverable: Telegram echoed nothing and the sent index has no
@@ -6439,13 +6435,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         user = message.from_user
         # Session keys carry a forum topic as thread_id, so an inbound supergroup is "group", never "forum".
         chat_type = self._gateway_chat_type(chat, is_forum=False)
-        # Shared normalizer so gating and session routing agree (reply-UI anchors dropped, General → "1").
-        # Resolve routable thread id for DM topics and forum group topics via the shared normalizer, so
-        # gating and session routing agree on one value. Only real topic/forum messages keep a thread id;
-        # ordinary reply-UI anchors are dropped (they are not durable session threads and sends against them
-        # hit 'Message thread not found', #3206), while forum General-topic messages
-        # (message_thread_id=None) normalize to the General-topic id so replies route back to General
-        # (#22423).
+        # Gating and routing share a normalizer: reply-UI anchors are dropped (#3206)
+        # and General routes to topic "1" even without a message_thread_id (#22423).
         thread_id_str = self._effective_message_thread_id(message)
         # A new private-chat topic's opening message can arrive with no thread id at all (#136567); the
         # creation it follows is then the only source of the topic id. Adopt it before anything downstream
@@ -6465,6 +6456,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             user_name=user_name, thread_id=thread_id_str, chat_topic=chat_topic, message_id=str(message.message_id),
             is_bot=bool(getattr(user, "is_bot", False)) if user else False)
         reply_to_id, reply_to_text = self._reply_context(message)
+        # Ordinary topic messages can carry a bodyless reply_to_message pointing to
+        # the topic root. A reply-UI anchor in a plain group has no routable thread.
+        topic_root_anchor = (
+            thread_id_str is not None
+            and reply_to_id == thread_id_str
+            and not reply_to_text
+            and getattr(message, "quote", None) is None
+        )
         from gateway.platforms.base import resolve_channel_prompt  # per-channel/topic ephemeral prompt
         from plugins.platforms.telegram.telegram_context import group_identity_prompt, group_reply_expected
         _chat_id_str = str(chat.id)
@@ -6474,6 +6473,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             message_id=str(message.message_id), platform_update_id=update_id,
             user_id=source.user_id, user_name=source.user_name,
             reply_to_message_id=reply_to_id, reply_to_text=reply_to_text, auto_skill=topic_skill,
+            reply_to_context_explicit=not topic_root_anchor,
             channel_prompt=group_identity_prompt(self, message, channel_prompt), reply_expected=group_reply_expected(self, message, chat_type),
             edit_revision=self._edit_revision(message, update_id), timestamp=message.date)
 

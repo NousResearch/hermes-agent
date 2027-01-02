@@ -22,12 +22,12 @@ Each method receives one plain JSON request and returns `{"ok": true, "data": ..
 
 | Method | Input (in addition to context) | Success |
 | --- | --- | --- |
-| `availability` | none | `state: ready|hidden|sign_in_required|unavailable`, `message` |
+| `availability` | none | `state: ready\|hidden\|sign_in_required\|unavailable`, `message` |
 | `search` | `query`, `limit` (1–100), nullable opaque `cursor` | `items`, `next_cursor` |
 | `inspect` | `id`, nullable `version` | `entry`, `skill_md`, `files`, `preview_complete` |
 | `installed` | `limit`, nullable `cursor` | local installation `items`, `next_cursor` |
 | `check` | `ids`, nullable `cursor` | update `items`, `next_cursor` |
-| `review` | `action: install|update|uninstall`, `id`, nullable `version` | exact consent plan |
+| `review` | `action: install\|update\|uninstall`, `id`, nullable `version` | exact consent plan |
 | `confirm` | `action`, `id`, opaque `review_token`, unique `acknowledgements` | operation outcome |
 
 Core supplies `context.profile_key`, `plugin_key`, `request_id`, `deadline_ms`. Callers cannot select another home or supply authority. Sources are `plugin.<sha256(exact-plugin-key)>.<catalog-name>`, and identifiers append `:<item-id>`. Core stamps source/provider identity and community trust on discovery rows.

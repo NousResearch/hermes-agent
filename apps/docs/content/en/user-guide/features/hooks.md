@@ -552,8 +552,8 @@ Additional fields:
 | Hook | Extra fields |
 |------|--------------|
 | `on_stream_start` | none |
-| `on_stream_delta` | `delta: str`, `kind: "text" | "reasoning"` |
-| `on_stream_end` | `final_text: str`, `finished: bool`, `error: str | None` |
+| `on_stream_delta` | `delta: str`, `kind: "text" \| "reasoning"` |
+| `on_stream_end` | `final_text: str`, `finished: bool`, `error: str \| None` |
 | `on_interim_message` | `text: str`, `already_streamed: bool` |
 
 `on_interim_message` can also fire after a non-streaming response, so registering only that hook does not force a provider call onto streaming transport.

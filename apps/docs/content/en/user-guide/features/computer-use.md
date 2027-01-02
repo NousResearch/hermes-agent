@@ -839,8 +839,8 @@ autostart pattern — see
 - **Hermes-side skill** — `skills/autonomous-ai-agents/computer-use/SKILL.md` — teaches the
   Hermes `computer_use` action vocabulary; this is what the agent loads.
 - **cua-driver skill pack** — for platform-specific deep dives
-  (macOS no-foreground contract, Windows UIA + Session 0, Linux AT-SPI
-  + X11/Wayland, recording, browser pages), run
+  (macOS no-foreground contract, Windows UIA + Session 0, Linux AT-SPI +
+  X11/Wayland, recording, browser pages), run
   `cua-driver skills install` and read `MACOS.md` / `WINDOWS.md` /
   `LINUX.md` / `RECORDING.md` / `WEB_APPS.md`. Hermes autodetection is a
   planned follow-up; currently point Hermes at the installed pack directory

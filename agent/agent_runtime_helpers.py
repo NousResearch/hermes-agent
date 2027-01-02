@@ -2359,8 +2359,8 @@ def _pair_tool_calls_positionally(messages: list[dict[str, Any]]) -> list[dict[s
         paired.append(msg)
     # The transcript may end right after an unanswered assistant turn.
     _flush_unanswered_stubs()
-    if dropped:
-        run_agent_logger.debug("Pre-call sanitizer: removed %d positionally orphaned tool result(s)", dropped)
+    if dropped:  # losing real tool output must be visible in errors.log
+        run_agent_logger.warning("Pre-call sanitizer: removed %d positionally orphaned tool result(s)", dropped)
     if stubs:
         run_agent_logger.debug(
             "Pre-call sanitizer: added %d stub tool result(s) for "

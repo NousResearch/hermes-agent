@@ -743,7 +743,7 @@ def _check_profiles(should_fix: bool, f: Finding) -> None:
     wrapper_dir = _get_wrapper_dir()
     for p in named_profiles:
         parts = [text for cond, text in (
-            (p.gateway_running, "gateway running"), (p.model, (p.model or "")[:30]),
+            (p.gateway_running, "gateway running"), (p.model, p.model or ""),
             (not config_exists(p.path / "config.yaml"), "⚠ missing config"), (not (p.path / ".env").exists(), "no .env"),
             (p.alias_path is None, "no alias")) if cond]
         check_ok(f"  {p.name}: {', '.join(parts) if parts else 'configured'}")

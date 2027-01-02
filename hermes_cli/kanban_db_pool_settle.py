@@ -144,8 +144,8 @@ def _workspace_state(row: sqlite3.Row, since: int) -> dict[str, Any]:
         return {"files": names[:_LIST_MAX]} if names else {}
 
     def lines(*args: str) -> list[str]:
-        out: str = _kb._git_out(path, *args, timeout=_GIT_TIMEOUT) or ""
-        return out.splitlines()[:_LIST_MAX]
+        out = _kb._git_out(path, *args, timeout=_GIT_TIMEOUT)
+        return out.splitlines()[:_LIST_MAX] if out else []
 
     branch = lines("rev-parse", "--abbrev-ref", "HEAD")
     if not branch:

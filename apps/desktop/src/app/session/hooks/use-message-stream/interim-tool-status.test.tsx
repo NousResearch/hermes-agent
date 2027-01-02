@@ -100,6 +100,18 @@ describe('interim commentary does not finish a running tool (#134342)', () => {
     expect(await within(blocks[0]).findByRole('status', { name: 'Running' })).toBeTruthy()
     expect(within(blocks[1]).queryByRole('status', { name: 'Running' })).toBeNull()
     expect(screen.queryByText('Result unavailable')).toBeNull()
+
+    const { messages, streamId } = stream.state(SID)
+    const ownerId = messages[0].id
+    expect(messages[0].pending).toBe(true)
+    expect(streamId).toBeTruthy()
+    expect(streamId).not.toBe(ownerId)
+
+    event('tool.complete', 107, { name: 'terminal', result: { output: 'done', exit_code: 0 }, tool_id: 'pending-tool' })
+    const next = stream.state(SID)
+    expect(next.messages.find(message => message.id === ownerId)?.pending).toBe(false)
+    expect(next.streamId).toBe(streamId)
+    expect(next.messages.find(message => message.id === streamId)?.pending).toBe(true)
   })
 
   it('still shows a missing result once the whole turn finishes', () => {

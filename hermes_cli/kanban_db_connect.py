@@ -160,7 +160,6 @@ def _cross_process_init_lock(path: Path):
             handle.close()
 
 
-@contextlib.contextmanager
 def _dispatch_tick_lock(db_path: Path):
     """Non-blocking single-writer guard around one dispatcher tick; yields
     ``True`` if this process holds the board's ``.dispatch.lock``, else
@@ -180,7 +179,17 @@ def _dispatch_tick_lock(db_path: Path):
     lock is the defense-in-depth that prevents two dispatchers from ever writing concurrently *regardless of
     how the second one got there*.
     """
-    lock_path = db_path.with_name(db_path.name + ".dispatch.lock")
+    return _dispatch_lock(db_path.with_name(db_path.name + ".dispatch.lock"), fail_open=True)
+
+
+def _dispatch_admission_lock():
+    """Share one short-lived slot lock across boards, not the gateway election lock."""
+    return _dispatch_lock(_kb.kanban_home() / "kanban" / ".admission.lock", fail_open=False)
+
+
+@contextlib.contextmanager
+def _dispatch_lock(lock_path: Path, *, fail_open: bool):
+    """Try once; only the existing per-board guard tolerates an inaccessible path."""
     handle = None
     acquired = False
     try:
@@ -190,10 +199,10 @@ def _dispatch_tick_lock(db_path: Path):
             acquired = _try_lock_nb(handle)
         except (OSError, AttributeError):
             acquired = False
-    except OSError:
-        # Can't even open the lock file (permissions, read-only FS): degrade to
-        # a no-op so a probe failure never blocks dispatch.
-        acquired = True
+    except OSError as exc:
+        if not fail_open:
+            _kb._log.warning("kanban dispatch: deferring claim, cannot open %s: %s", lock_path, exc)
+        acquired = fail_open
         handle = None
     try:
         yield acquired

@@ -1722,32 +1722,22 @@ def resolve_dispatch_caps(max_spawn: Optional[int] = None) -> dict:
 
 
 def count_running_tasks(conn: sqlite3.Connection) -> int:
-    """Number of tasks in ``status='running'``.
-
-    Used by the multi-board sweep to count OTHER boards' workers against the
-    host-level budget — the memory-derived cap bounds the machine, not the
-    board. Fails open to 0 so a broken board doesn't brick dispatch on healthy ones.
-    """
+    """Count running tasks; a broken board still contributes zero to the host total."""
     try:
-        return int(
-            conn.execute(
-                "SELECT COUNT(*) FROM tasks WHERE status = 'running'"
-            ).fetchone()[0]
-        )
+        return int(conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'running'").fetchone()[0])
     except Exception:
         return 0
 
 
-def count_running_tasks_other_boards(board: Optional[str] = None) -> int:
+def count_running_tasks_other_boards(board: Optional[str] = None, *, conn: Optional[sqlite3.Connection] = None) -> int:
     """Total ``running`` tasks across every board EXCEPT ``board``.
 
-    Caps bound the HOST, but each board's tick only sees its own DB; without
-    this a derived cap of N gets multiplied by the number of active boards.
-    Boards are matched by resolved DB path, so ``HERMES_KANBAN_DB`` (pins every
-    board to one file) yields 0. Fails open per board.
+    Match resolved paths so a pinned ``HERMES_KANBAN_DB`` yields 0. Fails open per board.
     """
     try:
-        current_path = str(_kb.kanban_db_path(board=board).expanduser().resolve())
+        # The open DB, not a possibly different routing label, was already counted.
+        db = _kbc._main_db_file(conn) if conn is not None else None
+        current_path = str((Path(db) if db else _kb.kanban_db_path(board=board)).expanduser().resolve())
     except Exception:
         current_path = None
     try:
@@ -1859,6 +1849,34 @@ def _note_busy(result: DispatchResult, task_id: str, busy: bool) -> bool:
     return busy
 
 
+@dataclass
+class _DispatchBudget:
+    slots: Optional[int]
+    host_cap: Optional[int]
+
+    def exhausted(self, spawned: int) -> bool:
+        return self.slots is not None and spawned >= self.slots
+
+    def claim(self, conn: sqlite3.Connection, task_id: str, assignee: str, lane: str,
+              ttl_seconds: Optional[int], board: Optional[str]) -> Optional[Task]:
+        """Take the host lock after the board writer and workspace checks, hold it through commit."""
+        claim = _kb.claim_review_task if lane == "review" else _kb.claim_task
+        cap = self.host_cap
+        if cap is None:
+            return claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee)
+        with contextlib.ExitStack() as locks:
+            def admit() -> bool:
+                # Nonblocking: never wait for another board's admission while holding our writer.
+                if locks.enter_context(_kbc._dispatch_admission_lock()) and (
+                    count_running_tasks(conn) + count_running_tasks_other_boards(board, conn=conn) < cap
+                ):
+                    return True
+                self.slots = 0  # Defer both lanes without rescanning for each queued row.
+                return False
+
+            return claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee, _admit=admit)
+
+
 def _dispatch_lane_task(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -1871,14 +1889,12 @@ def _dispatch_lane_task(
     board: Optional[str],
     failure_limit: int,
     spawn_fn,
+    budget: _DispatchBudget,
     per_profile_cap: Optional[int],
     per_profile_running: dict[str, int],
     preview_dirs: set[str],
 ) -> bool:
-    """Guard, claim, resolve the workspace and spawn one ready/review row.
-    Returns True when a spawn slot was consumed (real or ``dry_run``); every
-    skip is recorded on ``result``.
-    """
+    """Return True for a real or preview spawn in either lane; record skips on ``result``."""
     task_id = row["id"]
     # Non-profile assignees (control-plane lanes that pull via ``claim_task``)
     # would fail ``hermes -p <assignee>`` at startup and loop ready→crash→ready
@@ -1912,12 +1928,6 @@ def _dispatch_lane_task(
     if guard_reason is not None:
         result.respawn_guarded.append((task_id, guard_reason))
         # Event so ``hermes kanban tail`` shows why the task looks stuck.
-        # Honour kanban.default_assignee: when the dispatcher hits an unassigned ready task and an
-        # operator-configured fallback exists, persist the assignment and proceed. This removes the
-        # dashboard footgun where a task created without an assignee parks in 'ready' forever even though
-        # the operator's intent ("default") was perfectly clear (#27145). Mutating the row (not just the
-        # in-memory view) keeps diagnostics and the board state consistent: the task is now legitimately
-        # owned by ``kanban.default_assignee``, not "unassigned but secretly routed".
         if not dry_run:
             with _kb.write_txn(conn):
                 _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
@@ -1935,8 +1945,7 @@ def _dispatch_lane_task(
         result.spawned.append((task_id, assignee, ""))
         _count_spawn(assignee)
         return True
-    claim = _kb.claim_review_task if lane == "review" else _kb.claim_task  # reassigned since the gates: CAS loses (#147534)
-    claimed = claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee)
+    claimed = budget.claim(conn, task_id, assignee, lane, ttl_seconds, board)
     if claimed is None:
         _note_busy(result, task_id, _kbw.workspace_holder(conn, task_id) is not None)
         return False
@@ -2028,19 +2037,10 @@ def _tick_spawn_budget(
 ) -> tuple[bool, Optional[int]]:
     """``(may_spawn, spawn_budget)`` for this tick; ``budget None`` = uncapped.
 
-    ``max_spawn`` is a live per-board concurrency cap (running + this tick's
-    spawns), not a per-tick budget — a per-tick reading would grow concurrency
-    by N every tick. ``max_in_progress`` is a HOST-level cap: running workers on
-    every other board count against the same budget, else N boards multiply the
-    cap by N — exactly the fan-out the memory-derived default exists to prevent.
-    """
-    # Count already-running tasks so max_spawn enforces concurrency, not a
-    # per-tick budget: "running" tasks stay running until the worker makes a terminal
-    # board call (kanban_complete/kanban_block/kanban_request_review) or the TTL reclaims them.
-    running_count = 0
+    ``max_spawn`` caps running plus new workers on this board, not starts per tick.
+    ``max_in_progress`` caps them across boards; recheck at admission before claiming."""
+    running_count = count_running_tasks(conn) if max_spawn is not None or max_in_progress is not None else 0
     spawn_budget: Optional[int] = None
-    if max_spawn is not None or max_in_progress is not None:
-        running_count = count_running_tasks(conn)
 
     # Both ready and review loops consume from the same budget.
     if max_spawn is not None:
@@ -2049,7 +2049,7 @@ def _tick_spawn_budget(
         spawn_budget = max_spawn - running_count
 
     if max_in_progress is not None:
-        total_running = running_count + count_running_tasks_other_boards(board)
+        total_running = running_count + count_running_tasks_other_boards(board, conn=conn)
         if total_running >= max_in_progress:
             return False, None
         remaining = max_in_progress - total_running
@@ -2175,10 +2175,7 @@ def _dispatch_once_locked(
     # Resolved BEFORE the review reservation so the reservation can see which
     # review rows the lane loop would refuse this tick.
     per_profile_cap = max_in_progress_per_profile if (
-        # Per-profile concurrency cap (#21582): when set, track how many workers each assignee already has
-        # in flight, and refuse to spawn when this would push that assignee past the cap. Prevents fan-out
-        # workloads from melting a single profile's local model / API quota / browser pool while leaving
-        # other profiles idle.
+        # Protect each profile's model, API quota or browser pool independently (#21582).
         isinstance(max_in_progress_per_profile, int)
         and max_in_progress_per_profile > 0
     ) else None
@@ -2190,9 +2187,10 @@ def _dispatch_once_locked(
             "GROUP BY assignee"
         ):
             per_profile_running[prow["assignee"]] = int(prow["n"])
+    budget = _DispatchBudget(spawn_budget, max_in_progress)
     lane_kwargs: dict[str, Any] = dict(
         dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
-        failure_limit=failure_limit, spawn_fn=spawn_fn,
+        failure_limit=failure_limit, spawn_fn=spawn_fn, budget=budget,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running, preview_dirs=set(),
     )
     default_assignee = _resolve_default_assignee(default_assignee)
@@ -2203,13 +2201,13 @@ def _dispatch_once_locked(
     tried: set[str] = set()
     for row in _spawnable_reviews(conn, review_rows, board=board, per_profile_cap=per_profile_cap,
                                   per_profile_running=per_profile_running):
-        if spawn_budget is not None and spawned >= spawn_budget:
+        if budget.exhausted(spawned):
             break
         if not tried or _kbw.stored_dir(conn, row["id"]) in ready_dirs:
             tried.add(row["id"])
             spawned += _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs)
     for row in ready_rows:
-        if spawn_budget is not None and spawned >= spawn_budget:
+        if budget.exhausted(spawned):
             break
         row_assignee = row["assignee"]
         if not row_assignee:
@@ -2223,7 +2221,7 @@ def _dispatch_once_locked(
     # (→ ready/todo). Review spawns share max_spawn with ready tasks. The loop
     # checks the same shared ``spawn_budget``: the reviews above already count.
     for row in review_rows:
-        if spawn_budget is not None and spawned >= spawn_budget:
+        if budget.exhausted(spawned):
             break
         if row["id"] in tried:
             continue

@@ -167,6 +167,123 @@ def test_max_in_progress_partial_budget_across_boards(
     assert len(res.spawned) == 1
 
 
+def test_overlapping_boards_recheck_host_capacity(kanban_home, all_assignees_spawnable):
+    """Another board can take the last slot while the first starts a worker."""
+    kb.create_board("second")
+    spawns = []
+    with kbc.connect(board="default") as first, kbc.connect(board="second") as second:
+        for title in ("one", "two"):
+            kb.create_task(first, title=title, assignee="alice")
+        other = kb.create_task(second, title="other", assignee="alice")
+
+        def spawn(task, workspace, board=None):
+            spawns.append(task.id)
+            if len(spawns) == 1:
+                kbd.dispatch_once(
+                    second, board="second", max_in_progress=2,
+                    spawn_fn=_fake_spawn_factory(spawns),
+                )
+            return 42
+
+        kbd.dispatch_once(first, board="default", max_in_progress=2, spawn_fn=spawn)
+        # The lock must not span workspace setup or spawn. Board two gets
+        # the remaining slot; board one cannot reuse its stale budget.
+        assert len(spawns) == 2
+        assert spawns[1] == other
+        assert kbd.count_running_tasks(first) == kbd.count_running_tasks(second) == 1
+
+
+def test_overlapping_boards_cannot_claim_the_same_slot(kanban_home, all_assignees_spawnable):
+    """Run another dispatcher after the count but before the claim commits."""
+    kb.create_board("second")
+    spawns = []
+    with kbc.connect(board="default") as first, kbc.connect(board="second") as second:
+        one = kb.create_task(first, title="one", assignee="alice")
+        other = kb.create_task(second, title="other", assignee="alice")
+        attempts = []
+
+        def dispatch_other():
+            attempts.append(kbd.dispatch_once(
+                second, board="second", max_in_progress=1, spawn_fn=_fake_spawn_factory(spawns),
+            ))
+
+        first.create_function("dispatch_other", 0, dispatch_other)
+        first.execute("""
+            CREATE TEMP TRIGGER concurrent_tick BEFORE UPDATE OF status ON tasks
+            WHEN NEW.status = 'running' AND OLD.status = 'ready'
+            BEGIN SELECT dispatch_other(); END
+        """)
+        kbd.dispatch_once(first, board="default", max_in_progress=1, spawn_fn=_fake_spawn_factory(spawns))
+        assert len(attempts) == 1
+        assert spawns == [one]
+        assert kb.get_task(second, other).status == "ready"
+
+
+def test_busy_workspace_does_not_rescan_boards(kanban_home, all_assignees_spawnable, monkeypatch):
+    """Waiting cards need a refusal event, not another host-wide scan each."""
+    kb.create_board("second")
+    with kbc.connect_closing(board="default") as conn:
+        def card(title):
+            return kb.create_task(conn, title=title, assignee="alice", workspace_kind="dir",
+                                  workspace_path=str(kanban_home / "shared"))
+
+        holder = card("holder")
+        assert kb.claim_task(conn, holder) is not None
+        waiting = [card(str(i)) for i in range(4)]
+        opens = []
+        connect = kbc.connect
+
+        def track(*args, **kwargs):
+            if kwargs.get("board") == "second":
+                opens.append("second")
+            return connect(*args, **kwargs)
+
+        monkeypatch.setattr(kbc, "connect", track)
+        for _ in range(2):
+            result = kbd.dispatch_once(conn, board="default", max_in_progress=2, spawn_fn=_fake_spawn_factory([]))
+            assert not result.spawned
+            assert set(result.respawn_guarded) == {(tid, "workspace_busy") for tid in waiting}
+        for tid in waiting:
+            assert [e.payload for e in kb.list_events(conn, tid) if e.kind == "claim_rejected"] == [
+                {"reason": "workspace_busy", "holder": holder},
+            ]
+        assert len(opens) == 2  # one initial count per tick
+
+
+@pytest.mark.parametrize("lane", ["ready", "review"])
+def test_local_writer_does_not_reserve_host_slot(kanban_home, all_assignees_spawnable, monkeypatch, lane):
+    """A second board can use the last slot while the first is trying to begin its claim."""
+    kb.create_board("second")
+    monkeypatch.setattr(kbd, "review_dispatch_enabled", lambda: True)
+    spawns = []
+    with (kbc.connect_closing(board="default") as first, kbc.connect_closing(board="default") as writer,
+          kbc.connect_closing(board="second") as second):
+        one = kb.create_task(first, title="one", assignee="alice")
+        _set_task_status(first, one, lane)
+        other = kb.create_task(second, title="other", assignee="alice")
+        guard = kbd.check_respawn_guard
+        attempts = []
+
+        def before_begin(sql):
+            if sql == "BEGIN IMMEDIATE" and not attempts:
+                with kb.write_txn(writer):
+                    attempts.append(kbd.dispatch_once(
+                        second, board="second", max_in_progress=1, spawn_fn=_fake_spawn_factory(spawns),
+                    ))
+
+        def arm_after_precheck(conn, *args, **kwargs):
+            reason = guard(conn, *args, **kwargs)
+            if conn is first:
+                first.set_trace_callback(before_begin)
+            return reason
+
+        monkeypatch.setattr(kbd, "check_respawn_guard", arm_after_precheck)
+        kbd.dispatch_once(first, board="default", max_in_progress=1, spawn_fn=_fake_spawn_factory(spawns))
+        assert len(attempts) == 1
+        assert spawns == [other]
+        assert kb.get_task(first, one).status == lane
+
+
 def test_count_running_tasks_other_boards_fails_open(
     kanban_home, monkeypatch,
 ):

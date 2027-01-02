@@ -205,6 +205,41 @@ describe('isVoiceRequestWords', () => {
     }
   })
 
+  it('counts a run of Latin letters between wide characters (HADESK-1410)', () => {
+    for (const said of ['PDF转Word', 'CSV转JSON', 'Docker和K8s', '把这个PDF转成Word']) {
+      expect(isVoiceRequestWords(said)).toBe(true)
+    }
+
+    expect(isVoiceRequestWords('Word')).toBe(false)
+  })
+
+  it('counts a decomposed syllable once (HADESK-1410)', () => {
+    for (const said of ['응'.normalize('NFD'), 'では'.normalize('NFD'), 'がが'.normalize('NFD')]) {
+      expect(isVoiceRequestWords(said)).toBe(false)
+    }
+
+    expect(isVoiceRequestWords('이걸로 바꿔줘'.normalize('NFD'))).toBe(true)
+  })
+
+  it('keeps several whole reactions in a row a reaction (HADESK-1410)', () => {
+    for (const said of [
+      '好的，谢谢。',
+      '好的 了解',
+      '谢谢 明白',
+      '好的谢谢',
+      'はい、わかりました',
+      'はい ありがとう',
+      '네 감사합니다',
+      'okay thanks, got it'
+    ]) {
+      expect(isVoiceRequestWords(said)).toBe(false)
+    }
+
+    for (const said of ['好的，改成星期三', 'はい、水曜日に変更して', 'okay thanks, now change it to Wednesday']) {
+      expect(isVoiceRequestWords(said)).toBe(true)
+    }
+  })
+
   it('keeps English word counting as it was', () => {
     for (const said of ['stop the docker container', 'change it to Wednesday', 'send that to Sam']) {
       expect(isVoiceRequestWords(said)).toBe(true)
@@ -265,6 +300,22 @@ describe('withoutStatusQuestions', () => {
     // Spaced or not: no separator is invented or lost between the sentences that stay.
     expect(withoutStatusQuestions('改成星期三。谢谢！')).toBe('改成星期三。谢谢！')
     expect(withoutStatusQuestions("Rome. How's it going? Then email it.")).toBe('Rome. Then email it.')
+  })
+
+  it('leaves dotted names, paths and leading punctuation alone (HADESK-1410)', () => {
+    for (const text of [
+      'Use api.chat.example.com for the call.',
+      'Check .gitignore before you commit it',
+      'Check ./status.md',
+      '.env',
+      '... swap Paris for Rome'
+    ]) {
+      expect(withoutStatusQuestions(text)).toBe(text)
+    }
+
+    expect(withoutStatusQuestions("Use api.chat.example.com for the call. How's it going?")).toBe(
+      'Use api.chat.example.com for the call.'
+    )
   })
 
   it('leaves the request when a status question rides along in one breath (HADESK-1410)', () => {

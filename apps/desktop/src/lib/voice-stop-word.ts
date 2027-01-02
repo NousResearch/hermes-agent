@@ -251,10 +251,35 @@ const REQUEST_MIN_WORDS = 3
 // kana word, so it is one of its characters.
 const WIDE_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30fc]/gu
 
-// A reaction to the answer before ("okay", "明白了") is never a request, however few words it takes
-// to say: in a script that writes no spaces, three characters are as short as "okay". Whole
-// utterances only, written as `normalize` leaves them.
-const REACTIONS_ELSEWHERE: readonly string[] = [
+// A reaction to the last answer ("okay", "明白了") is never a request, however few words it takes to
+// say: in a script that writes no spaces, three characters are as short as "okay". Several of them in
+// a row are still one ("好的，谢谢。" / "okay thanks, got it"), so `onlyReactions` walks the utterance
+// whole. Written as `normalize` leaves them.
+const REACTIONS: readonly string[] = [
+  // English
+  'okay',
+  'ok',
+  'thanks',
+  'thank you',
+  'got it',
+  'great',
+  'cool',
+  'nice',
+  'perfect',
+  'alright',
+  'all right',
+  'sure',
+  'yes',
+  'yeah',
+  'yep',
+  'no',
+  'nope',
+  'right',
+  'exactly',
+  'sounds good',
+  'good',
+  'fine',
+  'well done',
   // Chinese
   '好的',
   '好',
@@ -302,15 +327,49 @@ const REACTIONS_ELSEWHERE: readonly string[] = [
   '고마워요'
 ]
 
+/** True when the utterance is nothing but reactions, said one after another with any punctuation or
+ *  spacing between them: "好的，谢谢。" is "好的 谢谢" once normalized. */
+function onlyReactions(transcript: string): boolean {
+  const normalized = normalize(transcript)
+  const reachable = new Array<boolean>(normalized.length + 1).fill(false)
+
+  reachable[0] = normalized.length > 0
+
+  for (let end = 0; end < normalized.length; end += 1) {
+    if (!reachable[end]) {
+      continue
+    }
+
+    for (const reaction of REACTIONS) {
+      if (!normalized.startsWith(reaction, end)) {
+        continue
+      }
+
+      const next = end + reaction.length
+
+      reachable[next] = true
+
+      // One reaction follows another one space apart, once normalized.
+      if (normalized.charAt(next) === ' ') {
+        reachable[next + 1] = true
+      }
+    }
+  }
+
+  return reachable[normalized.length] === true
+}
+
 /** The utterance's length in words: whitespace-delimited ones as English counts them, plus one unit
- *  per character of a script that writes no spaces, punctuation left out of both. */
+ *  per character of a script that writes no spaces, punctuation left out of both. A run of other
+ *  characters between those is a word of its own ("PDF转Word" is three), and NFKC makes a composed
+ *  and a decomposed syllable count the same. */
 function spokenUnits(transcript: string): number {
   let units = 0
 
-  for (const word of transcript.split(/\s+/).filter(Boolean)) {
-    const wide = word.match(WIDE_CHAR)?.length ?? 0
+  for (const word of transcript.normalize('NFKC').split(/\s+/).filter(Boolean)) {
+    const parts = word.split(WIDE_CHAR).filter(part => part.replace(/\p{P}+/gu, '').length > 0)
 
-    units += wide + (word.replace(WIDE_CHAR, '').replace(/\p{P}+/gu, '').length > 0 ? 1 : 0)
+    units += parts.length + (word.match(WIDE_CHAR)?.length ?? 0)
   }
 
   return units
@@ -321,21 +380,23 @@ function spokenUnits(transcript: string): number {
 export function isVoiceRequestWords(transcript: string): boolean {
   return (
     spokenUnits(transcript) >= REQUEST_MIN_WORDS &&
-    !REACTIONS_ELSEWHERE.includes(normalize(transcript)) &&
     !isVoiceStopCommand(transcript) &&
-    !isVoiceStatusQuestion(transcript)
+    !isVoiceStatusQuestion(transcript) &&
+    !onlyReactions(transcript)
   )
 }
 
-// A sentence, with the terminator that ends it and the space said after it: Latin [.?!], and the
-// full-width 。！？ a script that writes no spaces ends its sentences with, without a space there.
-const SENTENCE = /[^.!?。！？]+[.!?。！？]*\s*/g
+// Where one sentence ends and the next starts: after a full-width 。！？ with or without a space, and
+// after a Latin [.?!] only when a space follows, so a dot inside "api.example.com", "./status.md" or
+// ".env" ends nothing. No character is dropped, so what stays reads exactly as it was said.
+const SENTENCE_END = /(?<=[。！？]\s*|[.!?]\s+)(?![\s。！？])/
 
 /** `transcript` without its sentences that only ask how the task is going: "Actually swap Paris for
  *  Rome. How's it going?" said in one breath is a change for Hermes and a status question for the
  *  voice. What stays keeps the separators it was said with, so a mixed utterance reads as it did. */
 export function withoutStatusQuestions(transcript: string): string {
-  return (transcript.match(SENTENCE) ?? [])
+  return transcript
+    .split(SENTENCE_END)
     .filter(sentence => !isVoiceStatusQuestion(sentence))
     .join('')
     .trim()

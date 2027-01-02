@@ -48,7 +48,7 @@ from terminal_backends.workspace_paths import (
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _approval_required_write_refusal, _check_binary_document_write,
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
-    _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
+    _check_scheduler_write, _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
 from tools.builtin.files.tracking import (
     _bump_consecutive, _cap_read_tracker_data,
     _check_not_found_cache, _dedup_lookup, _dedup_version,
@@ -936,6 +936,8 @@ def _write_precheck_refusal(paths: list[str], content_paths: list[str], task_id:
             None if cross_profile else _check_cross_profile_path(p, task_id))
         if err:
             return {"message": err}
+        if err := _check_scheduler_write(p, task_id):
+            return {"message": err}
     for p in content_paths:
         err = _check_binary_document_write(p, task_id)
         if err:
@@ -1156,6 +1158,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     # write_file checks the binary-document guard before the mirror guard.
     preview = _write_file_preview(path, content, task_id)
     err = (_check_sensitive_path(path, task_id)
+           or _check_scheduler_write(path, task_id)
            or _check_binary_document_write(path, task_id)
            or _check_protected_instruction_write([path], task_id, preview))
     if not err and (refusal := _approval_required_write_refusal([path], task_id, preview)):

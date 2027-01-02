@@ -1294,7 +1294,7 @@ The `cronjob_manage` tool's schema exposes `no_agent` to Hermes directly, so you
 Ping me on Telegram if RAM is over 85%, every 5 minutes.
 ```
 
-Hermes will write the check script to `~/.hermes/scripts/` via `write_file`, then call:
+This example requires a session with `terminal` or `execute_code` to write the script. Hermes will write the check script to `~/.hermes/scripts/` via `write_file`, then call:
 
 ```python
 cronjob_manage(action="create", schedule="every 5m",

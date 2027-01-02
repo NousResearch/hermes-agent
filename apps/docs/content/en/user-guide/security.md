@@ -719,6 +719,8 @@ Useful flags: `--days N` (history window, default 90), `--min-count N`
 
 Before `write_file` or `patch` touches disk, Hermes checks the target path against a denylist and an optional sandbox. Blocked writes return an error to the agent immediately — **there is no approval prompt** and no way to override from the chat UI. The agent sees the refusal in the tool result and reports it.
 
+If a session has neither `terminal` nor `execute_code`, `write_file` and `patch` cannot change `cron/` or `scripts/` in any Hermes home, including other profiles. The scheduler runs jobs and scripts from those directories. Use a session with `terminal` to edit scripts, or use `hermes cron` to manage jobs.
+
 ### Protected paths (always blocked)
 
 These categories are always denied, even when `HERMES_WRITE_SAFE_ROOT` is unset:

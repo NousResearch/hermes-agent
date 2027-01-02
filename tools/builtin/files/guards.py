@@ -3,7 +3,7 @@
 Every guard returns ``None`` when the write may proceed, else an error string
 the tool returns verbatim.
 Guards, in the order the tools apply them: ``_check_sensitive_path`` (hard
-deny), ``_check_binary_document_write``, ``_check_protected_instruction_write``
+deny), ``_check_scheduler_write``, ``_check_binary_document_write``, ``_check_protected_instruction_write``
 (ALWAYS ask), ``_approval_required_write_refusal`` (normal gate; returns the refusal's tool-result
 fields so the policy breaker's marker reaches the result), ``_check_approval_required_write`` (its message),
 ``_check_cross_profile_path`` (sandbox-mirror lost-work), ``_is_internal_file_tool_content``.
@@ -24,9 +24,10 @@ from pathlib import Path
 
 from approval import preapproved
 from agent.file_safety import (
-    deny_key, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path, write_approval_key)
+    deny_key, deny_path_under, get_nt_namespace_error, get_write_denied_error,
+    hermes_credential_homes, is_pseudo_filesystem_write_path, write_approval_key)
 from agent.redact import redact_approval_display
-from hermes_constants import get_hermes_home, named_profile_home
+from hermes_constants import get_default_hermes_root, get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
 from tools.builtin.files.binary import (
     has_binary_extension,
@@ -35,7 +36,7 @@ from tools.builtin.files.binary import (
     is_sqlite_sidecar,
 )
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
+    _expand_tilde, _resolve_entry_for_task, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
 from utils.text import sanitize_display_text
 from tools.results import policy_stop_fields
@@ -647,6 +648,41 @@ def _check_cross_profile_path(filepath: str, task_id: str = "default") -> str | 
     if warning is not None:
         return warning
     return get_container_mirror_warning(resolved, mirror_prefix=_get_container_mirror_prefix_for_task(task_id))
+
+
+def _check_scheduler_write(filepath: str, task_id: str) -> str | None:
+    """File tools alone must not change what the scheduler runs."""
+    # Importing calls during file-tool discovery re-enters the registry before registration.
+    from tools.calls import session_has_execution_tool  # health: allow PLC0415 -- discovery cycle
+    if session_has_execution_tool(deferred=False) is not False:
+        return None  # The common case: no path work for a session that may write here.
+    candidates = [_resolved_or_raw(filepath, task_id)]
+    names = ("cron", "scripts")
+    homes = hermes_credential_homes()
+    roots = [home / name for home in homes for name in names]
+    profiles = [get_default_hermes_root() / "profiles"]
+    if _writes_host_filesystem(task_id):
+        candidates.append(os.path.normpath(_expand_tilde(filepath, task_id)))
+        # A scheduler directory or the job store can itself be a link. Never dereference a sandbox path here.
+        roots += [Path(os.path.realpath(root)) for root in [*roots, *(home / "cron/jobs.json" for home in homes)]]
+        profiles.append(Path(os.path.realpath(profiles[0])))
+        # Delete and move operate on the entry even if its final link points elsewhere.
+        try:
+            candidates.append(str(_resolve_entry_for_task(filepath, task_id)))
+        except (OSError, ValueError):
+            pass  # Keep the same fallback candidates as _resolved_or_raw.
+    # A single patch can create a profile before it appears in the home listing.
+    guarded = any(deny_path_under(path, root) for path in candidates for root in roots) or any(
+        deny_path_under(path, base) and len(parts := Path(path).parts) >= len(base.parts) + 2
+        and deny_key(parts[len(base.parts) + 1]) in names
+        for path in candidates for base in profiles
+    )
+    if guarded and not session_has_execution_tool():
+        return (
+            f"Refusing to write to {filepath}: this session has no terminal or code tool, "
+            "so its file tools cannot change files the Hermes scheduler runs. "
+            "Use a session with the terminal or the `hermes cron` commands.")
+    return None
 
 
 def _target_regular_file_state(filepath: str, task_id: str = "default") -> str:

@@ -48,10 +48,13 @@ def test_transfers_preserve_user_files_without_porting_pm_state(
         "plugins/example/facts.json": '{"owner": "plugin"}\n',
         "skills/example/tools/helper.py": "print('portable tool')\n",
         "skills/example/cache/notes.txt": "user-authored data\n",
+        "skills/example/environments/demo.txt": "skill data\n",
     }
     runtime = {
         "installs/install-id/facts.json": '{"environment": "C:/other-machine/generation"}\n',
         "installs/install-id/environments/generation/pyvenv.cfg": "home = other-machine\n",
+        "environments/documents/active.json": '{"generation": "gen-abc"}\n',
+        "environments/documents/gen-abc/venv/pyvenv.cfg": "home = other-machine\n",
         "tools/uv/bin/uv": "machine executable\n",
         "cache/partials/transfer.partial": "unfinished transfer\n",
     }
@@ -115,6 +118,7 @@ def test_incoming_runtime_state_never_replaces_target_runtime(
     }
     machine = {
         "installs/key/facts.json": "foreign generation\n",
+        "environments/documents/active.json": "foreign selection\n",
         "tools/uv/bin/uv": "foreign executable\n",
         "cache": "foreign cache file\n",
     }

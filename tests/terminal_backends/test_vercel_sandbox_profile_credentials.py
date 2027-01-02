@@ -6,6 +6,7 @@ profile's sandbox was created, billed and run on the launch profile's Vercel acc
 drive the real, locked SDK and record each request where it leaves the HTTP client.
 """
 
+import gc
 import json
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ import pytest
 sandbox_sdk = pytest.importorskip("vercel.sandbox")
 
 from terminal_backends import vercel_sandbox
+from terminal_backends.teardown_scope import wait_for_finalizers
 
 _REFUSAL = "VERCEL_TOKEN, VERCEL_PROJECT_ID and VERCEL_TEAM_ID are not all set for this profile"
 
@@ -57,7 +59,11 @@ def wire(monkeypatch):
     monkeypatch.setattr(vercel_sandbox, "FileSyncManager", lambda **_kw: SimpleNamespace(
         sync=lambda force=False: None, sync_back=lambda: None))
     monkeypatch.setattr(vercel_sandbox.VercelSandboxEnvironment, "init_session", lambda self: None)
-    return record
+    yield record
+    # An environment a test dropped stops its sandbox when collected, possibly on a worker thread:
+    # do that here, or the request lands in the next test's record.
+    gc.collect()
+    assert wait_for_finalizers(30)
 
 
 def _creates(requests):

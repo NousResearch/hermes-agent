@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import threading
 import time
 from types import SimpleNamespace
 
@@ -29,8 +30,13 @@ def _fake_elevated(monkeypatch, tmp_path, elevated=True):
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: elevated)
-    monkeypatch.setattr(hermes_dir_acl, "_grant_with_pywin32",
-                        lambda path, *_a, **_k: granted.append(os.path.realpath(path)))
+    caller = threading.get_ident()
+
+    def grant(path, *_a, **_k):
+        # A thread an earlier pooled test left running creates its own dirs while this fake is in place.
+        if threading.get_ident() == caller:
+            granted.append(os.path.realpath(path))
+    monkeypatch.setattr(hermes_dir_acl, "_grant_with_pywin32", grant)
     return granted, runs
 
 

@@ -57,6 +57,8 @@ def test_gateway_job_is_a_launchd_osascript_child_that_reads_as_unsupervised(tmp
         assert seen["marker"] == "env-carried"
         # Read as unsupervised, or /restart would exit for a respawn no KeepAlive provides.
         assert seen["xpc"] == "0"
+        # launchd's default class ("daemon") throttles the gateway below every ordinary app (#72210).
+        assert "spawn type = interactive" in state
         assert not list(tmp_path.glob(".*.plist")), "the plist holding the launch env must not stay on disk"
         assert job.poll() is None
     finally:

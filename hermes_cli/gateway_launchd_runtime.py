@@ -120,6 +120,8 @@ def start_gateway_job(command: list[str], *, env: dict[str, str], cwd: str | Pat
                 "EnvironmentVariables": dict(env),
                 "WorkingDirectory": str(cwd),
                 "RunAtLoad": True,
+                # As in the installed plist: launchd's default class throttles CPU and I/O.
+                "ProcessType": "Interactive",
             }, handle)
         done = _launchctl("bootstrap", f"gui/{os.getuid()}", str(plist),  # windows-footgun: ok — macOS-only
                           timeout=_budget(deadline, 10))

@@ -1005,7 +1005,8 @@ def _cmd_swarm(rid, params, session, name, arg):
     from agent.swarm import handle_swarm_command
     sid = (session or {}).get("session_key") or getattr((session or {}).get("agent"), "session_id", None)
     with _session_db(session) as db, _persistence_for(db) as persistence:  # ty: ignore[unresolved-reference]
-        return _exec_out(rid, handle_swarm_command(db, sid, arg, persistence=persistence))
+        return _exec_out(rid, handle_swarm_command(
+            db, sid, arg, persistence=persistence, agent=(session or {}).get("agent")))
 
 
 _SLASH_BUILTINS = {

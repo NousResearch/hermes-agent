@@ -984,15 +984,15 @@ def _invoke_agent(
     # ("Paris.\n\nNO"), so a marker is never shown or spoken (the client keeps streamed text
     # when message.complete is "").
     from gateway.response_filters import SilenceMarkerStreamHold
-    from agent.swarm import SWARM_NUDGE_PROMPT, set_pending_turn_kind
-    if display_kind == "async_delegation_complete":
-        set_pending_turn_kind(agent, "worker_wake")
-    elif isinstance(text, str) and text == SWARM_NUDGE_PROMPT:
+    from agent.swarm import SWARM_NUDGE_PROMPT, is_swarm_session_active, set_pending_turn_kind
+    if isinstance(text, str) and text == SWARM_NUDGE_PROMPT:
         set_pending_turn_kind(agent, "nudge")
+    elif display_kind is not None:
+        set_pending_turn_kind(agent, "worker_wake")
     else:
         set_pending_turn_kind(agent, "user")
     hold = SilenceMarkerStreamHold() if (
-        _is_bot_mode_session(session) or display_kind == "async_delegation_complete"
+        _is_bot_mode_session(session) or is_swarm_session_active(agent)
     ) else None
 
     def _stream(delta):
@@ -1252,7 +1252,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
     # The receipt verifies the stored row's body, which keeps the model's text as written;
     # only the delivered copy drops a silence marker.
     receipt = _persisted_turn_receipt(st, raw, status)
-    if _is_bot_mode_session(session):
+    if _is_bot_mode_session(session) or bool(result.get("swarm_quiet")):
         raw = _bot_mode_delivery_text(raw, successful=status == "complete")
     payload = {"text": raw, "usage": _get_usage(agent), "status": status, **_pause_mark(session, status)}
     if receipt:
@@ -1524,19 +1524,11 @@ def _run_prompt_submit(
                 from tui_gateway.free_tier_task_done import note_task_done
                 note_task_done(session, st.result, st.agent, display_kind)
             _emit("message.complete", sid, payload)
-            from agent.swarm import SWARM_NUDGE_PROMPT, finish_turn_swarm_state
-            from gateway.response_filters import is_intentional_silence_response
-            swarm_outcome = finish_turn_swarm_state(
-                st.agent,
-                user_visible_sent=bool(
-                    isinstance(raw, str) and raw.strip() and not is_intentional_silence_response(raw)
-                ),
-                interrupted_or_failed=status != "complete",
-            )
             goal_followup = _goal_followup_after_turn(
                 sid, session, st.result, status, raw,
                 user_message=goal_reply)
-            if goal_followup is None and swarm_outcome is not None and swarm_outcome.schedule_nudge:
+            if goal_followup is None and isinstance(st.result, dict) and st.result.get("swarm_schedule_nudge"):
+                from agent.swarm import SWARM_NUDGE_PROMPT
                 goal_followup = SWARM_NUDGE_PROMPT
             if status == "complete":
                 _after_complete_turn(sid, session, st, raw)

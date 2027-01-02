@@ -1747,6 +1747,9 @@ def build_turn_context(
         original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, blocks=_blocks,
     )
+    from agent.swarm import swarm_user_context_note
+    if swarm_note := swarm_user_context_note(agent):
+        plugin_user_context = f"{plugin_user_context}\n\n{swarm_note}" if plugin_user_context else swarm_note
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
     try:
@@ -1815,11 +1818,7 @@ def build_turn_context(
 
 def effective_system_prompt(agent: Any, active_system_prompt: Any) -> str:
     """The system text used both for prepared-pass admission and for dispatch."""
-    from agent.swarm import swarm_system_prompt_addition
-
     effective_system = active_system_prompt or ""
-    if swarm_addition := swarm_system_prompt_addition(agent):
-        effective_system = (effective_system + "\n\n" + swarm_addition).strip()
     if agent.ephemeral_system_prompt:
         effective_system = (effective_system + "\n\n" + agent.ephemeral_system_prompt).strip()
     return effective_system

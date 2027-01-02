@@ -1175,11 +1175,16 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
 
     def _handle_swarm_command(self, cmd: str):
         """Handle /swarm [on|off|status] — toggle per-session Swarm Mode via the shared owner."""
+        from hermes_cli.gateway_side import connection_for
+        if (connection := connection_for(self)) is not None:
+            reply = connection.call("slash.exec", session_id=self.session_id, command=cmd.strip())
+            return _cp(str((reply or {}).get("output") or ""))
         from agent.swarm import handle_swarm_command
-        db = getattr(self, "_session_db", None) or getattr(getattr(self, "agent", None), "_session_db", None)
-        persistence = getattr(getattr(self, "agent", None), "persistence", None)
-        sid = getattr(getattr(self, "agent", None), "session_id", None) or getattr(self, "session_id", None)
-        _cp(handle_swarm_command(db, sid, _command_arg(cmd), persistence=persistence))
+        agent = getattr(self, "agent", None)
+        db = getattr(self, "_session_db", None) or getattr(agent, "_session_db", None)
+        persistence = getattr(agent, "persistence", None)
+        sid = getattr(agent, "session_id", None) or getattr(self, "session_id", None)
+        _cp(handle_swarm_command(db, sid, _command_arg(cmd), persistence=persistence, agent=agent))
 
     def _handle_init_command(self, cmd: str):
         """Handle /init — generate or update AGENTS.md from a project scan performed by the

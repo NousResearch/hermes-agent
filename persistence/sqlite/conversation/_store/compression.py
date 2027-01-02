@@ -82,7 +82,7 @@ _CHAIN_CAP = 1000
 # ``cron_inbox*`` (cron/inbox.py): or a continued item leaves the Inbox, or re-badges as unread. ``_worktrees``
 # (agent/session_worktrees.py): or the composer's branch list empties.
 _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_chat_adopted",
-                                   "cron_inbox", "cron_inbox_continued", "_worktrees")
+                                   "cron_inbox", "cron_inbox_continued", "_worktrees", "swarm_mode")
 
 # What a branch (``_branched_from``) starts with from its parent: the retired and rejected signed-thinking
 # fingerprints (agent/anthropic_thinking_replay.py). The branch copies the parent's transcript, so its first request

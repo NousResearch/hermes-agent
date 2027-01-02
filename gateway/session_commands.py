@@ -775,10 +775,14 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         from gateway.session_cron_commands import run_cron
         return await run_cron(authority, arg)
     if canonical == 'swarm':
+        await before()
         from agent.swarm import handle_swarm_command
         store = getattr(authority, 'persistence', None) or getattr(authority.runner, 'persistence', None)
         db = store or getattr(authority.runner, 'session_db', None)
-        return {'type': 'exec', 'output': handle_swarm_command(db, ref.session_id, arg, persistence=store)}
+        def _run_swarm():
+            with _profile_runtime_scope(home):
+                return handle_swarm_command(db, ref.session_id, arg, persistence=store)
+        return {'type': 'exec', 'output': await asyncio.to_thread(_run_swarm)}
 
     from gateway.session_command_sink import capture
     typed = '/' + canonical + (' ' + arg if arg else '')

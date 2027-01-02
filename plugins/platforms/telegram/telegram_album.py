@@ -19,6 +19,7 @@ from typing import Any, Optional
 from urllib.parse import unquote
 
 from gateway.platforms.base import SendResult
+from plugins.platforms.telegram.telegram_dm_topic_send import thread_fallback_raw
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,16 @@ def _stale_topic(adapter: Any, error: Exception, metadata: Optional[dict]) -> bo
 
 
 def _without_thread(metadata: Optional[dict]) -> dict:
-    return {k: v for k, v in (metadata or {}).items() if k not in ("thread_id", "message_thread_id")}
+    """Metadata without the dead topic route: its thread id, native DM-topic id and the reply
+    anchor pointing into it (``dead_topic_retry_kwargs`` drops the same keys from a retried send)."""
+    dead = ("thread_id", "message_thread_id", "direct_messages_topic_id",
+            "telegram_direct_messages_topic_id", "telegram_reply_to_message_id")
+    return {k: v for k, v in (metadata or {}).items() if k not in dead}
+
+
+def _without_anchor(metadata: Optional[dict]) -> dict:
+    """Metadata without the deleted DM-topic reply anchor (the live topic route itself stays)."""
+    return {k: v for k, v in (metadata or {}).items() if k != "telegram_reply_to_message_id"}
 
 
 def _local_path(url: str) -> Optional[str]:
@@ -67,21 +77,38 @@ def _uncertain(result: SendResult) -> bool:
 
 
 async def send_animations(adapter: Any, chat_id: str, animations: list[tuple], metadata: Optional[dict],
-                          human_delay: float) -> tuple[bool, bool, list]:
+                          human_delay: float, thread_fallback: Optional[dict] = None) -> tuple[bool, bool, list]:
     """GIFs one by one (``send_animation``: they cannot join a media group) -> ``(delivered, ambiguous, linked)``,
     with the photos' verdict: a GIF that may be in the chat counts as both, never as a failure; ``linked``
-    = URLs that went out as text instead."""
+    = URLs that went out as text instead.
+
+    A dead-topic fallback a GIF send reports is recorded in ``thread_fallback`` (when given) and
+    applied to the metadata of the following GIFs so they land at the chat root directly."""
     delivered, ambiguous, linked = False, False, []
+    route_metadata = metadata
     for image_url, alt_text in animations:
         if human_delay > 0:
             await asyncio.sleep(human_delay)
         try:
             result = await adapter.send_animation(
-                chat_id=chat_id, animation_url=image_url, caption=alt_text or None, metadata=metadata)
+                chat_id=chat_id, animation_url=image_url, caption=alt_text or None, metadata=route_metadata)
         except Exception as exc:  # a per-GIF failure is reported, never fatal to the batch
             from plugins.platforms.telegram.adapter import _redact_telegram_error_text
             logger.error("[%s] Error sending image: %s", adapter.name, _redact_telegram_error_text(exc), exc_info=True)
             continue
+        raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+        if raw.get("thread_fallback"):
+            requested = raw.get("requested_thread_id")
+            if thread_fallback is not None:
+                thread_fallback["thread_fallback"] = True
+                thread_fallback.setdefault("requested_thread_id", requested)
+                requested = thread_fallback.get("requested_thread_id")
+            route_metadata = {**_without_thread(route_metadata), "thread_fallback": True,
+                              "requested_thread_id": requested}
+        elif raw.get("anchor_dropped"):
+            if thread_fallback is not None:
+                thread_fallback["anchor_dropped"] = True
+            route_metadata = _without_anchor(route_metadata)
         uncertain = _uncertain(result)
         if not result.success and not uncertain:
             logger.error("[%s] Failed to send image: %s", adapter.name, result.error)
@@ -92,16 +119,33 @@ async def send_animations(adapter: Any, chat_id: str, animations: list[tuple], m
 
 
 async def _send_each(adapter: Any, chat_id: str, photos: list[tuple], metadata: Optional[dict], human_delay: float,
-                     failed: list, deferred: list, linked: list) -> tuple[bool, bool]:
+                     failed: list, deferred: list, linked: list,
+                     state: Optional[dict] = None) -> tuple[bool, bool]:
     """One upload per photo (``send_image_file``'s photo -> document fallbacks); failures land in
     ``failed``, and those a flood window deferred to a later re-upload also in ``deferred``; a photo
     sent as its URL (and caption) in text lands in ``linked``, not delivered (#160210).
-    Returns ``(delivered, ambiguous)``: a photo that may be in the chat counts as both."""
+    Returns ``(delivered, ambiguous)``: a photo that may be in the chat counts as both.
+    A photo that discovers a dead topic records the cleaned metadata in ``state`` (when given), and
+    the following photos use it so they go straight to the chat root."""
     delivered = ambiguous = False
+    route_metadata = metadata
     for photo_idx, (image_url, alt_text) in enumerate(photos):
         if human_delay > 0 and photo_idx > 0:
             await asyncio.sleep(human_delay)
-        result = await _send_one(adapter, chat_id, image_url, alt_text, metadata)
+        result = await _send_one(adapter, chat_id, image_url, alt_text, route_metadata)
+        raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+        if raw.get("thread_fallback"):
+            requested = raw.get("requested_thread_id")
+            if route_metadata and route_metadata.get("requested_thread_id") is not None:
+                requested = route_metadata.get("requested_thread_id")
+            route_metadata = {**_without_thread(route_metadata), "thread_fallback": True,
+                              "requested_thread_id": requested}
+            if state is not None:
+                state["metadata"] = route_metadata
+        elif raw.get("anchor_dropped"):
+            route_metadata = _without_anchor(route_metadata)
+            if state is not None:
+                state["metadata"] = route_metadata
         uncertain = _uncertain(result)
         ambiguous = ambiguous or uncertain
         delivered = delivered or (result.success and not result.link_fallback) or uncertain
@@ -142,10 +186,13 @@ def _open_chunk(adapter: Any, stack: contextlib.ExitStack, chunk: list[tuple], i
     return media, opened, sent
 
 
-async def _send_chunk(adapter: Any, chat_id: str, media: list, opened: list, metadata: Optional[dict]) -> Optional[dict]:
+async def _send_chunk(adapter: Any, chat_id: str, media: list, opened: list, metadata: Optional[dict],
+                      state: Optional[dict] = None) -> Optional[dict]:
     """``sendMediaGroup``, the same request again on Telegram's 5xx JSON answer (the text lane's
     budget), plus one retry without a stale forum topic. Returns the metadata the rest of the batch
-    should use; raises the send's error."""
+    should use; raises the send's error. ``state`` receives ``metadata`` whenever the ladder dropped
+    a dead anchor or topic route, even when a later failure raises, so the caller's per-photo
+    fallback does not replay the dead route."""
     from plugins.platforms.telegram import telegram_send_errors as kinds
     from plugins.platforms.telegram.adapter import _redact_telegram_error_text as redact
 
@@ -153,6 +200,19 @@ async def _send_chunk(adapter: Any, chat_id: str, media: list, opened: list, met
         for fh in opened:
             with contextlib.suppress(Exception):
                 fh.seek(0)
+
+    route: dict = {}
+
+    def record(meta: Optional[dict]) -> Optional[dict]:
+        """Metadata with the dropped route cleaned, and a dead-topic marker when the topic fell back."""
+        if route.get("thread_fallback") or route.get("requested_thread_id") is not None:
+            meta = {**_without_thread(meta), "thread_fallback": True,
+                    "requested_thread_id": route.get("requested_thread_id")}
+        elif route.get("anchor_dropped"):
+            meta = _without_anchor(meta)
+        if state is not None and route:
+            state["metadata"] = meta
+        return meta
 
     async def send(meta: Optional[dict]) -> None:
         from plugins.platforms.telegram.adapter import _MEDIA_SEND_DEADLINE
@@ -163,7 +223,7 @@ async def _send_chunk(adapter: Any, chat_id: str, media: list, opened: list, met
             try:
                 await adapter._send_with_dm_topic_reply_anchor_retry(
                     adapter._bot.send_media_group, {**kwargs, **budget, "media": media}, meta, "media group",
-                    reset_media=reset, deadline=deadline)
+                    reset_media=reset, deadline=deadline, thread_fallback=route)
                 return
             except Exception as err:
                 if (kinds.send_error_kind(err) != kinds.SERVER_ERROR
@@ -177,17 +237,24 @@ async def _send_chunk(adapter: Any, chat_id: str, media: list, opened: list, met
 
     try:
         await send(metadata)
-        return metadata
     except Exception as err:
+        metadata = record(metadata)
         if not _stale_topic(adapter, err, metadata):
             raise
-    stale = adapter._metadata_thread_id(metadata)
-    logger.warning("[%s] Thread %s not found for media group, retrying without message_thread_id", adapter.name, stale)
-    adapter._prune_stale_dm_topic_binding(chat_id, stale, metadata=metadata)
-    metadata = _without_thread(metadata)
-    reset()
-    await send(metadata)
-    return metadata
+        stale = adapter._metadata_thread_id(metadata)
+        logger.warning("[%s] Thread %s not found for media group, retrying without message_thread_id", adapter.name, stale)
+        route["thread_fallback"] = True
+        route.setdefault("requested_thread_id", stale)
+        adapter._prune_stale_dm_topic_binding(chat_id, stale, metadata=metadata)
+        metadata = _without_thread(metadata)
+        record(metadata)
+        reset()
+        try:
+            await send(metadata)
+        except Exception:
+            record(metadata)
+            raise
+    return record(metadata)
 
 
 async def send_photo_album(
@@ -222,10 +289,12 @@ async def send_photo_album(
             logger.info("[%s] Sending media group of %d photo(s) (chunk %d/%d)",
                         adapter.name, len(media), chunk_idx + 1, len(chunks))
             try:
-                metadata = await _send_chunk(adapter, chat_id, media, opened, metadata)
+                chunk_state: dict = {}
+                metadata = await _send_chunk(adapter, chat_id, media, opened, metadata, state=chunk_state)
                 delivered = True
                 continue
             except Exception as err:
+                metadata = chunk_state.get("metadata", metadata)
                 if reply_lost(err):
                     logger.warning(
                         "[%s] send_media_group reply lost (chunk %d/%d); not resending, it may have been posted: %s",
@@ -235,7 +304,10 @@ async def send_photo_album(
                 logger.warning("[%s] send_media_group refused (chunk %d/%d), falling back to per-image: %s",
                                adapter.name, chunk_idx + 1, len(chunks), redact(err), exc_info=True)
         if per_photo_fallback:
-            each_delivered, each_ambiguous = await _send_each(adapter, chat_id, sent, metadata, human_delay, failed, deferred, linked)
+            each_state: dict = {}
+            each_delivered, each_ambiguous = await _send_each(
+                adapter, chat_id, sent, metadata, human_delay, failed, deferred, linked, state=each_state)
+            metadata = each_state.get("metadata", metadata)
             delivered, ambiguous = delivered or each_delivered, ambiguous or each_ambiguous
         else:
             # The caller's per-file fallback runs after we return, so later albums would land
@@ -244,11 +316,16 @@ async def send_photo_album(
             break
     if not chunks:  # no media-group support
         if per_photo_fallback:
-            each_delivered, each_ambiguous = await _send_each(adapter, chat_id, photos, metadata, human_delay, failed, deferred, linked)
+            each_state = {}
+            each_delivered, each_ambiguous = await _send_each(
+                adapter, chat_id, photos, metadata, human_delay, failed, deferred, linked, state=each_state)
+            metadata = each_state.get("metadata", metadata)
             delivered, ambiguous = delivered or each_delivered, ambiguous or each_ambiguous
         else:
             refused = list(photos)
-    detail = {"failed": failed, "deferred": deferred, "linked": linked, "refused": refused, "ambiguous": ambiguous} \
-        if failed or linked or refused or ambiguous else None
+    detail = {"failed": failed, "deferred": deferred, "linked": linked, "refused": refused, "ambiguous": ambiguous}
+    if metadata and metadata.get("thread_fallback"):
+        detail.update(thread_fallback=True, requested_thread_id=metadata.get("requested_thread_id"))
+    detail = detail if (failed or linked or refused or ambiguous or detail.get("thread_fallback")) else None
     error = None if delivered or refused else "all images failed to send" + (f": {failed[0][1]}" if failed else "")
     return SendResult(success=delivered, error=error, raw_response=detail)

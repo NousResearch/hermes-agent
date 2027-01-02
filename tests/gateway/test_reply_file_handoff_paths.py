@@ -160,3 +160,95 @@ async def test_completed_commentary_reply_also_hands_off():
     c.finish(text)
     await c.run()
     assert adapter._bot.files == [text.encode()]
+
+
+@pytest.mark.asyncio
+async def test_stream_reply_file_surfaces_route_fallback_marker(caplog):
+    """Finding 3: long-reply files on the streamed lane forward and log route markers."""
+    import logging
+    from gateway.platforms.base import SendResult
+
+    adapter = _telegram()
+    text = _body(60000)
+    uploads = []
+
+    async def upload(chat_id, path, **kwargs):
+        uploads.append(path)
+        return SendResult(success=True, message_id='42', raw_response={
+            'thread_fallback': True, 'requested_thread_id': 631677})
+
+    adapter.send_reply_document = upload
+    consumer = GatewayStreamConsumer(adapter, '4242', metadata={'thread_id': '631677'})
+    consumer._ceiling_hit = True
+    with caplog.at_level(logging.WARNING, logger='gateway.stream_consumer'):
+        delivered = await consumer._deliver_reply_file(text)
+
+    assert delivered is True
+    assert len(uploads) == 1
+    assert consumer._handoff_route_markers == {
+        'thread_fallback': True, 'requested_thread_id': 631677}
+    assert "fell back from its route" in caplog.text
+    assert "631677" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_multipart_reply_file_keeps_later_requested_thread_id():
+    """L3: an early part without requested_thread_id must not mask a later part's id."""
+    from gateway.platforms.base import SendResult
+    from gateway.platforms.helpers import send_reply_as_file
+
+    adapter = _telegram()
+    adapter.REPLY_FILE_MAX_BYTES = 60
+    raw_by_part = [
+        {'thread_fallback': True},
+        {'thread_fallback': True, 'requested_thread_id': 7},
+    ]
+    uploads = []
+
+    async def upload(chat_id, path, **kwargs):
+        uploads.append(path)
+        return SendResult(success=True, message_id=str(40 + len(uploads)),
+                          raw_response=dict(raw_by_part[len(uploads) - 1]))
+
+    adapter.send_reply_document = upload
+    markers = {}
+    ids = await send_reply_as_file(adapter, '4242', 'a' * 50 + '\n' + 'b' * 50,
+                                   route_markers=markers)
+
+    assert len(uploads) == 2
+    assert ids == ['41', '42']
+    assert markers['thread_fallback'] is True
+    assert markers['requested_thread_id'] == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('success,raw', [
+    (False, {'thread_fallback': True, 'requested_thread_id': 631677}),
+    (True, {'ambiguous': True, 'thread_fallback': True, 'requested_thread_id': 631677}),
+], ids=['failed', 'ambiguous'])
+async def test_stream_reply_file_failed_upload_surfaces_route_fallback_marker(caplog, success, raw):
+    """Finding 3: a failed/ambiguous streamed reply-file upload still surfaces its route markers."""
+    import logging
+    from gateway.platforms.base import SendResult
+
+    adapter = _telegram()
+    text = _body(60000)
+    uploads = []
+
+    async def upload(chat_id, path, **kwargs):
+        uploads.append(path)
+        return SendResult(success=success, error=None if success else 'flood control',
+                          raw_response=dict(raw))
+
+    adapter.send_reply_document = upload
+    consumer = GatewayStreamConsumer(adapter, '4242', metadata={'thread_id': '631677'})
+    consumer._ceiling_hit = True
+    with caplog.at_level(logging.WARNING, logger='gateway.stream_consumer'):
+        delivered = await consumer._deliver_reply_file(text)
+
+    assert delivered is False
+    assert len(uploads) == 1
+    assert consumer._handoff_route_markers == {
+        'thread_fallback': True, 'requested_thread_id': 631677}
+    assert "fell back from its route" in caplog.text
+    assert "631677" in caplog.text

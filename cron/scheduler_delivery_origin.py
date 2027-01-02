@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 from typing import Any, Optional
 
 
@@ -100,6 +101,9 @@ def named_thread_seed_kwargs(t: Any, seed_kwargs: dict) -> Optional[dict]:
     return kwargs
 
 
+logger = logging.getLogger(__name__)
+
+
 def stamp_origin_discriminators(t: Any, route_metadata: dict, media_metadata: dict) -> None:
     """Stamp the origin's ``scope_id`` / ``user_id`` onto a live send's metadata.
 
@@ -116,3 +120,108 @@ def stamp_origin_discriminators(t: Any, route_metadata: dict, media_metadata: di
         if value:
             route_metadata.setdefault(key, str(value))
             media_metadata.setdefault(key, str(value))
+
+
+def _route_thread(value: Any) -> Optional[str]:
+    return None if value in (None, "") else str(value)
+
+
+def origin_route_identity(origin: Any) -> tuple:
+    """The destination a persisted origin names: normalized platform, chat, thread and scope.
+
+    A thread/topic number is chat-local, and a workspace/server scope distinguishes chats that
+    share an id across workspaces, so the number alone is not the lane a fire was sent to. Two
+    origins name the same lane only when every one of these fields matches. ``user_id`` is the
+    origin's author rather than the destination, and descriptive fields (``chat_name``) do not
+    move the lane: they stay out so a same-route rename still clears a genuinely dead topic.
+    """
+    if not isinstance(origin, dict):
+        return ("", "", None, "")
+    scope = origin.get("scope_id")
+    return (
+        str(origin.get("platform") or "").strip().lower(),
+        str(origin.get("chat_id") or "").strip(),
+        _route_thread(origin.get("thread_id")),
+        "" if scope in (None, "") else str(scope).strip(),
+    )
+
+
+def forget_dead_origin_thread(job: dict, requested_thread_id: Any,
+                              attempted_origin: Optional[dict] = None) -> None:
+    """Drop a dead topic from the job's origin after the adapter confirmed it was gone.
+
+    A chat-only target adopts ``origin.thread_id`` on every fire while the platform has no
+    staleness heuristic (Telegram DM topics, #170778): the send keeps hitting the deleted topic,
+    falls back to the chat root and records a delivery error forever. Clear the thread from the
+    origin so the next fire resolves to the chat. Under the jobs lock, re-read the stored origin
+    and clear only while its route is still the route this send was attempted on: the full
+    normalized platform/chat/thread/scope identity (``attempted_origin``, the snapshot the target
+    was prepared from; defaults to the in-memory origin), not just the chat-local topic number.
+    Another writer (a profile distribution merge importing the job) may have moved it during
+    this fire, including moving the same topic number into another chat: that newer route never
+    saw the rejected send, so its topic is not spent and the in-memory origin is refreshed from
+    the store instead of being cleared. Unrelated fields imported onto a matching route are
+    preserved. A stored job/origin that disappeared is left alone rather than resurrected from
+    this fire's stale in-memory copy. A dead thread that is not the origin's (an explicitly
+    addressed lane) leaves the origin alone. Never raises.
+    """
+    origin = attempted_origin if isinstance(attempted_origin, dict) else job.get("origin")
+    if not isinstance(origin, dict) or origin.get("thread_id") is None:
+        return
+    if str(origin["thread_id"]) != str(requested_thread_id):
+        return
+    attempted_route = origin_route_identity(origin)
+    try:
+        from cron.jobs import _jobs_lock, get_job, update_job
+        with _jobs_lock():
+            stored = get_job(job["id"])
+            if stored is None or not isinstance(stored.get("origin"), dict):
+                # The stored job or its origin was removed by another writer during this fire: its
+                # newer state wins — never write this fire's stale in-memory origin back.
+                return
+            current = stored["origin"]
+            if origin_route_identity(current) != attempted_route:
+                job["origin"] = current
+                return
+            updated = {key: value for key, value in current.items() if key != "thread_id"}
+            job["origin"] = updated
+            update_job(job["id"], {"origin": updated})
+    except Exception:
+        logger.debug("Job '%s': could not clear dead origin thread", job.get("id"), exc_info=True)
+
+
+def _note_target_error(job: dict, msg: str, errors: list) -> None:
+    """Log a per-target delivery failure as a WARNING and record it in ``errors``."""
+    logger.warning("Job '%s': %s", job["id"], msg)
+    errors.append(msg)
+
+
+def _note_thread_fallback(t: Any, raw: dict, delivery_errors: list, *, delivered: bool = True) -> None:
+    """Record a dead-topic fallback reported by a send result and forget it from the origin.
+
+    Shared by the live-adapter, standalone and media lanes: whichever lane delivered the report,
+    a ``thread_fallback`` on the origin's own thread drops that thread from the job's origin so the
+    next fire resolves to the chat instead of re-adopting the dead topic. ``delivered`` distinguishes
+    a chat-root delivery from a failed/unconfirmed one so run status does not claim a delivery.
+    """
+    if not t.thread_id or not isinstance(raw, dict) or not raw.get("thread_fallback"):
+        return
+    requested_thread_id = raw.get("requested_thread_id") or t.thread_id
+    outcome = "fell back to the chat root" if delivered else "delivery via chat root unconfirmed"
+    _note_target_error(
+        t.job,
+        f"configured thread_id {requested_thread_id} for {t.where} was not found; {outcome}",
+        delivery_errors)
+    forget_dead_origin_thread(
+        t.job, requested_thread_id if t.origin_target else None, t.origin)
+
+
+def _cron_delivery_notify_enabled(cfg: Any) -> bool:
+    """Resolve ``cron.delivery.notify`` (default True). Only an explicit ``False`` disables; a
+    missing/malformed section keeps the default so a typo cannot silently mute briefs."""
+    try:
+        cron_cfg = (cfg or {}).get("cron")
+        delivery_cfg = cron_cfg.get("delivery") if isinstance(cron_cfg, dict) else None
+        return not isinstance(delivery_cfg, dict) or delivery_cfg.get("notify", True) is not False
+    except Exception:
+        return True

@@ -420,6 +420,362 @@ def test_standalone_fallback_carries_the_cron_notify_choice(cron_cfg, expected):
     assert [call["kwargs"]["notify"] for call in standalone_calls] == [expected]
 
 
+class TestDeadOriginThreadForgotten:
+    """#170778: a Telegram DM topic the adapter reports gone is dropped from the origin so the
+    next fire delivers to the chat instead of re-adopting the dead topic."""
+
+    def test_thread_fallback_clears_the_origin_thread(self):
+        job = _job("631677")
+        result = _SendResult(message_id=1234, raw_response={
+            "thread_fallback": True, "requested_thread_id": "631677"})
+        with patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job") as update_job:
+            error, router_calls, _ = _run(job, "Nightly report.", result)
+        assert error is not None and "was not found" in error
+        assert len(router_calls) == 1
+        assert "thread_id" not in job["origin"]
+        update_job.assert_called_once_with(job["id"], {"origin": job["origin"]})
+
+    def test_fallback_for_another_lane_keeps_the_origin_thread(self):
+        job = _job("631677")
+        result = _SendResult(message_id=1234, raw_response={
+            "thread_fallback": True, "requested_thread_id": "999"})
+        with patch("cron.jobs.update_job") as update_job:
+            error, _, _ = _run(job, "Nightly report.", result)
+        assert error is not None and "was not found" in error
+        assert job["origin"]["thread_id"] == "631677"
+        update_job.assert_not_called()
+
+    def test_same_topic_number_on_another_chat_keeps_the_origin_thread(self):
+        job = {**_job("17"), "deliver": "telegram:-1009999999999:17"}
+        result = _SendResult(message_id=1234, raw_response={
+            "thread_fallback": True, "requested_thread_id": "17"})
+        with patch("cron.jobs.update_job") as update_job:
+            error, _, _ = _run(job, "Nightly report.", result)
+        assert error is not None and "was not found" in error
+        assert job["origin"]["thread_id"] == "17"
+        update_job.assert_not_called()
+
+    def test_standalone_thread_fallback_clears_the_origin_thread(self):
+        """The out-of-process lane reports the dead-topic fallback too: its success result clears
+        the origin thread and records the 'was not found' delivery error, like the live lane."""
+        job = _job("631677")
+        live_result = _SendResult(success=False, error="live adapter unavailable")
+        standalone = {"success": True, "message_id": 9,
+                      "thread_fallback": True, "requested_thread_id": 631677}
+        with patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job") as update_job:
+            error, router_calls, standalone_calls = _run(
+                job, "Nightly report.", live_result, standalone_result=standalone)
+        assert len(router_calls) == 1 and len(standalone_calls) == 1
+        assert error is not None and "was not found" in error
+        assert "thread_id" not in job["origin"]
+        update_job.assert_called_once_with(job["id"], {"origin": job["origin"]})
+
+    def test_standalone_fallback_for_another_lane_keeps_the_origin_thread(self):
+        """A dead thread on an explicitly addressed non-origin lane must not clear the origin."""
+        job = {**_job("17"), "deliver": "telegram:-1009999999999:17"}
+        live_result = _SendResult(success=False, error="live adapter unavailable")
+        standalone = {"success": True, "message_id": 9,
+                      "thread_fallback": True, "requested_thread_id": 17}
+        with patch("cron.jobs.update_job") as update_job:
+            error, _, standalone_calls = _run(
+                job, "Nightly report.", live_result, standalone_result=standalone)
+        assert len(standalone_calls) == 1
+        assert error is not None and "was not found" in error
+        assert job["origin"]["thread_id"] == "17"
+        update_job.assert_not_called()
+
+    def test_media_thread_fallback_clears_the_origin_thread(self, tmp_path):
+        """A media-only delivery whose adapter fell back to the chat root clears the origin thread
+        and records the dead-thread delivery error."""
+        media = tmp_path / "report.png"
+        media.write_bytes(b"\x89PNG\r\n\x1a\n")
+        job = _job("631677")
+        sent = []
+
+        def fake_send_media(adapter, chat_id, media_files, metadata, loop, job_arg, platform=None,
+                            force_document=False):
+            sent.append(list(media_files))
+            job_arg["_media_thread_fallback"] = "631677"
+            return []
+
+        with patch("cron.scheduler_delivery._send_media_via_adapter", side_effect=fake_send_media), \
+                patch("gateway.platforms.base.BasePlatformAdapter.filter_media_delivery_paths",
+                      side_effect=lambda files, **_kw: files), \
+                patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job") as update_job:
+            error, _, _ = _run(job, f"Nightly report.\nMEDIA:{media}", _SendResult(message_id=1234))
+        assert len(sent) == 1
+        assert error is not None and "was not found" in error and "fell back to the chat root" in error
+        assert "thread_id" not in job["origin"]
+        update_job.assert_called_once_with(job["id"], {"origin": job["origin"]})
+
+    @staticmethod
+    def _target(job, chat_id, thread_id, origin_target=False):
+        from cron.scheduler_delivery import _TargetDelivery
+        return _TargetDelivery(
+            job=job, platform=Platform.TELEGRAM, platform_name="telegram", chat_id=chat_id,
+            thread_id=thread_id, transport=None, pconfig=None, runtime_adapter=MagicMock(),
+            target_adapters={}, config=MagicMock(), loop=MagicMock(), notify_delivery=False,
+            origin=job.get("origin", {}), origin_target=origin_target, origin_user_id=None,
+            is_dm_target=True, mirror_text="", mirror_this_target=False, in_channel_surface=False,
+            inchannel_continuable=False, opened_thread_id=None)
+
+    def test_media_thread_fallback_does_not_leak_to_the_next_target_when_a_send_raises(self, tmp_path):
+        """F3: a media send that raises after recording a dead topic must not hand the stale marker
+        to the next broadcast target (which would record/clear a dead thread it never hit)."""
+        from cron.scheduler_delivery import _live_send_media
+
+        media = tmp_path / "a.pdf"
+        media.write_bytes(b"%PDF-1.4")
+        job = {"id": "j1", "origin": {"platform": "telegram", "chat_id": "111", "thread_id": "631677"}}
+        first = self._target(job, "111", "631677", origin_target=True)
+        second = self._target(job, "222", "17")
+        calls = []
+
+        def fake_send_media(adapter, chat_id, media_files, metadata, loop, job_arg, platform=None,
+                            force_document=False):
+            calls.append(chat_id)
+            if len(calls) == 1:
+                job_arg["_media_thread_fallback"] = "631677"
+                raise TimeoutError("upload hung")
+            return []
+
+        first_errors, second_errors, unverified = [], [], []
+        with patch("cron.scheduler_delivery._send_media_via_adapter", side_effect=fake_send_media), \
+                patch("cron.jobs.get_job", return_value={"id": "j1", "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job") as update_job:
+            with pytest.raises(TimeoutError):
+                _live_send_media(first, {}, [(str(media), False)], first_errors, unverified)
+            _live_send_media(second, {}, [(str(media), False)], second_errors, unverified)
+
+        assert calls == ["111", "222"]
+        assert "_media_thread_fallback" not in job
+        assert any("631677" in e and "was not found" in e for e in first_errors)
+        assert any("delivery via chat root unconfirmed" in e for e in first_errors)
+        assert not any("was not found" in e for e in second_errors)
+        assert "thread_id" not in job["origin"]
+        update_job.assert_called_once_with("j1", {"origin": job["origin"]})
+
+    def test_media_ack_lost_is_recorded_as_unverified_and_popped_when_a_send_raises(self, tmp_path):
+        """F3: a raising media send that sets _media_ack_lost marks the target unverified and
+        consumes the key in the same finally (no leak to the next target)."""
+        from cron.scheduler_delivery import _live_send_media
+
+        media = tmp_path / "a.pdf"
+        media.write_bytes(b"%PDF-1.4")
+        job = {"id": "j1", "origin": {"platform": "telegram", "chat_id": "111"}}
+        first = self._target(job, "111", "631677")
+        second = self._target(job, "222", "17")
+        calls = []
+
+        def fake_send_media(adapter, chat_id, media_files, metadata, loop, job_arg, platform=None,
+                            force_document=False):
+            calls.append(chat_id)
+            if len(calls) == 1:
+                job_arg["_media_ack_lost"] = True
+                raise TimeoutError("upload hung")
+            return []
+
+        first_errors, second_errors, unverified = [], [], []
+        with patch("cron.scheduler_delivery._send_media_via_adapter", side_effect=fake_send_media):
+            with pytest.raises(TimeoutError):
+                _live_send_media(first, {}, [(str(media), False)], first_errors, unverified)
+            _live_send_media(second, {}, [(str(media), False)], second_errors, unverified)
+
+        assert calls == ["111", "222"]
+        assert "_media_ack_lost" not in job
+        assert unverified == [first.where]
+        assert first_errors == [] and second_errors == []
+
+    def test_ambiguous_media_chat_root_fallback_reports_unconfirmed(self, tmp_path):
+        """Finding 4: a lost chat-root ack after a dead-topic fallback is not a delivery."""
+        from cron.scheduler_delivery import _live_send_media
+
+        media = tmp_path / "report.png"
+        media.write_bytes(b"\x89PNG\r\n\x1a\n")
+        job = _job("631677")
+        target = self._target(job, CHAT_ID, "631677", origin_target=True)
+        errors, unverified = [], []
+
+        def fake_send_media(adapter, chat_id, media_files, metadata, loop, job_arg, platform=None,
+                            force_document=False):
+            job_arg["_media_thread_fallback"] = "631677"
+            job_arg["_media_thread_fallback_delivered"] = False
+            job_arg["_media_ack_lost"] = True
+            return []
+
+        with patch("cron.scheduler_delivery._send_media_via_adapter", side_effect=fake_send_media), \
+                patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job"):
+            _live_send_media(target, {}, [(str(media), False)], errors, unverified)
+
+        assert any("delivery via chat root unconfirmed" in e for e in errors)
+        assert not any("fell back to the chat root" in e for e in errors)
+        assert unverified == [target.where]
+        assert "_media_thread_fallback_delivered" not in job
+        assert "_media_thread_fallback" not in job and "_media_ack_lost" not in job
+
+    def test_partial_media_batch_keeps_confirmed_chat_root_fallback(self, tmp_path):
+        """Finding 4: a confirmed root fallback on one file is not erased by another file's failure."""
+        from cron.scheduler_delivery import _live_send_media
+
+        media = tmp_path / "report.png"
+        media.write_bytes(b"\x89PNG\r\n\x1a\n")
+        job = _job("631677")
+        target = self._target(job, CHAT_ID, "631677", origin_target=True)
+        errors, unverified = [], []
+
+        def fake_send_media(adapter, chat_id, media_files, metadata, loop, job_arg, platform=None,
+                            force_document=False):
+            job_arg["_media_thread_fallback"] = "631677"
+            job_arg["_media_thread_fallback_delivered"] = True
+            return ["media send failed for b.png: flood control"]
+
+        with patch("cron.scheduler_delivery._send_media_via_adapter", side_effect=fake_send_media), \
+                patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job"):
+            _live_send_media(target, {}, [(str(media), False)], errors, unverified)
+
+        assert any("fell back to the chat root" in e for e in errors)
+        assert not any("delivery via chat root unconfirmed" in e for e in errors)
+        assert any("media send failed for b.png" in e for e in errors)
+
+    def test_standalone_uncertain_thread_fallback_reports_unconfirmed(self):
+        """Finding 4: a standalone send whose delivery is uncertain does not claim the chat root."""
+        job = _job("631677")
+        live_result = _SendResult(success=False, error="live adapter unavailable")
+        standalone = {"success": True, "thread_fallback": True, "requested_thread_id": 631677,
+                      "delivery": "uncertain"}
+        with patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job"):
+            error, router_calls, standalone_calls = _run(
+                job, "Nightly report.", live_result, standalone_result=standalone)
+        assert len(router_calls) == 1 and len(standalone_calls) == 1
+        assert error is not None and "was not found" in error
+        assert "delivery via chat root unconfirmed" in error
+        assert "fell back to the chat root" not in error
+
+    def test_unverified_text_fallback_reports_unconfirmed(self):
+        """Finding 4: a text fallback acked without delivery evidence is not claimed delivered."""
+        job = _job("631677")
+        result = _SendResult(message_id=1234, raw_response={
+            "thread_fallback": True, "requested_thread_id": "631677"})
+
+        def confirm_with_gap(send_result, job_id="?", unverified=None):
+            if unverified is not None:
+                unverified.append(True)
+            return True
+
+        with patch("cron.scheduler_delivery._confirm_adapter_delivery", side_effect=confirm_with_gap), \
+                patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job"):
+            error, router_calls, _ = _run(job, "Nightly report.", result)
+
+        assert len(router_calls) == 1
+        assert error is not None and "was not found" in error
+        assert "delivery via chat root unconfirmed" in error
+        assert "fell back to the chat root" not in error
+        assert RECORDED_VERIFICATION == [(job["id"], [f"telegram:{CHAT_ID}:631677"])]
+
+
+def _run_with_mid_send_import(job, job_id, new_origin):
+    """Drive ``_deliver_result`` over the real cron store with a send that imports a moved
+    origin mid-flight: only the remote send is substituted.
+
+    Inside the send the same job is merged through ``import_job_definitions`` with the
+    authored ``new_origin`` (same schedule), exactly as a profile distribution does, then the
+    adapter reports the dead-topic fallback for the route this fire started with.
+    """
+    from cron import jobs as cron_jobs
+    from cron.job_definition import import_job_definitions
+
+    loop = MagicMock()
+    loop.is_running.return_value = True
+
+    def fake_run_coro(coro, _loop):
+        future = Future()
+        try:
+            future.set_result(asyncio.run(coro))
+        except BaseException as e:
+            future.set_exception(e)
+        return future
+
+    router = MagicMock()
+
+    async def _deliver_to_platform(target, text, metadata, transport=None):
+        local = cron_jobs.get_job(job_id)
+        import_job_definitions(
+            {job_id: {**local, "origin": dict(new_origin)}},
+            paused_reason="Installed from a profile distribution; review it, then resume.")
+        return _SendResult(message_id="42", raw_response={
+            "thread_fallback": True,
+            "requested_thread_id": str(job["origin"]["thread_id"])})
+
+    router._deliver_to_platform = _deliver_to_platform
+
+    with patch("gateway.config.load_gateway_config", return_value=_gateway_config()), \
+            patch("cron.scheduler.load_config", return_value={"cron": {"wrap_response": False}}), \
+            patch("cron.scheduler_delivery._record_delivery_verification"), \
+            patch("gateway.delivery.DeliveryRouter", return_value=router), \
+            patch("gateway.outbound.send._send_to_platform", MagicMock()), \
+            patch("asyncio.run_coroutine_threadsafe", side_effect=fake_run_coro):
+        return _deliver_result(job, "Nightly report.", adapters=_adapters(), loop=loop)
+
+
+class TestDeadOriginThreadForgottenAcrossAConcurrentImport:
+    """#170900 F1: the persisted compare-and-clear matches the route the send was attempted on.
+
+    Telegram topic numbers are chat-local. A profile-distribution import inside the send can
+    move the job to another chat that reuses the same number, or rename the same route's chat.
+    The old receipt must only spend the topic of the route it actually tried.
+    """
+
+    @staticmethod
+    def _job_with_origin(origin):
+        from cron import jobs as cron_jobs
+        return cron_jobs.create_job(
+            "Nightly report.", "0 9 * * *", name="Nightly", deliver="origin", origin=dict(origin))
+
+    def test_import_moving_the_same_topic_number_to_another_chat_keeps_the_new_topic(self, tmp_path):
+        from cron import jobs as cron_jobs
+        old_origin = {"platform": "telegram", "chat_id": "-100123", "chat_name": "Old",
+                      "thread_id": "17"}
+        new_origin = {"platform": "telegram", "chat_id": "-100456", "chat_name": "New",
+                      "thread_id": "17"}
+        with cron_jobs.use_cron_store(tmp_path):
+            job = self._job_with_origin(old_origin)
+            job_id = job["id"]
+            error = _run_with_mid_send_import(job, job_id, new_origin)
+
+            assert error is not None and "was not found" in error
+            stored = cron_jobs.get_job(job_id)
+            assert stored["origin"]["chat_id"] == "-100456"
+            assert stored["origin"]["chat_name"] == "New"
+            assert stored["origin"].get("thread_id") == "17"  # not spent by the old chat's receipt
+            targets = sched_delivery._resolve_delivery_targets(stored)
+            assert [(t["platform"], t["chat_id"], t["thread_id"]) for t in targets] == [
+                ("telegram", "-100456", "17")]
+
+    def test_import_renaming_the_same_route_still_clears_the_dead_thread(self, tmp_path):
+        from cron import jobs as cron_jobs
+        old_origin = {"platform": "telegram", "chat_id": "-100123", "chat_name": "Old",
+                      "thread_id": "17"}
+        renamed = {"platform": "telegram", "chat_id": "-100123", "chat_name": "Renamed",
+                   "thread_id": "17"}
+        with cron_jobs.use_cron_store(tmp_path):
+            job = self._job_with_origin(old_origin)
+            job_id = job["id"]
+            error = _run_with_mid_send_import(job, job_id, renamed)
+
+            assert error is not None and "was not found" in error
+            stored = cron_jobs.get_job(job_id)
+            assert stored["origin"]["chat_name"] == "Renamed"
+            assert "thread_id" not in stored["origin"]
+            targets = sched_delivery._resolve_delivery_targets(stored)
+            assert [(t["platform"], t["chat_id"], t["thread_id"]) for t in targets] == [
+                ("telegram", "-100123", None)]
 @pytest.mark.parametrize("failure,expected", [(False, "cron_j_run"), (True, None)])
 def test_standalone_fallback_names_the_runs_session(failure, expected):
     """As the live lane's ``metadata["session_id"]``: a channel that keeps a transcript per delivery links the

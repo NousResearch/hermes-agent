@@ -1006,6 +1006,20 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
+    // IME composition (Windows/TSF): self-inserting into a live composition
+    // breaks it — the following compositionend commits the *pasted* text in
+    // place of the user's preedit, so every mid-composition paste nets two
+    // copies and the preedit is lost (#179701; same failure class as the
+    // ProseMirror report linked there). `ClipboardEvent` carries no
+    // composition flag, so `composingRef.current` (maintained by
+    // useComposerComposing — the same signal the Enter guard uses) is the
+    // only signal available here. Let the text land natively instead:
+    // compositionend's flushCompositionToDraft() already syncs the DOM into
+    // the draft, and the image/file paths above never touch the text DOM.
+    if (composingRef.current) {
+      return
+    }
+
     event.preventDefault()
 
     // Pasting exactly one link while composer text is selected turns that text

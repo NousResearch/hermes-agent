@@ -48,18 +48,17 @@ logger = logging.getLogger("hermes_cli.plugins")
 # dispatcher/worker processes; kanban has its own heartbeat/stale reclaim. Abandon-without-join also leaves
 # a daemon thread that may still mutate shared state — safer for value-returning observers than for
 # gates/flushes.
+# A timeout alone does not make callbacks independent. New bounded hooks stay
+# serial unless classified as observers here; directive consumers must never race.
+_BOUNDED_OBSERVER_HOOKS = frozenset({
+    "on_tool_start", "post_tool_call", "post_llm_call", "pre_api_request", "post_api_request", "api_request_error",
+    "pre_auxiliary_call", "post_auxiliary_call", "on_session_start", "on_session_end", "on_session_open",
+    "on_steer_drained", "pre_command", "post_compaction",
+})
 _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
-    "on_tool_start", "post_tool_call", "transform_terminal_output", "transform_tool_result", "transform_llm_output",
-    "pre_llm_call", "post_llm_call", "pre_api_request", "post_api_request", "api_request_error",
-    "pre_auxiliary_call", "post_auxiliary_call", "pre_verify", "pre_background_review", "on_session_start", "on_session_end", "on_session_open",
-    # Fires inside the agent loop between a tool batch and the next model request.
-    "on_steer_drained",
-    # Fail-open consumer on every inbound gateway message: a hung plugin must not stall the profile.
-    "post_gateway_admission",
-    # Observer on every local session's commands, fired by the gateway (gateway/session_commands.py).
-    "pre_command",
-    # Fires inside the compression commit window (lease held): a hung plugin must not wedge the session.
-    "post_compaction",
+    *_BOUNDED_OBSERVER_HOOKS,
+    "transform_terminal_output", "transform_tool_result", "transform_llm_output",
+    "pre_llm_call", "pre_verify", "pre_background_review", "post_gateway_admission",
 }
 # Hooks whose calls are told apart by another payload field: one session's commands are one
 # sequence, so a still-running callback skips that session's next command, not another session's.
@@ -313,7 +312,7 @@ class _PendingHook:
 def _parallel_hook_eligible(delivery: Delivery, timeout: float) -> bool:
     """Whether *delivery* is a plain pass over at least two native callbacks and the operator opted
     in. The config read is last: the serial path pays nothing when a structural check says no."""
-    if len(delivery.callbacks) < 2 or delivery.field:
+    if len(delivery.callbacks) < 2 or delivery.field or delivery.name not in _BOUNDED_OBSERVER_HOOKS:
         return False
     if delivery.name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS or delivery.name in _TRANSFORM_FIELDS:
         return False
@@ -577,15 +576,17 @@ class PluginDispatchMixin:
         self, gate_key: tuple, token: threading.Event, launch: Optional[_HookLaunch], *, startup_failed: bool = False,
     ) -> None:
         """Release only our own gate, including on failure to start the worker."""
-        finished = time.monotonic() if launch is not None else None
+        # Only the worker publishes completion, after storing its result or
+        # exception. Contention on the bookkeeping lock must not erase a result
+        # that met the deadline. The slot stays owned until cleanup below.
+        if launch is not None and not startup_failed:
+            launch.finished = time.monotonic()
         with self._hook_timeout_lock:
             if launch is not None:
                 if startup_failed and launch.started:
                     return  # the body is already running and owns cleanup
                 if startup_failed:
                     launch.cancelled = True
-                else:
-                    launch.finished = finished
                 launch.release_extra()
             self._hook_slow_delivery.discard(token)
             if self._hook_running_callbacks.get(gate_key) is not token:

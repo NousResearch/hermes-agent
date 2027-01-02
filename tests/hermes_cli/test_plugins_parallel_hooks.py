@@ -67,17 +67,20 @@ def test_opt_in_runs_callbacks_at_the_same_time(monkeypatch):
 def test_opt_in_accepts_in_registration_order_not_completion_order(monkeypatch):
     """A callback registered first but finishing last still comes first in the results."""
     mgr = _manager(monkeypatch, parallel=True)
-    gate = threading.Barrier(2)
-    second_finished = threading.Event()
+    second_started = threading.Event()
+    second_worker = []
 
     def first(**_kwargs):
-        gate.wait(timeout=2.0)
-        second_finished.wait(timeout=2.0)
+        assert second_started.wait(timeout=3)
+        # A signal sent inside second() precedes its return. Wait for the
+        # worker itself so completion order is guaranteed to be reversed.
+        second_worker[0].join(timeout=3)
+        assert not second_worker[0].is_alive()
         return "first"
 
     def second(**_kwargs):
-        gate.wait(timeout=2.0)
-        second_finished.set()
+        second_worker.append(threading.current_thread())
+        second_started.set()
         return "second"
 
     mgr._hooks["post_tool_call"] = [first, second]
@@ -114,9 +117,10 @@ def test_opt_in_carries_the_calling_context_into_each_callback(monkeypatch):
 
 def test_opt_in_isolates_failures_and_timeouts(monkeypatch, caplog):
     """A raising and a hung callback are reported and skipped; the others keep their order."""
-    mgr = _manager(monkeypatch, parallel=True, timeout=0.4)
+    mgr = _manager(monkeypatch, parallel=True, timeout=2)
     release = threading.Event()
     finished = threading.Event()
+    workers = []
 
     def ok_first(**_kwargs):
         return "1"
@@ -125,7 +129,8 @@ def test_opt_in_isolates_failures_and_timeouts(monkeypatch, caplog):
         raise RuntimeError("parallel plugin blew up")
 
     def hung(**_kwargs):
-        release.wait(timeout=30.0)  # the bounded worker abandons it at the timeout
+        workers.append(threading.current_thread())
+        release.wait(timeout=30.0)
         return "late"
 
     def ok_last(**_kwargs):
@@ -133,15 +138,19 @@ def test_opt_in_isolates_failures_and_timeouts(monkeypatch, caplog):
         return "4"
 
     mgr._hooks["post_tool_call"] = [ok_first, boom, hung, ok_last]
+    try:
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            results = _post_call(mgr)
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(timeout=5)
+            assert not worker.is_alive()
 
-    with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
-        results = _post_call(mgr)
-    release.set()
-
-    assert finished.is_set()
+    assert finished.is_set() and len(workers) == 1
     assert results == ["1", "4"]
     assert "parallel plugin blew up" in caplog.text
-    assert "timed out after 0.4s" in caplog.text
+    assert "timed out after 2s" in caplog.text
 
 
 def test_pre_tool_call_stays_serial_even_when_opted_in(monkeypatch):
@@ -292,26 +301,32 @@ def test_fail_closed_policy_hooks_are_never_parallel(monkeypatch):
 def test_early_base_exception_does_not_wait_for_other_callbacks(monkeypatch):
     """A callback raising KeyboardInterrupt aborts the caller at once; a hung sibling is abandoned,
     not joined (the pool context manager this replaced waited for the sibling's full timeout)."""
-    import time
-
-    mgr = _manager(monkeypatch, parallel=True, timeout=5.0)
+    mgr = _manager(monkeypatch, parallel=True, timeout=15.0)
     release = threading.Event()
+    entered = threading.Event()
+    workers = []
 
     def interrupts(**_kwargs):
+        assert entered.wait(timeout=5)
         raise KeyboardInterrupt
 
     def blockers(**_kwargs):
-        release.wait(timeout=3.0)
+        workers.append(threading.current_thread())
+        entered.set()
+        release.wait(timeout=10)
         return "late"
 
     mgr._hooks["post_tool_call"] = [interrupts, blockers]
-    started = time.monotonic()
     try:
         with pytest.raises(KeyboardInterrupt):
             _post_call(mgr)
+        # Observe the sibling still blocked instead of timing a loaded machine.
+        assert len(workers) == 1 and workers[0].is_alive()
     finally:
         release.set()
-    assert time.monotonic() - started < 1.0
+        for worker in workers:
+            worker.join(timeout=5)
+            assert not worker.is_alive()
 
 
 @pytest.mark.parametrize("error", [ValueError, SystemExit])
@@ -582,6 +597,67 @@ def test_interruption_before_launch_preserves_parallel_capacity(monkeypatch):
     mgr._hooks["post_tool_call"] = [lambda: rendezvous.wait() for _ in range(4)]
     assert sorted(_post_call(mgr)) == list(range(4))
     assert caught.value is not None
+
+
+@pytest.mark.parametrize("name", ["pre_llm_call", "pre_verify", "pre_background_review", "post_gateway_admission"])
+def test_control_directives_never_overlap(monkeypatch, name):
+    from hermes_cli.plugin_sdk.delivery import Delivery
+    from hermes_cli.plugins_dispatch import _parallel_hook_eligible
+
+    _manager(monkeypatch, parallel=True)
+    callbacks = [lambda: None, lambda: None]
+    assert _parallel_hook_eligible(Delivery("post_tool_call", callbacks, {}), 5)
+    assert not _parallel_hook_eligible(Delivery(name, callbacks, {}), 5)
+
+
+def test_timely_result_survives_delayed_gate_cleanup(monkeypatch, caplog):
+    """The worker has returned; only its bookkeeping is held past the deadline."""
+    from types import SimpleNamespace
+
+    from hermes_cli import plugins_dispatch as dispatch
+
+    mgr = _manager(monkeypatch, parallel=True)
+    original_lock = mgr._hook_timeout_lock
+    delayed = threading.Event()
+    resume = threading.Event()
+    finished = threading.Event()
+    clock = [100.0]
+    worker = []
+
+    class BusyLock:
+        def __enter__(self):
+            if finished.is_set() and threading.current_thread() is worker[0]:
+                delayed.set()
+                assert resume.wait(timeout=10)
+            original_lock.acquire()
+
+        def __exit__(self, *exc):
+            original_lock.release()
+
+    def quick():
+        worker.append(threading.current_thread())
+        finished.set()
+        return "timely"
+
+    def first():
+        assert delayed.wait(timeout=5)
+        clock[0] += 10
+        return "overdue"
+
+    monkeypatch.setattr(dispatch, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(mgr, "_hook_timeout_lock", BusyLock())
+    mgr._hooks["post_tool_call"] = [first, quick]
+    try:
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            assert _post_call(mgr) == ["timely"]
+        assert caplog.text.count("timed out after") == 1
+        assert ("post_tool_call", id(quick)) not in mgr._hook_timeout_suppressed_until
+    finally:
+        resume.set()
+        for thread in worker:
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+    assert not mgr._hook_abandoned and not mgr._hook_running_callbacks
 
 
 def test_interruption_registering_worker_does_not_leave_a_running_gate(monkeypatch):

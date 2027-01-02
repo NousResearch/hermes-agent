@@ -260,7 +260,7 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "plugins.parallel_hook_callbacks": {
         "type": "boolean",
         "description": (
-            "Run independent native callbacks concurrently on eligible timeout-bounded hooks. "
+            "Run independent native observers concurrently on eligible timeout-bounded hooks. "
             "Off by default. Callbacks must not mutate shared payloads or depend on execution order."
         ),
     },

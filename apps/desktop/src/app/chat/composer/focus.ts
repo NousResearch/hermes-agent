@@ -38,6 +38,8 @@ export interface FocusDetail {
 }
 
 interface InsertDetail {
+  /** An addressed SDK insert belongs to this draft even if the target is reused before delivery. */
+  draftScope?: string
   mode: ComposerInsertMode
   target: ComposerTarget
   text: string
@@ -457,7 +459,11 @@ export const requestComposerInsert = (
  *  silent no-op. Internal callers keep the fire-and-forget form above. */
 export const requestComposerInsertAcked = (
   text: string,
-  { mode = 'block', target = 'active' }: { mode?: ComposerInsertMode; target?: ComposerTarget | 'active' } = {}
+  {
+    draftScope,
+    mode = 'block',
+    target = 'active'
+  }: { draftScope?: string; mode?: ComposerInsertMode; target?: ComposerTarget | 'active' } = {}
 ): Promise<boolean> => {
   const trimmed = text.trim()
   const pending = insertReplies
@@ -472,7 +478,7 @@ export const requestComposerInsertAcked = (
   return new Promise<boolean>(resolve => {
     pending.set(token, resolve)
 
-    dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolvedTarget, text: trimmed, token })
+    dispatch<InsertDetail>(INSERT_EVENT, { draftScope, mode, target: resolvedTarget, text: trimmed, token })
 
     // No claimant (unmounted address, input disabled, mid-teardown) must not
     // strand the promise: settle false and drop the slot.

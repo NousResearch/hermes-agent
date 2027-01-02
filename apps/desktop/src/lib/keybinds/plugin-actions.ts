@@ -67,7 +67,8 @@ export function registerBuiltinActionRunner(next: BuiltinActionRunner): () => vo
   }
 }
 
-/** The app's own way to a handler from outside the dispatcher (a key pressed in a Browser page). */
+/** The app's own way to a built-in handler from outside the dispatcher (the command palette, a key
+ *  pressed in a Browser page); false when the mounted shell has none for it. */
 export const runBuiltinAction = (id: string): boolean => runner?.(id) ?? false
 
 export function listPluginAppActions(): PluginAppActionInfo[] {

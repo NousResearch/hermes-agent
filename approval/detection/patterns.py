@@ -13,7 +13,7 @@ import shlex
 import tempfile
 import unicodedata
 
-from agent.file_safety import SHELL_RC_FILES
+from agent.file_safety import HOME_CREDENTIAL_DIRS, HOME_CREDENTIAL_FILES, SHELL_RC_FILES
 from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
@@ -62,11 +62,14 @@ _HERMES_ENV_PATH = (
 _HERMES_CONFIG_PATH = (
     _HERMES_HOME_DIR + r'config\.yaml\b'
 )
-_PROJECT_ENV_PATH = r'(?:(?:/|\.{1,2}/)?(?:[^\s/"\'`]+/)*\.env(?:\.[^/\s"\'`]+)?)'
+_PROJECT_ENV_PATH = r'(?:(?:/|\.{1,2}/)?(?:[^\s/"\'`]+/)*\.env(?:rc|\.[^/\s"\'`]+)?)'
 _PROJECT_CONFIG_PATH = r'(?:(?:/|\.{1,2}/)?(?:[^\s/"\'`]+/)*config\.yaml)'
 _SHELL_RC_FILES = rf"(?:~|\$home|\$\{{home\}})/(?:{'|'.join(re.escape(f) for f in SHELL_RC_FILES)})\b"
-_CREDENTIAL_FILES = r'(?:~|\$home|\$\{home\})/\.' r'(?:netrc|pgpass|npmrc|pypirc)\b'
 _HOME_PREFIX = r'(?:~|\$home|\$\{home\})/'
+_CREDENTIAL_FILES = rf"{_HOME_PREFIX}(?:{'|'.join(re.escape(f) for f in HOME_CREDENTIAL_FILES)})\b"
+# The directories write_file denies outright (~/.ssh, ~/.aws, ~/.config/gh, ...), themselves or any entry.
+_CREDENTIAL_DIR = rf"{_HOME_PREFIX}(?:{'|'.join(re.escape(d) for d in HOME_CREDENTIAL_DIRS)})"
+_CREDENTIAL_DIR_PATH = _CREDENTIAL_DIR + r'(?:/|(?=["\'\s;&|)`<>]|$))'
 _SECRET_FILE = (
     rf'(?:{_SSH_SENSITIVE_PATH}|{_HERMES_ENV_PATH}|{_CREDENTIAL_FILES}|{_PROJECT_ENV_PATH}(?![\w-])'
     rf'|{_HOME_PREFIX}\.(?:aws/credentials|git-credentials|config/gh/hosts\.yml|docker/config\.json|kube/config)\b'
@@ -75,7 +78,7 @@ _SECRET_FILE = (
 # The same set where the text before it is already free (a search start, or a run that takes any path character):
 # `.env` alone then matches exactly when `<dir>/.../.env` does, without walking the rest of a long word from every
 # position in it (one search over a 48 KB base64 word held the GIL for 3-19 s, stalling every chat).
-_ENV_FILE_ANYWHERE = r'\.env(?:\.[^/\s"\'`]+)?'
+_ENV_FILE_ANYWHERE = r'\.env(?:rc|\.[^/\s"\'`]+)?'
 _SECRET_FILE_ANYWHERE = _SECRET_FILE.replace(_PROJECT_ENV_PATH, _ENV_FILE_ANYWHERE)
 # `$([^)]*` stops at the first `)`, which a directory name may hold (`$(pwd)x/.env`): that path starts there.
 _SECRET_FILE_IN_SUBST = rf'(?:{_SECRET_FILE_ANYWHERE}|\)[^\s/"\'`]*/(?:[^\s/"\'`]+/)*{_ENV_FILE_ANYWHERE}(?![\w-]))'
@@ -96,9 +99,9 @@ _MACOS_PRIVATE_SYSTEM_PATH = r'/private/(?:etc|var|tmp|home)/'
 _SYSTEM_CONFIG_PATH = rf'(?:/etc/|{_MACOS_PRIVATE_SYSTEM_PATH})'
 _SENSITIVE_WRITE_TARGET = (
     rf'(?:{_SYSTEM_CONFIG_PATH}|/dev/sd|{_SSH_SENSITIVE_PATH}|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH}|'
-    rf'{_SHELL_RC_FILES}|{_CREDENTIAL_FILES})'
+    rf'{_SHELL_RC_FILES}|{_CREDENTIAL_FILES}|{_CREDENTIAL_DIR_PATH})'
 )
-_USER_SENSITIVE_WRITE_TARGET = rf'(?:{_SSH_SENSITIVE_PATH}|{_SHELL_RC_FILES}|{_CREDENTIAL_FILES})'
+_USER_SENSITIVE_WRITE_TARGET = rf'(?:{_SSH_SENSITIVE_PATH}|{_SHELL_RC_FILES}|{_CREDENTIAL_FILES}|{_CREDENTIAL_DIR_PATH})'
 # touch/mkdir/ln: the home-side targets only; /etc is out of their scope (#85321) and admin commands
 # like `mkdir -p /etc/apt/keyrings` would be mislabelled as credential/SSH/shell-rc writes.
 _HOME_SENSITIVE_WRITE_TARGET = rf'(?:{_USER_SENSITIVE_WRITE_TARGET}|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH})'
@@ -107,7 +110,7 @@ _HOME_SENSITIVE_WRITE_TARGET = rf'(?:{_USER_SENSITIVE_WRITE_TARGET}|{_HERMES_ENV
 # a bare `~/.ssh` operand anywhere in the command names the directory itself, `~/.sshx` does not).
 # A glued redirect (`touch ~/.bashrc>/dev/null`) ends the word too; the ln rule also allows trailing redirects.
 _HOME_SENSITIVE_CREATE_TARGET = (
-    rf'(?:{_SSH_SENSITIVE_PATH}|(?:{_HOME_PREFIX}\.ssh|{_SHELL_RC_FILES}|{_CREDENTIAL_FILES}|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH})'
+    rf'(?:{_CREDENTIAL_DIR_PATH}|(?:{_SHELL_RC_FILES}|{_CREDENTIAL_FILES}|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH})'
     r'(?=["\'\s;&|)`<>]|$))'
 )
 _PROJECT_SENSITIVE_WRITE_TARGET = rf'(?:{_PROJECT_ENV_PATH}|{_PROJECT_CONFIG_PATH})'
@@ -125,10 +128,11 @@ _WRITE_TARGET_BOUNDARY = r'(?=[\s;&|<>"\']|$)'
 # redirect rule gates, matched to the end of the word so `-o ~/.bashrc.bak` (a sibling) stays out; and the
 # directories an unpack/download-into option fills (`tar -x -C ~/.ssh`, `unzip -d /etc`, `wget -P ~/.hermes`).
 _SENSITIVE_OUTPUT_FILE_RE = re.compile(
-    rf'(?:{_SSH_SENSITIVE_PATH}.*|{_SYSTEM_CONFIG_PATH}.*|/dev/sd.*|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH}'
+    rf'(?:{_CREDENTIAL_DIR_PATH}.*|{_SYSTEM_CONFIG_PATH}.*|/dev/sd.*|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH}'
     rf'|{_SHELL_RC_FILES}|{_CREDENTIAL_FILES})', re.DOTALL)
 _SENSITIVE_OUTPUT_DIR_RE = re.compile(
-    r'(?:(?:~|\$home|\$\{home\})/\.ssh(?:/.*)?|(?:/private)?/etc(?:/.*)?'
+    rf'(?:{_CREDENTIAL_DIR}(?:/.*)?'
+    r'|(?:/private)?/etc(?:/.*)?'
     r'|(?:(?:~|\$home|\$\{home\})/\.hermes|\$hermes_home|\$\{hermes_home\})(?:/profiles/[^/]+)?/?)', re.DOTALL)
 _OUTPUT_OPTION_WRITE_DESCRIPTION = "overwrite sensitive file via a tool's output or extract-to option"
 

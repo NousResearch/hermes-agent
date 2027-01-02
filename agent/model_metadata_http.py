@@ -7,8 +7,10 @@ probe (an idle session's status-bar meter) gets the resolver's answer from what 
 from __future__ import annotations
 
 import contextvars
+import errno
 import functools
-from contextlib import contextmanager
+import re
+from contextlib import ExitStack, contextmanager
 from typing import Optional
 
 # None outside offline(); inside it, the config dict the resolution reads (None = the ambient profile's).
@@ -50,6 +52,80 @@ def offline_skip(answer=None):
 
 # Wall-clock cap on one probe (headers + whole body), on top of the per-op httpx timeouts.
 TOTAL_DEADLINE_S = 15.0
+
+_LOCALHOST_HOST = re.compile(r"^(https?://)localhost(?=[:/]|$)")
+
+
+def localhost_to_ipv4(url: str) -> str:
+    """Keep the fast IPv4-first probe for the exact localhost host."""
+    if not url or not isinstance(url, str):
+        return url
+    return _LOCALHOST_HOST.sub(r"\g<1>127.0.0.1", url, count=1)
+
+
+def _connection_refused(exc: BaseException, attempted_url: str) -> bool:
+    """Only retry a refused TCP connection, never TLS, HTTP or read errors."""
+    import httpx
+
+    if not isinstance(exc, httpx.ConnectError):
+        return False
+    # A refused redirect target is not a refusal at the loopback endpoint.
+    try:
+        failed, attempted = exc.request.url, httpx.URL(attempted_url)
+    except RuntimeError:
+        return False
+    if (failed.scheme, failed.host, failed.port) != (attempted.scheme, attempted.host, attempted.port):
+        return False
+    current: BaseException | None = exc
+    while current is not None:
+        if isinstance(current, OSError) and (
+            isinstance(current, ConnectionRefusedError)
+            or current.errno in (errno.ECONNREFUSED, 10061)
+        ):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+class LocalhostProbe:
+    """A bounded IPv4-first probe with an IPv6 fallback on connection refusal.
+
+    The chosen family lasts only for this probe's sibling requests. Explicit
+    IP literals, remote hosts, timeouts and HTTP responses never fall back.
+    """
+
+    def __init__(self, client=None):
+        self._client = client
+        self._ipv6 = False
+
+    def url(self, url: str) -> str:
+        return _LOCALHOST_HOST.sub(r"\g<1>[::1]", url, count=1) if self._ipv6 else localhost_to_ipv4(url)
+
+    def request(self, call, url: str, **kwargs):
+        import httpx
+
+        target = self.url(url)
+        try:
+            return call(target, **kwargs)
+        except httpx.ConnectError as exc:
+            if self._ipv6 or not _LOCALHOST_HOST.match(url) or not _connection_refused(exc, target):
+                raise
+            response = call(_LOCALHOST_HOST.sub(r"\g<1>[::1]", url, count=1), **kwargs)
+            self._ipv6 = True
+            return response
+
+    def get(self, url: str, **kwargs):
+        assert self._client is not None
+        return self.request(self._client.get, url, **kwargs)
+
+    def post(self, url: str, **kwargs):
+        assert self._client is not None
+        return self.request(self._client.post, url, **kwargs)
+
+    @contextmanager
+    def stream(self, url: str, **kwargs):
+        with ExitStack() as stack:
+            yield self.request(lambda target: stack.enter_context(stream(target, **kwargs)), url)
 
 
 def resolve_verify(base_url: str = ""):

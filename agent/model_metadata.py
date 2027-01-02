@@ -542,9 +542,8 @@ def _lmstudio_server_root(base_url: str) -> str:
 
 
 def _server_root(base_url: str) -> str:
-    """Probe root for a local server: IPv4-resolved, ``/v1`` suffix stripped."""
-    server_url = _localhost_to_ipv4(base_url.rstrip("/"))
-    return server_url.removesuffix("/v1")
+    """Local server root, retaining the configured host for memo keys and probe routing."""
+    return base_url.rstrip("/").removesuffix("/v1")
 
 
 # Families whose generation digit is part of the name (``solar-mini`` vs ``solar-mini4``): their keys
@@ -719,19 +718,15 @@ def is_local_endpoint(base_url: str) -> bool:
     return first == 10 or (first == 172 and 16 <= second <= 31) or (first == 192 and second == 168) or (first == 100 and 64 <= second <= 127)
 
 
-def _localhost_to_ipv4(url: str) -> str:
-    """``localhost`` HOST -> ``127.0.0.1`` (Windows dual-stack resolves ::1 first and pays a ~2s IPv6
-    connect timeout on IPv4-only servers). Scheme-anchored so ``?upstream=http://localhost`` is untouched."""
-    if not url or not isinstance(url, str):
-        return url  # non-string values (test doubles, lazy config) pass through
-    return re.sub(r"^(https?://)localhost(?=[:/]|$)", r"\g<1>127.0.0.1", url, count=1)
+# Retain the pure helper for callers/tests of the original IPv4 optimization.
+_localhost_to_ipv4 = model_metadata_http.localhost_to_ipv4
 
 
 def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[str]:
     """Probe known endpoints: "ollama", "lm-studio", "vllm", "llamacpp", or None (TTL-cached)."""
     import httpx
-    # IPv4-resolve BEFORE deriving server/LM Studio URLs and the cache lookup, so localhost and 127.0.0.1 share a cache entry.
-    normalized = _localhost_to_ipv4(_normalize_base_url(base_url))
+    # Keep localhost distinct from explicit IPv4: the former may reach an IPv6-only listener.
+    normalized = _normalize_base_url(base_url)
     # A hosted provider (api.openai.com, api.anthropic.com, ...) never runs Ollama/LM Studio/llama.cpp/vLLM:
     # skip the waterfall so egress logs do not fill with 404s for /api/tags, /v1/props, /version (#61421).
     # Local addresses are never in that table, and ollama.com is the one hosted host that does speak
@@ -762,10 +757,11 @@ def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[st
     result: Optional[str] = None
     try:
         with httpx.Client(timeout=2.0, headers=_auth_headers(api_key, base_url), verify=model_metadata_http.resolve_verify(base_url)) as client:
+            probe = model_metadata_http.LocalhostProbe(client)
             for name, urls, check in waterfall:
                 try:
                     for url in urls:
-                        r = client.get(url)
+                        r = probe.get(url)
                         if r.status_code == 200:
                             break
                     if r.status_code == 200 and check(r):
@@ -1025,15 +1021,15 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: object = "", force_ref
         except Exception as exc:
             last_error = exc
             _note_if_connect_timeout(exc, normalized)
+    probe = model_metadata_http.LocalhostProbe()
     for candidate in candidates:
         # A connect timeout condemns the host, not the path.
         if _endpoint_blackholed(normalized):
             break
-        request_candidate = _localhost_to_ipv4(candidate)  # cache keys stay unrewritten; only the target is IPv4
-        url = request_candidate.rstrip("/") + "/models"
+        url = candidate.rstrip("/") + "/models"
         try:
             params = _MODELS_QUERY_BY_HOST.get(base_url_hostname(normalized))
-            with model_metadata_http.stream(url, headers=headers, params=params, timeout=(5, 10), verify=verify) as response:
+            with probe.stream(url, headers=headers, params=params, timeout=(5, 10), verify=verify) as response:
                 if response.status_code in (401, 403):
                     logger.debug("Model metadata probe received HTTP %s from %s; stopping candidate probing", response.status_code, url)
                     break
@@ -1043,7 +1039,7 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: object = "", force_ref
             cache = _parse_models_payload(payload)
             if any(m.get("owned_by") == "llamacpp" for m in payload.get("data", []) if isinstance(m, dict)):
                 with contextlib.suppress(Exception):
-                    _apply_llamacpp_props(cache, request_candidate, headers, verify)
+                    _apply_llamacpp_props(cache, probe.url(candidate), headers, verify)
             if cache and not local and (disk_slot := _endpoint_disk_slot(memo_key)):
                 _endpoint_disk_cache_put(disk_slot, cache)
             return _remember_endpoint_models(memo_key, cache)
@@ -1358,7 +1354,7 @@ def _ollama_show(server_url: str, api_key: object, bare_model: str, timeout: flo
     import httpx
     try:
         with httpx.Client(timeout=timeout, headers=_auth_headers(api_key, auth_url or server_url), verify=model_metadata_http.resolve_verify(server_url)) as client:
-            resp = client.post(f"{server_url}/api/show", json={"name": bare_model})
+            resp = model_metadata_http.LocalhostProbe(client).post(f"{server_url}/api/show", json={"name": bare_model})
             return resp.json() if resp.status_code == 200 else None
     except Exception as exc:
         if note_blackhole:
@@ -1539,7 +1535,7 @@ def _query_local_context_length_uncached(model: str, base_url: str, api_key: obj
     import httpx
     model = _strip_provider_prefix(model)
     server_url = _server_root(base_url)
-    lmstudio_url = _localhost_to_ipv4(_lmstudio_server_root(base_url))
+    lmstudio_url = _lmstudio_server_root(base_url)
     if _endpoint_blackholed(server_url):
         return None
     try:
@@ -1568,7 +1564,8 @@ def _query_local_context_length_uncached(model: str, base_url: str, api_key: obj
     probes = ([typed] if typed else []) + [_model_detail_ctx, lambda client: _openai_models_list_context(client, server_url, model)]
     try:
         with httpx.Client(timeout=3.0, headers=_auth_headers(api_key, base_url), verify=model_metadata_http.resolve_verify(base_url)) as client:
-            return next((ctx for ctx in (probe(client) for probe in probes) if ctx is not None), None)
+            loopback = model_metadata_http.LocalhostProbe(client)
+            return next((ctx for ctx in (probe(loopback) for probe in probes) if ctx is not None), None)
     except Exception as exc:
         _note_if_connect_timeout(exc, server_url)
     return None

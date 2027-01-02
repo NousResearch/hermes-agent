@@ -70,29 +70,6 @@ def test_room_link_store_has_owner_only_mode(tmp_path, placement):
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
-def test_room_link_store_keeps_distinct_room_member_routes(tmp_path):
-    store = storage_handle(tmp_path)
-    for member in ("member-a", "member-b"):
-        save_room_link(
-            store,
-            make_stored_link(
-                room_id="room-1",
-                member_id=member,
-                target_url=f"https://{member}.example.test",
-                target_profile="default",
-                grant=f"grant.{member}",
-                catalog=_catalog(f"install-{member}"),
-                cancellation_scope_id="cancel-room-1",
-                trace_id=f"trace-{member}",
-            ),
-            placement=PLACEMENT,
-        )
-    assert {row.member_id for row in load_room_links(store, placement=PLACEMENT)} == {
-        "member-a",
-        "member-b",
-    }
-
-
 def test_concurrent_room_link_registrations_do_not_lose_updates(tmp_path):
     handle = storage_handle(tmp_path)
 

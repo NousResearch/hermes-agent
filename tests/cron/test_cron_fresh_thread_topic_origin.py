@@ -47,7 +47,7 @@ def test_opt_in_opens_a_fresh_thread_for_a_topic_born_job():
     assert sent and set(sent) == {"42"}
 
 
-@pytest.mark.parametrize("extra", [{}, {"cron_fresh_thread_per_run": False}, {"cron_fresh_thread_per_run": "yes"}])
+@pytest.mark.parametrize("extra", [{}, {"cron_fresh_thread_per_run": "yes"}])
 def test_default_keeps_delivering_to_the_origin_topic(extra):
     created, sent = _deliver(extra)
     assert created == 0

@@ -24,7 +24,8 @@ from typing import Callable, Dict, Any, List, Optional
 
 import copy
 
-from hermes_constants import display_hermes_home, get_hermes_dir
+from agent.file_safety import get_safe_write_roots, get_write_denied_error, is_write_approval_required
+from hermes_constants import get_hermes_dir
 
 logger = logging.getLogger(__name__)
 
@@ -35,21 +36,22 @@ def _resolve_provider_key(env_var: str, provider_id: str) -> str:
     return resolve_provider_secret(env_var, provider_id)
 
 
-from tools.tts_command_provider import (
+from speech.command_provider import (
     BUILTIN_TTS_PROVIDERS, _configured_command_tts_output_path, _generate_command_tts,
     _get_command_tts_output_format, _is_command_tts_voice_compatible, _resolve_command_provider_config)
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
-from tools.tts_tool_delivery import (
-    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
+from utils import is_truthy_value
+from speech.synthesis.delivery import (
+    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _ensure_opus_codec, _remove_quietly,
     _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
-from tools.tts_tool_providers import (
+from speech.synthesis.providers import (
     _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
     _generate_mistral_tts, _generate_xai_tts, _resolve_minimax_tts_runtime)
-from tools.tts_tool_local import _generate_kittentts, _generate_neutts, _generate_piper_tts
-from tools.tts_tool_plugins import (
+from speech.synthesis.local import _generate_kittentts, _generate_neutts, _generate_piper_tts
+from speech.synthesis.plugins import (
     _dispatch_to_plugin_provider, _plugin_provider_is_available,
     _plugin_provider_is_voice_compatible)
-from tools.tts_tool_openai import _generate_deepinfra_tts, _generate_openai_tts, _has_openai_audio_backend
+from speech.synthesis.openai_compatible import _generate_deepinfra_tts, _generate_openai_tts, _has_openai_audio_backend
 
 
 # Providers whose SDK pm installs on first use: provider -> (pm extra, the credential it needs
@@ -83,7 +85,26 @@ _import_edge_tts = _sdk_importer("edge_tts", feature=_SDK_ON_DEMAND["edge"][0])
 _import_elevenlabs = _sdk_importer("elevenlabs.client", "ElevenLabs", feature=_SDK_ON_DEMAND["elevenlabs"][0])
 _import_openai_client = _sdk_importer("openai", "OpenAI")
 _import_mistral_client = _sdk_importer("mistralai.client", "Mistral", feature=_SDK_ON_DEMAND["mistral"][0])
-_import_sounddevice = _sdk_importer("sounddevice")
+
+
+class PortAudioInitError(OSError):
+    """PortAudio is installed but ``Pa_Initialize()`` failed (no reachable audio backend)."""
+
+
+def _import_sounddevice() -> Any:
+    """sounddevice, raising OSError when PortAudio is missing OR cannot start.
+
+    sounddevice runs ``Pa_Initialize()`` at import; with no reachable audio backend (headless box,
+    no PulseAudio server) that raises ``PortAudioError``, a plain ``Exception``. Every audio probe
+    catches ``(ImportError, OSError)``, so it is re-raised as :class:`PortAudioInitError`."""
+    try:
+        return importlib.import_module("sounddevice")
+    except (ImportError, OSError):
+        raise
+    except Exception as exc:  # health: allow BLE001 -- PortAudioError subclasses Exception only
+        raise PortAudioInitError(f"PortAudio could not be initialized: {exc}") from exc
+
+
 _import_kittentts = _sdk_importer("kittentts", "KittenTTS")
 _import_piper = _sdk_importer("piper", "PiperVoice")  # piper-tts wheels embed espeak-ng
 
@@ -120,6 +141,21 @@ def _default_output_dir() -> str:
     return str(get_hermes_dir("cache/audio", "audio_cache"))
 
 
+def tts_scratch_dir() -> str:
+    """Where Hermes's own synthesis (CLI/TUI voice replies, gateway auto-TTS, Discord acks) writes.
+
+    The profile's audio dir, not the OS temp dir: the tool refuses ``output_path`` outside
+    ``HERMES_WRITE_SAFE_ROOT`` (Docker sets it to the home, so ``/tmp`` broke auto-TTS, #80386),
+    and a fixed ``/tmp/hermes_voice`` is shared with every account on the host. A home outside
+    the safe root falls back to the first root's ``cache/hermes_voice``."""
+    scratch, roots = _default_output_dir(), get_safe_write_roots()
+    resolved = os.path.realpath(scratch)
+    if roots and not any(resolved == r or resolved.startswith(r + os.sep) for r in roots):
+        scratch = os.path.join(min(roots), "cache", "hermes_voice")
+    os.makedirs(scratch, exist_ok=True)
+    return scratch
+
+
 def _load_tts_config() -> dict[str, Any]:
     """Return the ``tts`` config section ({} when unavailable)."""
     try:
@@ -134,13 +170,25 @@ def _load_tts_config() -> dict[str, Any]:
 
 def _get_provider(tts_config: dict[str, Any]) -> str:
     """Configured provider or the free default (inference credentials never imply consent to paid
-    speech); ``nous`` is serviced by the OpenAI path through the managed openai-audio gateway."""
+    speech); ``nous`` is serviced by the OpenAI path through the managed openai-audio gateway.
+    Legacy ``use_gateway: true`` is that same managed selection whatever ``provider`` says, as
+    ``read_selection`` and the Nous status read it: synthesis must take the route status shows."""
+    if is_truthy_value(tts_config.get("use_gateway"), default=False):
+        return "openai"
     provider = (tts_config.get("provider") or DEFAULT_PROVIDER).lower().strip()
     return "openai" if provider == NOUS_MANAGED_PROVIDER else provider
 
 
 # Platforms whose native voice-bubble delivery requires Ogg/Opus (MP3 renders broken there).
-OPUS_VOICE_PLATFORMS = frozenset({"telegram", "matrix", "feishu", "whatsapp", "signal"})
+OPUS_VOICE_PLATFORMS = frozenset({"telegram", "matrix", "whatsapp", "signal"})
+
+
+def wants_opus_voice(platform: str) -> bool:
+    """Native voice bubbles on *platform* need Ogg/Opus: core's set, or a plugin entry declaring ``opus_voice``."""
+    if platform in OPUS_VOICE_PLATFORMS:
+        return True
+    from gateway.platform_registry import registered_trait
+    return bool(registered_trait(platform, "opus_voice", False))
 
 # MEDIA:<path> is a line-level gateway protocol. A filename containing an anchored media
 # directive forges a second attachment whenever the path is echoed into the tool result
@@ -216,7 +264,8 @@ def _select_builtin_engine(provider: str) -> tuple:
         "or run 'hermes setup tts' and choose NeuTTS for local synthesis.")
 
 
-def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[str, Any], instructions: Optional[str]) -> None:
+def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[str, Any], instructions: Optional[str],
+                        previous_text: Optional[str] = None) -> None:
     """Run the already-selected built-in *engine*."""
     entry = _BUILTIN_DISPATCH.get(engine)
     logger.info("Generating speech with %s...", entry[1] if entry else "Edge TTS")
@@ -224,6 +273,10 @@ def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[
         _run_edge_tts(text, file_str, tts_config)
     elif engine == "openai":
         _generate_openai_tts(text, file_str, tts_config, instructions=instructions)
+    elif engine == "gemini":
+        _generate_gemini_tts(text, file_str, tts_config, instructions=instructions)
+    elif engine == "elevenlabs" and previous_text:
+        _generate_elevenlabs(text, file_str, tts_config, previous_text=previous_text)
     else:
         globals()[entry[2]](text, file_str, tts_config)
 
@@ -235,7 +288,8 @@ def _finalize_voice_delivery(
 
     Command/plugin providers are documents unless they opt in via ``voice_compatible``; native-Opus
     built-ins qualify when the platform wants Opus and they wrote .ogg; MP3/WAV built-ins are
-    ffmpeg-converted only when the platform needs Opus."""
+    ffmpeg-converted only when the platform needs Opus. An ``.ogg`` known to hold another codec that
+    could not be converted is never marked as voice; audio nobody asked to be voice is not re-encoded."""
     if command_provider_config is not None:
         opted_in = _is_command_tts_voice_compatible(command_provider_config)
     elif provider not in BUILTIN_TTS_PROVIDERS:
@@ -244,8 +298,10 @@ def _finalize_voice_delivery(
         opus_path = _convert_to_opus(file_str)
         return (opus_path, True) if opus_path else (file_str, False)
     else:
-        native = provider in _NATIVE_OPUS_PROVIDERS
-        return file_str, native and want_opus and file_str.endswith(".ogg")
+        if not (want_opus and file_str.endswith(".ogg")):
+            return file_str, False
+        codec = _ensure_opus_codec(file_str)
+        return file_str, codec == "opus" or (codec is None and provider in _NATIVE_OPUS_PROVIDERS)
     if not opted_in:
         return file_str, False
     # Plugin-registered provider (issue #30398). Voice-bubble delivery opts in via
@@ -253,7 +309,7 @@ def _finalize_voice_delivery(
     # Opus skip the ffmpeg conversion.
     if not file_str.endswith(".ogg"):
         file_str = _convert_to_opus(file_str) or file_str
-    return file_str, file_str.endswith(".ogg")
+    return file_str, file_str.endswith(".ogg") and _ensure_opus_codec(file_str) in (None, "opus")
 
 
 # --- Main tool function ---
@@ -316,7 +372,7 @@ def _session_platform() -> tuple:
     """``(platform, wants_opus)`` — platforms delivering voice bubbles only as Ogg/Opus want Opus."""
     from gateway.session_context import get_session_env
     platform = get_session_env("HERMES_SESSION_PLATFORM", "").lower()
-    return platform, platform in OPUS_VOICE_PLATFORMS
+    return platform, wants_opus_voice(platform)
 
 
 def _resolve_output_base(
@@ -328,7 +384,7 @@ def _resolve_output_base(
     on protected credential/system locations. Default ``<audio cache>/tts_<timestamp>.<ext>``: the
     command format, ``.ogg`` for native-Opus providers on Opus platforms, else ``.mp3``."""
     if output_path:
-        from tools.path_security import has_traversal_component, has_unsafe_path_chars
+        from utils.path_safety import has_traversal_component, has_unsafe_path_chars
         if has_unsafe_path_chars(output_path):
             return None, _error_json(
                 "output_path contains control characters or line separators; "
@@ -345,11 +401,14 @@ def _resolve_output_base(
         file_path = Path(output_path).expanduser()
         if command_provider_config is not None:
             file_path = _configured_command_tts_output_path(file_path, command_provider_config)
-        from agent.file_safety import is_write_approval_required, is_write_denied
-        if is_write_denied(str(file_path)) or is_write_approval_required(str(file_path)):
-            return None, _error_json(
-                f"output_path targets a protected credential or system path: "
-                f"{file_path}. Choose a normal audio output location.")
+        # The denial's own class (outside HERMES_WRITE_SAFE_ROOT, a credential file, needs
+        # approval): one "protected credential" message for all of them misled the caller.
+        denied = get_write_denied_error(str(file_path), verb="TTS write")
+        if denied is None and is_write_approval_required(str(file_path)):
+            denied = (f"TTS write denied: '{file_path}' requires explicit approval. "
+                      "Choose a normal audio output location.")
+        if denied is not None:
+            return None, _error_json(denied)
     else:
         if command_provider_config is not None:
             ext = _get_command_tts_output_format(command_provider_config)
@@ -377,6 +436,7 @@ def _tool_failure(prefix: str, provider: str, exc: BaseException) -> str:
 def _text_to_speech_single(
     text: str, file_str: str, *, provider: str, tts_config: dict[str, Any],
     command_provider_config: Optional[dict[str, Any]], want_opus: bool, instructions: Optional[str],
+    previous_text: Optional[str] = None,
 ) -> str:
     """Synthesize one provider-safe chunk into *file_str*; returns the result envelope.
 
@@ -402,7 +462,7 @@ def _text_to_speech_single(
             provider, error = _select_builtin_engine(provider)
             if error:
                 return error
-            _synthesize_builtin(provider, text, file_str, tts_config, instructions)
+            _synthesize_builtin(provider, text, file_str, tts_config, instructions, previous_text)
         if not os.path.exists(file_str) or os.path.getsize(file_str) == 0:
             return _error_json(f"TTS generation produced no output (provider: {provider})")
 
@@ -427,10 +487,11 @@ class _ChunkFailed(Exception):
     """One chunk's synthesis returned an error envelope; message is the final tool error text."""
 
 
-def _synthesize_chunks(chunks: list[str], base_path: Path, generated_artifacts: set, **single_kwargs) -> tuple:
+def _synthesize_chunks(chunks: list[str], base_path: Path, generated_artifacts: set, *,
+                       previous_text: Optional[str] = None, **single_kwargs) -> tuple:
     """Synthesize chunks into ``<base>.chunkNNN<ext>`` (or ``base`` alone) -> ``(encoded_paths, results)``.
 
-    Every touched path lands in *generated_artifacts* for the caller's sweep. Raises
+    ``previous_text`` precedes the first chunk only. Every touched path lands in *generated_artifacts* for the caller's sweep. Raises
     :class:`_ChunkFailed` on a reported failure, ``RuntimeError`` on garbage or missing audio."""
     provider = single_kwargs["provider"]
     encoded_paths: list[str] = []
@@ -444,7 +505,8 @@ def _synthesize_chunks(chunks: list[str], base_path: Path, generated_artifacts: 
             # nor sweep it; on success the delivery step os.replace()s the audio over it (overwrite).
             chunk_path = chunk_path.with_name(f".{chunk_path.stem}.{uuid.uuid4().hex}{chunk_path.suffix}")
         generated_artifacts.add(str(chunk_path))
-        raw_result = _text_to_speech_single(chunk, str(chunk_path), **single_kwargs)
+        raw_result = _text_to_speech_single(
+            chunk, str(chunk_path), previous_text=previous_text if index == 1 else None, **single_kwargs)
         try:
             chunk_result = json.loads(raw_result)
         except (json.JSONDecodeError, TypeError):
@@ -464,19 +526,21 @@ def _synthesize_chunks(chunks: list[str], base_path: Path, generated_artifacts: 
 def text_to_speech_tool(
     text: str, output_path: Optional[str] = None, speed: Optional[float] = None,
     instructions: Optional[str] = None,
-    voice_id: Optional[str] = None, find_voices: Optional[dict[str, Any]] = None) -> str:
+    voice_id: Optional[str] = None, find_voices: Optional[dict[str, Any]] = None,
+    previous_text: Optional[str] = None) -> str:
     """Convert text to speech with long-form chunking; returns the JSON result envelope.
 
     Text is normalized, split into provider-safe chunks (never silently truncated), synthesized
     sequentially, then packed against the platform's upload limit: a failed combine keeps the
     separate valid files and no over-limit artifact is ever returned. ``find_voices`` (ElevenLabs
-    only) searches voices instead of speaking."""
+    only) searches voices instead of speaking. ``previous_text`` is for callers in code, not in the
+    tool schema: what was said just before, as a tone hint that is never spoken."""
     if find_voices is not None:  # {} = browse with the defaults
         return _find_voices(find_voices)
     if not text or not text.strip():
         return tool_error("Text is required", success=False)
     try:  # shared cleaner: markdown, emoji, think blocks, verifier footer, units, newlines
-        from tools.tts_text_normalize import prepare_spoken_text
+        from speech.synthesis.text_normalize import prepare_spoken_text
         text = prepare_spoken_text(text, max_chars=None)
     except Exception:
         text = text.strip()
@@ -506,7 +570,7 @@ def text_to_speech_tool(
         encoded_paths, chunk_results = _synthesize_chunks(
             chunks, base_path, generated_artifacts, provider=provider, tts_config=tts_config,
             command_provider_config=command_provider_config, want_opus=want_opus,
-            instructions=instructions)
+            instructions=instructions, previous_text=previous_text)
         voice_compatible = bool(chunk_results) and all(bool(r.get("voice_compatible")) for r in chunk_results)
         delivery_base = base_path.with_suffix(Path(encoded_paths[0]).suffix)
         final_paths, combined_chunks = _build_audio_delivery_files(
@@ -547,7 +611,7 @@ def _minimax_requirements() -> bool:
 
 def _xai_requirements() -> bool:
     try:
-        from tools.xai_http import resolve_xai_http_credentials
+        from hermes_cli.auth_xai import resolve_xai_http_credentials  # health: allow PLC0415 -- inside the try: an auth failure reads as xAI unavailable
         # Same ordering as _generate_xai_tts / XAIStreamer: an explicit key wins over the
         # subscription OAuth bearer (which 403s on metered /v1/tts) — never touch the OAuth
         # pool for an availability probe when a key is configured. See #87045, #113727.
@@ -631,11 +695,8 @@ def _output_path_description(home: str) -> str:
 
 
 def _tts_schema_overrides() -> dict:
-    """Rebuild the ``output_path`` default hint from the ACTIVE profile at every get_definitions():
-    the multiplexed gateway serves every profile from one process, so a path baked in at import
-    would name the launch profile's home for everyone else (#95685)."""
+    """The ElevenLabs voice-selection surface, only while ElevenLabs is the configured provider."""
     params = copy.deepcopy(TTS_SCHEMA["parameters"])
-    params["properties"]["output_path"]["description"] = _output_path_description(display_hermes_home())
     if not elevenlabs_voice_selection_active():
         return {"parameters": params}
     from tools.tts_elevenlabs_voices import FIND_VOICES_SCHEMA
@@ -652,7 +713,7 @@ def _tts_schema_overrides() -> dict:
 _CONFIGURED_VOICE_SENTENCE = "Voice and provider are user-configured (built-in providers like edge/openai or custom command providers under tts.providers.<name>), not model-selected."
 _ELEVENLABS_VOICE_SENTENCE = "The provider is user-configured (ElevenLabs); pick a voice per call with voice_id, found with find_voices (one character per voice, e.g. for game NPCs)."
 
-TTS_SCHEMA = {
+TTS_SCHEMA: dict[str, Any] = {
     "name": "text_to_speech",
     "description": "Convert text to speech audio. Returns a MEDIA: path that the platform delivers as native audio. Compatible providers render as a voice bubble on Telegram; otherwise audio is sent as a regular attachment. In CLI mode, saves to ~/voice-memos/. " + _CONFIGURED_VOICE_SENTENCE,
     "parameters": {
@@ -668,15 +729,17 @@ TTS_SCHEMA = {
             },
             "speed": {
                 "type": "number",
-                "description": "Playback speed multiplier. 1.0 = normal, 0.5 = very slow (language learning), 2.0 = fast. Range: 0.25-4.0. Overrides the speed configured in config.yaml."
+                "description": "Playback speed multiplier. 1.0 = normal, 0.5 = very slow (language learning), 2.0 = fast. Overrides the speed configured in config.yaml.",
+                "minimum": 0.25,
+                "maximum": 4.0,
             },
             "instructions": {
                 "type": "string",
                 "description": (
                     "Optional voice-design guidance: tone, emotion, pacing, accent, "
                     "whispering, impressions (e.g. 'Speak in a cheerful, excited whisper'). "
-                    "Forwarded to the OpenAI backend (gpt-4o-mini-tts and OpenAI-compatible "
-                    "voice-design servers). Silently ignored by backends that don't support it."
+                    "Forwarded to OpenAI voice-design backends and Gemini 3.8 TTS. "
+                    "Silently ignored by backends that don't support it."
                 )
             }
         },

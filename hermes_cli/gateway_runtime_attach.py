@@ -6,6 +6,7 @@ The ticket is a credential for the one process that dials: never log it, never p
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -83,13 +84,40 @@ def failure_message(receipt: GatewayDiscovery) -> str:
     detail = receipt.detail
     if not detail:
         return head
-    if receipt.reason_code == "runtime_exited":
-        return f"{head}\n{detail}"
+    # A dead start's report is multi-line too (its status line, the redacted tail and ``Full log:``):
+    # each line is prefixed like any other detail, so a client that echoes verdict lines shows all of
+    # them (and Ink, which echoes only ``gateway <state>:`` lines, shows the whole report).
     lines = [line.strip() for line in str(detail).splitlines() if line.strip()]
     return "\n".join([head, *(f"gateway {receipt.state}: {line}" for line in lines)])
 
 
-def attach_gateway(home: str | Path, *, start: bool, recover: bool = False, timeout: float) -> GatewayAttach:
+def stopped_on_purpose(home: str | Path) -> bool:
+    """Whether the absent gateway that serves ``home`` was stopped by its operator (``hermes gateway stop``,
+    ``systemctl stop``, Ctrl+C) since this machine booted. A crash, a kill, a gateway that ended or restarts
+    itself, and an update that stopped it all answer False: there a client may start it again."""
+    from gateway.host_rendezvous import _boot_time
+    from gateway.status import read_runtime_status
+    from hermes_cli.gateway_runtime import _update_fenced, gateway_profile_home
+    from hermes_cli.gateway_runtime_multiplex import implied_host_root, multiplexer_serves_home
+    from hermes_constants import get_default_hermes_root
+
+    home = gateway_profile_home(home)
+    owner = multiplexer_serves_home(home) or implied_host_root(home) or home
+    status = read_runtime_status(owner / "gateway_state.json") or {}
+    # Only a planned stop is persisted as ``stopped`` without a reason (``gateway/run_shutdown.py``).
+    if status.get("gateway_state") != "stopped" or status.get("exit_reason") or status.get("restart_requested"):
+        return False
+    try:
+        stopped_at = datetime.fromisoformat(str(status.get("updated_at"))).timestamp()
+    except ValueError:
+        return False
+    # A shutdown stops the service the same way, so a stop before this boot is the machine's, not a person's.
+    boot = _boot_time()
+    return boot is not None and stopped_at >= boot and not _update_fenced({home, owner, get_default_hermes_root()})
+
+
+def attach_gateway(home: str | Path, *, start: bool, recover: bool = False, timeout: float,
+                   early: bool = False) -> GatewayAttach:
     """Attach a local client to the owner serving ``home`` (the caller's profile home).
 
     ``start`` ensures the owner (a client's first launch); otherwise this only discovers it, except
@@ -101,14 +129,17 @@ def attach_gateway(home: str | Path, *, start: bool, recover: bool = False, time
     """
     from hermes_cli.gateway_runtime import (attachable, discover_gateway_endpoint, ensure_gateway_runtime,
                                            gateway_profile_home, run_elsewhere_verdict)
+    from hermes_cli.gateway_lock_repair import lock_decision
 
     if (refused := run_elsewhere_verdict(home)) is not None:  # as given: resolving may lead out of the root
         return GatewayAttach(refused)
-    home = gateway_profile_home(home)
-    receipt = (ensure_gateway_runtime(home, timeout=timeout, idle_exit=True) if start
-               else discover_gateway_endpoint(home, timeout=min(timeout, DISCOVER_TIMEOUT)))
-    if not start and recover and not attachable(receipt):
-        receipt = ensure_gateway_runtime(home, timeout=timeout, idle_exit=True)
+    with lock_decision(home):  # decided for the home asked about, kept for its resolved owner
+        home = gateway_profile_home(home)
+        flags = {"early": True} if early else {}  # see ensure_gateway_runtime
+        receipt = (ensure_gateway_runtime(home, timeout=timeout, idle_exit=True, **flags) if start
+                   else discover_gateway_endpoint(home, timeout=min(timeout, DISCOVER_TIMEOUT)))
+        if not start and recover and not attachable(receipt):
+            receipt = ensure_gateway_runtime(home, timeout=timeout, idle_exit=True, **flags)
     if not attachable(receipt):
         return GatewayAttach(receipt)
     return GatewayAttach(receipt, mint_ticket(home, receipt.endpoint))

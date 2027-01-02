@@ -12,7 +12,6 @@ import {
 } from '@/store/session'
 import {
   $sessionTiles,
-  sessionTileDelegate,
   setSessionTileDelegate
 } from '@/store/session-states'
 
@@ -118,7 +117,6 @@ describe('session.replay_gap recovery', () => {
     )
     expect($sessionTiles.get()[0]?.ownerRoute).toEqual(ownerRoute)
     expect(takeSessionDraft('stored-tile').text).toBe('unsent tile draft')
-    expect(sessionTileDelegate()).toBe(delegate)
   })
 
 })

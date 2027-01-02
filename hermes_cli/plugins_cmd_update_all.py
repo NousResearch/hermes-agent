@@ -15,6 +15,8 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
+from hermes_cli.plugin_catalog import refresh_catalog_once
+
 # Only these classes have an update path `hermes plugins update <name>` can drive: a catalog install
 # re-pins to the reviewed sha, a tracked git install pulls. A pip row is a PyPI distribution that
 # Hermes never upgrades (#132494), so offering it would promise an update nothing applies.
@@ -30,11 +32,13 @@ def _pc():
 @dataclass
 class UpdatePlan:
     """What ``update`` with no name would do: *movable* rows it updates, *skipped* ``(row, reason)``
-    pairs it cannot move, *current* the count already up to date."""
+    pairs it cannot move, *current* the count already up to date (and their names, for settling a
+    pending update notice)."""
 
     movable: list[Any] = field(default_factory=list)
     skipped: list[tuple[Any, str]] = field(default_factory=list)
     current: int = 0
+    current_names: tuple[str, ...] = ()
 
 
 def plan_update_all(results: list[Any], installs: dict | None = None) -> UpdatePlan:
@@ -62,6 +66,7 @@ def plan_update_all(results: list[Any], installs: dict | None = None) -> UpdateP
             plan.skipped.append((row, row.reason))
         else:
             plan.current += 1
+            plan.current_names += (row.name,)
     return plan
 
 
@@ -85,7 +90,7 @@ def _update_one(row, console, *, interactive: bool) -> tuple[str, str]:
         console.print(f"[yellow]Update of {escape(row.name)} not applied:[/yellow] {escape(str(exc))}")
         return "failed", _short(f"not applied: {exc}")
     except _pc().PluginOperationError as exc:
-        console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        console.print(f"[red]Error:[/red] {exc.as_markup()}", emoji=False)
         return "failed", _short(str(exc))
     except Exception as exc:  # per-plugin batch boundary: a feed timeout or crash must not stop the rest
         logger.warning("update of plugin %s failed", row.name, exc_info=True)
@@ -110,6 +115,7 @@ def _print_plan(console, plan: UpdatePlan) -> None:
         console.print(f"  [dim]skipped {escape(row.name)} ({row.klass}): {escape(reason)}[/dim]")
 
 
+@refresh_catalog_once()
 def cmd_update_all(*, yes: bool = False) -> None:
     """``hermes plugins update [--yes]``: list the plugins with an update and update them all.
 
@@ -127,6 +133,9 @@ def cmd_update_all(*, yes: bool = False) -> None:
     plugins_dir = _pc()._plugins_dir()
     checked = snapshot_installs(plugins_dir)
     plan = plan_update_all(run_checks(plugins_dir), checked)
+    from hermes_cli.plugins_cadence import clear_update_notices
+    for name in plan.current_names:  # already at its target: a pending review asked for an update that ran
+        clear_update_notices(name)
     if not plan.movable:
         for row, reason in plan.skipped:
             console.print(f"  [dim]skipped {escape(row.name)} ({row.klass}): {escape(reason)}[/dim]")

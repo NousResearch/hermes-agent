@@ -89,6 +89,7 @@ _SCHEMA_DDL = (
             transport_security TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'ready',
             updated_at REAL NOT NULL,
+            connection_id TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (room_id, member_id)
         )""", f"CREATE TABLE IF NOT EXISTS hosted_room_remote_runs ({_REMOTE_RUNS_BODY})",
     """CREATE TABLE IF NOT EXISTS hosted_room_revoked_grants (
@@ -125,9 +126,17 @@ _SCHEMA_DDL = (
             PRIMARY KEY (room_id, member_id, grant_digest)
         )""")
 # (table, required columns) parsed from the DDL, in the order _schema_is_current probes them.
-_REQUIRED_COLUMNS = tuple(
-    (re.search(r"EXISTS (\w+)", ddl).group(1),
-     frozenset(re.findall(r"^\s*(\w+) (?:TEXT|INTEGER|REAL)\b", ddl.split("(", 1)[1], re.MULTILINE))) for ddl in _SCHEMA_DDL)
+def _parse_ddl_columns(ddl: str) -> tuple[str, frozenset[str]]:
+    match = re.search(r"EXISTS (\w+)", ddl)
+    if match is None:
+        raise ValueError(f"hosted rooms DDL missing table name: {ddl!r}")
+    return (
+        match.group(1),
+        frozenset(re.findall(r"^\s*(\w+) (?:TEXT|INTEGER|REAL)\b", ddl.split("(", 1)[1], re.MULTILINE)),
+    )
+
+
+_REQUIRED_COLUMNS = tuple(_parse_ddl_columns(ddl) for ddl in _SCHEMA_DDL)
 _REMOTE_RUN_SCHEMA_COLUMNS = _REQUIRED_COLUMNS[4][1]
 
 _RETIRE_FROM_ROOMS = (
@@ -178,7 +187,8 @@ _LEGACY_COLUMNS = (
     ("hosted_rooms", "authority_epoch", "INTEGER NOT NULL", "1"),
     ("hosted_rooms", "event_bytes", "INTEGER NOT NULL", "0"),
     ("hosted_room_events", "actor_json", "TEXT NOT NULL", f"'{_LEGACY_ACTOR_JSON}'"),
-    ("hosted_room_events", "authority_epoch", "INTEGER", None))
+    ("hosted_room_events", "authority_epoch", "INTEGER", None),
+    ("hosted_room_links", "connection_id", "TEXT NOT NULL", "''"))
 _EVENT_BYTES_BACKFILL = """UPDATE hosted_rooms
                   SET event_bytes=COALESCE((
                       SELECT SUM(

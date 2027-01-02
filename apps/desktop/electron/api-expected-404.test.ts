@@ -2,59 +2,40 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { HERMES_API_EXPECTED_404, isExpectedNotFoundSentinel, unwrapExpectedNotFound } from './api-expected-404'
+import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
 
-test('a handler-produced sentinel is recognized', () => {
-  assert.equal(isExpectedNotFoundSentinel({ [HERMES_API_EXPECTED_404]: '404: {"detail":"Session not found"}' }), true)
-})
+import { ExpectedApiNotFound } from './api-expected-404'
+import { withCloudSignInSentinel } from './cloud-auth-errors'
 
-test('real backend payloads are never mistaken for a sentinel', () => {
-  const notSentinels: unknown[] = [
-    null,
-    undefined,
-    'string',
-    42,
-    [],
-    [{ [HERMES_API_EXPECTED_404]: 'x' }],
-    {},
-    { session_id: 's1' },
-    // right key, wrong value type
-    { [HERMES_API_EXPECTED_404]: 404 },
-    // right key, but carries real data alongside — not our shape
-    { [HERMES_API_EXPECTED_404]: 'x', session_id: 's1' }
-  ]
+// The hermes:api seam end to end: main's handler wrapped as in main.ts, its answer through
+// preload's unwrap, exactly what the renderer sees.
+const viaIpc = async (handler: () => Promise<unknown>) => unwrapCloudSignInIpc(await withCloudSignInSentinel(handler)())
 
-  for (const value of notSentinels) {
-    assert.equal(isExpectedNotFoundSentinel(value), false, `treated ${JSON.stringify(value)} as a sentinel`)
-  }
-})
-
-test('unwrap rethrows the sentinel as the exact rejection the renderer expects', () => {
+test('an expected 404 reaches the renderer as the same 404 rejection, without rejecting the invoke', async () => {
   const message = '404: {"detail":"Session not found"}'
+  const resolved = await withCloudSignInSentinel(async () => Promise.reject(new ExpectedApiNotFound(message)))()
 
-  assert.throws(
-    () => unwrapExpectedNotFound({ [HERMES_API_EXPECTED_404]: message }),
-    (error: Error) => error instanceof Error && error.message === message
+  assert.deepEqual(resolved, { hermesIpc: 'not-found', message })
+  await assert.rejects(
+    () => viaIpc(async () => Promise.reject(new ExpectedApiNotFound(message))),
+    (error: Error) => error instanceof Error && error.message === message && /(?:^|\s)404\b/.test(error.message)
   )
 })
 
-test('unwrap passes real responses through untouched, by reference', () => {
-  const payload = { session_id: 's1', messages: [] }
+// A remote machine's 200 body is data, whatever keys it carries: one shaped exactly like the old
+// refusal or 404 sentinels, or like main's own envelope, stays the value the renderer asked for.
+test('a remote 200 body with a sentinel or envelope shape stays data', async () => {
+  const bodies: unknown[] = [
+    { __hermesCloudSignIn__: { connectionId: 'owl', detail: 'x', reason: 'insufficient_scope' } },
+    { __hermesExpected404__: '404: nope' },
+    { facts: { connectionId: 'owl', detail: 'x', reason: 'insufficient_scope' }, hermesIpc: 'cloud-signin' },
+    { hermesIpc: 'not-found', message: '404: nope' },
+    { name: 'CloudSignInRequired', __hermesCloudSignIn__: { connectionId: 'owl', detail: 'x', reason: 'r' } }
+  ]
 
-  assert.equal(unwrapExpectedNotFound(payload), payload)
-  assert.equal(unwrapExpectedNotFound(null), null)
-  assert.equal(unwrapExpectedNotFound(''), '')
-})
+  for (const body of bodies) {
+    const answer = await viaIpc(async () => body)
 
-test('the rethrown message still matches the renderer 404 probe predicate', () => {
-  // `resolveStoredSession` and friends branch on a `404`-shaped message; the
-  // seam must not change what they see.
-  const message = '404: {"detail":"Session not found"}'
-
-  try {
-    unwrapExpectedNotFound({ [HERMES_API_EXPECTED_404]: message })
-    assert.fail('expected a rejection')
-  } catch (error) {
-    assert.match(String((error as Error).message), /(?:^|\s)404\b/)
+    assert.deepEqual(answer, body)
   }
 })

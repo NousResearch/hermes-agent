@@ -102,4 +102,25 @@ describe('timeline metadata index', () => {
     expect(await previousPromptRowId('endless', 'default', 99_999)).toBe(1)
     expect(api).toHaveBeenCalledTimes(5)
   })
+
+  it('names the predecessor in index order when compaction leaves row ids out of display order', async () => {
+    // A rotation copies the protected head (A, B) into the child, so their ids sort above the
+    // parent's middle prompt C, which the lineage timeline lists between B and D.
+    api.mockResolvedValueOnce({
+      entries: [
+        { row_id: 9, preview: 'A' },
+        { row_id: 11, preview: 'B' },
+        { row_id: 5, preview: 'C' },
+        { row_id: 14, preview: 'D' }
+      ],
+      pagination: { next_cursor: null, has_more: false }
+    })
+    const { previousPromptRowId } = await import('./timeline-index')
+
+    expect(await previousPromptRowId('rotated', 'default', 11)).toBe(9)
+    expect(await previousPromptRowId('rotated', 'default', 5)).toBe(11)
+    expect(await previousPromptRowId('rotated', 'default', 14)).toBe(5)
+    expect(await previousPromptRowId('rotated', 'default', 9)).toBeNull()
+    expect(api).toHaveBeenCalledTimes(1)
+  })
 })

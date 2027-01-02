@@ -15,7 +15,7 @@
  *  - 'bootstrap': no runtime in the artifact; first launch bootstraps a
  *    local install (the default; also what non-desktop stamps carry).
  *  - 'bundled': the agent runtime ships inside the artifact resources.
- *  - 'light': no runtime at all; remote connections only.
+ *  - 'light': no runtime in the artifact; remote connections, and an agent the user may add.
  * Selected at build time by HERMES_DESKTOP_VARIANT (unset = bootstrap).
  */
 export type ArtifactKind = 'bootstrap' | 'bundled' | 'light'
@@ -93,6 +93,8 @@ export interface InstallStamp {
   channelBuild?: Readonly<ChannelBuildRequest>
   /** Cross-application receiver shipped in this artifact, absent on older builds. */
   receiverProtocol?: 1
+  /** Outer macOS DMG signed and notarized by this build's packaging hooks. */
+  signedDmg?: true
   /** Pinned release tag; null for channel builds, one-offs and bootstrap. */
   tag: string | null
 }
@@ -114,6 +116,16 @@ function freezeStamp(stamp: InstallStamp): Readonly<InstallStamp> {
 export const INSTALL_STAMP: Readonly<InstallStamp> | null =
   typeof __HERMES_INSTALL_STAMP__ === 'undefined' ? null : freezeStamp(__HERMES_INSTALL_STAMP__)
 
+export function isLightVariant(): boolean {
+  return INSTALL_STAMP?.payload === 'light'
+}
+
+export function assertLocalBackendAllowed(): void {
+  if (isRemoteOnly()) {
+    throw new Error('Hermes Light is remote-only. Connect to an existing Hermes gateway.')
+  }
+}
+
 /**
  * The install shape this process runs as — THE single split every
  * lifecycle decision gates on (mirror of Python's runtime_tree()):
@@ -131,5 +143,44 @@ export const INSTALL_STAMP: Readonly<InstallStamp> | null =
  * is a local install the app bootstraps and maintains.
  */
 export function installShape(stamp: Readonly<InstallStamp> | null = INSTALL_STAMP): 'bundled' | 'checkout' {
-  return stamp?.payload === 'bundled' ? 'bundled' : 'checkout'
+  // An agent added to Light is the same sealed payload: never fall through to the source installer.
+  return stamp?.payload === 'bundled' || (stamp?.payload === 'light' && added) ? 'bundled' : 'checkout'
+}
+
+/** Light canary builds for Linux can add the agent full Desktop ships (local-agent/). */
+export function localAgentSupported(stamp: Readonly<InstallStamp> | null = INSTALL_STAMP): boolean {
+  return (
+    stamp?.payload === 'light' &&
+    process.platform === 'linux' &&
+    (process.arch === 'x64' || process.arch === 'arm64') &&
+    /^canary\./.test(stamp.tag ?? '')
+  )
+}
+
+export interface AddedLocalAgent {
+  /** The remote Light opened when the agent was added, or last made primary. A remote stays in front
+   *  while the shared list still names local. Empty while the agent is the primary last picked in Light. */
+  fallback: string
+  /** Local preferences the user set in Light since adding it. Any other came from a full build. */
+  chosen?: readonly LocalChoice[]
+}
+
+export type LocalChoice = 'default' | 'lastUsed'
+
+export const ignoresLocalChoice = (choice: LocalChoice): boolean =>
+  Boolean(added?.fallback) && !added?.chosen?.includes(choice)
+
+let added: AddedLocalAgent | null = null
+
+export function addedLocalAgent(): AddedLocalAgent | null {
+  return added
+}
+
+export function setAddedLocalAgent(next: AddedLocalAgent | null): void {
+  added = next
+}
+
+/** Light without an agent on this computer. `isLightVariant` stays true after one is added. */
+export function isRemoteOnly(): boolean {
+  return isLightVariant() && !added
 }

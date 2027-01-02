@@ -3,7 +3,7 @@ cost grows with the rows asked about, not with their product with the rows store
 about every row before its window. It finds what the one join it replaced found."""
 import json
 
-from agent.context_compressor import SUMMARY_PREFIX
+from agent.compaction.context_compressor import SUMMARY_PREFIX
 from persistence_assembly import open_persistence, profile_scope
 from persistence.sqlite.conversation._store.messages import _row_to_message_dict
 from persistence.sqlite.conversation._store.stored_reads import transcript_handoff_rows

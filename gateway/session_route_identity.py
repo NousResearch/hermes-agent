@@ -52,12 +52,17 @@ def configured_entry_key(identity: str, config: dict) -> str:
 
 
 def profile_route_identity(config: dict) -> str:
-    """The identity the profile's own ``model`` block resolves to — ``custom`` for an endpoint with
-    no provider named (or ``auto``), which already routes to ``custom`` at that URL."""
+    """The identity the profile's own ``model`` block resolves to."""
+    return resolved_route(held_block(config), config)[0]
+
+
+def held_block(config: dict) -> dict:
+    """The profile's ``model`` block as a launch reads it: ``custom`` for an endpoint with no provider named
+    (or ``auto``), which already routes to ``custom`` at that URL."""
     held = dict(config.get('model') or {}) if isinstance(config.get('model'), dict) else {}
     if str(held.get('provider') or '').strip().lower() in ('', 'auto') and str(held.get('base_url') or '').strip():
         held['provider'] = 'custom'
-    return resolved_route(held, config)[0]
+    return held
 
 
 def resolved_route(model_cfg: dict, config: dict) -> tuple[str, str]:

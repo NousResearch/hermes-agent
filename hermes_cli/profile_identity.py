@@ -22,6 +22,8 @@ Checkpoint project state has no live in-memory owner and is rekeyed locally afte
 from __future__ import annotations
 
 import contextlib
+import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -70,7 +72,8 @@ def purge_profile_identity(profile: str) -> bool:
     Refuses a name that is a live profile again: the purge keys off the name alone, so a same-name
     profile created after the delete (the very case a failed settlement leaves behind) would
     otherwise have the new incarnation's routing/heartbeat identity deleted from under it. The
-    delete path tombstones the directory before calling this, so the guard never blocks it.
+    delete path tombstones the directory before calling this, so the guard never blocks it; that
+    tombstoned home's own store is left to the directory removal, never reopened.
     Idempotent: purging an already-purged profile succeeds. Returns False only when the identity was
     not settled — by this process or by the live gateway.
     """
@@ -92,6 +95,7 @@ def _purge_profile_identity(canon: str, live_mux: bool) -> bool:
     durable delete when no gateway holds the store — and False when a live gateway did not accept
     it. Never fatal to the delete, which has already happened by this point.
     """
+    purged = _settle_app_events(canon, None)
     if live_mux:
         from hermes_constants import get_default_hermes_root
         root = get_default_hermes_root()
@@ -102,7 +106,7 @@ def _purge_profile_identity(canon: str, live_mux: bool) -> bool:
             reason = f"{type(exc).__name__}: {exc}"
         else:
             if isinstance(answer, dict) and answer.get("ok") is True:
-                return True
+                return purged
             reason = _control_answer_failure(answer)
             if answer is None and _gateway_accepts_profile_identity_verb(root):
                 reason += (" — the gateway is running but does not implement "
@@ -115,11 +119,17 @@ def _purge_profile_identity(canon: str, live_mux: bool) -> bool:
         return False
 
     from hermes_cli.profiles import get_profile_dir
-    from hermes_constants import get_default_hermes_root
+    from hermes_constants import get_default_hermes_root, named_profile_is_deleted
     from persistence_assembly import open_persistence, profile_scope, store_exists, store_location
     root = get_default_hermes_root()
-    purged = True
-    for scope in (profile_scope(home=root), profile_scope(home=get_profile_dir(canon))):
+    profile_home = get_profile_dir(canon)
+    scopes = [profile_scope(home=root)]
+    # The delete tombstones the home before this purge, and the resurrection guard refuses to
+    # reopen a tombstoned home's store; its rows go with the directory, so only the root store
+    # holds identity that outlives the delete.
+    if not named_profile_is_deleted(profile_home):
+        scopes.append(profile_scope(home=profile_home))
+    for scope in scopes:
         if not store_exists(scope):
             continue
         store = None
@@ -191,6 +201,159 @@ def _migrate_checkpoint_identity(old_canon: str, new_canon: str) -> bool:
     return False
 
 
+def _migrate_kanban_board_owners(old_canon: str, new_canon: str) -> bool:
+    """Re-point shared Kanban boards whose project the renamed agent owns (``project_profile``):
+    the project moved with the agent's ``projects.db``, and a stale owner refuses new tasks."""
+    from hermes_cli.kanban_db_boards import retarget_project_owner
+    try:
+        changed = retarget_project_owner(old_canon, new_canon)
+    except OSError as exc:
+        print(
+            f"⚠ Profile was renamed, but Kanban board project owners were not updated ({exc}). Retry with:\n"
+            f"    hermes profile migrate-identity {old_canon} {new_canon}",
+            file=sys.stderr)
+        return False
+    if changed:
+        print(f"✓ Kanban board project owner updated: {', '.join(changed)}")
+    return True
+
+
+def member_rename(old_canon: str, new_canon: str):
+    """The rename as the group chats' stores see it, with homes spelled as their session owners spell them."""
+    from gateway.hosted_rooms import local_authority_gateway_id
+    from hermes_cli.profiles import get_profile_dir
+    from persistence.gateway.hosted_rooms import MemberRename
+    new_dir = get_profile_dir(new_canon)
+    new_home = new_dir.resolve()
+    old_home = new_home if new_dir.is_symlink() else new_home.with_name(old_canon)
+    return MemberRename(old=old_canon, new=new_canon, old_home=str(old_home), new_home=str(new_home),
+                        authority_gateway_id=local_authority_gateway_id())
+
+
+def _move_configured_seat(home: Path, rename) -> tuple[bool, str | None]:
+    """Keep *home*'s ``hosted_rooms.profiles`` entries on the renamed profile: its name and its home. Returns
+    whether the seats in *home*'s groups are the renamed agent's to move, and what the user must settle first.
+    The mapping is the one the gateway uses (``session_hosted_members``): expanded, and an entry for a profile
+    the same gateway serves counts for nothing."""
+    from agent.runtime_scope import bind_state, scope_for_profile
+    from hermes_cli.config_backend import write_config_keys
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_cli.gateway_runtime_multiplex import implied_host_root
+    from hermes_constants import get_default_hermes_root
+    path = home / "config.yaml"
+    with bind_state(scope_for_profile(home), hydrate_secrets=False):
+        section = load_user_config_effective(path, fail_closed=True, backup=False).get("hosted_rooms")
+    profiles = section.get("profiles") if isinstance(section, dict) else None
+    if not isinstance(profiles, dict):
+        return True, None
+    homes = {name: str(Path(value).resolve()) for name, value in profiles.items() if isinstance(value, str)}
+    renamed = (rename.old_home, rename.new_home)
+    if homes.get(rename.new, rename.new_home) not in renamed:
+        return False, f"hosted_rooms.profiles.{rename.new} in {path} names another home: change or remove it first"
+    served = (home == get_default_hermes_root() or implied_host_root(home)) and implied_host_root(Path(rename.new_home))
+    if homes.get(rename.old, rename.old_home) not in renamed and not served:
+        return False, None  # another agent's seats
+    updates = {}
+    for name, value in homes.items():
+        if value == rename.old_home:
+            if name == rename.old:
+                updates[f"hosted_rooms.profiles.{name}"] = None
+                name = rename.new
+            updates[f"hosted_rooms.profiles.{name}"] = rename.new_home
+    if updates:
+        write_config_keys(path, updates)
+    return True, None
+
+
+def move_home_seats(home: Path, old_canon: str, new_canon: str) -> tuple[int, list[str]]:
+    """Move what *home*'s store keeps about the renamed profile in group chats; the groups changed, and why any
+    seat stayed. Only for the process that owns the store."""
+    from persistence_assembly import open_persistence, profile_scope, store_exists
+    rename, moved, left = member_rename(old_canon, new_canon), 0, []
+    try:
+        seats, problem = _move_configured_seat(home, rename)
+    except Exception as exc:  # health: allow BLE001 -- seats wait for a config that can be read, sessions do not
+        seats, problem = False, f"{home}: {_store_error_text(exc)}"
+    if store_exists(scope := profile_scope(home=home)):
+        with open_persistence(scope) as store:
+            moved, left = store.hosted_rooms.rename_member_profile(rename, seats=seats)
+    return moved, [*([problem] if problem else ()), *(
+        f"'{name}' already has a seat for {new_canon}: remove the one you do not want in Manage members first"
+        for name in left)]
+
+
+def _move_home_seats_at_owner(home: Path, old_canon: str, new_canon: str) -> tuple[int, list[str]]:
+    """``move_home_seats`` under the store's reservation, or in the gateway that holds it."""
+    from gateway.control_socket import query_gateway_control_response
+    from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
+    from hermes_cli.gateway_runtime import control_home_for, discover_gateway_endpoint
+    try:
+        with exclusive_maintenance([home]):
+            return move_home_seats(home, old_canon, new_canon)
+    except OwnershipConflict:
+        owner = control_home_for(home, discover_gateway_endpoint(home).endpoint)
+        answer, _reached, error = query_gateway_control_response(
+            owner, "migrate-group-seats", params={"home": str(home), "old": old_canon, "new": new_canon}, timeout=30.0)
+        if answer is None:
+            raise RuntimeError(f"its running gateway did not move them ({error or 'no answer'})") from None
+        return answer["moved"], answer["left"]
+
+
+def _migrate_group_seats(old_canon: str, new_canon: str) -> bool:
+    """Move the renamed agent's seats in every group chat of this installation, whichever profile owns the
+    group, with or without a gateway running. Its own store goes first: it keeps the agent's sessions."""
+    from hermes_cli.profiles import get_profile_dir, list_profile_names, profile_exists
+    from hermes_constants import profile_tombstone_path
+    if profile_exists(old_canon):  # a retry after another agent took the name: a seat of that name may be its own
+        return True
+    failures, rooms = [], 0
+    for name in sorted(list_profile_names(), key=lambda name: name != new_canon):
+        home = get_profile_dir(name)
+        try:
+            moved, left = _move_home_seats_at_owner(home, old_canon, new_canon)
+            rooms += moved
+            failures += left
+        except Exception as exc:  # health: allow BLE001 -- the rename is done; each store that fails is named with the retry
+            failures.append(f"{home}: {_store_error_text(exc)}")
+    if rooms:
+        print(f"✓ Group chat seats updated: {rooms} group(s)")
+    if failures:
+        with contextlib.suppress(OSError):  # the turns of a seat that stays are not waiting for this rename any more
+            os.utime(profile_tombstone_path(get_profile_dir(old_canon)), (0, 0))
+        print(
+            f"⚠ Profile was renamed, but its group chat seats were not all updated ({'; '.join(failures)}). Retry with:\n"
+            f"    hermes profile migrate-identity {old_canon} {new_canon}",
+            file=sys.stderr)
+    return not failures
+
+
+def repair_group_seats(store) -> int:
+    """Move the seats a rename left behind in *store*'s groups before renames moved them: a name no profile
+    has and exactly one profile lists as a past name. A name whose profile was deleted since stays, and a
+    profile whose metadata cannot be read, which may list any name, raises before anything moves."""
+    import hermes_yaml as yaml
+    from hermes_cli.profiles import _clean_previous_names, get_profile_dir, list_profile_names
+    from hermes_constants import TOMBSTONE_DELETED, profile_tombstone_path
+    names, claims = list_profile_names(), {}
+    for home in get_profile_dir("any").parent.glob("*"):
+        try:
+            meta = yaml.safe_load((home / "profile.yaml").read_text(encoding="utf-8-sig")) or {}
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        for past in _clean_previous_names(meta["previous_names"]) if home.name in names and "previous_names" in meta else ():
+            claims.setdefault(past, []).append(home.name)
+    rooms = 0
+    for past, heirs in claims.items():
+        if past in names or len(heirs) != 1:
+            continue
+        marker = profile_tombstone_path(get_profile_dir(past))
+        if not marker.exists() or marker.read_bytes().strip() != TOMBSTONE_DELETED.strip():
+            rename = member_rename(past, heirs[0])
+            seats, _problem = _move_configured_seat(store.scope.profile_dir, rename)
+            rooms += store.hosted_rooms.rename_member_profile(rename, seats=seats)[0]
+    return rooms
+
+
 def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) -> bool:
     """Rekey renamed-profile identity without racing a live gateway's in-memory routing index.
 
@@ -200,6 +363,9 @@ def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) ->
     by this point.
     """
     checkpoint_migrated = _migrate_checkpoint_identity(old_canon, new_canon)
+    checkpoint_migrated = _migrate_kanban_board_owners(old_canon, new_canon) and checkpoint_migrated
+    checkpoint_migrated = _migrate_group_seats(old_canon, new_canon) and checkpoint_migrated
+    checkpoint_migrated = _settle_app_events(old_canon, new_canon) and checkpoint_migrated
 
     if live_mux:
         from hermes_constants import get_default_hermes_root
@@ -246,6 +412,26 @@ def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) ->
                 with contextlib.suppress(Exception):
                     store.close()
     return migrated
+
+
+def _settle_app_events(canon: str, new_canon: str | None) -> bool:
+    """Events that wait for the profile, and the chats its triggers name, go along to *new_canon*, or go with
+    the profile when there is none. The gateway reads them from the file each time, so this is safe beside it."""
+    from tools.connectors.event_inbox import EventInbox, inbox_path
+    path = inbox_path()
+    if not path.exists():
+        return True
+    try:
+        with contextlib.closing(EventInbox(path)) as inbox:
+            if new_canon is None:
+                inbox.delete_profile(canon)
+            else:
+                inbox.rename_profile(canon, new_canon)
+    except (sqlite3.Error, OSError) as exc:
+        verb = f"purge-identity {canon}" if new_canon is None else f"migrate-identity {canon} {new_canon}"
+        print(f"⚠ Its waiting app events were not updated ({exc}). Retry with:\n    hermes profile {verb}", file=sys.stderr)
+        return False
+    return True
 
 
 def _record_profile_rename(new_dir: Path, old_canon: str) -> None:

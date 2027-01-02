@@ -196,6 +196,62 @@ def source_route_metadata(source: Any, metadata: dict | None) -> dict | None:
     return {**(metadata or {}), **anchors} if anchors else metadata
 
 
+def _is_qqbot_source(source: Any) -> bool:
+    platform = getattr(source, "platform", None)
+    return str(getattr(platform, "value", platform) or "").lower() == "qqbot"
+
+
+def qqbot_reply_metadata(
+    source: Any,
+    metadata: dict | None,
+    reply_to_message_id: str | None,
+    *,
+    user_id: Any = _UNSET,
+) -> dict | None:
+    """Forward QQBot reply anchor and sender id into outbound metadata when anchored."""
+    if not _is_qqbot_source(source) or reply_to_message_id is None:
+        return metadata
+    reply_anchor = str(reply_to_message_id).strip()
+    if not reply_anchor:
+        return metadata
+    merged = dict(metadata or {})
+    merged["reply_to_message_id"] = reply_anchor
+    resolved_user = getattr(source, "user_id", None) if user_id is _UNSET else user_id
+    if resolved_user:
+        merged.setdefault("user_id", str(resolved_user))
+    return merged
+
+
+def qqbot_event_reply_metadata(event: Any, metadata: dict | None) -> dict | None:
+    """Align QQBot ``user_id`` with *event*'s live actor; omit it after redirect or multi-sender merge."""
+    source = getattr(event, "source", None)
+    if not _is_qqbot_source(source) or not metadata or "reply_to_message_id" not in metadata:
+        return metadata
+    override = getattr(event, "reply_anchor_override", None)
+    opening_id = getattr(event, "message_id", None)
+    if override is not None and (opening_id is None or str(override) != str(opening_id)):
+        sender = None
+    elif hasattr(event, "sender_id"):
+        sender = event.sender_id() or None
+    else:
+        event_user = getattr(event, "user_id", None)
+        sender = (event_user if event_user is not None else getattr(source, "user_id", None)) or None
+    updated = {k: v for k, v in metadata.items() if k != "user_id"}
+    if sender:
+        updated["user_id"] = str(sender)
+    return updated
+
+
+def refresh_qqbot_reply_metadata(
+    source: Any, metadata: dict | None, reply_to_message_id: str | None,
+) -> dict | None:
+    """Re-anchor QQBot metadata after redirect or multi-sender merge without carrying opening ``user_id``."""
+    if not _is_qqbot_source(source):
+        return metadata
+    stripped = {k: v for k, v in (metadata or {}).items() if k not in {"reply_to_message_id", "user_id"}}
+    return qqbot_reply_metadata(source, stripped, reply_to_message_id, user_id=None) or None
+
+
 def set_session_vars(
     platform: str = "", source: str = "", chat_id: str = "", chat_type: str = "",
     chat_name: str = "", thread_id: str = "", user_id: str = "", user_id_alt: str = "",

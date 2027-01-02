@@ -24,6 +24,7 @@ from gateway.run_compression_hold import CompressionLockRead, compression_active
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
+from gateway.session_context import refresh_qqbot_reply_metadata
 from gateway.session_identity import receiving_bridge_home
 from gateway.session_ingress_burst import send_beside_reader
 from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io
@@ -1074,6 +1075,8 @@ class GatewayBusySessionMixin:
         if turn.ctx is not None:
             turn.ctx.event_message_id = anchor
             turn.ctx.inbound_message_id = inbound_id
+            turn.ctx._status_thread_metadata = refresh_qqbot_reply_metadata(
+                turn.ctx.source or event.source, turn.ctx._status_thread_metadata, anchor)
         return True
 
     def _fold_into_running_turn(self, running_agent, session_key: str, event: MessageEvent):
@@ -1092,6 +1095,9 @@ class GatewayBusySessionMixin:
             running.clear_turn_origin()  # a person's input joined it: no longer only a Hermes wake's
         if running is not None and running is not event:
             running.absorb_turn_input(event)
+            if turn.ctx is not None and running.user_id == "":
+                turn.ctx._status_thread_metadata = refresh_qqbot_reply_metadata(
+                    turn.ctx.source or event.source, turn.ctx._status_thread_metadata, turn.ctx.event_message_id)
         if turn.event is not None and turn.event is not event:
             turn.event.absorb_reply_expected(event)
             if turn.ctx is not None:

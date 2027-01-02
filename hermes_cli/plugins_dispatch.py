@@ -276,6 +276,17 @@ def _fails_closed(hook_name: str, callback: Callable) -> bool:
     )
 
 
+def _gate_call_identity(callback: Callable, kwargs: dict[str, Any], hook_name: str) -> object:
+    """What the "still running" gate takes to be the same call. A skipped policy hook refuses the tool,
+    so a native one treats every call as its own: IDs can be absent (the MCP bridge) or repeat across
+    agents. The suppression window and worker cap limit a hung one; the cap does not bound a burst."""
+    if isinstance(callback, SdkCallback):
+        return _sdk_call_identity(kwargs, hook_name)
+    if _fails_closed(hook_name, callback):
+        return object()
+    return _hook_call_identity(kwargs, hook_name)
+
+
 def _hook_uses_callback_timeout(hook_name: str, timeout: float) -> bool:
     """Whether *hook_name* should run under the non-blocking timeout path."""
     if timeout <= 0 or hook_name in _HOOK_CALLER_THREAD_HOOKS:
@@ -547,10 +558,8 @@ class PluginDispatchMixin:
         # so that key stays coarse. The gate must instead tell CONCURRENT CALLS apart.
         suppression_key = (hook_name, id(cb))
         token = threading.Event()  # set once the plugin has its event
-        if isinstance(cb, SdkCallback):
-            gate_key = (*suppression_key, _sdk_call_identity(kwargs, hook_name))
-        else:
-            gate_key = (*suppression_key, _hook_call_identity(kwargs, hook_name))
+        gate_key = (*suppression_key, _gate_call_identity(cb, kwargs, hook_name))
+        if not isinstance(cb, SdkCallback):
             token.set()
         with self._hook_timeout_lock:
             suppressed_until = self._hook_timeout_suppressed_until.get(suppression_key)

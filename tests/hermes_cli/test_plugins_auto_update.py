@@ -102,6 +102,7 @@ def test_hermes_update_names_catalog_pins_it_moved_and_rearms_the_check(home, mo
     entry = plugin_catalog.PluginCatalogEntry(name="cat-plug", repo="https://example.invalid/r", sha=new_pin,
                                               description="d", maintainer="m")
     monkeypatch.setattr(plugin_catalog, "load_catalog", lambda catalog_dir=None: [entry])
+    monkeypatch.setattr(plugin_catalog, "get_live_catalog_entry", lambda name: entry if name == "cat-plug" else None)
     (home / "plugins" / ".install-metadata.json").write_text(json.dumps({
         "cat-plug": {"catalog": {"name": "cat-plug", "sha": "a" * 40, "pin": "a" * 40}},
         "current": {"catalog": {"name": "cat-plug", "sha": new_pin, "pin": new_pin}}}), encoding="utf-8")
@@ -156,7 +157,38 @@ def test_update_all_and_hermes_update_notice_skip_a_held_catalog_install(home, m
     entries = [plugin_catalog.PluginCatalogEntry(name=n, repo="https://example.invalid/r", sha="c" * 40,
                                                  description="d", maintainer="m") for n in ("held", "behind")]
     monkeypatch.setattr(plugin_catalog, "load_catalog", lambda catalog_dir=None: entries)
+    live = {n: plugin_catalog.PluginCatalogEntry(name=n, repo="https://example.invalid/r", sha="c" * 40,
+                                                 description="d", maintainer="m") for n in ("held", "behind")}
+    monkeypatch.setattr(plugin_catalog, "get_live_catalog_entry", lambda name: live.get(name))
     assert catalog_pins_behind(home) == ["behind"]
+
+
+def test_hermes_update_notice_compares_installed_pin_with_live_catalog(home, monkeypatch, capsys):
+    """An install already at the live pin is not named even when the shipped checkout lags behind."""
+    from hermes_cli import plugin_catalog
+    from hermes_cli.plugins_auto_update import report_catalog_updates_after_hermes_update
+
+    shipped_pin = "a" * 40
+    live_pin = "b" * 40
+    shipped = [plugin_catalog.PluginCatalogEntry(name=n, repo="https://example.invalid/r", sha=shipped_pin,
+                                                 description="d", maintainer="m") for n in ("at-live", "behind")]
+    live = {e.name: plugin_catalog.PluginCatalogEntry(name=e.name, repo=e.repo, sha=live_pin,
+                                                      description="d", maintainer="m") for e in shipped}
+    monkeypatch.setattr(plugin_catalog, "load_catalog", lambda catalog_dir=None: shipped)
+    monkeypatch.setattr(plugin_catalog, "get_live_catalog_entry", lambda name: live.get(name))
+    (home / "plugins" / ".install-metadata.json").write_text(json.dumps({
+        "at-live": {"catalog": {"name": "at-live", "sha": live_pin, "pin": live_pin}},
+        "behind": {"catalog": {"name": "behind", "sha": "0" * 40, "pin": "0" * 40}},
+    }), encoding="utf-8")
+    marker = home / "plugin-update-checks" / "last-run"
+    marker.parent.mkdir()
+    marker.write_text("1", encoding="utf-8")
+
+    report_catalog_updates_after_hermes_update(home, [])
+    out = capsys.readouterr().out
+    assert "behind" in out
+    assert "at-live" not in out
+    assert not marker.exists()
 
 
 def test_widened_pin_is_one_review_line_not_a_traceback(home, caplog):

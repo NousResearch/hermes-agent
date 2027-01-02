@@ -42,7 +42,8 @@ class RecordingAgent:
     def run_conversation(self, *args, **kwargs):
         if self.fail:
             raise RuntimeError("agent run failed")
-        return {"final_response": "ok", "messages": [], "completed": True, "api_calls": 0}
+        return {"final_response": "ok", "messages": [{"role": "assistant", "content": "ok"}], "completed": True,
+                "api_calls": 0}
 
     def _convert_to_trajectory_format(self, *args, **kwargs):
         return []

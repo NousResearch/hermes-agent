@@ -72,6 +72,22 @@ def test_image_26_sends_only_keys_its_schema_declares(image_tool, monkeypatch, v
     assert payload["quality"] == "medium" and payload["image_size"] == "portrait_4_3"
 
 
+@pytest.mark.parametrize("aspect", ["landscape", "square", "portrait"])
+def test_qwen_image_35_stays_in_the_1k_price_and_drops_its_predecessors_keys(image_tool, monkeypatch, aspect):
+    """fal doubles the price above 2.25 MP; unlike Qwen Image 3, neither endpoint declares negative_prompt."""
+    monkeypatch.setenv("FAL_KEY", "test-key")
+    model = "alibaba/qwen-image-3.5/text-to-image"
+    meta = image_tool.FAL_MODELS[model]
+    _, body = image_tool._prepare_fal_request(model, meta, "a cup", aspect, 42, {"negative_prompt": "blur"}, [])
+    assert body["image_size"]["width"] * body["image_size"]["height"] <= 2_250_000
+    refs = [f"https://example.com/{i}.png" for i in range(11)]
+    endpoint, edit = image_tool._prepare_fal_request(model, meta, "a cup", aspect, 42, {"negative_prompt": "blur"}, refs[:10])
+    assert endpoint == "alibaba/qwen-image-3.5/edit" and edit["image_urls"] == refs[:10]
+    assert edit["seed"] == 42 and "image_size" not in edit and "negative_prompt" not in {**body, **edit}
+    with pytest.raises(ValueError, match="at most 10 images"):
+        image_tool._prepare_fal_request(model, meta, "a cup", aspect, 42, {}, refs)
+
+
 class TestFalCatalog:
     """Every FAL_MODELS entry must have a consistent shape."""
 

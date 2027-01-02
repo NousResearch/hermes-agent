@@ -314,6 +314,30 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
         },
         max_reference_images=3,
     ),
+    # fal bills up to 2.25 MP at the 1K price, so these sizes give ~2x the presets' pixels for the same $0.012.
+    # Edits omit image_size: the result keeps the source framing, usually rendered at the 2K price.
+    "alibaba/qwen-image-3.5/text-to-image": _model(
+        "Qwen Image 3.5", "~10s", "Cheap CN/EN text rendering, 10-reference edits",
+        "$0.012/image; edits up to $0.024 + $0.008 per source",
+        sizes={
+            "landscape": {"width": 1920, "height": 1080}, "square": {"width": 1440, "height": 1440},
+            "portrait": {"width": 1080, "height": 1920},
+        },
+        defaults={
+            "num_images": 1, "output_format": "png", "enable_prompt_expansion": False,
+            "enable_safety_checker": False,
+        },
+        supports={
+            "prompt", "image_size", "num_images", "seed", "sync_mode", "output_format", "background",
+            "enable_prompt_expansion", "enable_safety_checker",
+        },
+        edit_endpoint="alibaba/qwen-image-3.5/edit",
+        edit_supports={
+            "prompt", "image_urls", "num_images", "seed", "sync_mode", "output_format", "background",
+            "enable_prompt_expansion", "enable_safety_checker", "consistent_edit",
+        },
+        max_reference_images=10,
+    ),
     "microsoft/mai-image-2.5-pro": _model(
         "MAI Image 2.5 Pro", "~10s", "Microsoft flagship, hero imagery, precise typography", "~$0.17/image",
         style="aspect_ratio",

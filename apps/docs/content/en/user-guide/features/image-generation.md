@@ -21,6 +21,7 @@ Hermes Agent generates images from text prompts via FAL.ai. The models below are
 | `openai/gpt-image-2` | ~20s | SOTA text rendering + CJK, world-aware photorealism | $0.04–0.06/image |
 | `fal-ai/ideogram/v3` | ~5s | Best typography | $0.03–0.09/image |
 | `fal-ai/recraft/v4/pro/text-to-image` | ~8s | Design, brand systems, production-ready | $0.25/image |
+| `alibaba/qwen-image-3.5/text-to-image` | ~10s | Cheap English and Chinese text rendering, edits with up to 10 sources | $0.012/image; edits up to $0.024 + $0.008 per source |
 | `fal-ai/qwen-image` | ~12s | LLM-based, complex text | $0.02/MP |
 | `fal-ai/krea/v2/medium/text-to-image` | ~15-25s | Illustration, anime, painting, expressive/artistic styles | $0.030–0.035/image |
 | `fal-ai/krea/v2/large/text-to-image` | ~25-60s | Photorealism, raw textured looks (motion blur, grain, film) | $0.060–0.065/image |

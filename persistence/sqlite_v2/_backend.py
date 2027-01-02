@@ -177,6 +177,8 @@ def _contract_error(exc: BaseException) -> Optional[PersistenceError]:
         return StoreUnavailable(str(exc))
     if isinstance(exc, sqlite3.Error):
         return _store_error(exc)
+    if isinstance(exc, FileNotFoundError):
+        return None                        # a missing named profile, raised unchanged as the current store raises it
     if isinstance(exc, OSError):
         return StoreUnavailable(str(exc))
     return None

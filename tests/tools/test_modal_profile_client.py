@@ -768,5 +768,92 @@ def test_base_image_retry_client_build_failure_raises_the_original_error(modal_s
         modal_env.ModalEnvironment(image="python:3.11", persistent_filesystem=True, task_id="task-1")
     assert type(raised.value) is PermissionError and str(raised.value) == "auth boom"
     assert calls["clients"] == ["ak-B"]
+
+
+def test_routed_lookup_auth_error_preserves_snapshot_and_points_to_profile(modal_sdk, profiles, monkeypatch):
+    """A routed lookup AuthError must preserve the snapshot, abandon flights, stop the worker,
+    and blame the serving profile rather than the launch environment."""
+    from agent.runtime_scope import bind_profile_scope
+
+    class _FakeAuthError(Exception):
+        pass
+
+    modal_env, calls = modal_sdk
+    home = profiles("B")
+    snap_file = home / "modal_snapshots.json"
+    snap_file.write_text(json.dumps({"direct:task-1": "im-snap-1"}))
+    monkeypatch.setenv("MODAL_TOKEN_ID", "tk-launch-env")
+    monkeypatch.setattr(sys.modules["modal"], "exception",
+                        types.SimpleNamespace(AuthError=_FakeAuthError), raising=False)
+
+    async def lookup_auth_fail(_name, *, create_if_missing=False, client=None):
+        calls["lookups"].append(getattr(client, "token_id", None))
+        raise _FakeAuthError("Token ID is malformed")
+
+    monkeypatch.setattr(sys.modules["modal"].App.lookup, "aio", lookup_auth_fail)
+
+    abandoned: list[object] = []
+    orig_abandon = modal_env._abandon_client_flights
+    monkeypatch.setattr(modal_env, "_abandon_client_flights",
+                        lambda loop: (abandoned.append(loop), orig_abandon(loop)))
+
+    class _CountingWorker(modal_env._AsyncWorker):
+        stops = 0
+
+        def stop(self):
+            type(self).stops += 1
+            super().stop()
+
+    monkeypatch.setattr(modal_env, "_AsyncWorker", _CountingWorker)
+
+    with bind_profile_scope(home, hydrate_secrets=False), pytest.raises(RuntimeError) as raised:
+        modal_env.ModalEnvironment(image="python:3.11", persistent_filesystem=True, task_id="task-1")
+
+    assert "this routed profile's MODAL_TOKEN_ID/MODAL_TOKEN_SECRET" in str(raised.value)
+    assert "tk-launch-env" not in str(raised.value)
+    assert isinstance(raised.value.__cause__, _FakeAuthError)
+    assert json.loads(snap_file.read_text()) == {"direct:task-1": "im-snap-1"}
+    assert calls["creates"] == []
+    assert len(abandoned) == 1
+    assert _CountingWorker.stops == 1
+
+
+@pytest.mark.parametrize("fail_at", ["client_build", "lookup"])
+def test_base_image_retry_auth_error_is_diagnosed(modal_sdk, profiles, monkeypatch, fail_at):
+    """If a genuine snapshot-restore failure triggers a base-image retry and that retry hits
+    AuthError (wrapped in _ClientBuildError or from App.lookup), surface the diagnosed error."""
+    from agent.runtime_scope import bind_profile_scope
+
+    class _FakeAuthError(Exception):
+        pass
+
+    modal_env, calls = modal_sdk
+    home = profiles("B")
+    (home / "modal_snapshots.json").write_text(json.dumps({"direct:task-1": "im-bad"}))
+    monkeypatch.setattr(sys.modules["modal"], "exception",
+                        types.SimpleNamespace(AuthError=_FakeAuthError), raising=False)
+
+    def bad_from_id(image_id):
+        raise RuntimeError(f"bad snapshot {image_id}")
+
+    monkeypatch.setattr(sys.modules["modal"].Image, "from_id", bad_from_id)
+
+    if fail_at == "client_build":
+        _fake_from_credentials().failures["ak-B"] = [_FakeAuthError("retry token rejected")]
+        expected_detail = "retry token rejected"
+    else:
+        async def lookup_fail(_name, *, create_if_missing=False, client=None):
+            calls["lookups"].append(getattr(client, "token_id", None))
+            raise _FakeAuthError("lookup token rejected")
+
+        monkeypatch.setattr(sys.modules["modal"].App.lookup, "aio", lookup_fail)
+        expected_detail = "lookup token rejected"
+
+    with bind_profile_scope(home, hydrate_secrets=False), pytest.raises(RuntimeError) as raised:
+        modal_env.ModalEnvironment(image="python:3.11", persistent_filesystem=True, task_id="task-1")
+
+    assert f"Modal authentication failed ({expected_detail})." in str(raised.value)
+    assert "this routed profile's MODAL_TOKEN_ID/MODAL_TOKEN_SECRET" in str(raised.value)
+    assert isinstance(raised.value.__cause__, _FakeAuthError)
     assert calls["creates"] == []
     assert modal_env._client_flights == {}

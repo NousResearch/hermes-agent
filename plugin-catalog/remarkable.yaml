@@ -1,18 +1,14 @@
 name: remarkable
 repo: https://github.com/cygnostik/hermes-plugin-remarkable
-sha: 5f841248b068d49f8a04208bf3471e00acd933f3
-description: >-
-  Unofficial reMarkable cloud transfers, library management, backups, typed text, and bounded native notebook rendering.
-  Disclosure — talks to reMarkable cloud with a device token under ~/.hermes/credentials/remarkable/; remarkable_upload
-  sends model-chosen local PDF/EPUB files to your account; the cloud sidecar (Node 22+) and renderer venv are installed
-  only by the human-run setup commands; USB/SSH off by default.
+sha: 197f93d2b311f985a2ba413efec7a70c4a615766
+description: "Send PDFs to your reMarkable. Bring notebook pages back as images. Search your typed notes, keep a backup of your library and send a book straight to your reading folder. Disclosure — talks to reMarkable cloud with a device token under ~/.hermes/credentials/remarkable/; remarkable_upload sends model-chosen local PDF/EPUB files to your account; the cloud sidecar (Node 22+) and renderer venv are installed only by the human-run setup commands; USB/SSH off by default."
 maintainer: cygnostik
 tier: community
 category: tools
 requires_hermes: ">=0.21.3"
-version: "0.2.0"
+version: "0.2.1"
 docs_url: https://github.com/cygnostik/hermes-plugin-remarkable#readme
-image: https://raw.githubusercontent.com/cygnostik/hermes-plugin-remarkable/5f841248b068d49f8a04208bf3471e00acd933f3/docs/media/remarkable-hermes-catalog.png
+image: https://github.com/cygnostik/hermes-plugin-remarkable/releases/download/v0.2.1/remarkable-hermes-catalog.webp
 platforms: [windows, linux, macos]
 capabilities:
   provides_tools:

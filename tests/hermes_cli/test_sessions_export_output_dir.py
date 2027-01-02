@@ -71,3 +71,21 @@ def test_every_session_gets_its_own_export_file(monkeypatch, tmp_path, fmt):
     assert len(texts) == len(ids)
     for number in range(len(ids)):
         assert sum(f"text number {number}." in text for text in texts) == 1
+
+
+def test_bulk_trace_dash_streams_jsonl_without_writing_files(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with open_persistence(profile_scope()) as store:
+        for sid in ("first", "second"):
+            seed_session(store, sid, "cli")
+            seed_messages(store, sid, {"role": "user", "content": "요약해 줘"})
+            store.sessions.end(sid, "exit")
+    monkeypatch.setattr(sys, "argv", [
+        "hermes", "sessions", "export", "--format", "trace", "--source", "cli", "-",
+    ])
+
+    main_mod.main()
+
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert sorted(row["sessionId"] for row in rows) == ["first", "second"]
+    assert not (tmp_path / "session-exports").exists()

@@ -4621,7 +4621,12 @@ export const en: Translations = {
         gpuMemory: 'GPU memory',
         ram: 'RAM',
         unifiedNote: 'Unified memory — the GPU and system share this pool.',
-        toggle: 'System resources'
+        toggle: 'System resources',
+        infoGpuUtil: 'GPU util',
+        infoGpuUtilMean: 'arithmetic mean across GPUs',
+        infoVram: 'VRAM',
+        infoVramSum: 'sum of physical used/total memory (not pooled inference capacity)',
+        infoMissing: 'missing reading'
       },
       contextUsagePanel: {
         allowance: {

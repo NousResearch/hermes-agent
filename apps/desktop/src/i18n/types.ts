@@ -4054,6 +4054,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         ram: string
         unifiedNote: string
         toggle: string
+        infoGpuUtil: string
+        infoGpuUtilMean: string
+        infoVram: string
+        infoVramSum: string
+        infoMissing: string
       }
       contextUsagePanel: {
         allowance: {

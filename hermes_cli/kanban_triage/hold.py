@@ -81,7 +81,8 @@ def release_loop_park(conn: sqlite3.Connection, task_id: str) -> None:
 
     if is_loop_parked(conn, task_id):
         conn.execute(
-            "UPDATE tasks SET block_kind = NULL, block_recurrences = 0 WHERE id = ?", (task_id,),
+            "UPDATE tasks SET block_kind = NULL, block_recurrences = 0, "
+            "consecutive_failures = 0, last_failure_error = NULL WHERE id = ?", (task_id,),
         )
         _append_event(conn, task_id, "triage_escalation_recovered", None)
 

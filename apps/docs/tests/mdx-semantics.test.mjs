@@ -177,3 +177,20 @@ test('arXiv identifiers keep their colon inside admonition bodies', async () => 
   const html = await render(':::note\n\nLoRA paper: arXiv:2106.09685\n\n:::');
   assert.match(html, /arXiv:2106\.09685/);
 });
+
+test('Japanese pages show Japanese callout labels and fallback Markdown keeps Japanese links', async () => {
+  const jaComponents = { ...components, DefaultCalloutLabel: ({ type }) => calloutLabel(type, 'ja') };
+  assert.match(await render(':::tip\n\n本文。\n\n:::', 'content/ja/user-guide/cli.mdx', jaComponents), /<strong>ヒント<\/strong>/);
+
+  const fallback = await evaluate({
+    path: 'content/en/developer-guide/codebase-ownership.md',
+    value: '[path](/getting-started/learning-path#by-use-case) [canary](/getting-started/updating#canary-nightly-builds) [commands](/developer-guide/contributing#developer-commands)',
+  }, { ...options, ...runtime, format: 'md' });
+  // The last two sections are English-only in the Chinese table; that must not carry over to Japanese.
+  assert.equal(fallback._markdownJa.trim(), [
+    '[path](https://hermesagent.com/docs/ja/getting-started/learning-path#by-use-case)',
+    '[canary](https://hermesagent.com/docs/ja/getting-started/updating#canary-nightly-builds)',
+    '[commands](https://hermesagent.com/docs/ja/developer-guide/contributing#developer-commands)',
+  ].join(' '));
+  assert.match(decodeURIComponent(fallback._markdownZh), /zh-Hans\/getting-started\/learning-path#按使用场景/);
+});

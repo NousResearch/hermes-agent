@@ -3,11 +3,11 @@ import { loader } from 'fumadocs-core/source';
 import { documentSlugs } from './content.mjs';
 import { i18n } from './i18n';
 import { navigation } from './navigation';
-import { DOCS_BASE_PATH, localizedHref } from './urls';
+import { DOCS_BASE_PATH, localizedHref, toLocale } from './urls';
 
 export const source = loader({
   baseUrl: DOCS_BASE_PATH,
-  url: (slugs, locale) => localizedHref(slugs.join('/'), locale === 'zh-Hans' ? locale : 'en'),
+  url: (slugs, locale) => localizedHref(slugs.join('/'), toLocale(locale)),
   source: docs.toFumadocsSource(),
   i18n,
   pageTree: navigation,

@@ -88,6 +88,7 @@ def test_scan_skips_tests_lockfiles_ci_and_translations(tmp_path):
         "skills/x/SKILL.md": "save to /tmp/out\n",
         "apps/docs/content/en/guide.md": "cd /tmp\n",
         "apps/docs/content/zh-Hans/guide.md": "cd /tmp\n",
+        "apps/docs/content/ja/guide.md": "cd /tmp\n",
         "tests/test_a.py": 'X = "/tmp/a"\n',
         "tools/test_inline.py": 'X = "/tmp/a"\n',
         "tools/conftest.py": 'X = "/tmp/a"\n',

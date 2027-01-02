@@ -2,6 +2,9 @@ import { sync, toDocuments } from 'fumadocs-core/search/algolia';
 import { FUMADOCS_INDEX } from '../src/lib/search.ts';
 import { DOCS_BASE_PATH, LOCALES, publicHref, splitLocalePath } from '../src/lib/urls.ts';
 
+/** Marks an English document listed in a translated index. */
+const FALLBACK_SUFFIX = { 'zh-Hans': '（英文）', ja: '（英語）' };
+
 const bytes = (record) => Buffer.byteLength(JSON.stringify(record));
 
 // Split on code points so long translated paragraphs fit Algolia's 10 KB limit.
@@ -23,7 +26,7 @@ export async function searchIndex(source) {
     }
   }
   const documents = await toDocuments(source, { tag: (page) => page.locale });
-  const fallbacks = new Set(pages.filter((page) => page.locale === 'zh-Hans' && page.path.startsWith('en/'))
+  const fallbacks = new Set(pages.filter((page) => page.locale !== 'en' && page.path.startsWith('en/'))
     .map((page) => page.url));
   const localized = documents.map((doc) => {
     const url = publicHref(doc.url).replace(/\/+$/, '');
@@ -32,7 +35,7 @@ export async function searchIndex(source) {
       throw new Error(`Invalid search path for ${doc.tag}: ${url}`);
     }
     const fallback = fallbacks.has(doc.url);
-    return { ...doc, url, _id: url, title: fallback ? `${doc.title}（英文）` : doc.title };
+    return { ...doc, url, _id: url, title: fallback ? `${doc.title}${FALLBACK_SUFFIX[doc.tag]}` : doc.title };
   });
 
   // Capture both operations before allowing the first write, even on a publish run.

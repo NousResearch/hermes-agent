@@ -13,7 +13,7 @@ const DRAWABLE = /^[\x20-\x7e\u00a0-\u00ff\u2013\u2014\u2018\u2019\u201c\u201d\u
 export const drawable = (text: string) => DRAWABLE.test(text);
 
 /** The route segments of a page's card, or undefined when the page keeps the site-wide card: the docs
- * home, every zh-Hans page, and titles the card fonts cannot draw. */
+ * home, every translated page, and titles the card fonts cannot draw. */
 export function pageCardSlug(pageUrl: string, title: string): string[] | undefined {
   const { locale, path } = splitLocalePath(pageUrl);
   if (locale !== 'en' || path === '/' || !drawable(title)) return undefined;

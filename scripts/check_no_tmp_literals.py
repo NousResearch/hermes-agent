@@ -33,8 +33,8 @@ it with ``--print-baseline`` (``--strict-baseline`` turns those advisories into 
 Scope: every first-party ``.py .sh .ts .tsx .js .mjs .cjs .md .mdx .txt .yaml .yml .json .toml``
 file except tests (``tests/``, ``tests-js/``, ``__tests__/``, ``e2e/``, ``test_*.py``,
 ``*.test.ts`` ...), ``evals/``, CI workflows (``.github/`` runs on Linux runners), container
-build files (``Dockerfile*``, ``docker/``), generated lockfiles and the translated docs mirror
-(``apps/docs/content/zh-Hans/``, regenerated from the English source).
+build files (``Dockerfile*``, ``docker/``), generated lockfiles and the translated docs mirrors
+(``apps/docs/content/zh-Hans/`` and ``ja/``, which follow the English source).
 
 Run: python scripts/check_no_tmp_literals.py [--all] [--print-baseline] [paths...]
   --all              ignore ``_BASELINE`` and report every hit (burn-down view)
@@ -70,11 +70,12 @@ SKIP_DIRS = {
 }
 # Pruned only directly under the repo root.
 ROOT_SKIP_DIRS = {".github"}
-# Pruned as repo-relative paths. The zh-Hans content is regenerated from the
+# Pruned as repo-relative paths. The translated content follows the
 # English source; the docs app's Next export/cache dirs only exist after a
 # local build ("build"/"dist" names are pruned above already).
 SKIP_REL_DIRS = {
     Path("apps/docs/content/zh-Hans"),
+    Path("apps/docs/content/ja"),
     Path("apps/docs/out"),
     Path("apps/docs/.next"),
 }

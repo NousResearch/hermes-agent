@@ -4,17 +4,18 @@ import {
   DocsPage, DocsBody, DocsTitle, EditOnGitHub, MarkdownCopyButton, PageLastUpdate, ViewOptionsPopover,
 } from 'fumadocs-ui/layouts/docs/page';
 import { source } from '@/lib/source';
-import { canonicalUrl, type Locale } from '@/lib/urls';
+import { canonicalUrl, LOCALES, type Locale } from '@/lib/urls';
 import { documentPageMetadata } from '@/lib/document-metadata';
 import { getMDXComponents } from '@/mdx-components';
+
+const OPEN_IN_AI: Record<Locale, string> = { en: 'Open in AI', 'zh-Hans': '在 AI 中打开', ja: 'AI で開く' };
 
 export function documentMetadata(slugs: string[] | undefined, locale: Locale): Metadata {
   const page = source.getPage(slugs, locale);
   if (!page) notFound();
-  return documentPageMetadata(page, {
-    en: source.getPage(page.slugs, 'en'),
-    'zh-Hans': source.getPage(page.slugs, 'zh-Hans'),
-  });
+  return documentPageMetadata(page, Object.fromEntries(
+    LOCALES.map((language) => [language, source.getPage(page.slugs, language)]),
+  ));
 }
 
 export async function DocumentPage({ slugs, locale }: { slugs?: string[]; locale: Locale }) {
@@ -31,7 +32,7 @@ export async function DocumentPage({ slugs, locale }: { slugs?: string[]; locale
       <div className="flex flex-wrap items-center gap-2">
         <MarkdownCopyButton markdownUrl={markdownUrl} />
         <ViewOptionsPopover markdownUrl={markdownUrl} pageUrl={pageUrl}>
-          {locale === 'zh-Hans' ? '在 AI 中打开' : 'Open in AI'}
+          {OPEN_IN_AI[locale]}
         </ViewOptionsPopover>
       </div>
       {!page.data.hasH1 && !page.data.hide_title && <DocsTitle>{page.data.title}</DocsTitle>}

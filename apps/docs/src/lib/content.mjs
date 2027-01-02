@@ -2,6 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { documentDescription } from './document-description.mjs';
+import { LOCALES } from './urls.ts';
 
 /** Frontmatter and visible headings have separate ownership. */
 export function documentMetadata(text, filename) {
@@ -80,7 +81,7 @@ export function resolveDocumentLink(sourceFile, href, contentDir) {
   if (kind === 'page' && pathPart.startsWith('/')) return href;
   const relativeSource = path.relative(contentDir, sourceFile).split(path.sep).join('/');
   const [locale, ...segments] = relativeSource.split('/');
-  if (!['en', 'zh-Hans'].includes(locale)) throw new Error(`Document outside content locales: ${sourceFile}`);
+  if (!LOCALES.includes(locale)) throw new Error(`Document outside content locales: ${sourceFile}`);
   let target;
   try {
     const decoded = decodeURI(pathPart);

@@ -5,7 +5,7 @@ export type FragmentTranslations = Record<string, Record<string, string | null>>
 /** Translate only verified section pairs; null retains the exact English target. */
 export function documentHref(href: string, locale: Locale, pathname: string, translations: FragmentTranslations): string {
   const localized = localizedHref(href, locale);
-  if (locale !== 'zh-Hans' || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) return localized;
+  if (locale === 'en' || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) return localized;
   const hashAt = href.indexOf('#');
   if (hashAt === -1) return localized;
   const before = href.slice(0, hashAt);

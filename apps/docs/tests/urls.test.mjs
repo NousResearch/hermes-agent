@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { localizedHref, publicHref, canonicalUrl, splitLocalePath } from '../src/lib/urls.ts';
+import { localizedHref, publicHref, canonicalUrl, splitLocalePath, toLocale } from '../src/lib/urls.ts';
 
 test('framework links include the docs mount and one locale', () => {
   assert.equal(localizedHref('/getting-started/quickstart', 'en'), '/docs/getting-started/quickstart');
@@ -32,4 +32,14 @@ test('locale parsing respects path segments, queries and the base path', () => {
   assert.deepEqual(splitLocalePath('/docs/zh-Hans/user-guide/cli?x=1#setup'), { locale: 'zh-Hans', path: '/user-guide/cli?x=1#setup' });
   assert.deepEqual(splitLocalePath('/docs/zh-Hans-extra'), { locale: 'en', path: '/zh-Hans-extra' });
   assert.deepEqual(splitLocalePath('/docs'), { locale: 'en', path: '/' });
+});
+
+test('Japanese is a registered locale and switches cleanly with the others', () => {
+  assert.deepEqual(splitLocalePath('/docs/ja/user-guide/cli#setup'), { locale: 'ja', path: '/user-guide/cli#setup' });
+  assert.deepEqual(splitLocalePath('/docs/ja'), { locale: 'ja', path: '/' });
+  assert.deepEqual(splitLocalePath('/docs/java'), { locale: 'en', path: '/java' });
+  assert.equal(localizedHref('/docs/zh-Hans/user-guide/cli', 'ja'), '/docs/ja/user-guide/cli');
+  assert.equal(localizedHref('/docs/ja', 'en'), '/docs');
+  assert.equal(toLocale('ja'), 'ja');
+  assert.equal(toLocale('ko'), 'en');
 });

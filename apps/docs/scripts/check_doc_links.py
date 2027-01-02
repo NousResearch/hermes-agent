@@ -18,7 +18,7 @@ Exempt, in both modes:
   `/llms*.txt`, `/api/...` (static assets).
 
 Usage:
-    python3 apps/docs/scripts/check_doc_links.py            # lint EN + zh-Hans
+    python3 apps/docs/scripts/check_doc_links.py            # lint EN + translations
     python3 apps/docs/scripts/check_doc_links.py --fix      # rewrite in place
 """
 
@@ -34,6 +34,7 @@ from pathlib import Path
 WEBSITE = Path(__file__).resolve().parents[1]
 EN_DOCS = WEBSITE / "content" / "en"
 ZH_DOCS = WEBSITE / "content" / "zh-Hans"
+JA_DOCS = WEBSITE / "content" / "ja"
 
 # Written by generate-skill-docs.py; edit the generator, never these outputs.
 GENERATED_PREFIXES = ("user-guide/skills/bundled/", "user-guide/skills/optional/")
@@ -100,7 +101,7 @@ def normalize_route(target: str) -> tuple[str, str]:
 def relative_link(source: Path, source_root: Path, target: Path, target_root: Path) -> str:
     """Path from `source` to `target`, expressed inside the source's own tree.
 
-    zh-Hans pages fall back to the EN file when no translation exists; the
+    Translated pages fall back to the EN file when no translation exists; the
     relative path is computed as if the target sat in the same tree, which is
     how both the site (locale content paths) and GitHub (EN files) resolve it.
     """
@@ -177,11 +178,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="also process generator outputs (only for a one-off migration; the generator owns them)",
     )
-    parser.add_argument("--en-only", action="store_true", help="skip the zh-Hans mirror")
+    parser.add_argument("--en-only", action="store_true", help="skip the translated mirrors")
     args = parser.parse_args(argv)
 
     en_routes = route_map(EN_DOCS)
-    trees = [EN_DOCS] if args.en_only or not ZH_DOCS.exists() else [EN_DOCS, ZH_DOCS]
+    trees = [EN_DOCS, *([] if args.en_only else [tree for tree in (ZH_DOCS, JA_DOCS) if tree.exists()])]
     all_findings: list[str] = []
     all_unresolved: list[str] = []
     rewritten = 0

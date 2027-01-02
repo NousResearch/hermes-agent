@@ -57,9 +57,9 @@ const localized = [
 const aliases = [
   ['/docs/:path*/index.html', '/docs/:path*'],
   ['/docs/ko/:rest*', '/docs/:rest*'],
-  ['/docs/:lang(zh-Hans)?/user-guide/skills/bundled/media/media-spotify', '/marketplace/spotify'],
-  ['/docs/:lang(zh-Hans)?/user-guide/skills/bundled/yuanbao/yuanbao-yuanbao', '/marketplace/yuanbao'],
-  ['/docs/:lang(zh-Hans)?/user-guide/skills/optional/mlops/mlops-qdrant', '/marketplace/qdrant'],
+  ['/docs/:lang(zh-Hans|ja)?/user-guide/skills/bundled/media/media-spotify', '/marketplace/spotify'],
+  ['/docs/:lang(zh-Hans|ja)?/user-guide/skills/bundled/yuanbao/yuanbao-yuanbao', '/marketplace/yuanbao'],
+  ['/docs/:lang(zh-Hans|ja)?/user-guide/skills/optional/mlops/mlops-qdrant', '/marketplace/qdrant'],
   ['/docs/user-guide/free-tier', '/docs/integrations/nous-portal'],
   ['/docs/user-guide/skills/docx', '/docs/user-guide/skills/bundled/productivity/productivity-microsoft-office'],
   ['/docs/user-guide/skills/notion', '/marketplace/skills/hermes-optional/productivity/notion'],
@@ -78,7 +78,7 @@ const aliases = [
   ['/docs/user-guide/skills/:old(bundled|optional)/productivity/productivity-notion', '/marketplace/skills/hermes-optional/productivity/notion'],
   ['/docs/zh-Hans/user-guide/skills/bundled/productivity/productivity-notion', '/docs/zh-Hans/integrations'],
   ['/docs/user-guide/skills/optional/productivity/productivity-shopify', '/marketplace/skills/hermes-optional/productivity/shopify'],
-  ['/docs/:lang(zh-Hans)?/user-guide/skills/bundled/productivity/productivity-airtable', '/marketplace/skills/hermes-optional/productivity/airtable'],
+  ['/docs/:lang(zh-Hans|ja)?/user-guide/skills/bundled/productivity/productivity-airtable', '/marketplace/skills/hermes-optional/productivity/airtable'],
   ['/docs/architecture', '/docs/developer-guide/architecture'],
   ['/docs/cli', '/docs/user-guide/cli'],
   ['/docs/:old(concepts/skills|core-concepts/skills|skill-system)', '/docs/user-guide/features/skills'],
@@ -118,6 +118,7 @@ const aliases = [
   ['/docs/web-dashboard', '/docs/user-guide/features/web-dashboard'],
   ['/docs/which-file-does-what', '/docs/user-guide/which-file-does-what'],
   ['/docs/zh-Hans/:old(index|zh-Hans)', '/docs/zh-Hans'],
+  ['/docs/ja/:old(index|ja)', '/docs/ja'],
   ['/docs/user-guide/skills/optional/mlops/mlops-evaluation-weights-and-biases', '/docs/reference/optional-skills-catalog'],
   ['/docs/user-guide/skills/optional/mlops/mlops-llava', '/docs/reference/optional-skills-catalog'],
   ['/docs/user-guide/skills/optional/productivity/productivity-airtable', '/marketplace/skills/hermes-optional/productivity/airtable'],
@@ -125,28 +126,28 @@ const aliases = [
   ['/docs/zh-Hans/user-guide/skills/optional/autonomous-ai-agents/autonomous-ai-agents-honcho', '/docs/zh-Hans/user-guide/features/honcho'],
   ['/docs/zh-Hans/user-guide/skills/optional/productivity/productivity-notion', '/docs/zh-Hans/integrations'],
   ['/docs/zh-Hans/user-guide/skills/optional/yuanbao/yuanbao-yuanbao', '/docs/zh-Hans/user-guide/messaging/yuanbao'],
-  ['/docs/:lang(zh-Hans)?/plugins/:old(by/410979729|by/chris-yyau|by/dxmt|by/pidgeon-ai|dxmt|ember-radar|follow-through|machine-library|skill-integrity)', '/marketplace'],
-  ['/docs/:lang(zh-Hans)?/plugins/by/electricsheephq', '/marketplace/by/100yenadmin'],
-  ['/docs/:lang(zh-Hans)?/plugins/by/mr-3mm3', '/marketplace/by/hermes-monitor-contributors-independent-of-nous-research'],
-  ['/docs/:lang(zh-Hans)?/plugins/by/topoteretes', '/marketplace/by/cognee'],
-  ['/docs/:lang(zh-Hans)?/plugins/gemini-live-bridge', '/marketplace/livetalk'],
-  ['/docs/:lang(zh-Hans)?/plugins/unibaseio-membase', '/marketplace/membase-ai'],
-  ['/docs/:lang(zh-Hans)?/plugins/web-oxylabs', '/marketplace/oxylabs-web-api'],
+  ['/docs/:lang(zh-Hans|ja)?/plugins/:old(by/410979729|by/chris-yyau|by/dxmt|by/pidgeon-ai|dxmt|ember-radar|follow-through|machine-library|skill-integrity)', '/marketplace'],
+  ['/docs/:lang(zh-Hans|ja)?/plugins/by/electricsheephq', '/marketplace/by/100yenadmin'],
+  ['/docs/:lang(zh-Hans|ja)?/plugins/by/mr-3mm3', '/marketplace/by/hermes-monitor-contributors-independent-of-nous-research'],
+  ['/docs/:lang(zh-Hans|ja)?/plugins/by/topoteretes', '/marketplace/by/cognee'],
+  ['/docs/:lang(zh-Hans|ja)?/plugins/gemini-live-bridge', '/marketplace/livetalk'],
+  ['/docs/:lang(zh-Hans|ja)?/plugins/unibaseio-membase', '/marketplace/membase-ai'],
+  ['/docs/:lang(zh-Hans|ja)?/plugins/web-oxylabs', '/marketplace/oxylabs-web-api'],
 ];
 
 const marketplace = [
-  { source: '/docs/:lang(zh-Hans)?/skills', destination: '/marketplace?kind=skills&q=:skill',
+  { source: '/docs/:lang(zh-Hans|ja)?/skills', destination: '/marketplace?kind=skills&q=:skill',
     has: [{ type: 'query', key: 'skill', value: '(?<skill>.+)' }] },
-  { source: '/docs/:lang(zh-Hans)?/skills', destination: '/marketplace?kind=skills' },
-  { source: '/docs/:lang(zh-Hans)?/plugins/by/:author', destination: '/marketplace/by/:author' },
-  { source: '/docs/:lang(zh-Hans)?/plugins', destination: '/marketplace?kind=plugins' },
-  { source: '/docs/:lang(zh-Hans)?/plugins/:name', destination: '/marketplace/:name' },
+  { source: '/docs/:lang(zh-Hans|ja)?/skills', destination: '/marketplace?kind=skills' },
+  { source: '/docs/:lang(zh-Hans|ja)?/plugins/by/:author', destination: '/marketplace/by/:author' },
+  { source: '/docs/:lang(zh-Hans|ja)?/plugins', destination: '/marketplace?kind=plugins' },
+  { source: '/docs/:lang(zh-Hans|ja)?/plugins/:name', destination: '/marketplace/:name' },
 ];
 
 export async function redirects() {
   return [
     ...aliases.map(([source, destination]) => ({ source, destination, statusCode: 301 })),
-    ...['/docs', '/docs/zh-Hans'].flatMap((prefix) => localized.map(([from, to]) => ({
+    ...['/docs', '/docs/zh-Hans', '/docs/ja'].flatMap((prefix) => localized.map(([from, to]) => ({
       source: prefix + from, destination: prefix + to, statusCode: 301,
     }))),
     ...marketplace.map((route) => ({ ...route, permanent: true, missing: [{ type: 'query', key: 'embed' }] })),

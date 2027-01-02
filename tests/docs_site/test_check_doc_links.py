@@ -39,6 +39,7 @@ def test_fix_rewrites_route_to_relative_path_keeping_anchor(checker, tmp_path, m
     )
     monkeypatch.setattr(checker, "EN_DOCS", docs)
     monkeypatch.setattr(checker, "ZH_DOCS", tmp_path / "missing")
+    monkeypatch.setattr(checker, "JA_DOCS", tmp_path / "missing")
 
     assert checker.main([]) == 1
     assert checker.main(["--fix"]) == 0
@@ -54,3 +55,20 @@ def test_fix_rewrites_route_to_relative_path_keeping_anchor(checker, tmp_path, m
     src.write_text("[Gone](/user-guide/nope)\n", encoding="utf-8")
     assert checker.main(["--fix"]) == 1
     assert src.read_text(encoding="utf-8") == "[Gone](/user-guide/nope)\n"
+
+
+def test_japanese_mirror_is_checked_and_falls_back_to_english(checker, tmp_path, monkeypatch):
+    en, ja = tmp_path / "en", tmp_path / "ja"
+    for tree in (en, ja):
+        (tree / "guides").mkdir(parents=True)
+    (en / "guides" / "tips.md").write_text("# Tips\n", encoding="utf-8")
+    src = ja / "guides" / "start.md"
+    src.write_text("[ヒント](/docs/guides/tips#first)\n", encoding="utf-8")
+    monkeypatch.setattr(checker, "EN_DOCS", en)
+    monkeypatch.setattr(checker, "ZH_DOCS", tmp_path / "missing")
+    monkeypatch.setattr(checker, "JA_DOCS", ja)
+
+    assert checker.main(["--en-only"]) == 0
+    assert checker.main([]) == 1
+    assert checker.main(["--fix"]) == 0
+    assert src.read_text(encoding="utf-8") == "[ヒント](./tips.md#first)\n"

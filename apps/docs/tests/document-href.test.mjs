@@ -3,7 +3,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolveDocumentLink } from '../src/lib/content.mjs';
 import { documentHref } from '../src/lib/document-href.ts';
-import fragmentTranslations from '../src/lib/fragment-translations.json' with { type: 'json' };
+import { fragmentTranslations as tables } from '../src/lib/fragment-translations.ts';
+
+const fragmentTranslations = tables['zh-Hans'];
 
 const translations = {
   '/guide': { install: '安装', advanced: null },
@@ -48,4 +50,24 @@ test('ordinary pages, unknown fragments, explicit IDs and external links keep th
   assert.equal(documentHref('https://elsewhere.test/guide#install', 'zh-Hans', '/docs/start/', translations), 'https://elsewhere.test/guide#install');
   assert.equal(documentHref('mailto:docs@example.com', 'zh-Hans', '/docs/start/', translations), 'mailto:docs@example.com');
   assert.equal(documentHref('/guide#%zz', 'zh-Hans', '/docs/start/', translations), '/docs/zh-Hans/guide#%zz');
+});
+
+test('Japanese fragment links keep the shared English ID and send missing sections to English', () => {
+  const japanese = { '/guide': { advanced: null } };
+  assert.equal(documentHref('/guide?mode=1#install', 'ja', '/docs/start/', japanese), '/docs/ja/guide?mode=1#install');
+  assert.equal(documentHref('#install', 'ja', '/docs/ja/guide/', japanese), '#install');
+  assert.equal(documentHref('/guide?mode=1#advanced', 'ja', '/docs/start/', japanese), '/docs/guide?mode=1#advanced');
+  assert.equal(documentHref('#advanced', 'ja', '/docs/ja/guide/', japanese), '/docs/guide#advanced');
+  // English source shown at a ja fallback URL follows the same rule.
+  assert.equal(documentHref('/guide#advanced', 'ja', '/docs/ja/en-only/', japanese), '/docs/guide#advanced');
+});
+
+test('an English fallback page links to the Japanese table, not the Chinese one', () => {
+  const contentDir = fileURLToPath(new URL('../content/', import.meta.url));
+  const source = fileURLToPath(new URL('../content/en/user-guide/desktop.md', import.meta.url));
+  const resolved = resolveDocumentLink(source, '../getting-started/updating.md#canary-nightly-builds', contentDir);
+  assert.equal(documentHref(resolved, 'ja', '/docs/ja/user-guide/desktop/', tables.ja),
+    '/docs/ja/getting-started/updating#canary-nightly-builds');
+  assert.equal(documentHref('/getting-started/learning-path#by-use-case', 'ja', '/docs/ja/', tables.ja),
+    '/docs/ja/getting-started/learning-path#by-use-case');
 });

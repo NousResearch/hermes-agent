@@ -33,7 +33,7 @@ import { SECTION_NAMES, sectionMode } from '../domain/details.js'
 import { hasPasteChip } from '../domain/pasteExpand.js'
 import { composeTabTitle, fmtProjectCwdBranch, shortCwd } from '../domain/paths.js'
 import { type GatewayClient } from '../gatewayClient.js'
-import { useGitBranch } from '../hooks/useGitBranch.js'
+import { shouldPollGitBranch, useGitBranch } from '../hooks/useGitBranch.js'
 import { pruneVirtualHeightCache, useVirtualHistory } from '../hooks/useVirtualHistory.js'
 import { t } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
@@ -1569,7 +1569,9 @@ export function useMainApp(gw: GatewayClient) {
   const appProgress = useMemo(() => ({ showProgressArea }), [showProgressArea])
 
   const cwd = ui.info?.cwd || process.env.HERMES_CWD || process.cwd()
-  const gitBranch = useGitBranch(cwd)
+  const sessionTitle = ui.sid ? ui.sessionTitle : ''
+  const branchIsVisible = shouldPollGitBranch(ui.statusBar, sessionTitle, ui.statusBarFields)
+  const gitBranch = useGitBranch(cwd, branchIsVisible)
 
   const appStatus = useMemo(
     () => ({
@@ -1580,7 +1582,7 @@ export function useMainApp(gw: GatewayClient) {
       goodVibesTick,
       lastTurnEndedAt: ui.sid ? lastTurnEndedAt : null,
       sessionStartedAt: ui.sid ? sessionStartedAt : null,
-      sessionTitle: ui.sid ? ui.sessionTitle : '',
+      sessionTitle,
       showStickyPrompt: !!stickyPrompt,
       statusColor: statusColorOf(ui.status, ui.theme.color),
       stickyPrompt,
@@ -1600,6 +1602,7 @@ export function useMainApp(gw: GatewayClient) {
       i18n,
       lastTurnEndedAt,
       sessionStartedAt,
+      sessionTitle,
       stickyPrompt,
       turnStartedAt,
       ui,

@@ -208,7 +208,8 @@ def _resolve_stt_client_config() -> dict[str, Any]:
 # ── TTS ──
 def _resolve_tts_client_config() -> dict[str, Any]:
     from tools import tts_tool as tts
-    from speech.synthesis import openai_compatible as tts_tool_openai, openai_realtime, providers as tts_tool_providers
+    from speech.synthesis import (
+        elevenlabs_voices, openai_compatible as tts_tool_openai, openai_realtime, providers as tts_tool_providers)
 
     tts_config = tts._load_tts_config()
     provider = tts._get_provider(tts_config)
@@ -258,10 +259,11 @@ def _resolve_tts_client_config() -> dict[str, Any]:
         if not api_key:
             return _relay("no credentials")
         el = _section(tts_config, "elevenlabs")
+        voice = el.get("voice_id") or tts_tool_providers.DEFAULT_ELEVENLABS_VOICE_ID
         return _direct(TTS_WIRE_ELEVENLABS, "elevenlabs",
                        str(el.get("base_url") or "https://api.elevenlabs.io/v1").rstrip("/"),
                        api_key, el.get("model_id") or tts_tool_providers.DEFAULT_ELEVENLABS_MODEL_ID,
-                       voice=el.get("voice_id") or tts_tool_providers.DEFAULT_ELEVENLABS_VOICE_ID, speed=None,
+                       voice=voice, voice_stand_in=elevenlabs_voices.EXPIRED_VOICE_STAND_INS.get(voice), speed=None,
                        min_len=min_len)
     if provider == "deepinfra":
         api_key = tts._resolve_provider_key("DEEPINFRA_API_KEY", "deepinfra")

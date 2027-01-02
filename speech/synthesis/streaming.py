@@ -22,7 +22,7 @@ from agent.think_scrubber import THINK_TAG_NAMES
 from speech.elevenlabs_error import elevenlabs_api_failure
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, resolve_openai_audio_api_key
 from tools.tts_tool import _get_provider, _load_tts_config
-from speech.synthesis import nous_speech, openai_realtime
+from speech.synthesis import elevenlabs_voices, nous_speech, openai_realtime
 from speech.synthesis.openai_compatible import (
     DEFAULT_OPENAI_MODEL, MANAGED_OPENAI_TTS_MODELS, _has_openai_audio_backend, _openai_extra_body,
     _resolve_openai_audio_client_config, default_openai_voice, openai_tts_instructions)
@@ -249,15 +249,16 @@ class ElevenLabsStreamer(StreamingTTSProvider):
         from speech.synthesis.providers import (
             DEFAULT_ELEVENLABS_STREAMING_MODEL_ID, DEFAULT_ELEVENLABS_VOICE_ID, _elevenlabs_environment_kwargs,
             elevenlabs_context)
-        client = _import_elevenlabs()(
-            api_key=_resolve_key("ELEVENLABS_API_KEY", "elevenlabs"), **_elevenlabs_environment_kwargs(self.section),
-        )
+        api_key = _resolve_key("ELEVENLABS_API_KEY", "elevenlabs")
+        client = _import_elevenlabs()(api_key=api_key, **_elevenlabs_environment_kwargs(self.section))
         model_id = self.section.get("streaming_model_id",
                                     self.section.get("model_id", DEFAULT_ELEVENLABS_STREAMING_MODEL_ID))
         try:
-            yield from client.text_to_speech.convert(
-                text=text, voice_id=self.section.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),
-                model_id=model_id, **elevenlabs_context(model_id, self.previous_text), output_format="pcm_24000")
+            yield from elevenlabs_voices.speak(
+                lambda voice_id: client.text_to_speech.convert(
+                    text=text, voice_id=voice_id, model_id=model_id,
+                    **elevenlabs_context(model_id, self.previous_text), output_format="pcm_24000"),
+                api_key, self.section.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID))
         except Exception as exc:
             raise elevenlabs_api_failure("ElevenLabs TTS", exc) from exc
 

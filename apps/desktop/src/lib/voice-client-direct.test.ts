@@ -645,6 +645,34 @@ describe('synthesizeSpeechClientDirect', () => {
     expect((init.headers as Record<string, string>)['xi-api-key']).toBe('sk_tts')
   })
 
+  it('speaks every sentence in the replacement once ElevenLabs refuses an expired voice', async () => {
+    const asked: string[] = []
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const voice = url.split('/').pop() ?? ''
+        asked.push(voice)
+
+        return voice === 'expired'
+          ? new Response(JSON.stringify({ detail: { code: 'voice_not_found', message: 'A voice was not found.' } }), {
+              status: 404
+            })
+          : new Response(new ArrayBuffer(4), { status: 200 })
+      })
+    )
+
+    const elevenlabs = { ...openaiTts, wire: 'elevenlabs-tts' as const, provider: 'elevenlabs', voice: 'expired' }
+    const tts: DirectTtsConfig = { ...elevenlabs, voice_stand_in: 'replacement' }
+
+    // Two sentences are in flight at once, as the playback look-ahead does.
+    await Promise.all([synthesizeSpeechClientDirect(tts, 'One.'), synthesizeSpeechClientDirect(tts, 'Two.')])
+    await synthesizeSpeechClientDirect(tts, 'Three.')
+    expect(asked).toEqual(['expired', 'expired', 'replacement', 'replacement', 'replacement'])
+
+    await expect(synthesizeSpeechClientDirect({ ...elevenlabs, voice_stand_in: null }, 'Hi.')).rejects.toThrow(/404/)
+  })
+
   it('gives up on a provider that never answers after 60 s instead of speaking forever', async () => {
     vi.useFakeTimers()
 

@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 from speech.elevenlabs_error import elevenlabs_api_failure
+from speech.synthesis import elevenlabs_voices
 from speech.synthesis.delivery import _origin, _section, _wrap_pcm_as_wav, _write_wav_bytes_as
 from hermes_cli.version_info import hermes_user_agent
 
@@ -232,10 +233,11 @@ def _generate_elevenlabs(
     client = _origin()._import_elevenlabs()(api_key=api_key, **_elevenlabs_environment_kwargs(el_config))
     model_id = el_config.get("model_id", DEFAULT_ELEVENLABS_MODEL_ID)
     try:
-        audio_generator = client.text_to_speech.convert(
-            text=text, voice_id=el_config.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),
-            model_id=model_id, **elevenlabs_context(model_id, previous_text),
-            output_format="opus_48000_64" if output_path.endswith(".ogg") else "mp3_44100_128")
+        audio_generator = elevenlabs_voices.speak(
+            lambda voice_id: client.text_to_speech.convert(
+                text=text, voice_id=voice_id, model_id=model_id, **elevenlabs_context(model_id, previous_text),
+                output_format="opus_48000_64" if output_path.endswith(".ogg") else "mp3_44100_128"),
+            api_key, el_config.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID))
         with open(output_path, "wb") as f:
             f.writelines(audio_generator)  # the SDK raises its ApiError on the first chunk
     except Exception as exc:

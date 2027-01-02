@@ -1388,6 +1388,7 @@ def _read_referenced_script(
 
 def _read_referenced_script_checked(
     path: Path, *, max_bytes: Optional[int] = None, budget: Optional[_LifecycleScanBudget] = None,
+    allow_nul_free_magic_text: bool = False,
 ) -> tuple[Optional[str], bool, Optional[str]]:
     """``(text, unsafe, reason)``. Cloud paths and live SQLite paths are refused without being
     opened; missing paths and directories are nothing to scan; anything else is read by a reader
@@ -1411,7 +1412,9 @@ def _read_referenced_script_checked(
         return None, False, None  # Invalid paths (including embedded NULs) are not scripts.
     if metadata is not None and stat.S_ISDIR(metadata.st_mode):
         return None, False, None
-    return _read_referenced_script_isolated(path, max_bytes=max_bytes, budget=budget)
+    return _read_referenced_script_isolated(
+        path, max_bytes=max_bytes, budget=budget, allow_nul_free_magic_text=allow_nul_free_magic_text,
+    )
 
 
 def _reader_failed(budget: Optional[_LifecycleScanBudget], reason: str) -> tuple[None, bool, str]:
@@ -1423,6 +1426,7 @@ def _reader_failed(budget: Optional[_LifecycleScanBudget], reason: str) -> tuple
 
 def _read_referenced_script_isolated(
     path: Path, *, max_bytes: Optional[int] = None, budget: Optional[_LifecycleScanBudget] = None,
+    allow_nul_free_magic_text: bool = False,
 ) -> tuple[Optional[str], bool, Optional[str]]:
     """Read *path* in a reader process (``cron/script_reader.py``). A point-in-time registry check
     is not enough for an in-process open/read/close: a connection opened during the read would lose
@@ -1433,8 +1437,12 @@ def _read_referenced_script_isolated(
 
     timed_out = f"`{path}` could not be read within the {_WORKER_TIMEOUT_S:g} s scan time limit"
     try:
+        byte_limit = _capped_read_limit(max_bytes)
+        argv = _reader_argv(path, byte_limit)
+        if allow_nul_free_magic_text:
+            argv.append("--allow-nul-free-magic-text")
         result = bounded_probe_run(
-            _reader_argv(path, _capped_read_limit(max_bytes)), timeout=_WORKER_TIMEOUT_S, text=False,
+            argv, timeout=_WORKER_TIMEOUT_S, text=False,
             # A pipe, never the null device: `bash /dev/stdin < x.sh` names the shell's stdin, and the
             # reader would open its own instead. A pipe is refused; /dev/null would pass as empty.
             input=b"", raise_on_spawn_failure=True,
@@ -1449,7 +1457,8 @@ def _read_referenced_script_isolated(
     if not output.endswith(script_reader.END):
         return _reader_failed(budget, f"`{path}` could not be checked: the guard's reader process failed")
     tag, payload = output[:1], output[1:-1]
-    if tag == script_reader.TEXT:
+    # Accept only one complete text frame within the requested raw byte cap.
+    if tag == script_reader.TEXT and len(payload) <= byte_limit and script_reader.END not in payload:
         return payload.decode("utf-8", errors="replace"), False, None
     if tag == script_reader.SKIP and not payload:
         return None, False, None
@@ -1496,7 +1505,7 @@ def _read_script_for_scanning(script_path: str) -> tuple[str, Optional[str]]:
 
 def _read_walk_candidate(
     script_path: Path, candidate_executed: bool, budget: _LifecycleScanBudget,
-    read_remote_script: Optional[_ReadRemoteScriptFn], depth: int,
+    read_remote_script: Optional[_ReadRemoteScriptFn], depth: int, allow_nul_free_magic_text: bool,
 ) -> tuple[Optional[str], Optional[bool]]:
     """``(text, stop)`` for one walk candidate. *stop* None: use *text* (None = nothing to scan);
     True/False: the walk's verdict on a refusal or exhausted budget (False ends the mention walk)."""
@@ -1508,7 +1517,9 @@ def _read_walk_candidate(
     # remainder fails closed exactly like an oversized one.
     failed_before = budget.failed_reads
     script_text, unsafe, reason = _read_referenced_script_checked(
-        script_path, max_bytes=budget.bytes_remaining, budget=budget)
+        script_path, max_bytes=budget.bytes_remaining, budget=budget,
+        allow_nul_free_magic_text=allow_nul_free_magic_text,
+    )
     if unsafe:
         if _unsafe_read_refuses(budget, failed_before, candidate_executed):
             return None, _refuse_unreadable(budget, script_path, reason or f"`{script_path}` could not be read")
@@ -1564,6 +1575,7 @@ def _contains_unsafe_gateway_action(
     read_remote_script: Optional[_ReadRemoteScriptFn] = None, executed: bool = True,
     written: Optional[dict[Path, list[str]]] = None, charge: bool = True,
     gateway_pid: Optional[int] = None, soft_refs: bool = False, rescan: bool = False,
+    allow_nul_free_magic_text: bool = False,
 ) -> bool:
     """``executed=False`` means *command* is the content of a file that is only MENTIONED in inert
     (masked) text: it is still scanned for a literal lifecycle command, but "could not scan" (budget,
@@ -1591,6 +1603,7 @@ def _contains_unsafe_gateway_action(
             text, cwd=cwd, depth=depth + 1, visited=visited, budget=budget,
             read_remote_script=read_remote_script, executed=executed, written=written,
             charge=charge, gateway_pid=gateway_pid, soft_refs=soft_refs, rescan=rescan,
+            allow_nul_free_magic_text=allow_nul_free_magic_text,
         )
 
     if _direct_lifecycle_scan(command) or (
@@ -1650,7 +1663,8 @@ def _contains_unsafe_gateway_action(
         rescan = script_text is not None
         if not rescan:
             script_text, stop = _read_walk_candidate(
-                script_path, candidate_executed, budget, read_remote_script, depth)
+                script_path, candidate_executed, budget, read_remote_script, depth, allow_nul_free_magic_text,
+            )
             if stop is not None:
                 if stop:
                     return True
@@ -1680,12 +1694,14 @@ def _contains_unsafe_gateway_action(
 def scan_gateway_lifecycle(
     command: str, *, cwd: Optional[str] = None,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None,
-    gateway_pid: Optional[int] = None,
+    gateway_pid: Optional[int] = None, allow_nul_free_magic_text: bool = False,
 ) -> tuple[bool, Optional[str]]:
     """``(unsafe, refusal)``: *refusal* names a non-lifecycle reason the walk failed closed (budget,
     size, device, live SQLite, cloud, read time limit) so callers can tell the model; ``None`` when the verdict is a
     real lifecycle command or the command is allowed. *gateway_pid* additionally refuses executed
     literal-PID kills of that process; pass it only when the command runs in this PID namespace.
+    The local terminal sets *allow_nul_free_magic_text* to scan text like ``MZ=1`` that bash runs
+    despite the binary prefix. Cron keeps the default of skipping known binary signatures.
 
     Total by construction: never raises. Direct scans are pure string ops; the referenced-script
     walk (filesystem, remote backends, shlex on decoded bytes) is best-effort defense-in-depth — an
@@ -1701,6 +1717,7 @@ def scan_gateway_lifecycle(
         unsafe = _contains_unsafe_gateway_action(
             command, cwd=cwd, depth=0, visited={}, budget=budget,
             read_remote_script=read_remote_script, gateway_pid=gateway_pid,
+            allow_nul_free_magic_text=allow_nul_free_magic_text,
         )
         return unsafe, budget.refusal if unsafe else None
     except Exception:

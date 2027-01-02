@@ -639,7 +639,9 @@ def test_cached_nvidia_gpu_query_failure_is_cached(monkeypatch):
 
 
 def test_cached_nvidia_gpu_query_keeps_every_adapter(monkeypatch):
-    """A second card is listed, and still cannot replace GPU 0's budget identity."""
+    """A second card is listed, and still cannot replace GPU 0's budget identity.
+    A third card with a partially unreadable row stays listed too: an N/A in one
+    reading nulls that field only, never the whole adapter (#146401)."""
     from hermes_cli.local_runtime import hardware
     from hermes_cli.web_routers import local_models
 
@@ -662,9 +664,81 @@ def test_cached_nvidia_gpu_query_keeps_every_adapter(monkeypatch):
     assert vram[0] == 97887 << 20
     facts = local_models._nvidia_smi_facts()
     gpus = facts["gpus"]
-    assert [gpu["index"] for gpu in gpus] == [0, 1]
+    assert [gpu["index"] for gpu in gpus] == [0, 1, 2]
     assert gpus[1]["util_percent"] == 40
     assert gpus[1]["vram_used_bytes"] == 7887 << 20
+    # The partial row keeps its identity and readable total; only the N/A
+    # readings are null.
+    assert gpus[2]["name"] == "Broken Adapter"
+    assert gpus[2]["vram_total_bytes"] == 1024 << 20
+    assert gpus[2]["vram_free_bytes"] is None
     assert facts["gpu_util_percent"] == 1  # top-level fields stay on the first adapter
     primary = hardware._cached_nvidia_gpu_query()
     assert primary is not None and primary["index"] == 0
+
+
+def test_cached_nvidia_gpu_query_unreadable_first_adapter_falls_back_explicitly(monkeypatch):
+    """GPU 0 whose memory budget reads [N/A] must not silently hand the
+    budget to GPU 1: GPU 0 keeps its listing (identity + nullable budget) and
+    the budget falls back by an explicit, index-aware rung (#146401)."""
+    from hermes_cli.local_runtime import hardware
+    from hermes_cli.web_routers import local_models
+
+    stdout = (
+        "[N/A], [N/A], NVIDIA RTX 5090, 0x2B8510DE, [N/A], [N/A]\n"
+        "24576, 20480, NVIDIA RTX 5090, 0x2B8510DE, 4096, 33\n"
+    )
+
+    def fake_run(cmd, **kwargs):
+        return _Completed(stdout=stdout, returncode=0)
+
+    monkeypatch.setattr(hardware, "_gpu_query_cache", None)
+    monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(hardware.subprocess, "run", fake_run)
+
+    gpus = hardware._cached_nvidia_gpus()
+    assert [gpu["index"] for gpu in gpus] == [0, 1]
+    assert gpus[0]["gpu_name"] == "NVIDIA RTX 5090"
+    assert gpus[0]["total_bytes"] is None and gpus[0]["free_bytes"] is None
+
+    primary = hardware._cached_nvidia_gpu_query()
+    assert primary is not None
+    assert primary["index"] == 1  # explicit fallback, GPU 0 had no readable budget
+    assert primary["total_bytes"] == 24576 << 20
+
+    vram = hardware._nvidia_vram()
+    assert vram is not None and vram[0] == 24576 << 20
+
+    facts = local_models._nvidia_smi_facts()
+    assert [gpu["index"] for gpu in facts["gpus"]] == [0, 1]
+
+
+def test_cached_nvidia_gpu_query_partial_second_card_stays_listed(monkeypatch):
+    """A second card whose utilization reads [N/A] keeps its row with
+    ``util_percent=None`` — the UI renders its missing reading instead of
+    losing the adapter (#146401)."""
+    from hermes_cli.local_runtime import hardware
+    from hermes_cli.web_routers import local_models
+
+    stdout = (
+        "8192, 4096, NVIDIA GeForce RTX 4060 Ti, 0x250410DE, 4096, 12\n"
+        "8192, 6144, NVIDIA GeForce RTX 4060 Ti, 0x250410DE, 2048, [N/A]\n"
+    )
+
+    def fake_run(cmd, **kwargs):
+        return _Completed(stdout=stdout, returncode=0)
+
+    monkeypatch.setattr(hardware, "_gpu_query_cache", None)
+    monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(hardware.subprocess, "run", fake_run)
+
+    facts = local_models._nvidia_smi_facts()
+    gpus = facts["gpus"]
+    assert [gpu["index"] for gpu in gpus] == [0, 1]
+    assert gpus[0]["util_percent"] == 12
+    assert gpus[1]["util_percent"] is None
+    assert gpus[1]["vram_used_bytes"] == 2048 << 20
+    assert gpus[1]["vram_total_bytes"] == 8192 << 20
+
+    primary = hardware._cached_nvidia_gpu_query()
+    assert primary is not None and primary["index"] == 0  # GPU 0 keeps the budget

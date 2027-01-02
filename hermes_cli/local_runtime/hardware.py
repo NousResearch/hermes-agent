@@ -242,24 +242,45 @@ _NVIDIA_SMI_QUERY = "--query-gpu=memory.total,memory.free,name,pci.device_id,mem
 
 
 def _parse_nvidia_gpu_row(index: int, row: list[str]) -> dict | None:
-    """One nvidia-smi CSV row, or None when the numbers are missing (``[N/A]``)."""
+    """One nvidia-smi CSV row, every reading parsed independently.
+
+    ``[N/A]`` in an optional reading (utilization, used memory) yields None for
+    that field only — the card stays listed so the UI can render its missing
+    reading instead of losing the whole adapter (#146401). A row with neither
+    an identity nor any readable number is dropped.
+    """
     if len(row) < 6:
         return None
     total_mib, free_mib, name, raw_id, used_mib, util = row[:6]
+
+    def _mib(value: str) -> int | None:
+        with suppress(ValueError):
+            return int(value) << 20
+        return None
+
+    util_percent = None
+    with suppress(ValueError):
+        util_percent = int(util)
     pci_id = None
     with suppress(ValueError):  # N/A or unsupported identity must not lose memory data.
         pci_id = int(raw_id, 16)
-    try:
-        parsed = {
-            "index": index,
-            "gpu_name": name.strip().strip('"'),
-            "total_bytes": int(total_mib) << 20,
-            "free_bytes": int(free_mib) << 20,
-            "used_bytes": int(used_mib) << 20,
-            "gpu_util_percent": int(util),
-            "gpu_pci_id": pci_id,
-        }
-    except ValueError:
+    gpu_name = name.strip().strip('"')
+    if gpu_name == "[N/A]":
+        gpu_name = ""  # the driver's missing-name sentinel is not an identity
+    parsed = {
+        "index": index,
+        "gpu_name": gpu_name,
+        "total_bytes": _mib(total_mib),
+        "free_bytes": _mib(free_mib),
+        "used_bytes": _mib(used_mib),
+        "gpu_util_percent": util_percent,
+        "gpu_pci_id": pci_id,
+    }
+    readable = any(
+        parsed[key] is not None
+        for key in ("total_bytes", "free_bytes", "used_bytes", "gpu_util_percent", "gpu_pci_id")
+    )
+    if not parsed["gpu_name"] and not readable:
         return None
     return parsed
 
@@ -305,15 +326,27 @@ def _cached_nvidia_gpus(ttl_s: float = _GPU_QUERY_TTL_S) -> list[dict]:
 
 
 def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
-    """First adapter from the shared nvidia-smi read.
+    """The budget/identity adapter: GPU 0 when its memory budget reads, else the
+    first adapter whose budget reads.
 
+    Selection is by driver index, not by which row happens to parse: a second
+    card must not inflate the budget or replace GPU 0's vendor identity, and an
+    unreadable GPU 0 must fall back explicitly instead of drifting (#146401).
     Returns ``dict(index=, gpu_name=, total_bytes=, free_bytes=, used_bytes=,
-    gpu_util_percent=, gpu_pci_id=)`` or None when no adapter is usable.
-    Budget and vendor identity stay on this row so a second card cannot
-    replace them. The full list is ``_cached_nvidia_gpus()``.
+    gpu_util_percent=, gpu_pci_id=)`` or None when no adapter reports a budget.
+    The full list is ``_cached_nvidia_gpus()``.
     """
     gpus = _cached_nvidia_gpus(ttl_s)
-    return gpus[0] if gpus else None
+    if not gpus:
+        return None
+
+    def _budget_readable(gpu: dict) -> bool:
+        return gpu["total_bytes"] is not None and gpu["free_bytes"] is not None
+
+    gpu0 = next((g for g in gpus if g["index"] == 0 and _budget_readable(g)), None)
+    if gpu0 is not None:
+        return gpu0
+    return next((g for g in gpus if _budget_readable(g)), None)
 
 
 def _cuda_driver_pool() -> tuple[int, bool | None] | None:

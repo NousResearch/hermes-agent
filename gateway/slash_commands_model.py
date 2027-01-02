@@ -18,6 +18,7 @@ from agent.i18n import t
 from agent.i18n_styles import styled
 from gateway.model_switch_mark import mark_switch
 from gateway.platforms.event import MessageEvent
+from gateway.session_setting_commands import local_live
 from hermes_cli.config import atomic_config_write
 from hermes_cli.runtime_provider_missing_key import switch_probe_key
 from utils import base_url_host_matches
@@ -1137,10 +1138,6 @@ class GatewayModelCommandsMixin:
         # See #30479.
         _reasoning_source = await asyncio.to_thread(self._normalize_source_for_session_key, event.source)
         session_key = self._session_key_for_source(_reasoning_source)
-        self._show_reasoning = self._load_show_reasoning()
-        from gateway.session_setting_commands import local_live
-        if (_live := local_live(self, event.source)) is not None:
-            self._show_reasoning = getattr(_live, "show_reasoning", None) is True
         # Effective model (session /model override wins) so per-model reasoning_overrides display.
         _session_model = str(
             ((getattr(self, "_session_model_overrides", {}) or {}).get(session_key) or {}).get("model") or ""
@@ -1166,7 +1163,12 @@ class GatewayModelCommandsMixin:
             current_effort = rc.get("effort", "medium")
             level = effort_display_label(current_effort, *_route)
         _levels = offered_effort_levels(_route[0], _route[1], _route[3], _route[2])
-        display_state = t("gateway.reasoning.display_on") if self._show_reasoning else t("gateway.reasoning.display_off")
+        if (live := local_live(self, event.source)) is not None:
+            show_reasoning = getattr(live, "show_reasoning", None) is True
+        else:
+            self._show_reasoning = self._load_show_reasoning()
+            show_reasoning = self._show_reasoning_for_source(event.source)
+        display_state = t("gateway.reasoning.display_on") if show_reasoning else t("gateway.reasoning.display_off")
         _rs_state = self._peek_session_state(session_key)
         has_session_override = _rs_state is not None and _rs_state.conversation.reasoning_override is not None
         scope = t("gateway.reasoning.scope_session") if has_session_override else t("gateway.reasoning.scope_global")

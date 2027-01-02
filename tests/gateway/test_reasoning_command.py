@@ -1,6 +1,7 @@
 """Tests for gateway /reasoning command and hot reload behavior."""
 
 import asyncio
+import json
 import sys
 import types
 from unittest.mock import AsyncMock, MagicMock
@@ -87,6 +88,24 @@ class TestReasoningCommand:
         assert runner._reasoning_config == {"enabled": False}
         assert runner._show_reasoning is True
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("platform", "global_show", "override", "expected"), [
+        (Platform.TELEGRAM, False, True, "on ✓"),
+        (Platform.MATTERMOST, True, None, "off"),
+        (Platform.MATTERMOST, False, True, "on ✓"),
+    ])
+    async def test_reasoning_command_per_platform_status(
+        self, tmp_path, monkeypatch, platform, global_show, override, expected
+    ):
+        display = {"show_reasoning": global_show}
+        if override is not None:
+            display["platforms"] = {platform.value: {"show_reasoning": override}}
+        (tmp_path / "config.yaml").write_text(json.dumps({"display": display}), encoding="utf-8")
+        monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+
+        result = await _make_runner()._handle_reasoning_command(_make_event(platform=platform))
+
+        assert f"**Display:** {expected}" in result
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("effort", ["max", "ultra"])

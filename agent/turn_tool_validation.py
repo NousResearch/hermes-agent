@@ -104,10 +104,11 @@ _MAX_MALFORMED_ARGS_RECOVERIES = 2
 
 
 def _partial_exit(agent, messages, conversation_history, api_call_count, final_response: str,
-                  reason: str = "truncated", retryable: bool = True) -> dict[str, Any]:
+                  task_id: Any, reason: str = "truncated", retryable: bool = True) -> dict[str, Any]:
     """Terminal partial result. Prior retries or an earlier tool batch leave a tool-result
     tail; close it as interrupt aborts do so the next turn is not tool→user (#48879).
-    This path never reaches finalize_turn, so persist here."""
+    This path never reaches finalize_turn, so release the turn's task resources and persist here."""
+    agent._cleanup_task_resources(task_id)
     close_interrupted_tool_sequence(messages, final_response)
     agent._persist_session(messages, conversation_history)
     return stamp_failure({
@@ -235,7 +236,6 @@ def _recover_invalid_json_args(
             force=True, diagnostic=True,
         )
         agent._invalid_json_retries = 0
-        agent._cleanup_task_resources(effective_task_id)
         # Blame the output cap only when the model reported one; otherwise the args
         # were cut by a stream break or a router rewriting finish_reason (#91717).
         _copy = (
@@ -243,7 +243,7 @@ def _recover_invalid_json_args(
             else site_copy("truncated_unreported")
         )
         return "return", _partial_exit(
-            agent, messages, conversation_history, api_call_count, _copy,
+            agent, messages, conversation_history, api_call_count, _copy, effective_task_id,
         )
 
     tool_name, error_msg = malformed[0].function.name, invalid_json_args[coalesce_tool_call_id(malformed[0])]
@@ -296,11 +296,10 @@ def _recover_invalid_json_args(
             force=True, diagnostic=True,
         )
         agent._malformed_args_recoveries = 0
-        agent._cleanup_task_resources(effective_task_id)
         turn_retry_receipt.resolve(agent, "invalid_tool_args", turn_retry_receipt.EXHAUSTED)
         return "return", _partial_exit(
             agent, messages, conversation_history, api_call_count,
-            site_copy("malformed_tool_call", model=agent.model), "malformed_tool_call", False,
+            site_copy("malformed_tool_call", model=agent.model), effective_task_id, "malformed_tool_call", False,
         )
     agent._malformed_args_recoveries += 1
     # Instead of returning partial, inject tool error results so the model can recover.
@@ -393,7 +392,7 @@ def validate_tool_calls(
             turn_retry_receipt.resolve(agent, "invalid_tool_name", turn_retry_receipt.EXHAUSTED)
             return _verdict("return", _partial_exit(
                 agent, messages, conversation_history, api_call_count,
-                f"Model generated invalid tool call: {invalid_preview}",
+                f"Model generated invalid tool call: {invalid_preview}", effective_task_id,
             ))
 
         append_message(messages, agent._build_assistant_message(assistant_message, finish_reason))

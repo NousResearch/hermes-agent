@@ -13,6 +13,8 @@ import os
 import sys
 from typing import Callable, Optional
 
+from agent.turn_failure_copy import classify_turn_outcome
+
 # One steer per follow-up; a steer handed back by a follow-up runs too, up to this many turns.
 LEFTOVER_STEER_TURN_LIMIT = 3
 
@@ -34,10 +36,13 @@ def drain_buffered_steer(agent, into: list) -> None:
 
 def may_run_steer_turns(result) -> bool:
     """Follow-up turns run only after a settled turn, and never in a Kanban worker: its claim may
-    already be closed by the turn that just ended, so the worker log carries the steer instead."""
+    already be closed by the turn that just ended, so the worker log carries the steer instead.
+    ``classify_turn_outcome`` is the one owner of the verdict: a result carrying ``error`` or
+    ``completed=False`` without a ``failed`` key is unfinished, so a steer must not replace it and
+    rewrite the run's report."""
     if os.environ.get("HERMES_KANBAN_TASK", "").strip():
         return False
-    return isinstance(result, dict) and not result.get("failed")
+    return isinstance(result, dict) and classify_turn_outcome(result) == "complete"
 
 
 def report_undelivered_steers(steers: list) -> None:

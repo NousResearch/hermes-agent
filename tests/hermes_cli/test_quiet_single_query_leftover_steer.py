@@ -69,6 +69,28 @@ def test_quiet_failed_turn_reports_its_steer_instead_of_dropping_it(capsys):
     assert "keep me" in capsys.readouterr().err
 
 
+def test_quiet_error_only_turn_reports_its_steer_instead_of_replacing_the_result(monkeypatch, capsys, tmp_path):
+    """``error`` without a ``failed`` key is unfinished (the codex app-server shape). A handed-back
+    /steer must not run a follow-up turn that replaces the errored result and rewrites the spawner's
+    turn report with a clean answer."""
+    import json
+
+    from hermes_cli.quiet_single_query import TURN_REPORT_FILE_ENV
+
+    report = tmp_path / "turn-report.json"
+    monkeypatch.setenv(TURN_REPORT_FILE_ENV, str(report))
+    errored = {"final_response": "", "error": "provider unavailable", "messages": [],
+               "pending_steer": "keep me"}
+    code, seen = _run([errored])
+    assert seen == ["hello"], "a steer follow-up replaced the errored result"
+    assert code == 1
+    assert "keep me" in capsys.readouterr().err
+    record = json.loads(report.read_text(encoding="utf-8"))
+    assert record["exit_code"] == 1
+    assert record["error"] == "provider unavailable"
+    assert record["reply"] == ""
+
+
 def test_quiet_run_reports_a_steer_still_buffered_on_the_agent(capsys):
     failed = {"final_response": "", "failed": True, "error": "boom", "messages": []}
     code, _seen = _run([failed], buffered=["typed during the failing call"])

@@ -8,12 +8,10 @@ One module owns every way compaction shortens a tool result without an LLM:
   call + result into a ``[tool] …`` stub, plus the ``[SKILL_PRUNED: …]`` ghost-skill marker.
 - **The proactive prune** — ``ProactivePruneMixin`` (deterministic passes plus the in-place row commit,
   #124102), the pressure pass over the protected tail and the unread head/tail excerpt (#137105).
-- **Prune call sites** — after a tool round, at turn start on a cold cache, on a route change, and the
-  idle-chat offload.
+- **Prune call sites** — after a tool round, at turn start on a cold cache, on a route change, the idle-chat offload.
 
-Origin-module (``agent.compaction.context_compressor``) symbols are read through ``_cc()`` at call time: it avoids
-the import cycle and keeps tests that patch ``agent.compaction.context_compressor.X`` effective. Nothing here imports
-``agent.conversation_loop`` at module level (cycle).
+``agent.compaction.context_compressor`` symbols are read through ``_cc()`` at call time (import cycle, patched tests).
+Nothing here imports ``agent.conversation_loop`` at module level (cycle).
 """
 
 from __future__ import annotations
@@ -255,8 +253,7 @@ def _payload_failure_suffix(payload: dict) -> str:
 
 
 def _cc():
-    """The origin module, resolved lazily: avoids the import cycle and keeps tests that patch
-    ``agent.compaction.context_compressor.X`` effective (attributes are read at call time)."""
+    """The origin module, read at call time: no import cycle, and a test that patches its attributes takes effect."""
     from agent.compaction import context_compressor
     return context_compressor
 
@@ -1100,11 +1097,12 @@ def _summarize_tool_result(
 
 
 def _sum_terminal(name, args, content, content_len, line_count):
-    """One-line terminal stub. Lines are counted on the decoded ``output`` (the JSON envelope has no
-    literal newlines), and a failed command keeps its last non-empty output line. The whole stub stays
-    under ``_PRUNE_MIN_CHARS``, so a later pass never takes it for a result to summarise again."""
+    """One-line terminal stub: lines counted on the decoded ``output``, a failed command's last one kept. Always under
+    ``_PRUNE_MIN_CHARS``, so a later pass never takes it for a result to summarise again."""
+    if content.startswith("[terminal] "):  # the fallback summary re-reads a stub: a result itself is JSON
+        return content
     cmd = _clipped(" ".join(_str_arg(args, "command").splitlines()), 80)
-    body = _json_dict(content)
+    body = _json_dict(content.partition("\n\n")[0])  # one line of JSON; the runtime's notes follow a blank line
 
     def with_tail(stub: str, label: str, text: str, cap: int = _PRUNE_MIN_CHARS) -> str:
         room = min(cap, _PRUNE_MIN_CHARS - 1 - len(stub) - len(label))
@@ -1112,6 +1110,8 @@ def _sum_terminal(name, args, content, content_len, line_count):
 
     if body.get("executed") is False:  # refused before execution (terminal_tool ``_Rejected``)
         return with_tail(f"[terminal] did not run `{cmd}`", " | ", " ".join(str(body.get("error") or "").split()))
+    if session := body.get("session_id"):  # its exit_code 0 says the job started, not that it finished
+        return f"[terminal] started `{cmd}` in background, session_id={session}"
     exit_code = m.group(1) if (m := re.search(r'"exit_code"\s*:\s*(-?\d+)', content)) else "?"
     output = body.get("output")
     lines = output.splitlines() if isinstance(output, str) else []

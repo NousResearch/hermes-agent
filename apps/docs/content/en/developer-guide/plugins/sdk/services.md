@@ -162,7 +162,7 @@ Choice(value: str, label: str, description: str = '')
 
 ## Completion [#completion]
 
-One structured answer. `data` is the parsed JSON value when the answer is one, else None.
+One model answer. `data` holds parsed JSON for a structured answer, else None.
 
 `provider` and `model` name the route that answered. `cost` is Hermes' price for the call.
 
@@ -511,6 +511,30 @@ LlmService.acomplete(messages: Sequence[Mapping[str, object]], *, images: Sequen
 ```
 
 See [`Image`](./services.md#image).
+
+### LlmService.answer [#llm-service-answer]
+
+Send the messages and return the reply text, the route that answered, and its usage.
+
+`data` is always None. The host checks any `provider` or `model` override against
+the plugin's LLM trust flags and allowlists. Check `hasattr(services.llm, "answer")`
+when supporting older Hermes releases.
+
+```python
+LlmService.answer(messages: Sequence[Mapping[str, object]], *, images: Sequence[Image] = (), max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None, provider: str | None = None, model: str | None = None) -> Completion
+```
+
+See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
+
+### LlmService.aanswer [#llm-service-aanswer]
+
+`answer` without blocking the event loop.
+
+```python
+LlmService.aanswer(messages: Sequence[Mapping[str, object]], *, images: Sequence[Image] = (), max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None, provider: str | None = None, model: str | None = None) -> Completion
+```
+
+See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
 
 ### LlmService.structured [#llm-service-structured]
 

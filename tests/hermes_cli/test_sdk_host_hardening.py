@@ -300,6 +300,8 @@ def test_services_disposal_fence_covers_all_facades_and_state_adapter(tmp_path: 
         lambda: secrets.location(),
         lambda: llm.complete([{"role": "user", "content": "hi"}]),
         lambda: asyncio.run(llm.acomplete([{"role": "user", "content": "hi"}])),
+        lambda: llm.answer([{"role": "user", "content": "hi"}]),
+        lambda: asyncio.run(llm.aanswer([{"role": "user", "content": "hi"}])),
         lambda: llm.structured("i", ["x"]),
         lambda: asyncio.run(llm.astructured("i", ["x"])),
         lambda: redaction.redact("hi"),

@@ -46,7 +46,7 @@ In-memory `LlmService` recording calls and returning stubbed replies.
 `from hermes_sdk.testing import FakeLlm`
 
 ```python
-FakeLlm(responder: Callable[..., str] | None = None, *, structured: Callable[..., Completion] | None = None, default_reply: str = '')
+FakeLlm(responder: Callable[..., str] | None = None, *, structured: Callable[..., Completion] | None = None, default_reply: str = '', answer: Callable[..., Completion] | None = None)
 ```
 
 See [`Completion`](./services.md#completion).
@@ -78,6 +78,26 @@ FakeLlm.acomplete(messages: Sequence[Mapping[str, object]], *, images: Sequence[
 ```
 
 See [`Image`](./services.md#image).
+
+### FakeLlm.answer [#fake-llm-answer]
+
+Record the call and return the stubbed completion, or the stubbed text with empty metadata.
+
+```python
+FakeLlm.answer(messages: Sequence[Mapping[str, object]], *, images: Sequence[Image] = (), max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None, provider: str | None = None, model: str | None = None) -> Completion
+```
+
+See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
+
+### FakeLlm.aanswer [#fake-llm-aanswer]
+
+Async form of `answer`.
+
+```python
+FakeLlm.aanswer(messages: Sequence[Mapping[str, object]], *, images: Sequence[Image] = (), max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None, provider: str | None = None, model: str | None = None) -> Completion
+```
+
+See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
 
 ### FakeLlm.structured [#fake-llm-structured]
 

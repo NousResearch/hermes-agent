@@ -287,7 +287,7 @@ def test_fake_services_match_the_host_on_data_dir_secrets_and_malformed_urls() -
 
 
 def test_fake_llm_accepts_exactly_the_service_options() -> None:
-    for name in ("complete", "acomplete", "structured", "astructured"):
+    for name in ("complete", "acomplete", "answer", "aanswer", "structured", "astructured"):
         real, fake = (inspect.signature(getattr(owner, name)).parameters for owner in (LlmService, FakeLlm))
         assert [(p.name, p.kind, p.default) for p in real.values()] == [
             (p.name, p.kind, p.default) for p in fake.values()], name

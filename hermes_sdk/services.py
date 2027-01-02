@@ -366,7 +366,7 @@ Image = tuple[str, bytes]
 
 @dataclass(frozen=True, slots=True)
 class Completion:
-    """One structured answer. `data` is the parsed JSON value when the answer is one, else None.
+    """One model answer. `data` holds parsed JSON for a structured answer, else None.
 
     `provider` and `model` name the route that answered. `cost` is Hermes' price for the call.
     """
@@ -414,6 +414,43 @@ class LlmService(Protocol):
         timeout: float | None = None,
     ) -> str:
         """`complete` without blocking the event loop."""
+        ...
+
+    def answer(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        images: Sequence[Image] = (),
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> Completion:
+        """Send the messages and return the reply text, the route that answered, and its usage.
+
+        `data` is always None. The host checks any `provider` or `model` override against
+        the plugin's LLM trust flags and allowlists. Check `hasattr(services.llm, "answer")`
+        when supporting older Hermes releases.
+        """
+        ...
+
+    async def aanswer(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        images: Sequence[Image] = (),
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> Completion:
+        """`answer` without blocking the event loop."""
         ...
 
     def structured(

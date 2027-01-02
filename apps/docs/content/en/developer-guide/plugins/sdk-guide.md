@@ -98,6 +98,7 @@ Install the directory using the [plugin installation guide](../../user-guide/fea
   - Use `ctx.services.settings`, `ctx.services.secrets.get(name)` for declared names, `ctx.services.redaction`, `ctx.services.llm`, `ctx.services.data_dir` and `ctx.services.media_dir("audio")`. Files in a media directory reach the user when a reply includes `MEDIA:<path>`.
   - A setup context has no chat. A tool or hook can read `ctx.session.cwd` and `ctx.session.surface`. `ctx.task_id` on a `ToolCall` identifies the current task within a chat (`None` when unassigned).
   - Use `services.llm.complete(messages, task="label_vision", purpose="read_label", temperature=0.25, timeout=30)` to route through a task declared with `plugin.auxiliary_task`.
+  - Use `services.llm.answer(messages)` or `await services.llm.aanswer(messages)` for plain text with the provider, model, token counts, and cost of the reply, including after a fallback. Check `hasattr(services.llm, "answer")` when supporting older Hermes releases.
 - Register commands, skills and RPC methods on `plugin`:
   - `@plugin.command("voice-login")` receives `(ctx, raw_args)`.
   - `@plugin.cli_command("voice-info", arguments=(CliArgument("user"),))` receives `(ctx, args)` with only declared values. Arguments can declare `kind=float`, `choices`, a `default`, `optional=True` for a positional and `repeat=True` for an option (arriving as a tuple). Return `CliResult(text, status)` to exit with a nonzero status.

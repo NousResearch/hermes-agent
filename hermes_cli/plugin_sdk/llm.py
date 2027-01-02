@@ -6,7 +6,8 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from agent.plugin_llm import PluginLlmStructuredResult
+    from agent.plugin_llm import PluginLlmCompleteResult, PluginLlmStructuredResult
+    from hermes_sdk.projection import Json
     from hermes_sdk.services import Completion, Image
     from .activation import Registrar
 
@@ -113,6 +114,48 @@ class _Llm:
         )
         return result.text
 
+    def answer(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        images: Sequence["Image"] = (),
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> "Completion":
+        self._check()
+        result = self._ctx.llm.complete(
+            _with_images(messages, images),
+            max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
+            provider=provider, model=model, report_route=True,
+        )
+        return self._completion(result)
+
+    async def aanswer(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        images: Sequence["Image"] = (),
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> "Completion":
+        self._check()
+        result = await self._ctx.llm.acomplete(
+            _with_images(messages, images),
+            max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
+            provider=provider, model=model, report_route=True,
+        )
+        return await asyncio.to_thread(self._completion, result)
+
     def structured(
         self,
         instructions: str,
@@ -131,7 +174,7 @@ class _Llm:
             instructions, inputs, schema, system,
             max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
         ))
-        return self._completion(result)
+        return self._completion(result, result.parsed)
 
     async def astructured(
         self,
@@ -151,9 +194,10 @@ class _Llm:
             instructions, inputs, schema, system,
             max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
         ))
-        return await asyncio.to_thread(self._completion, result)
+        return await asyncio.to_thread(self._completion, result, result.parsed)
 
-    def _completion(self, result: "PluginLlmStructuredResult") -> "Completion":
+    def _completion(self, result: "PluginLlmCompleteResult | PluginLlmStructuredResult",
+                    data: "Json" = None) -> "Completion":
         from hermes_sdk.services import Completion
 
         usage = result.usage
@@ -165,6 +209,6 @@ class _Llm:
             "cache_write_tokens": written,
         }
         return Completion(
-            result.text, result.model, result.parsed, result.provider, usage.input_tokens, usage.output_tokens,
+            result.text, result.model, data, result.provider, usage.input_tokens, usage.output_tokens,
             self._ctx.models.usage_cost(result.provider, result.model, buckets),
         )

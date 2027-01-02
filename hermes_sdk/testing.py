@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import ExitStack
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Never, Self, get_args
@@ -587,11 +588,13 @@ class FakeLlm(_Guarded):
         *,
         structured: Callable[..., Completion] | None = None,
         default_reply: str = "",
+        answer: Callable[..., Completion] | None = None,
     ) -> None:
         super().__init__()
         self._responder = responder
         self._structured = structured
         self._default_reply = default_reply
+        self._answer = answer
         self.calls: list[dict[str, object]] = []
         """Every model call, oldest first."""
 
@@ -635,6 +638,51 @@ class FakeLlm(_Guarded):
         return self.complete(
             messages, images=images, max_tokens=max_tokens, task=task, purpose=purpose,
             temperature=temperature, timeout=timeout,
+        )
+
+    def answer(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        images: Sequence[Image] = (),
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> Completion:
+        """Record the call and return the stubbed completion, or the stubbed text with empty metadata."""
+        self._check()
+        text_call = {"messages": list(messages), **self._supplied(
+            images=images, max_tokens=max_tokens, task=task, purpose=purpose,
+            temperature=temperature, timeout=timeout,
+        )}
+        record = deepcopy({**text_call, **self._supplied(provider=provider, model=model)})
+        self.calls.append(record)
+        if self._answer is not None:
+            return replace(deepcopy(self._answer(**record)), data=None)
+        text = self._default_reply if self._responder is None else self._responder(**deepcopy(text_call))
+        return Completion(text, "")
+
+    async def aanswer(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        images: Sequence[Image] = (),
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> Completion:
+        """Async form of `answer`."""
+        return self.answer(
+            messages, images=images, max_tokens=max_tokens, task=task, purpose=purpose,
+            temperature=temperature, timeout=timeout, provider=provider, model=model,
         )
 
     def structured(

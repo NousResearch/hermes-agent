@@ -17,7 +17,7 @@ def build_secrets_parser(subparsers) -> None:
         "bitwarden", aliases=["bw"], help="Bitwarden Secrets Manager integration")
 
     secrets_op = secrets_subparsers.add_parser(
-        "onepassword", aliases=["op", "1password"], help="1Password (op:// references) integration")
+        "onepassword", aliases=["op", "1password"], help="1Password Vault and Environment integration")
 
     # Lazy import: secrets_cli pulls cryptography's native extension, which on Windows
     # maps into the updater process and defers its self-lock preflight. secrets_cli

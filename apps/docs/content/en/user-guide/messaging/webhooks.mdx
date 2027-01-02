@@ -515,7 +515,7 @@ or `hermes webhook subscribe tickets --cron-job ticket-triage --batch-window 30 
 - `hermes webhook pending <name>` lists the waiting delivery ids; `hermes webhook flush <name>` starts the run now. A flush and the window timer can never start the same events twice.
 - Events that arrive while a batched run is in progress wait for the next run, which starts when the current one ends. When `max_events` are already waiting behind a running batch, further events get `429` so the provider retries later.
 - If the job is not started (paused, missing, already running from its schedule), the queued events are logged and their ids are forgotten so a provider retry is accepted again.
-- The queue is in memory: stopping the gateway starts any waiting batch first, but a crash loses it.
+- Accepted events are saved in the routed profile's home (`webhook_cron_events/`) until their run ends. After a restart or a crash, the waiting events and those of an interrupted run start one new run together; the run is told when an earlier one may already have handled part of them. If the job is paused at that point, they wait until it is resumed. An event whose run is cut off twice is dropped with an error in the log.
 
 ---
 

@@ -47,7 +47,8 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
 from gateway.platforms import webhook_replay
 from gateway.platforms.webhook_batch import (
-    CronEventBatcher, handle_batch_control, queue_cron_event, run_cron_batch, validate_batch_config)
+    CronEventBatcher, handle_batch_control, queue_cron_event, recover_cron_batches, run_cron_batch,
+    validate_batch_config)
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
 from gateway.platforms.webhook_mcp_events import (
@@ -301,6 +302,7 @@ class WebhookAdapter(BasePlatformAdapter):
         self._coalescer = WebhookCoalescer(dispatch=self._spawn_agent_run, render=self._render_prompt)
         # Opt-in queue of distinct events for one cron job run (cron_job route ``batch`` block).
         self._batcher = CronEventBatcher(run=lambda key, events: run_cron_batch(self, key, events), clock=time.time)
+        self._batch_recovery: Optional[asyncio.Task] = None
 
     @property
     def token(self):
@@ -368,11 +370,14 @@ class WebhookAdapter(BasePlatformAdapter):
         logger.info("[webhook] Listening on %s:%d — routes: %s", self._host or "* (all interfaces, IPv4+IPv6)",
                     self._port, ", ".join(self._routes.keys()) or "(none configured)")
         self._wire_plugin_handlers(None)
+        self._batch_recovery = asyncio.create_task(recover_cron_batches(self))
         return True
 
     async def disconnect(self) -> None:
         runner = self._runner
         self._runner = None
+        if self._batch_recovery is not None:
+            self._batch_recovery.cancel()
         try:
             # Stop accepting new HTTP ingress and release the listening port first so disconnect
             # cannot time out and leak the socket while flushes run.

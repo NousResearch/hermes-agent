@@ -14,7 +14,7 @@ included) with this session's toolsets marked (gateway/session_info_reads.py).
 """
 from __future__ import annotations
 
-import shlex
+from hermes_cli._subprocess_compat import split_typed_args
 
 # Canonical command -> mirror(cli, arg) run after the owner applied it (None: nothing local).
 _BUSY_MODES = frozenset({"queue", "steer", "interrupt"})
@@ -47,7 +47,7 @@ def _unbounded(canonical, arg):
         return False
     from gateway.session_cron_commands import cron_read
     try:
-        return cron_read(shlex.split(arg)) is None
+        return cron_read(split_typed_args(arg)) is None
     except ValueError:
         return False
 

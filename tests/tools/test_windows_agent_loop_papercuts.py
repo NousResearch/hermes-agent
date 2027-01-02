@@ -5,12 +5,102 @@ mangling, crashes, and divergent hashing that made day-to-day agent use on
 Windows unpleasant. Each test names the issue it pins.
 """
 
+import shlex
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from hermes_cli._subprocess_compat import split_command_line
+from hermes_cli._subprocess_compat import split_command_line, split_typed_args
+
+
+class TestTypedCommandArgs:
+    """A Windows path typed into ``/cron`` or ``/blueprint`` is saved as typed."""
+
+    @pytest.mark.parametrize("typed", [
+        'add "every 1h" Check this --name="my job"',
+        "--name='my job' a\"b c\"d",
+        r'"say \"hi\"" \"bare\" it\'s',
+        r'"ends with a backslash\\" next',
+        r"""'single \" kept' "don't" '' "" """,
+        "a # b\nc",
+        "",
+        "don't",
+        "l'état",
+        'run "unterminated',
+        r'"C:\dir\"',
+        "a\0b",
+        "a\0",
+        'say \\"a\0b\\" \0',
+    ])
+    def test_reads_like_shlex_when_no_other_backslash_is_typed(self, typed):
+        def read(split):
+            try:
+                return split(typed)
+            except ValueError as exc:
+                return str(exc)
+
+        assert read(split_typed_args) == read(shlex.split)
+
+    @pytest.mark.platforms("windows")
+    @pytest.mark.parametrize("typed, expected", [
+        (r"C:\Users\me\app.log C:\tmp" "\\", [r"C:\Users\me\app.log", "C:\\tmp\\"]),
+        (r'--name="C:\My Files\a.txt"', [r"--name=C:\My Files\a.txt"]),
+        (r'"\\server\share\a.txt"', [r"\\server\share\a.txt"]),
+        (r"my\ file", ["my\\", "file"]),
+    ])
+    def test_windows_keeps_backslashes(self, typed, expected):
+        assert split_typed_args(typed) == expected
+
+    def test_long_backslash_run_is_not_quadratic(self):
+        start = time.perf_counter()
+        split_typed_args("\\" * 100_000 + " x")
+        assert time.perf_counter() - start < 5
+
+    @pytest.mark.platforms("windows")
+    def test_gates_before_the_cron_handler_split_the_same_way(self):
+        from gateway.session_commands import command_verdict
+        from hermes_cli.gateway_setting_commands import _unbounded
+
+        typed = "add 1h C:\\dir\\"
+        assert command_verdict("cron", typed) == "control"
+        assert _unbounded("cron", typed)
+
+    @pytest.mark.platforms("linux", "macos")
+    def test_posix_escapes_are_unchanged(self):
+        assert split_typed_args(r"my\ file a\\b") == ["my file", "a\\b"]
+
+    @pytest.mark.platforms("windows")
+    def test_cron_saves_typed_path(self):
+        from cron.jobs import load_jobs
+        from hermes_cli.cli_cron_lines import cron_command_lines
+
+        cron_command_lines(r'add "every 1h" Summarise C:\Users\me\app.log')
+        job = load_jobs()[-1]
+        assert job["prompt"] == r"Summarise C:\Users\me\app.log"
+        cron_command_lines(rf"edit {job['id']} --prompt C:\Users\me\new.log")
+        assert load_jobs()[-1]["prompt"] == r"C:\Users\me\new.log"
+
+    @pytest.mark.platforms("windows")
+    def test_blueprint_saves_typed_path(self):
+        from cron.jobs import load_jobs
+        from hermes_cli.cli_commands_mixin import CLICommandsMixin
+
+        cli = SimpleNamespace(_console_print=lambda *args, **kwargs: None)
+        CLICommandsMixin._handle_blueprint_command(cli, "/blueprint\u00a0custom-reminder what=C:\\Users\\me\\todo.txt")
+        assert r"C:\Users\me\todo.txt" in load_jobs()[-1]["prompt"]
+
+    def test_unclosed_quote_is_reported_by_cron_and_split_on_spaces_by_blueprint(self):
+        from cron.jobs import load_jobs
+        from hermes_cli.blueprint_cmd import handle_blueprint_command
+        from hermes_cli.cli_cron_lines import cron_command_lines
+
+        with pytest.raises(ValueError):
+            cron_command_lines('add "every 1h" say "hi')
+        handle_blueprint_command('custom-reminder what="open')
+        assert '"open' in load_jobs()[-1]["prompt"]
 
 
 class TestSplitCommandLine:

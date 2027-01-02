@@ -6,8 +6,7 @@ profile's cron store has one writer: the gateway that owns it.
 """
 from __future__ import annotations
 
-import shlex
-
+from hermes_cli._subprocess_compat import split_typed_args
 from hermes_cli.cli_commands_session_tools import _lines, _t
 
 
@@ -215,7 +214,7 @@ _CRON_SUBCOMMANDS = {
 
 def cron_command_lines(arg: str) -> list[str]:
     """``/cron [subcommand ...]`` (the text after ``/cron``); raises ValueError on an unclosed quote."""
-    tokens = shlex.split(arg)
+    tokens = split_typed_args(arg)
     if not tokens:
         return cron_overview_lines()
     subcommand, opts = tokens[0].lower(), _parse_cron_flags(tokens[1:])

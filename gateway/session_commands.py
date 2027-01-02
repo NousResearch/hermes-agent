@@ -13,6 +13,7 @@ import time
 
 from agent.i18n_styles import capture_styles
 from gateway.session_cron_commands import cron_read
+from hermes_cli._subprocess_compat import split_typed_args
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -74,11 +75,11 @@ _KANBAN_READS = frozenset({'', 'help', '--help', '-h', '?', 'list', 'ls', 'show'
                            'context', 'runs', 'log', 'diagnostics', 'diag'})
 
 
-def _split(arg):
+def _split(arg, split=shlex.split):
     """``arg`` as a shlex-splitting handler parses it: an unclosed quote can't run there either, so it is
     refused by name (before ``pre_command`` fires) instead of failing as an internal error."""
     try:
-        return shlex.split(arg) if arg.strip() else []
+        return split(arg) if arg.strip() else []
     except ValueError as exc:
         raise AuthorityRefusal('invalid_params', field='arg', detail=str(exc)) from None
 
@@ -234,7 +235,7 @@ def command_verdict(name, arg=''):
     if _REFUSED_ARGUMENTS.get(name, lambda _a: False)(arg):
         return 'refused'
     if name in _OWNER_COMMANDS:
-        return 'read' if cron_read(_split(arg)) is not None else 'control'  # main's /cron handler shlex-splits
+        return 'read' if cron_read(_split(arg, split_typed_args)) is not None else 'control'  # as /cron's handler splits
     if (name in _CONTROL_COMMANDS or name in _HANDLER_CONTROLS or name in _PROMPT_COMMANDS
             or name in _SETTING_COMMANDS or name in _APPROVAL_COMMANDS
             or _CONTROL_ARGUMENTS.get(name, lambda _a: False)(arg)):

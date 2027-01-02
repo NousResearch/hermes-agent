@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import difflib
 import logging
-import shlex
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
+
+from hermes_cli._subprocess_compat import split_typed_args
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +201,7 @@ def handle_blueprint_command(
         return BlueprintCommandResult("Automation Blueprints are unavailable in this build.")
 
     try:
-        tokens = shlex.split(args or "")
+        tokens = split_typed_args(args or "")
     except ValueError:
         tokens = (args or "").split()
 

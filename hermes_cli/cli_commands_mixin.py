@@ -1066,7 +1066,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         """Handle /blueprint — set up an automation from a blueprint template (shared handler).
         Bare lists the catalog; ``<name>`` seeds the agent to ask for each value conversationally
         (``agent_seed``, run as the next turn); ``<name> slot=val …`` creates the job directly."""
-        args = " ".join(shlex.quote(part) for part in _shlex_args(cmd))
+        args = _command_arg(cmd)  # as typed: the handler splits it, once
         try:
             from hermes_cli.blueprint_cmd import handle_blueprint_command
             result = handle_blueprint_command(args)

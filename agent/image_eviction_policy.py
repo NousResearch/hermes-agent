@@ -58,34 +58,46 @@ MANY_IMAGE_DIMENSION_LIMIT = 2000
 # prefix is ever decoded (base64 expands 3 bytes per 4 chars).
 _DIMENSION_PROBE_CHARS = 32 * 1024
 _JPEG_SOF_MARKERS = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
+# Byte-stuffing (0x00), TEM (0x01), RST0-RST7 (0xD0-0xD7), and SOI (0xD8) carry no length field.
+_JPEG_STANDALONE_MARKERS = frozenset({0x00, 0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8})
 
 
 def image_dimensions_from_bytes(raw: bytes) -> Optional[tuple[int, int]]:
     """(width, height) for PNG / JPEG bytes, or None when unreadable. PNG: IHDR. JPEG: walk
-    segments (skipping 0xFF fill bytes) to the first SOF marker; stop at SOS. Lives here so both
-    the send-path passes and the tool layer share one header-only reader."""
+    segments (skipping 0xFF fill bytes) to the first SOF marker; stop at SOS/EOI. Lives here so
+    both the send-path passes and the tool layer share one header-only reader."""
     if raw.startswith(b"\x89PNG\r\n\x1a\n") and len(raw) >= 24:
         width, height = struct.unpack(">II", raw[16:24])  # cannot fail: 8 bytes are guaranteed present
-        return int(width), int(height)
+        return (int(width), int(height)) if width > 0 and height > 0 else None
     if raw.startswith(b"\xff\xd8") and len(raw) > 4:
-        i = 2
-        while i + 9 < len(raw):
-            if raw[i] != 0xFF:
-                i += 1
-                continue
-            marker, i = raw[i + 1], i + 2
-            while marker == 0xFF and i < len(raw):
-                marker, i = raw[i], i + 1
-            if marker in {0xD8, 0xD9}:
-                continue
-            if marker == 0xDA or i + 2 > len(raw):
-                break
-            segment_len = int.from_bytes(raw[i:i + 2], "big")
-            if segment_len < 2 or i + segment_len > len(raw):
-                break
-            if marker in _JPEG_SOF_MARKERS and segment_len >= 7:
-                return int.from_bytes(raw[i + 5:i + 7], "big"), int.from_bytes(raw[i + 3:i + 5], "big")
-            i += segment_len
+        return _jpeg_dimensions_from_bytes(raw)
+    return None
+
+
+def _jpeg_dimensions_from_bytes(raw: bytes) -> Optional[tuple[int, int]]:
+    """Walk JPEG markers to the first SOF segment and return ``(width, height)``, or None."""
+    i = 2
+    while i + 1 < len(raw):
+        if raw[i] != 0xFF:
+            i += 1
+            continue
+        marker, i = raw[i + 1], i + 2
+        while marker == 0xFF and i < len(raw):
+            marker, i = raw[i], i + 1
+        if marker in _JPEG_STANDALONE_MARKERS:
+            continue
+        if marker in {0xD9, 0xDA} or i + 2 > len(raw):
+            break
+        segment_len = int.from_bytes(raw[i:i + 2], "big")
+        if segment_len < 2:
+            break
+        if marker in _JPEG_SOF_MARKERS and segment_len >= 7 and i + 7 <= len(raw):
+            height = int.from_bytes(raw[i + 3:i + 5], "big")
+            width = int.from_bytes(raw[i + 5:i + 7], "big")
+            return (width, height) if width > 0 and height > 0 else None
+        if i + segment_len > len(raw):
+            break
+        i += segment_len
     return None
 
 
@@ -99,13 +111,16 @@ def image_max_side_from_data(data: Optional[str]) -> Optional[int]:
     """
     if not data:
         return None
-    payload = data
-    if payload.startswith("data:"):
-        _, separator, payload = payload.partition(",")
-        if not separator or ";base64" not in data[:data.index(",")]:
+    payload = data.lstrip()
+    if payload[:5].lower() == "data:":
+        header, separator, payload = payload.partition(",")
+        params = [part.strip().lower() for part in header[5:].split(";")]
+        if not separator or "base64" not in params[1:]:
             return None
-    payload = payload.strip()
-    prefix = payload[:_DIMENSION_PROBE_CHARS]
+        payload = payload.lstrip()
+    # Strip embedded whitespace (e.g. RFC 2045 line-wrapped base64) inside the bounded probe
+    # before trimming to a multiple of 4, so newlines never break base64 padding.
+    prefix = "".join(payload[:_DIMENSION_PROBE_CHARS].split())
     prefix = prefix[: len(prefix) - (len(prefix) % 4)]  # decode needs a multiple-of-four length
     if not prefix:
         return None

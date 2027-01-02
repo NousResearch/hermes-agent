@@ -438,3 +438,27 @@ def test_unrecovered_group_topic_message_keeps_its_prompt_inputs():
 
     assert (event.source.chat_topic, event.auto_skill, event.channel_prompt) == (
         "Engineering", "software-development", "engineering prompt")
+
+
+@pytest.mark.parametrize(("chat_id", "thread_id", "expected"), [
+    pytest.param(-1001, 5, "group A topic", id="topic-in-group-a"),
+    pytest.param(-1002, 5, "group B topic", id="same-topic-id-in-group-b"),
+    pytest.param(-1001, None, "group A General", id="general-without-id-in-group-a"),
+    pytest.param(-1002, None, "group B General", id="general-without-id-in-group-b"),
+    pytest.param(-1003, 5, "any topic 5", id="blank-scoped-falls-back-to-topic"),
+    pytest.param(-1003, 9, "group C", id="blank-topic-falls-back-to-group"),
+])
+def test_group_topic_prompt_is_scoped_to_its_supergroup(chat_id, thread_id, expected):
+    """Topic ids repeat across supergroups, so ``chat:topic`` beats the bare topic and chat keys (#13256)."""
+    from gateway.platforms.event import MessageType
+
+    adapter = _make_adapter()
+    adapter.config.extra["channel_prompts"] = {
+        "-1001:5": "group A topic", "-1002:5": "group B topic",
+        "-1001:1": "group A General", "-1002:1": "group B General",
+        "-1003:5": "  ", "5": "any topic 5", "9": "", "-1003": "group C",
+    }
+    msg = _make_mock_message(chat_id=chat_id, chat_type=_ChatType.SUPERGROUP, thread_id=thread_id,
+                             is_topic_message=thread_id is not None, is_forum=True)
+
+    assert adapter._build_message_event(msg, MessageType.TEXT).channel_prompt == expected

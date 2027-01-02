@@ -608,3 +608,16 @@ def test_review_never_removes_a_memory_entry_it_was_not_shown(tmp_path, monkeypa
             return json.loads(memory_tool(target="memory", operations=ops, store=store, seen=seen))
         assert "newer text is kept" in remove("Deploy target")["error"]
         assert remove("likes tea")["staged"]
+
+
+@pytest.mark.parametrize("line, allowed", [
+    ("Restart the monerod service.", True), ("Run xmrig with --coin monero.", False)], ids=["name", "miner"])
+def test_background_patch_may_name_a_coin_but_not_mine_it(skills, line, allowed):
+    """#170756: the coin's name alone does not roll the write back."""
+    with _origin(BACKGROUND_REVIEW):
+        _seed(skills)
+        skill_md = skills / "bg-skill" / "SKILL.md"
+        mark_background_review_skill_read(skill_md)
+        result = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Do the thing.", "new_string": line})
+    assert result["success"] is allowed, result
+    assert (line in skill_md.read_text(encoding="utf-8")) is allowed

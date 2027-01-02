@@ -30,6 +30,7 @@ import { askAboutErrorCopy } from '@/app/contrib/ask-about-error-copy'
 import { closedErrorCopy } from '@/app/discovery/closed-error-copy'
 import { discoveryCopy } from '@/app/discovery/discovery-copy'
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
+import { specialistOfferCopy } from '@/app/discovery/specialist-offer-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
 import { libraryCopy } from '@/app/library/library-copy'
 import { libraryHistoryCopy } from '@/app/library/library-history-copy'
@@ -109,6 +110,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   settingDirectiveCopy,
   settingsHomeCopy,
   settingsPagesCopy,
+  specialistOfferCopy,
   usageStatsCopy,
   voiceKindsCopy
 ]

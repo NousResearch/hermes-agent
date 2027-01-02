@@ -3,6 +3,7 @@
 Drives the real adapter with the real GatewayRunner authorization callback wired as startup wires it;
 only signal-cli's getAttachment RPC is stubbed.
 """
+import asyncio
 import base64
 
 import pytest
@@ -48,6 +49,7 @@ def signal(tmp_path, monkeypatch):
             "sourceNumber": sender, "sourceName": "someone", "timestamp": 1700000000000,
             "dataMessage": {"timestamp": 1700000000000, "message": text, "attachments": [
                 {"id": "att1.pdf", "contentType": "application/pdf", "size": 13}]}}})
+        await asyncio.gather(*adapter._background_tasks)
         return events[before] if len(events) > before else None
 
     return adapter, runner, dm, rpc_calls

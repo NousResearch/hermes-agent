@@ -24,6 +24,7 @@ from urllib.parse import quote, unquote
 import httpx
 
 from gateway.config import Platform, PlatformConfig
+from agent.async_utils import consume_detached_task_result
 from agent.i18n import t
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, cache_image_from_bytes_async,
@@ -180,7 +181,7 @@ class SignalAdapter(BasePlatformAdapter):
     platform = Platform.SIGNAL
     MAX_MESSAGE_LENGTH = MAX_MESSAGE_LENGTH
     splits_long_messages = True  # send() chunks after markdown → Signal formatting conversion
-    serial_receive_loop = True  # _sse_listener awaits each envelope before reading the next
+    serial_receive_loop = True  # burst-semantics flag; _sse_listener finishes parsing each envelope before reading the next, handler dispatch runs in background tasks
     # No real edit API; declaring it lets streaming suppress the cursor instead of a stale tofu square.
     SUPPORTS_MESSAGE_EDITING = False
 
@@ -281,6 +282,7 @@ class SignalAdapter(BasePlatformAdapter):
         for task in self._typing_tasks.values():
             task.cancel()
         self._typing_tasks.clear()
+        await self.cancel_background_tasks()
         await self._close_client()
         self._release_platform_lock()
         logger.info("Signal: disconnected")
@@ -517,7 +519,10 @@ class SignalAdapter(BasePlatformAdapter):
             reply_to_is_own_message=self._quote_references_own_message(reply_to_id, reply_to_author),
         )
         logger.debug("Signal: message from %s in %s: %s", redact_phone(sender), chat_id[:20], (text or "")[:50])
-        await self.handle_message(event)
+        task = asyncio.create_task(self.handle_message(event))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        task.add_done_callback(consume_detached_task_result)
 
     def _group_allowed(self, group_id: str) -> bool:
         """Group policy from SIGNAL_GROUP_ALLOWED_USERS: unset → groups disabled; IDs → only those

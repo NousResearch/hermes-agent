@@ -9,6 +9,97 @@ import subprocess
 
 logger = logging.getLogger(__name__)
 _IDENTIFIER = "com.nousresearch.hermes.managed-python"
+_MACHO_THIN_MAGICS = frozenset({
+    b"\xfe\xed\xfa\xce",  # MH_MAGIC (32-bit big-endian)
+    b"\xce\xfa\xed\xfe",  # MH_CIGAM (32-bit little-endian)
+    b"\xfe\xed\xfa\xcf",  # MH_MAGIC_64 (64-bit big-endian)
+    b"\xcf\xfa\xed\xfe",  # MH_CIGAM_64 (64-bit little-endian)
+    b"\xca\xfe\xba\xbf",  # FAT_MAGIC_64 (universal 64-bit big-endian)
+    b"\xbf\xba\xfe\xca",  # FAT_CIGAM_64 (universal 64-bit little-endian)
+})
+# Java .class files share 0xCAFEBABE with bytes 6-7 as major version (>= 45);
+# real universal Mach-O binaries carry a small nfat_arch count in bytes 4-7.
+_MACHO_FAT_MAX_ARCHES = 20
+CODESIGN_TIMEOUT_SECONDS = 120
+
+
+def is_macho_file(path: Path) -> bool:
+    """Return True if *path* starts with a Mach-O thin or universal magic header."""
+    try:
+        with path.open("rb") as fh:
+            header = fh.read(8)
+    except OSError:
+        return False
+    if len(header) < 4:
+        return False
+    magic = header[:4]
+    if magic in _MACHO_THIN_MAGICS:
+        return True
+    if len(header) < 8:
+        return False
+    if magic == b"\xca\xfe\xba\xbe":  # FAT_MAGIC
+        return 1 <= int.from_bytes(header[4:8], "big") <= _MACHO_FAT_MAX_ARCHES
+    if magic == b"\xbe\xba\xfe\xca":  # FAT_CIGAM
+        return 1 <= int.from_bytes(header[4:8], "little") <= _MACHO_FAT_MAX_ARCHES
+    return False
+
+
+def codesign_failure_detail(result: subprocess.CompletedProcess) -> str:
+    """Return trimmed stderr/stdout from a failed codesign invocation."""
+    return (result.stderr or result.stdout or "").strip()
+
+
+def codesign_verify(
+    codesign: str,
+    app: Path,
+    *,
+    check: bool = False,
+    text: bool = False,
+    encoding: str | None = None,
+    errors: str | None = None,
+    timeout: int = CODESIGN_TIMEOUT_SECONDS,
+) -> subprocess.CompletedProcess:
+    """Run ``codesign --verify --deep --strict`` on *app* with a bounded timeout."""
+    return subprocess.run(
+        [codesign, "--verify", "--deep", "--strict", str(app)],
+        capture_output=True,
+        check=check,
+        text=text,
+        encoding=encoding,
+        errors=errors,
+        timeout=timeout,
+    )
+
+
+def codesign_sign_path(
+    codesign: str,
+    path: Path,
+    *,
+    identity: str = "-",
+    entitlements: Path | None = None,
+    identifier: str | None = None,
+    runtime: bool = True,
+    timeout: int = CODESIGN_TIMEOUT_SECONDS,
+) -> None:
+    """Sign a Mach-O file or bundle with ``codesign`` and raise with stderr on failure."""
+    args = [codesign, "--force", "--sign", identity, "--timestamp=none"]
+    if runtime:
+        args += ["--options", "runtime"]
+    if entitlements is not None and entitlements.exists():
+        args += ["--entitlements", str(entitlements)]
+    if identifier and identity == "-":
+        # Ad-hoc signatures get a cdhash-only DR by default; pin an
+        # identifier-based DR so TCC has something stable to persist.
+        args += ["--requirements", f'=designated => identifier "{identifier}"']
+    args.append(str(path))
+    result = subprocess.run(
+        args, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout,
+    )
+    if result.returncode != 0:
+        detail = codesign_failure_detail(result)
+        message = f"codesign failed for {path} (exit {result.returncode})"
+        raise RuntimeError(f"{message}: {detail}" if detail else message)
 
 
 def sign_managed_python(python: Path) -> bool:

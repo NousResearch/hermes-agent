@@ -59,7 +59,27 @@ def anthropic_usage_token(rows: list[PooledCredential] | None = None, *, refresh
         return None
     if not available:
         # Don't revive a benched login via a second source when the entire pool is unavailable.
-        return auth.select_anthropic_fallback(lambda: None, claude_token) if not entries else None
+        if not entries:
+            return auth.select_anthropic_fallback(lambda: None, claude_token)
+        # Account-level exhaustion (e.g. a 5h/weekly 429 on the pool's own OAuth row) hides rows from
+        # eligible_pool_entries, yet the same bearer still reads /api/oauth/usage. Only deterministic
+        # strategy with no model-scoped cooldowns so we never guess among accounts. Never write pool state.
+        # Cached identity lookups (refresh=False) keep returning None here so `_login_id` stays
+        # ambiguous and never masks another login's cached usage; only live fetches use this.
+        if not refresh or strategy != STRATEGY_FILL_FIRST or any(row.model_cooldowns for row in entries):
+            return None
+        from agent.credential_pool import AUTH_TYPE_OAUTH, STATUS_DEAD
+        for row in sorted(entries, key=lambda r: r.priority):
+            if (
+                row.last_status != STATUS_DEAD
+                and row.auth_type == AUTH_TYPE_OAUTH
+                and (row.runtime_api_key or "").strip()
+                and auth.is_native_anthropic_host(row.runtime_base_url)
+                and not auth.entry_rotation_is_spent(row)
+                and (refresh or not plugin_row_is_expiring(row, unreadable=True))
+            ):
+                return row.runtime_api_key
+        return None
     entry = pick_pool_entry(available, strategy)
     if not auth.is_native_anthropic_host(entry.runtime_base_url) or auth.entry_rotation_is_spent(entry):
         return None

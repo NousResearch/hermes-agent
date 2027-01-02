@@ -267,6 +267,23 @@ A captionless voice note can only match them with `voice_mention_patterns: true`
 voice note first (off by default: every unaddressed voice note then goes to your speech-to-text provider; the
 turn reuses that transcript).
 
+### Owner detection
+
+The owner is whoever is on the chat's [admin list](./index.md#admins-vs-regular-users): `allow_admin_from` in a
+DM, `group_allow_admin_from` in a group. A listed phone number also matches its owner in a group that shows them
+only by LID, once the bridge has mapped the two. The bot is told whether the sender is the owner: a session's
+context carries an `**Owner:** yes` or `**Owner:** no` line, and when group members share one session
+(`group_sessions_per_user: false`) the owner's messages carry a `[SYSTEM: sender NAME is the owner]` marker
+instead. Your persona (for example `SOUL.md`) can key owner-only behavior off either. Without an admin list
+the bot is told nothing. Being on `WHATSAPP_ALLOWED_USERS` lets someone talk to the bot; it does not make them the owner.
+
+```yaml
+# ~/.hermes/config.yaml
+whatsapp:
+  allow_admin_from: ["15551234567"]
+  group_allow_admin_from: ["15551234567"]
+```
+
 Then start the gateway:
 
 ```bash

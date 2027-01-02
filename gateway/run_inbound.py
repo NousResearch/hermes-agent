@@ -1820,6 +1820,8 @@ class GatewayInboundMixin(
             return None
         message_text, attached = rendered
         message_text = await self._transcribe_app_voice_note(source, event.text or "", message_text)
+        # Before the sender label renders it.
+        self._resolve_owner_status(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
         if image_paths:

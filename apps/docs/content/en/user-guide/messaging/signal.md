@@ -196,9 +196,19 @@ The bot sends typing indicators while processing messages, refreshing every 8 se
 
 ### Tool Progress Display
 
-Signal does not support editing already-sent messages. Hermes therefore suppresses gateway tool-progress bubbles on Signal, even when `/verbose` is enabled and saves a non-`off` mode for the platform.
+Signal and signal-cli support editing already-sent messages through timestamp-based edit handles. By default, enabled tool progress accumulates in one editable bubble, rolling over at the message limit or after an assistant update. The usual `tool_progress_grouping` options also apply.
 
-You can still see tool activity in the CLI, and final Signal replies can include normal assistant output. If you need live per-tool progress in chat, use a messaging platform with message editing support.
+Tool progress remains **off by default** on Signal, and token-by-token response streaming remains disabled. This avoids noisy edit traffic unless you opt in. A global `display.tool_progress` value counts as that opt-in for Signal too; to keep Signal quiet while other platforms show progress, set `display.platforms.signal.tool_progress: off`. To enable the single-message progress view for Signal only:
+
+```yaml
+display:
+  tool_progress_command: true
+  platforms:
+    signal:
+      tool_progress: all
+```
+
+You can then use `/verbose` in Signal to cycle between `off`, `new`, `all`, and `verbose`. Each successful Signal edit returns a fresh timestamp; Hermes automatically uses that timestamp for the next progress edit. If an edit response omits that handle, Hermes retires the bubble instead of retrying the stale timestamp or repeating the text.
 
 ### Phone Number Redaction
 

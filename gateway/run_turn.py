@@ -26,6 +26,7 @@ from contextvars import Context, copy_context
 from agent.async_utils import consume_detached_task_result
 from gateway.bot_peer_notices import ProxyStreamEnding, automatic_notices_allowed, present_reply, public_error_reply, reply_for_author, turn_replies_on_github
 from gateway.config import Platform
+from gateway.platforms.base_edit_targets import next_edit_target_message_id
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
 from gateway.platforms.event import MessageEvent, abandon_processing, closing_turn
@@ -506,10 +507,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # Some Matrix clients render the cursor as tofu: stream text, no cursor.
         if source.platform == Platform.MATRIX:
             _effective_cursor = ""
-        # Fresh-final applies to Telegram only (others edit in place cheaply).
-        # Fresh-final applies to Telegram only — other platforms either edit in place cheaply (Discord,
-        # Slack) or don't have the timestamp-on-edit / edit-timestamp-stays-stale problem. (Ported from
-        # openclaw/openclaw#72038.)
+        # Fresh-final is Telegram-only; other platforms edit in place cheaply.
         _fresh_final_secs = (
             float(getattr(scfg, "fresh_final_after_seconds", 0.0) or 0.0)
             if source.platform == Platform.TELEGRAM else 0.0
@@ -531,9 +529,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         from gateway.run import _load_gateway_config, _platform_config_key
         from gateway.run_config_loaders import streaming_config_for_source
         _scfg = streaming_config_for_source(self, source)
-        # #60671 — streaming TTS consumer is created on the outer event-loop thread before run_sync
-        # launches.  run_sync only reads it via ``streaming_tts_consumer_holder[0]`` for delta callback
-        # wiring.
         # Global master switch first: skips the config.yaml re-read on the default (off) path.
         if not _scfg.globally_enabled or turn_replies_on_github():  # a PR comment cannot be edited
             return None
@@ -1879,9 +1874,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 if _heartbeat_msg_id:
                     try:
                         _notify_res = await _notify_adapter.edit_message(source.chat_id, _heartbeat_msg_id, _heartbeat_text)
+                        _heartbeat_msg_id = next_edit_target_message_id(_notify_adapter, _heartbeat_msg_id, _notify_res)
                     except Exception as _ee:
                         logger.debug("Heartbeat edit failed: %s", _ee)
                         _notify_res = None
+                if _notify_res and BasePlatformAdapter._is_partial_delivery(_notify_res):
+                    _heartbeat_msg_id = None  # the edit landed without a usable next handle
+                    continue
                 if not (_notify_res and getattr(_notify_res, "success", False)):
                     # The edit above awaited; a drain/restart notice may have gone out meanwhile, and
                     # a fresh "Working" bubble after it reads as a contradiction (#10990).

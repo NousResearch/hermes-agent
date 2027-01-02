@@ -25,6 +25,7 @@ import httpx
 
 from gateway.config import Platform, PlatformConfig
 from agent.i18n import t
+from gateway.delivery_ledger import FLOOD_ERROR_PREFIX, FLOOD_RETRY_DEFAULT_SECONDS
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, cache_image_from_bytes_async,
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_url, utf16_len,
@@ -181,8 +182,19 @@ class SignalAdapter(BasePlatformAdapter):
     MAX_MESSAGE_LENGTH = MAX_MESSAGE_LENGTH
     splits_long_messages = True  # send() chunks after markdown → Signal formatting conversion
     serial_receive_loop = True  # _sse_listener awaits each envelope before reading the next
-    # No real edit API; declaring it lets streaming suppress the cursor instead of a stale tofu square.
-    SUPPORTS_MESSAGE_EDITING = False
+    # signal-cli edits text via send(editTimestamp=...). Every edit is a visible event, so token
+    # streaming stays off; the accumulated tool-progress bubble may edit once the user opts in (the
+    # "low" display tier keeps tool_progress off by default). See gateway/platforms/base_edit_targets.py.
+    SUPPORTS_MESSAGE_EDITING = True
+    SUPPORTS_STREAMING_EDITS = False
+    SUPPORTS_PROGRESS_EDITS = True
+    # Each edit mints a fresh timestamp, and the next edit must target that one.
+    EDIT_RESULT_ID_IS_NEXT_TARGET = True
+
+    @property
+    def message_len_fn(self):
+        """Signal measures message length in UTF-16 code units (as send()'s splitter does)."""
+        return utf16_len
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.SIGNAL)
@@ -716,9 +728,10 @@ class SignalAdapter(BasePlatformAdapter):
             return chunks
         return [(f"{txt} ({idx}/{len(chunks)})", st) for idx, (txt, st) in enumerate(chunks, start=1)]
 
-    async def _rpc_send(self, params: dict[str, Any], fail_error: str) -> tuple[Any, Optional[SendResult]]:
+    async def _rpc_send(self, params: dict[str, Any], fail_error: str,
+                        **rpc_options: Any) -> tuple[Any, Optional[SendResult]]:
         """Run a ``send`` RPC, validate and track it; ``(result, None)`` or ``(None, failed SendResult)``."""
-        if (result := await self._rpc("send", params)) is None:
+        if (result := await self._rpc("send", params, **rpc_options)) is None:
             return None, SendResult(success=False, error=fail_error)
         success, err_msg = self._validate_send_result(result)
         if not success:
@@ -736,18 +749,67 @@ class SignalAdapter(BasePlatformAdapter):
         chunks = self._split_signal_formatted_message(*markdown_to_signal(content), self.MAX_MESSAGE_LENGTH)
         last_result = None
         for idx, (plain_text, text_styles) in enumerate(chunks, start=1):
-            params: dict[str, Any] = dict(base_params, message=plain_text)
-            if len(text_styles) == 1:
-                params["textStyle"] = text_styles[0]
-            elif text_styles:
-                params["textStyles"] = text_styles
+            params = self._with_text_styles(dict(base_params, message=plain_text), text_styles)
             logger.info("[Signal] Sending response chunk %d/%d (%d chars) to %s", idx, len(chunks), len(plain_text),
                         chat_id)
             last_result, err = await self._rpc_send(params, "RPC send failed")
             if err:
                 return err
-        # No editable message identifier; message_id=None keeps the stream consumer on the non-edit path.
-        return SendResult(success=True, message_id=None, raw_response=last_result)
+        # The last chunk's timestamp is the edit handle (SendResult: message_id is the LAST id).
+        return SendResult(success=True, message_id=self._extract_send_timestamp(last_result), raw_response=last_result)
+
+    @staticmethod
+    def _with_text_styles(params: dict[str, Any], text_styles: list[str]) -> dict[str, Any]:
+        """Attach Signal body ranges to send/edit *params* (in place)."""
+        if len(text_styles) == 1:
+            params["textStyle"] = text_styles[0]
+        elif text_styles:
+            params["textStyles"] = text_styles
+        return params
+
+    @staticmethod
+    def _extract_send_timestamp(rpc_result: Any) -> Optional[str]:
+        """signal-cli's send/edit timestamp as an editable message id, or None."""
+        timestamp = rpc_result.get("timestamp") if isinstance(rpc_result, dict) else None
+        if timestamp is None or timestamp == "":
+            return None
+        return str(timestamp)
+
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
+        """Edit a sent text message: signal-cli ``send`` with ``editTimestamp`` set to the message's
+        current timestamp (``message_id``). The edit mints a fresh timestamp, returned as
+        ``message_id`` because the next edit must target it; a reply without one fails closed."""
+        del finalize  # Signal edits have no streaming finalization step.
+        if not message_id:
+            return SendResult(success=False, error="Signal edit requires message_id timestamp")
+        try:
+            edit_timestamp = int(str(message_id))
+        except (TypeError, ValueError):
+            return SendResult(success=False, error="Signal edit requires numeric message_id timestamp")
+        plain_text, text_styles = markdown_to_signal(content)
+        if utf16_len(plain_text) > self.MAX_MESSAGE_LENGTH:
+            # One edit replaces one message and cannot be split like send(): refuse it so the caller
+            # falls back to a new message instead of pushing an oversized body at one chunk.
+            return SendResult(success=False, error="Signal edit exceeds the message length limit")
+        await self._stop_typing_indicator(chat_id)
+        params = await self._with_target(
+            {"account": self.account, "message": plain_text, "editTimestamp": edit_timestamp}, chat_id)
+        try:
+            result, err = await self._rpc_send(self._with_text_styles(params, text_styles), "RPC edit failed",
+                                               raise_on_rate_limit=True)
+        except SignalRateLimitError as e:
+            # The shared flood result: the caller waits and edits again instead of sending into the limit.
+            wait = e.retry_after or FLOOD_RETRY_DEFAULT_SECONDS
+            return SendResult(success=False, error=f"{FLOOD_ERROR_PREFIX}{wait:g}", retry_after=wait)
+        if err:
+            return err
+        fresh_timestamp = self._extract_send_timestamp(result)
+        if fresh_timestamp is None:
+            # The RPC may have edited the text, but its next target is lost. Settle the visible
+            # prefix once through the shared partial-delivery path; never retry the stale handle.
+            return SendResult(success=False, error="Signal edit response missing fresh timestamp",
+                              raw_response={"partial_overflow": True, "delivered_prefix": content})
+        return SendResult(success=True, message_id=fresh_timestamp)
 
     def _track_sent_timestamp(self, rpc_result) -> None:
         """Record outbound message timestamp for echo-back filtering."""

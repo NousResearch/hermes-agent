@@ -19,6 +19,7 @@ from agent.compaction.assembly import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base_edit_targets import adapter_declines_progress_edits, next_edit_target_message_id
 from gateway.platforms.helpers import typing_metadata_for_turn
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
@@ -86,6 +87,9 @@ def _in_flood_window(st) -> bool:
 # Attempts a carried remainder (lines a content reset rolled out of a flood-held bubble, never
 # shown) gets against non-flood send failures before the roll gives the group up.
 _OWED_SEND_ATTEMPTS = 5
+
+# How long a turn end waits for an edit in flight to name the next edit target.
+_CANCELLED_EDIT_WAIT_SECONDS = 1.5
 
 
 def _owed_send_failed(st) -> bool:
@@ -749,10 +753,39 @@ class GatewayTurnProgressMixin:
             kwargs["finalize"] = True
         if st._edit_accepts_metadata:
             kwargs["metadata"] = ctx._progress_metadata
-        result = await st.adapter.edit_message(**kwargs)
-        if result.success:
-            st.unconfirmed_edits, st.shown = 0, (message_id, content)
+        if getattr(st.adapter, "EDIT_RESULT_ID_IS_NEXT_TARGET", False) is not True:
+            result = await st.adapter.edit_message(**kwargs)
+        else:
+            edit = asyncio.ensure_future(st.adapter.edit_message(**kwargs))
+            try:
+                result = await asyncio.shield(edit)
+            except asyncio.CancelledError:
+                await self._settle_cancelled_edit(st, edit, message_id, content)
+                raise
+        self._note_progress_edit(st, message_id, content, result)
         return result
+
+    @staticmethod
+    def _note_progress_edit(st, message_id: str, content: str, result) -> None:
+        if result.success:
+            next_target = next_edit_target_message_id(st.adapter, message_id, result)
+            if st.progress_msg_id == message_id:  # an owed, closed bubble must not replace the live one
+                st.progress_msg_id = next_target
+            st.unconfirmed_edits, st.shown = 0, (next_target, content)
+
+    async def _settle_cancelled_edit(self, st, edit, message_id: str, content: str) -> None:
+        """The turn ended during an edit whose result names the next target. Take that target for the final
+        flush; without one the bubble is retired, since an edit of the old target may not show."""
+        edit.add_done_callback(lambda task: task.cancelled() or task.exception())  # one that fails later stays quiet
+        await asyncio.wait({edit}, timeout=_CANCELLED_EDIT_WAIT_SECONDS)
+        result = edit.result() if edit.done() and not edit.cancelled() and edit.exception() is None else None
+        if result is not None and result.success:
+            self._note_progress_edit(st, message_id, content, result)
+            return
+        if result is not None:
+            _note_flood(st, result)
+        if st.progress_msg_id == message_id:
+            st.progress_msg_id, st.progress_lines = None, []
 
     @staticmethod
     def _progress_text(lines: list) -> str:
@@ -850,7 +883,9 @@ class GatewayTurnProgressMixin:
             return False
         if await self._owed_tail_blocks(st):
             return True  # newer bubbles wait behind the owed tail of an earlier split
-        if st.progress_msg_id is not None:
+        if st.progress_msg_id is not None and st.shown == (st.progress_msg_id, self._progress_text(groups[0])):
+            groups = groups[1:]  # on screen already; on Signal a repeated edit is a visible event
+        elif st.progress_msg_id is not None:
             result = await self._edit_progress_message(st, st.progress_msg_id, self._progress_text(groups[0]))
             if _owe_unconfirmed_edit(st, result):
                 return True
@@ -877,8 +912,10 @@ class GatewayTurnProgressMixin:
                 st.progress_msg_id, st.progress_lines = None, [line for g in groups[i:] for line in g]
                 return True
             if result.success and result.message_id:
-                st.progress_msg_id = result.message_id
+                st.progress_msg_id, st.can_edit = result.message_id, True
                 st.owed_send_failures = 0
+            elif result.success:
+                st.progress_msg_id, st.can_edit = None, False  # delivered without an edit handle
         st.flood_pending = st.owed_fresh = False
         # The newest continuation is the only mutable bubble: keep just its lines so later
         # edits update it instead of replaying the full transcript into new messages.
@@ -928,7 +965,8 @@ class GatewayTurnProgressMixin:
         text = self._progress_text(st.progress_lines)
         if st.can_edit and text and st.progress_msg_id and not _in_flood_window(st) and st.shown != (st.progress_msg_id, text):
             with suppress(Exception):
-                await self._edit_progress_message(st, st.progress_msg_id, text)
+                result = await self._edit_progress_message(st, st.progress_msg_id, text)
+                self._settle_partial_progress(st, result, [])
 
     async def _flush_unsent_lines(self, st) -> None:
         """Turn end without edits (one message per tool): the held line and everything still queued go out
@@ -1056,8 +1094,8 @@ class GatewayTurnProgressMixin:
         if result.success and result.message_id:
             st.progress_msg_id = result.message_id
             st.owed_fresh, st.owed_send_failures = False, 0
-        elif result.success and _latest_only(ctx):
-            st.can_edit = False  # nothing to edit: no further tool action in this turn
+        elif result.success:
+            st.can_edit = False  # delivered without an edit handle: only new lines may go out
         if _latest_only(ctx) and not st.can_edit and not st.flood_pending:
             st.progress_lines = []  # sent, or failed in a way that may have landed: never repeated
         return True
@@ -1109,8 +1147,10 @@ class GatewayTurnProgressMixin:
         # Skip tool progress for platforms that can't edit messages (e.g. iMessage/BlueBubbles):
         # each update would be a separate bubble. getattr, not attribute access: duck-typed
         # adapters (test fakes, minimal plugins) may lack edit_message — treated as "can't edit".
+        # Explicit edits and automatic progress edits are separate adapter capabilities.
         adapter_edit = getattr(type(adapter), "edit_message", None)
-        if adapter_edit is None or adapter_edit is BasePlatformAdapter.edit_message:
+        if (adapter_declines_progress_edits(adapter) or adapter_edit is None
+                or adapter_edit is BasePlatformAdapter.edit_message):
             self._drain_progress_queue()
             return
         st = self._progress_edit_state(adapter)

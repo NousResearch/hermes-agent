@@ -29,6 +29,7 @@ from agent.turn_failure_copy import classify_turn_outcome
 from gateway.bot_peer_notices import reply_for_author
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
+from gateway.platforms.base_edit_targets import adapter_supports_streaming_edits
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import (
     approval_kind_scope, card_reason_with_why, ea_default_reason_text, with_approval_kind)
@@ -53,7 +54,7 @@ logger = logging.getLogger("gateway.run")
 def streams_reply_text(adapter: Any) -> bool:
     """Whether a reply may be shown on ``adapter`` while it is written. A platform that can neither edit a sent
     message nor stream natively would keep the first piece forever and then get the whole answer again."""
-    return bool(getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True) or getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False))
+    return bool(adapter_supports_streaming_edits(adapter) or getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False))
 
 
 async def run_turn_stream_consumer(stream_consumer_holder: list, task_id: str | None) -> None:

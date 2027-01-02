@@ -62,6 +62,12 @@ def _supports_edit(adapter: Any) -> bool:
     return getattr(type(adapter), "edit_message", None) is not BasePlatformAdapter.edit_message
 
 
+def _landed_without_id(sent: Any, body: str) -> bool:
+    """All of *body* is on screen, but the edit named no id for the next one (Signal): sending it again repeats it."""
+    raw = getattr(sent, "raw_response", None)
+    return isinstance(raw, dict) and bool(raw.get("partial_overflow")) and raw.get("delivered_prefix") == body
+
+
 # The live inbound source of a call the gateway dispatches before its session is stored (a plugin
 # command that is the chat's first message), receiving-bot provenance included. Task-local, so the
 # executor thread a sync handler runs on inherits it and a concurrent chat never sees it.
@@ -151,15 +157,17 @@ async def edit(target: PostTarget, message_id: Optional[str], text: str, *, plug
         if target.live is not None:
             result = {**_publish_local(target, text), "edited": True}
         elif message_id and _supports_edit(target.adapter):
+            body = _fit(target.adapter, target.chat_id, text)
             try:
-                sent = await target.adapter.edit_message(target.chat_id, message_id,
-                                                         _fit(target.adapter, target.chat_id, text))
+                sent = await target.adapter.edit_message(target.chat_id, message_id, body)
                 edited, edit_error = bool(getattr(sent, "success", False)), str(getattr(sent, "error", "") or "")
             except Exception as exc:  # a raised edit falls back like a refused one
                 logger.debug("plugin_message plugin=%s edit_message raised", plugin_id, exc_info=True)
                 sent, edited, edit_error = None, False, str(exc) or type(exc).__name__
             if edited:
                 result = {"ok": True, "message_id": str(sent.message_id or message_id), "edited": True}
+            elif _landed_without_id(sent, body):
+                result = {"ok": True, "message_id": None, "edited": True}  # the next edit sends a fresh message
             else:
                 result = {**await _send(target, text), "edited": False, "fallback": True,
                           "edit_error": edit_error[:256]}

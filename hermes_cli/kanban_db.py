@@ -724,7 +724,7 @@ class Comment:
     author: str
     body: str
     created_at: int
-    origin: Optional[str] = None  # kanban_comment_origin; None = written before it was recorded
+    origin: Optional[str] = None  # kanban_comment_origin; None = not known
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> Comment:
@@ -1994,6 +1994,7 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
     if failure_limit is None:
         failure_limit = DEFAULT_FAILURE_LIMIT
     promoted = 0
+    unpassed_checks: set[str] = set()
     with write_txn(conn):
         # Before the todo scan so a wake landing in ``todo`` is promoted this call.
         promoted += wake_due_scheduled(conn, int(time.time()))
@@ -2015,7 +2016,6 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
                 "WHERE l.child_id = ?", (task_id,),
             ).fetchall()
             if all(p["status"] in ("done", "archived") for p in parents):
-                resume_status = _resume_status_from_events(conn, task_id)
                 if cur_status == "blocked":
                     # At the breaker limit, no auto-recovery (else block ->
                     # recover -> respawn -> exhaust -> block forever). The
@@ -2028,20 +2028,19 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
                     )
                     if failures >= effective_limit:
                         continue
-                    conn.execute(
-                        "UPDATE tasks SET status = ? "
-                        "WHERE id = ? AND status = 'blocked'", (resume_status, task_id),
-                    )
-                else:
-                    conn.execute(
-                        "UPDATE tasks SET status = ? WHERE id = ? AND status = 'todo'",
-                        (resume_status, task_id),
-                    )
+                if unpassed := unsatisfied_parents(conn, task_id):  # a swarm's check, done without a pass
+                    unpassed_checks.update(pid for pid, _ in unpassed)
+                    continue
+                resume_status = _resume_status_from_events(conn, task_id)
+                conn.execute("UPDATE tasks SET status = ? WHERE id = ? AND status = ?",
+                             (resume_status, task_id, cur_status))
                 _append_event(
                     conn, task_id, "promoted",
                     {"status": resume_status} if resume_status != "ready" else None,
                 )
                 promoted += 1
+    for check_id in sorted(unpassed_checks):
+        _swarm_gate.stop_unpassed(conn, check_id)
     return promoted
 
 
@@ -2049,26 +2048,20 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
 
 def _parents_satisfied(conn: sqlite3.Connection, task_id: str) -> bool:
     """Return whether every direct parent is terminal for dependency gating."""
-    return conn.execute(
-        "SELECT 1 FROM task_links l "
-        "JOIN tasks p ON p.id = l.parent_id "
-        "WHERE l.child_id = ? "
-        "AND p.status NOT IN ('done', 'archived') LIMIT 1", (task_id,),
-    ).fetchone() is None
+    return not unsatisfied_parents(conn, task_id)
 
 
 def unsatisfied_parents(conn: sqlite3.Connection, task_id: str) -> list[tuple[str, str]]:
-    """``(parent_id, status)`` for every direct parent :func:`_parents_satisfied`
-    still counts as open (``done`` / ``archived`` release the child), in id
-    order, so a refusal or a board view can name the blockers instead of the
-    caller guessing. Read-only."""
-    rows = conn.execute(
-        "SELECT p.id, p.status FROM task_links l "
-        "JOIN tasks p ON p.id = l.parent_id "
-        "WHERE l.child_id = ? AND p.status NOT IN ('done', 'archived') "
+    """``(parent_id, status)`` for every direct parent that still holds the card (``done`` / ``archived``
+    release it, a swarm's check only once it passed), in id order, so a refusal or a board view can name
+    the blockers. Read-only."""
+    return _swarm_gate.holding_parents(conn, conn.execute(
+        "SELECT p.id, p.status, c.status AS child_status FROM task_links l "
+        "JOIN tasks p ON p.id = l.parent_id JOIN tasks c ON c.id = l.child_id "
+        "WHERE l.child_id = ? AND (p.status NOT IN ('done', 'archived') OR (p.status = 'done' AND EXISTS "
+        "(SELECT 1 FROM task_events e WHERE e.task_id = p.id AND e.kind = 'swarm_gate_contract'))) "
         "ORDER BY p.id", (task_id,),
-    ).fetchall()
-    return [(row["id"], row["status"]) for row in rows]
+    ).fetchall())
 
 
 def _claim_and_open_run(
@@ -3445,12 +3438,7 @@ def promote_task(
     # No override: claim_task demotes ready -> todo on an undone parent whichever
     # writer set 'ready', so a forced promotion would only report a success the
     # first claim silently reverts (#106195). The dependency itself is the knob.
-    parents = conn.execute(
-        "SELECT t.id, t.status FROM tasks t "
-        "JOIN task_links l ON l.parent_id = t.id "
-        "WHERE l.child_id = ?", (task_id,),
-    ).fetchall()
-    unsatisfied = [p["id"] for p in parents if p["status"] not in ("done", "archived")]
+    unsatisfied = [pid for pid, _ in unsatisfied_parents(conn, task_id)]
     if unsatisfied:
         return False, (
             f"unsatisfied parent dependencies: {', '.join(unsatisfied)} "

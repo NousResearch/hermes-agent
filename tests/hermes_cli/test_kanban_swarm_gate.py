@@ -9,6 +9,7 @@ import pytest
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_swarm_gate as swarm_gate
 from hermes_cli import profiles
 from hermes_cli.kanban_swarm import SwarmWorkerSpec, create_swarm, swarm_root_of
 
@@ -90,6 +91,44 @@ def test_failed_check_is_dispatched_to_the_named_worker_then_stops_at_the_limit(
     assert "numbers are wrong" in kb.list_comments(conn, s.root_id)[-1].body
 
 
+def test_a_repair_leaves_follow_up_cards_alone(conn):
+    s = _to_check(conn)
+    bad = s.worker_ids[1]
+    sent, busy = (kb.create_task(conn, title=t, assignee="a", parents=[bad]) for t in ("notify", "prepare"))
+    assert _finish(conn, sent)
+    run = kb.claim_task(conn, busy).current_run_id
+
+    assert _finish(conn, s.verifier_id, _fail(bad))
+    assert _statuses(conn, bad, sent, busy, s.synthesizer_id) == ["ready", "done", "running", "todo"]
+    assert kb.get_task(conn, busy).current_run_id == run
+    # The running one may finish while its parent is being repaired.
+    assert kb.complete_task(conn, busy, summary="prepared", expected_run_id=run)
+    assert _finish(conn, bad)
+    kb.recompute_ready(conn)
+    assert _statuses(conn, bad, sent, busy, s.verifier_id) == ["done", "done", "done", "ready"]
+
+
+@pytest.mark.parametrize("verdict", [None, {"gate": "fail"}])
+def test_a_check_closed_by_an_older_hermes_stops_once_and_can_go_on(conn, monkeypatch, verdict):
+    s = _to_check(conn)
+    with monkeypatch.context() as older:  # it completes the card without asking, then readies the writer
+        older.setattr(swarm_gate, "settle_verdict", lambda *a, **k: False)
+        assert _finish(conn, s.verifier_id, verdict)
+    conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (s.synthesizer_id,))
+
+    assert kb.claim_task(conn, s.synthesizer_id) is None
+    for _ in range(3):
+        kb.recompute_ready(conn)
+    assert _statuses(conn, s.verifier_id, s.synthesizer_id) == ["blocked", "todo"]
+    stops = [c.body for c in kb.list_comments(conn, s.root_id) if "Swarm stopped" in c.body]
+    assert len(stops) == 1 and "without a recorded pass" in stops[0] and s.verifier_id in stops[0]
+
+    assert kb.unblock_task(conn, s.verifier_id)
+    assert _finish(conn, s.verifier_id, PASS)
+    assert _statuses(conn, s.verifier_id, s.synthesizer_id) == ["done", "ready"]
+    assert kb.claim_task(conn, s.synthesizer_id)
+
+
 def test_a_verdict_needs_the_live_run_and_names_real_workers(conn, monkeypatch):
     s = _to_check(conn, repair_rounds=0)
     run = kb.claim_task(conn, s.verifier_id).current_run_id
@@ -119,5 +158,9 @@ def test_every_card_of_a_swarm_reads_the_shared_posts(conn):
     for card in (*s.worker_ids, s.verifier_id, s.synthesizer_id):
         assert swarm_root_of(conn, card) == s.root_id
         assert "the API moved to v2" in kb.build_worker_context(conn, card)
+    kb.add_comment(conn, s.root_id, "default", "use the staging key", origin="user")
+    context = kb.build_worker_context(conn, s.verifier_id)
+    assert "comment from the user, signed `default`" in context  # never as another worker's words
+    assert "comment from worker `a`" in context
     follow_up = kb.create_task(conn, title="outside the swarm", parents=[s.synthesizer_id])
     assert swarm_root_of(conn, follow_up) is None

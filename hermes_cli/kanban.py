@@ -1095,15 +1095,18 @@ def _acts_for_a_person() -> bool:
                 or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")))
 
 
-def _comment_origin(args: argparse.Namespace) -> str:
-    """Whether a person or an agent wrote this command's comment. ``/kanban`` is typed into a chat;
-    ``hermes kanban`` is a person's unless an agent's shell, script or scheduled job runs it."""
+def _comment_origin(args: argparse.Namespace) -> Optional[str]:
+    """Whether a person or an agent wrote this command's comment; None when nothing shows which.
+    ``/kanban`` is typed into a chat. ``hermes kanban`` is a person's only from an interactive terminal:
+    an agent's Docker or SSH shell carries none of the markers below, but no terminal either."""
     from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
     from hermes_cli.kanban_comment_origin import USER, agent_origin
     typed_in_chat = getattr(args, "host_paths", None) is not None
     from_agent = any(os.environ.get(key) for key in ("HERMES_SESSION_ID", "HERMES_RPC_SOCKET", DELEGATED_CHILD_ENV_MARKER))
-    if typed_in_chat or (not from_agent and _acts_for_a_person()):
+    if typed_in_chat:
         return USER
+    if not from_agent and _acts_for_a_person():
+        return USER if sys.stdin is not None and sys.stdin.isatty() else None
     return agent_origin(os.environ.get("HERMES_KANBAN_TASK"))
 
 

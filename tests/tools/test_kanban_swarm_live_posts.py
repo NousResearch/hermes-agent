@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -78,6 +79,7 @@ def test_only_a_persons_note_uses_the_users_channel(swarm, monkeypatch):
     kt.inject_new_comments_from_env(worker)
 
     monkeypatch.delenv("HERMES_KANBAN_TASK")
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
     _cli_comment(me, "use the staging key")  # typed by the person, who shares the worker's profile name
     monkeypatch.setenv("HERMES_SESSION_ID", "s1")
     _cli_comment(me, "run from an agent's shell")
@@ -86,3 +88,21 @@ def test_only_a_persons_note_uses_the_users_channel(swarm, monkeypatch):
     [steer], [message] = worker.steers, worker.peers
     assert "use the staging key" in steer and "agent's shell" not in steer
     assert "run from an agent's shell" in message
+
+
+def test_a_command_without_a_terminal_is_not_taken_for_the_person(swarm, monkeypatch):
+    """An agent's Docker or SSH shell has none of the local markers; neither has a person's pipe."""
+    me = swarm.worker_ids[0]
+    worker = Worker()
+    _as_worker(monkeypatch, me)
+    kt.inject_new_comments_from_env(worker)
+
+    monkeypatch.delenv("HERMES_KANBAN_TASK")
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: False))
+    _cli_comment(me, "from a container")
+    with kbc.connect_closing() as conn:
+        assert kb.list_comments(conn, me)[-1].origin is None
+        assert "from a container" in kb.build_worker_context(conn, me)
+    _as_worker(monkeypatch, me)
+    kt.inject_new_comments_from_env(worker)
+    assert worker.steers == []

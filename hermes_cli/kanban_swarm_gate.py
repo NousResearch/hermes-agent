@@ -10,6 +10,9 @@ completes any card; only a card with a contract is affected:
   blocks for a person and the swarm root says why.
 * anything else: :class:`SwarmGateError`, nothing changes, the message asks for a verdict.
 
+Whatever waits on the check is released by that recorded pass, not by ``done`` alone
+(:func:`holding_parents`): an older Hermes on the same board closes the card without asking.
+
 The contract is a ``task_events`` row that ``gc_events`` keeps for the life of the card. Verifier
 cards without one (swarms created before the check existed) complete as they always did.
 """
@@ -52,16 +55,48 @@ def repair_pending(conn: sqlite3.Connection, task_id: str) -> bool:
     return row is not None and row["kind"] == REPAIR_EVENT
 
 
+def _contract(conn: sqlite3.Connection, task_id: str) -> dict:
+    return _kb._json_dict(_kb._row_get(_kb._latest_event(conn, task_id, CONTRACT_EVENT), "payload"))
+
+
+def _verdict(metadata: dict) -> str:
+    return str(metadata.get("gate") or "").strip().lower()
+
+
+def _last_completion(conn: sqlite3.Connection, task_id: str) -> Optional[sqlite3.Row]:
+    return conn.execute(
+        "SELECT summary, metadata FROM task_runs WHERE task_id = ? AND outcome = 'completed' ORDER BY id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+
+
+def _passed(conn: sqlite3.Connection, task_id: str) -> bool:
+    return _verdict(_kb._json_dict(_kb._row_get(_last_completion(conn, task_id), "metadata"))) == "pass"
+
+
+def holding_parents(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[tuple[str, str]]:
+    """``unsatisfied_parents``' verdict on its candidates (open parents, and ``done`` checks of a swarm)."""
+    held = []
+    for parent_id, status, child_status in rows:
+        if status == "done":
+            if not _passed(conn, parent_id):
+                held.append((parent_id, "done without a recorded pass"))
+        # A card that was already running when its parent was sent back for repair may still finish.
+        elif not (child_status == "running" and repair_pending(conn, parent_id)):
+            held.append((parent_id, status))
+    return held
+
+
 def settle_verdict(
     conn: sqlite3.Connection, task_id: str, metadata: Any, *, expected_run_id: Optional[int], force: bool,
 ) -> bool:
     """True when a failing verdict was carried out here, so the card must not complete. False lets
     ``complete_task`` go on: an ordinary card, or a pass."""
-    contract = _kb._json_dict(_kb._row_get(_kb._latest_event(conn, task_id, CONTRACT_EVENT), "payload"))
+    contract = _contract(conn, task_id)
     if not contract:
         return False
     metadata = metadata if isinstance(metadata, dict) else {}
-    verdict = str(metadata.get("gate") or "").strip().lower()
+    verdict = _verdict(metadata)
     if verdict == "pass":
         return False
     workers = [w for w in contract["worker_ids"] if _kb._task_status(conn, w) == "done"]
@@ -138,6 +173,30 @@ def _stop(
     reason = f"The swarm's check failed {tried}:\n{_lines(findings)}"
     if not _kb.block_task(conn, task_id, reason=reason, kind="needs_input", expected_run_id=run_id):
         raise SwarmGateError(f"{task_id} changed while its verdict was being recorded. Nothing changed.")
+    _post_stop(conn, task_id, root_id, reason)
+
+
+def stop_unpassed(conn: sqlite3.Connection, task_id: str) -> None:
+    """A check that is ``done`` without a pass holds the write-up for good: block it for a person and say
+    why on the swarm root. Leaving ``done`` is what makes this happen once."""
+    with _kb.write_txn(conn):
+        if _passed(conn, task_id):
+            return
+        said = _kb._row_get(_last_completion(conn, task_id), "summary")
+        reason = ("The swarm's check was closed without a recorded pass. An older Hermes that uses this board "
+                  "does that." + (f" The check said: {said[:400]}" if said else ""))
+        status, event, set_sql, params, payload = _kb._route_block(
+            "needs_input", reason, "ready", prev_kind=None, prev_recurrences=0)
+        if conn.execute(f"UPDATE tasks SET status = ?, completed_at = NULL, {set_sql} WHERE id = ? AND status = 'done'",
+                        (status, *params, task_id)).rowcount != 1:
+            return
+        _kb._append_event(conn, task_id, event, payload)
+        card = _kb.get_task(conn, task_id)
+    _kb._fire_task_hook("kanban_task_blocked", card, task_id, None, reason=reason)
+    _post_stop(conn, task_id, _contract(conn, task_id)["root_id"], reason)
+
+
+def _post_stop(conn: sqlite3.Connection, task_id: str, root_id: str, reason: str) -> None:
     _kb.add_comment(
         conn, root_id, _author(conn, task_id),
         f"Swarm stopped, no final write-up. {reason}\n"
@@ -154,12 +213,10 @@ def _author(conn: sqlite3.Connection, task_id: str) -> str:
 def _send_back(
     conn: sqlite3.Connection, task_id: str, findings: dict[str, str], round_label: str, run_id: Optional[int],
 ) -> None:
-    """Close this check, reopen each named worker with its finding, re-gate everything below them."""
+    """Close this check and reopen each named worker with its finding. Nothing else moves: the writer already
+    waits for this check, and follow-up cards a worker created keep their result or their running process."""
     author = _author(conn, task_id)
-    terminations: list[tuple] = []
     with _kb.write_txn(conn):
-        # The verifier leaves ``running`` first, so re-gating the workers' descendants below never
-        # kills the process that is recording this verdict.
         claimed = conn.execute(
             "UPDATE tasks SET status = 'todo', claim_lock = NULL, claim_expires = NULL, worker_pid = NULL "
             "WHERE id = ? AND status IN ('running', 'ready') AND current_run_id IS ?", (task_id, run_id),
@@ -184,6 +241,3 @@ def _send_back(
                 origin=agent_origin(task_id),
             )
             _kb._append_event(conn, worker, REPAIR_EVENT, {"verifier": task_id, "round": round_label, "finding": text[:400]})
-            terminations += _kb.invalidate_descendants_for_parent_reopen(conn, worker, author=author)["terminations"]
-    for pid, claim_lock, started_at in terminations:
-        _kb._terminate_reclaimed_worker(pid, claim_lock, started_at=started_at)

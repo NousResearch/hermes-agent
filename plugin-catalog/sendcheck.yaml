@@ -1,0 +1,17 @@
+name: sendcheck
+title: Sendcheck
+repo: https://github.com/TAKI-KARTHIK/sendcheck
+sha: 49479bc0f1d7f2c96c167ad247c5869f81c38090
+description: "Checks a draft email or document for factual slips before you send it: a weekday that does not match its date, a date that does not exist, a greeting that does not match the recipient, a promised attachment that is missing, unfilled placeholders, relative dates and doubled words. Reports only; it never edits or sends the draft. English only. Disclosure — plain text rules: the plugin makes no network or model calls, reads and writes no files, stores nothing and needs no keys."
+maintainer: TAKI-KARTHIK
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+version: "0.1.0"
+docs_url: https://github.com/TAKI-KARTHIK/sendcheck#readme
+capabilities:
+  provides_tools:
+    - sendcheck
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

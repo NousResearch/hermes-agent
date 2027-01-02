@@ -823,6 +823,7 @@ class GatewayTopicThreadsMixin:
         await self._rename_telegram_topic_for_session_title(source, session_id, title)
         last_assistant = None
         with suppress(Exception):
+            from agent.compaction_display import project_compaction_message_for_display
             for message in reversed([row.as_wire_row() for row in await db.messages.read_transcript(session_id)]):
                 if message.get("role") != "assistant":
                     continue

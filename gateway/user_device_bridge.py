@@ -37,7 +37,6 @@ from gateway.config import Platform
 from gateway.session_controls import _profile_label
 from gateway.session_server_requests import ask_transport
 from tools.user_device.descriptor import device_fingerprint
-from tools.user_device.binding import bind_turn_route, unbind_turn_route
 from tools.user_device.routes import DeviceRequestError, GrantBook, forget_route
 
 
@@ -342,6 +341,7 @@ def bind_turn(turn):
         return None
     if hasattr(turn, "_user_device_route") and _device_id(turn._user_device_route) != _device_id(route):
         return None
+    from tools.user_device.binding import bind_turn_route
     return bind_turn_route(task_id, route)
 
 
@@ -350,4 +350,7 @@ def _device_id(route: Optional[SessionDeviceRoute]):
 
 
 def release_turn(token) -> None:
+    if token is None:
+        return
+    from tools.user_device.binding import unbind_turn_route
     unbind_turn_route(token)

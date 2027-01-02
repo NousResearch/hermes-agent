@@ -40,7 +40,7 @@ from hermes_cli.session_listing import hide_internal_sources, subagent_listing_s
 from hermes_cli.web_deps import late
 from hermes_cli.web_routers import market_setup
 from hermes_cli.config import get_process_hermes_home
-from hermes_cli.isolated_scope import scope_to_launch_profile
+from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
 from hermes_cli.managed_scope import get_managed_dir
 from hermes_cli.profiles import ProfileIdentitySettlementPending
 from hermes_cli.profiles_run_elsewhere import ProfileRunsElsewhere
@@ -1186,6 +1186,8 @@ def get_profiles_projects_tree(
     return _projects_tree_payload.response(request, **kwargs)
 
 
+
+
 # `gh pr create` prints the PR url and nothing else, so a tool result whose whole output IS a
 # PR url means this session opened that PR; a url inside prose is a session TALKING about one.
 _PR_URL_RE = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)/?$")
@@ -1326,9 +1328,91 @@ def _unfinished_delete_rows() -> list[dict[str, str]]:
     return rows
 
 
+_DEFAULT_PROFILE_TO_DICT = _profile_to_dict
+_PROFILES_LIST_CACHE_TTL_S = 2.0
+_PROFILES_LIST_CACHE_LOCK = threading.Lock()
+# (fingerprint, monotonic_ts, body_bytes, etag)
+_PROFILES_LIST_CACHE: Optional[tuple[Any, float, bytes, str]] = None
+
+
+def _invalidate_profiles_list_cache() -> None:
+    global _PROFILES_LIST_CACHE
+    with _PROFILES_LIST_CACHE_LOCK:
+        _PROFILES_LIST_CACHE = None
+
+
+def _profiles_stat_sig(path: str) -> Optional[tuple[int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _profiles_list_fingerprint() -> Optional[tuple[Any, ...]]:
+    """Cheap stat fingerprint of profile roster metadata; returns None if monkeypatched."""
+    from hermes_cli import profiles as profiles_mod
+    from hermes_cli import profiles_remove
+    if _profile_to_dict is not _DEFAULT_PROFILE_TO_DICT:
+        return None
+    if getattr(profiles_mod.list_profiles, "__module__", None) != "hermes_cli.profiles":
+        return None
+    if getattr(profiles_remove.delete_incomplete_message, "__module__", None) != "hermes_cli.profiles_remove":
+        return None
+    if getattr(profiles_remove.unfinished_deletes, "__module__", None) != "hermes_cli.profiles_remove":
+        return None
+    default_home = str(profiles_mod.get_profile_dir("default"))
+    process_home = str(get_process_hermes_home())
+    launch_scope = isolated_launch_profile()
+    profiles_dir = os.path.join(default_home, "profiles")
+    sub_sigs: list[tuple[str, Optional[tuple[int, int]], Optional[tuple[int, int]], Optional[tuple[int, int]], Optional[tuple[int, int]]]] = []
+    try:
+        with os.scandir(profiles_dir) as it:
+            entries = sorted((e.name, e.path) for e in it if e.is_dir(follow_symlinks=False))
+    except OSError:
+        entries = []
+    for ename, epath in entries:
+        sub_sigs.append((
+            ename,
+            _profiles_stat_sig(os.path.join(epath, "profile.json")),
+            _profiles_stat_sig(os.path.join(epath, "config.yaml")),
+            _profiles_stat_sig(os.path.join(epath, "gateway_state.json")),
+            _profiles_stat_sig(os.path.join(epath, ".deleted")),
+        ))
+    return (
+        default_home,
+        process_home,
+        launch_scope,
+        _profiles_stat_sig(os.path.join(default_home, "active_profile")),
+        _profiles_stat_sig(os.path.join(default_home, "profile.json")),
+        _profiles_stat_sig(os.path.join(default_home, "config.yaml")),
+        _profiles_stat_sig(os.path.join(default_home, "gateway_state.json")),
+        _profiles_stat_sig(profiles_dir),
+        tuple(sub_sigs),
+    )
+
+
 @router.get("/api/profiles")
-async def list_profiles_endpoint():
-    return await _read_profiles()
+async def list_profiles_endpoint(request: Request = None):
+    global _PROFILES_LIST_CACHE
+    if request is None:
+        return await _read_profiles()
+    from hermes_cli.web_routers.sessions import (
+        _conditional_list_response, _conditional_response_from_encoded, _encode_conditional_list,
+    )
+    fp = _profiles_list_fingerprint()
+    if fp is None:
+        return _conditional_list_response(request, await _read_profiles())
+    now = time.monotonic()
+    with _PROFILES_LIST_CACHE_LOCK:
+        cached = _PROFILES_LIST_CACHE
+    if cached is not None and cached[0] == fp and (now - cached[1]) < _PROFILES_LIST_CACHE_TTL_S:
+        return _conditional_response_from_encoded(request, cached[2], cached[3])
+    payload = await _read_profiles()
+    body, etag = _encode_conditional_list(payload)
+    with _PROFILES_LIST_CACHE_LOCK:
+        _PROFILES_LIST_CACHE = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @router.post("/api/profiles")
@@ -1358,6 +1442,7 @@ async def create_profile_endpoint(body: ProfileCreate):
         # Off the loop: creation asks a live multiplexer to serve the profile now over its control
         # socket, and on the gateway's own listener (the Webapp) that socket answers on this loop.
         result = await asyncio.to_thread(provision_profile, request)
+    _invalidate_profiles_list_cache()
     path = result.path
 
     # Hub installs spawn async, scoped via `-p <name>` (a fresh subprocess re-binds
@@ -1440,6 +1525,7 @@ async def set_active_profile_endpoint(body: ProfileActiveUpdate):
     with _profile_errors("POST /api/profiles/active failed"):
         # Stats the target, creates the state directory, writes via temp file + replace.
         await run_in_threadpool(profiles_mod.set_active_profile, body.name)
+    _invalidate_profiles_list_cache()
     return {"ok": True, "active": profiles_mod.normalize_profile_name(body.name)}
 
 
@@ -1495,6 +1581,7 @@ async def rename_profile_endpoint(name: str, body: ProfileRename):
         # Stops a running gateway (10 s poll), renames the directory, lets the profile's memory
         # provider re-key its state and regenerates the wrapper script.
         path = await run_in_threadpool(profiles_mod.rename_profile, name, body.new_name)
+    _invalidate_profiles_list_cache()
     # For the default profile the rename lands as a presentation-only display_name; the
     # canonical id ("default") is always returned so callers keying on `name` stay correct.
     try:
@@ -1522,8 +1609,10 @@ async def delete_profile_endpoint(name: str):
             # loop that parks every request past the desktop's 10 s WebSocket ready-probe.
             path = await run_in_threadpool(profiles_mod.delete_profile, name, yes=True)
     except ProfileIdentitySettlementPending as exc:
+        _invalidate_profiles_list_cache()
         return {"ok": True, "path": str(exc.path), "identity_settled": False,
                 "settlement_pending": True, "retry_command": exc.retry_command}
+    _invalidate_profiles_list_cache()
     return {"ok": True, "path": str(path)}
 
 
@@ -1575,6 +1664,7 @@ async def update_profile_description_endpoint(name: str, body: ProfileDescriptio
                          not_found=(), bad_request=()):
         await run_in_threadpool(
             profiles_mod.write_profile_meta, profile_dir, description=text, description_auto=False)
+    _invalidate_profiles_list_cache()
     return {"ok": True, "description": text, "description_auto": False}
 
 
@@ -1591,6 +1681,7 @@ async def update_profile_model_endpoint(name: str, body: ProfileModelUpdate):
     with _profile_errors("PUT /api/profiles/%s/model failed", name,
                          not_found=(), bad_request=(ModelAssignmentRejected,)):
         await run_in_threadpool(_write_profile_model, profile_dir, provider, model)
+    _invalidate_profiles_list_cache()
     return {"ok": True, "provider": provider, "model": model}
 
 
@@ -1620,6 +1711,7 @@ async def describe_profile_auto_endpoint(name: str, body: ProfileDescribeAuto):
                          not_found=(), bad_request=()):
         # A synchronous LLM round-trip with a 60 s ceiling; on the loop it stalls everything.
         outcome = await run_in_threadpool(_run)
+    _invalidate_profiles_list_cache()
     # description_auto mirrors ok: a failed sweep leaves any existing description untouched.
     return {"ok": bool(outcome.ok), "reason": outcome.reason, "description": outcome.description,
             "description_auto": bool(outcome.ok)}

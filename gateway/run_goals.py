@@ -945,6 +945,7 @@ class GatewayGoalsMixin:
             return async_launch_profile_scope_if_multiplexed()
 
         async def _scan_one_store(profile_name: Optional[str]) -> None:
+            from gateway.run_idle_gates import record_root_store_idle, root_store_idle_unchanged
             from hermes_cli.loops import list_active_loops
 
             # Warm once per scan: the scan reads every persisted loop and goal, and a cold cache
@@ -954,8 +955,15 @@ class GatewayGoalsMixin:
             # check reads the barrier without settling it, so a wait that lapses between the two scans
             # stays the goal's wake for the next one.
             deferred_goals = await self._parked_goal_wakeup(profile_name, warned_no_route)
+            db_path = None
+            if profile_name is None:
+                db_path = getattr(getattr(self, "persistence", None), "db_path", None)
+                if db_path is not None and root_store_idle_unchanged("loop_root", db_path):
+                    return
             # Off-loop too: the read is lock-free under WAL but convoys on the writer lock without it.
             active_loops = await self._run_in_executor_with_context(list_active_loops)
+            if db_path is not None:
+                record_root_store_idle("loop_root", db_path, has_work=bool(active_loops))
             now = time.time()
             for sid, state in active_loops:
                 if sid in deferred_goals:

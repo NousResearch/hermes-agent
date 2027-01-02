@@ -14,6 +14,8 @@ record. ``default`` is just another served profile here, never a special owner.
 
 from __future__ import annotations
 
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -91,13 +93,92 @@ def _from_served_record() -> Optional[HostGatewayTopology]:
     return HostGatewayTopology(pid=int(pid), profiles=tuple(roster), source="served_record")
 
 
+_TOPOLOGY_CACHE_TTL_S = 1.0
+_topology_cache_lock = threading.Lock()
+_topology_cache: Optional[tuple[float, tuple, Optional[HostGatewayTopology]]] = None
+
+
+def invalidate_host_topology_cache() -> None:
+    """Forget the memoized topology (called on host record writes and tests)."""
+    global _topology_cache
+    with _topology_cache_lock:
+        _topology_cache = None
+
+
+def _file_sig(path: Path) -> Optional[tuple[int, int, int]]:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _topology_cache_key() -> Optional[tuple]:
+    from gateway import host_rendezvous as hr
+    from hermes_cli import gateway_multiplex_served as gms
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+
+    if (
+        _from_host_record is not _DEFAULT_FROM_HOST_RECORD
+        or _from_served_record is not _DEFAULT_FROM_SERVED_RECORD
+        or hr.read_record is not _DEFAULT_READ_RECORD
+        or hr.record_names_live_owner is not _DEFAULT_RECORD_NAMES_LIVE_OWNER
+        or gms.live_default_gateway_pid is not _DEFAULT_LIVE_DEFAULT_GATEWAY_PID
+        or gms.recorded_served_profiles is not _DEFAULT_RECORDED_SERVED_PROFILES
+    ):
+        return None
+    home = get_hermes_home()
+    default_root = get_default_hermes_root()
+    record_path = hr.record_path(hr.ROLE_GATEWAY) if hasattr(hr, "record_path") else None
+    return (
+        str(home),
+        str(default_root),
+        _file_sig(record_path) if record_path is not None else None,
+        _file_sig(default_root / "gateway.pid"),
+        _file_sig(default_root / "gateway_state.json"),
+    )
+
+
 def host_gateway_topology() -> Optional[HostGatewayTopology]:
     """The one live host gateway and its served profiles, or None when no gateway owns the role."""
+    global _topology_cache
+    key = None
+    try:
+        key = _topology_cache_key()
+    except (OSError, RuntimeError, ValueError, TypeError):
+        key = None
+    if key is not None:
+        now = time.monotonic()
+        with _topology_cache_lock:
+            cached = _topology_cache
+            if cached is not None and cached[1] == key and (now - cached[0]) < _TOPOLOGY_CACHE_TTL_S:
+                return cached[2]
+    result: Optional[HostGatewayTopology] = None
     for rung in (_from_host_record, _from_served_record):
         topology = rung()
         if topology is not None:
-            return topology
-    return None
+            result = topology
+            break
+    if key is not None:
+        with _topology_cache_lock:
+            _topology_cache = (time.monotonic(), key, result)
+    return result
+
+
+_DEFAULT_FROM_HOST_RECORD = _from_host_record
+_DEFAULT_FROM_SERVED_RECORD = _from_served_record
+try:
+    from gateway import host_rendezvous as _hr_init
+    from hermes_cli import gateway_multiplex_served as _gms_init
+    _DEFAULT_READ_RECORD = _hr_init.read_record
+    _DEFAULT_RECORD_NAMES_LIVE_OWNER = _hr_init.record_names_live_owner
+    _DEFAULT_LIVE_DEFAULT_GATEWAY_PID = _gms_init.live_default_gateway_pid
+    _DEFAULT_RECORDED_SERVED_PROFILES = _gms_init.recorded_served_profiles
+except (ImportError, AttributeError):  # pragma: no cover
+    _DEFAULT_READ_RECORD = None
+    _DEFAULT_RECORD_NAMES_LIVE_OWNER = None
+    _DEFAULT_LIVE_DEFAULT_GATEWAY_PID = None
+    _DEFAULT_RECORDED_SERVED_PROFILES = None
 
 
 def host_gateway_serving(profile_name: Optional[str] = None) -> Optional[HostGatewayTopology]:

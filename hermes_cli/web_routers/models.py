@@ -203,13 +203,14 @@ async def get_model_options(
             raise HTTPException(status_code=503, detail=f"Restart required: {skew_msg}")
 
         from hermes_cli.inventory import build_model_options_payload, load_picker_context
+        from hermes_cli.secret_snapshot import secret_snapshot_batch
 
         def _build_payload_scoped() -> dict:
             # Full sync picker build off the event loop under the requested profile.
             # _config_profile_scope (contextvar only, no skill-module lock): the build can
             # block 15s on a models.dev cache miss, and _profile_scope's RLock held across
             # that starves concurrent /api/config and freezes the server.
-            with _config_profile_scope(profile):
+            with _config_profile_scope(profile), secret_snapshot_batch():
                 if removed_provider:
                     from hermes_cli.runtime_provider_custom import provider_removed
                     return {"providers": [], "provider_removed": provider_removed(removed_provider)}
@@ -251,10 +252,11 @@ def get_recommended_default_model(provider: str = "", profile: Optional[str] = N
     try:
         from hermes_cli.inventory import build_models_payload, load_picker_context
         from hermes_cli.models import pick_silent_default_model
+        from hermes_cli.secret_snapshot import secret_snapshot_batch
 
         # build_models_payload -> list_authenticated_providers -> _save_discovered_models_to_config:
         # this GET lazily PERSISTS discovered custom-provider models, so it needs the scope too.
-        with _config_profile_scope(profile):
+        with _config_profile_scope(profile), secret_snapshot_batch():
             payload = build_models_payload(load_picker_context())
         for row in payload.get("providers", []):
             if str(row.get("slug", "")).lower() == slug:

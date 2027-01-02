@@ -42,6 +42,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -50,7 +51,6 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from urllib.parse import quote
 
-import httpx
 from typing import Any, Optional
 
 from agent.codex_headers import codex_cloudflare_headers
@@ -133,7 +133,12 @@ def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
     """The profile's ``openai-codex`` sign-in (bearer + Codex base URL), or None."""
     try:
         creds = auth_codex.resolve_codex_runtime_credentials(read_only=read_only)
-    except (AuthError, httpx.HTTPError, OSError) as exc:
+    except Exception as exc:
+        httpx_mod = sys.modules.get("httpx")
+        if not isinstance(exc, (AuthError, OSError)) and not (
+            httpx_mod is not None and isinstance(exc, httpx_mod.HTTPError)
+        ):
+            raise
         # A refresh the login server cannot answer must not block a working API key (auto).
         # The Desktop polls the live-status endpoint every few seconds and a profile with no
         # ChatGPT sign-in is an expected state there — the status payload already reports it —

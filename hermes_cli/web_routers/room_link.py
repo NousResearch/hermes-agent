@@ -18,7 +18,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from gateway.hosted_room_peer import ROOM_GRANT_HEADER, ROOM_LINK_PREFIX, ROOM_LINK_ROUTES
-from hermes_cli.web_routers.peer import _MAX_BODY_BYTES, _NOT_SENT, _gateway_client, _parse
+from hermes_cli.web_routers.peer import _MAX_BODY_BYTES, _gateway_client, _parse
 
 _log = logging.getLogger(__name__)
 router = APIRouter()
@@ -26,6 +26,7 @@ router = APIRouter()
 _FORWARDED_HEADERS = ("content-type", "idempotency-key", "user-agent")
 _WAKE_SECONDS = 20.0  # inside the calling home's own 30 s; its retry finds a slower start ready
 _TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=60.0, pool=10.0)
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 def _refusal(code: str, message: str, status: int) -> JSONResponse:

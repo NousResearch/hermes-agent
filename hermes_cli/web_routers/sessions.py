@@ -17,9 +17,10 @@ import re
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Annotated, Callable, Optional
+from typing import Annotated, Any, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -41,7 +42,7 @@ from hermes_cli.web_routers._common import (
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow, continues_by_compression
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
-from session_rules.activity import session_is_active
+from session_rules.activity import ACTIVE_WINDOW_S, session_is_active
 from persistence.core.health import StorageState
 from persistence.housekeeping.maintenance import PruneCriteria
 from persistence_assembly import profile_scope, storage_health, store_location
@@ -206,8 +207,8 @@ def _conditional_list_response(request: Optional[Request], payload: dict) -> Res
     the saved ETag is exactly the cheap path this route offers. The body is
     encoded exactly as FastAPI's default JSON response would encode it.
     """
-    body, digest = _encode_conditional_list(payload)
-    return _conditional_response_from_encoded(request, body, digest)
+    body, etag = _encode_conditional_list(payload)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 def _if_none_match_hits(request: Optional[Request], etag: str) -> bool:
@@ -373,6 +374,58 @@ def _resolve_session_id(store, session_id: str) -> Optional[str]:
             raise
 
 
+_SESSIONS_LIST_CACHE_TTL_S = 5.0
+_SESSIONS_LIST_CACHE_MAX = 64
+_sessions_list_cache_lock = threading.Lock()
+_sessions_list_cache: OrderedDict[tuple, tuple[float, tuple, bytes, str]] = OrderedDict()
+
+
+def _stat_sig(path: Path) -> Optional[tuple[int, int, int, int, int]]:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _sessions_list_fingerprint(db_path: Path, home: Path, row_profile: str) -> Optional[tuple]:
+    from hermes_cli import web_server_sessions as _wss
+
+    if (
+        _open_session_db_for_profile is not _DEFAULT_OPEN_SESSION_DB_FOR_PROFILE
+        or _wss._open_session_db_for_profile is not _DEFAULT_WSS_OPEN_DB
+        or _session_rows is not _DEFAULT_SESSION_ROWS
+        or _session_count is not _DEFAULT_SESSION_COUNT
+        or subagent_listing_scope is not _DEFAULT_SUBAGENT_LISTING_SCOPE
+        or storage_health is not _DEFAULT_STORAGE_HEALTH
+    ):
+        return None
+    db_sig = _stat_sig(db_path)
+    if db_sig is None:
+        return None
+    wal_sig = _stat_sig(Path(f"{db_path}-wal"))
+    if wal_sig is not None and wal_sig[2] == 0:
+        wal_sig = None
+    health = storage_health(profile_scope(home=home))
+    return (
+        str(db_path),
+        row_profile,
+        db_sig,
+        wal_sig,
+        _stat_sig(home / "config.yaml"),
+        health.storage_state().value,
+    )
+
+
+from hermes_cli import web_server_sessions as _wss_init
+_DEFAULT_WSS_OPEN_DB = _wss_init._open_session_db_for_profile
+_DEFAULT_OPEN_SESSION_DB_FOR_PROFILE = _open_session_db_for_profile
+_DEFAULT_SESSION_ROWS = _session_rows
+_DEFAULT_SESSION_COUNT = _session_count
+_DEFAULT_SUBAGENT_LISTING_SCOPE = subagent_listing_scope
+_DEFAULT_STORAGE_HEALTH = storage_health
+
+
 # ``le=100`` on limit: an unbounded limit lets one request drag every session
 # row (plus correlated-subquery preview work) out of SQLite in a single hit.
 @list_router.get("/api/sessions")
@@ -398,10 +451,24 @@ def get_sessions(
     if order not in ("created", "recent"):
         raise HTTPException(status_code=400, detail="order must be one of: created, recent")
     profile_name = _cron_profile_home(profile)[0] if profile else None
+    row_profile = profile_name or _cron_default_profile()
+    db_path = _session_db_path_for_profile(profile)
+    home = db_path.parent
+    fp = _sessions_list_fingerprint(db_path, home, row_profile)
+    cache_key = (
+        str(db_path), row_profile, limit, offset, min_messages, archived, order,
+        source, sources, exclude_sources, cwd_prefix, full, include_internal,
+    )
+    if fp is not None:
+        now_wall = time.time()
+        with _sessions_list_cache_lock:
+            entry = _sessions_list_cache.get(cache_key)
+            if entry is not None and now_wall < entry[0] and entry[1] == fp:
+                _sessions_list_cache.move_to_end(cache_key)
+                return _conditional_response_from_encoded(request, entry[2], entry[3])
     try:
         store = _open_session_db_for_profile(profile, read_only=True)
         try:
-            home = _session_db_path_for_profile(profile).parent
             min_message_count = max(0, min_messages)
             archived_only = archived == "only"
             include_archived = archived == "include"
@@ -432,9 +499,11 @@ def get_sessions(
                 **scope)
             total = _session_count(store, **scope)
             now = time.time()
-            row_profile = profile_name or _cron_default_profile()
+            expires_at = now + _SESSIONS_LIST_CACHE_TTL_S
             for s in sessions:
                 s["is_active"] = _is_active(s, now)
+                if s["is_active"]:
+                    expires_at = min(expires_at, s.get("last_active", s.get("started_at")) + ACTIVE_WINDOW_S)
                 drop_dead_turn_clock(s)
                 s["profile"] = row_profile
                 s["is_default_profile"] = row_profile == "default"
@@ -447,10 +516,17 @@ def get_sessions(
             # ``{profile: "corrupt"}`` shape as the /api/profiles/sessions* lists.
             health = storage_health(profile_scope(home=home))
             storage = {row_profile: StorageState.CORRUPT.value} if health.storage_state() is StorageState.CORRUPT else {}
-            return _conditional_list_response(
-                request,
+            body, etag = _encode_conditional_list(
                 {"sessions": sessions, "total": total, "limit": limit, "offset": offset,
-                 "storage": storage})
+                 "storage": storage}
+            )
+            if fp is not None:
+                with _sessions_list_cache_lock:
+                    _sessions_list_cache[cache_key] = (expires_at, fp, body, etag)
+                    _sessions_list_cache.move_to_end(cache_key)
+                    while len(_sessions_list_cache) > _SESSIONS_LIST_CACHE_MAX:
+                        _sessions_list_cache.popitem(last=False)
+            return _conditional_response_from_encoded(request, body, etag)
         finally:
             store.close()
     except HTTPException:
@@ -754,12 +830,53 @@ async def import_sessions_endpoint(request: Request):
         operation='import', payload={'sessions': body.sessions})
 
 
+_SESSION_SUMMARY_CACHE_LOCK = threading.Lock()
+_SESSION_SUMMARY_CACHE_TTL_S = 3.0
+_SESSION_SUMMARY_CACHE_MAX = 16
+_SESSION_EMPTY_COUNT_CACHE: dict[tuple[str, str], tuple[Any, float, bytes, str]] = {}
+_SESSION_STATS_CACHE: dict[tuple[str, str], tuple[Any, float, bytes, str]] = {}
+
+
+def _session_db_sig(db_path: str) -> tuple[Any, ...]:
+    def _st(p: str):
+        try:
+            st = os.stat(p)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+    return (db_path, _st(db_path), _st(db_path + "-wal"), id(_open_session_db_for_profile._resolve()))
+
+
 @manage_router.get("/api/sessions/empty/count")
-async def count_empty_sessions_endpoint(profile: Optional[str] = None):
+async def count_empty_sessions_endpoint(profile: Optional[str] = None, request: Request = None):
     """Count of empty, ended, non-archived sessions (the "Delete empty (N)" button)."""
+    db_path = ""
+    if request is not None:
+        try:
+            db_path = str(_session_db_path_for_profile(profile) or "")
+        except (OSError, RuntimeError, ValueError, TypeError):
+            db_path = ""
+        if db_path:
+            fp = _session_db_sig(db_path)
+            cache_key = (db_path, (profile or "").strip())
+            now = time.monotonic()
+            with _SESSION_SUMMARY_CACHE_LOCK:
+                cached = _SESSION_EMPTY_COUNT_CACHE.get(cache_key)
+            if cached is not None and (now - cached[1]) < _SESSION_SUMMARY_CACHE_TTL_S and cached[0] == fp:
+                return _conditional_response_from_encoded(request, cached[2], cached[3])
+
     count = await asyncio.to_thread(
         _with_db, profile, lambda store: store.sessions.count_empty(), read_only=True)
-    return {"count": count}
+    payload = {"count": count}
+    if request is None:
+        return payload
+    body, etag = _encode_conditional_list(payload)
+    if db_path:
+        with _SESSION_SUMMARY_CACHE_LOCK:
+            if len(_SESSION_EMPTY_COUNT_CACHE) >= _SESSION_SUMMARY_CACHE_MAX:
+                _SESSION_EMPTY_COUNT_CACHE.clear()
+            _SESSION_EMPTY_COUNT_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @manage_router.delete("/api/sessions/empty")
@@ -785,12 +902,30 @@ async def delete_empty_sessions_endpoint(profile: Optional[str] = None):
         return len(removed)
 
     via_owner, deleted = await _write_or_hand_to_owner(profile, _delete_empty, {"empty": True})
+    with _SESSION_SUMMARY_CACHE_LOCK:
+        _SESSION_EMPTY_COUNT_CACHE.clear()
+        _SESSION_STATS_CACHE.clear()
     return {"ok": True, "deleted": deleted["deleted"] if via_owner else deleted}
 
 
 @manage_router.get("/api/sessions/stats")
-async def get_session_stats(profile: Optional[str] = None):
+async def get_session_stats(profile: Optional[str] = None, request: Request = None):
     """Session-store statistics (mirrors `hermes sessions stats`)."""
+    db_path = ""
+    if request is not None:
+        try:
+            db_path = str(_session_db_path_for_profile(profile) or "")
+        except (OSError, RuntimeError, ValueError, TypeError):
+            db_path = ""
+        if db_path:
+            fp = _session_db_sig(db_path)
+            cache_key = (db_path, (profile or "").strip())
+            now = time.monotonic()
+            with _SESSION_SUMMARY_CACHE_LOCK:
+                cached = _SESSION_STATS_CACHE.get(cache_key)
+            if cached is not None and (now - cached[1]) < _SESSION_SUMMARY_CACHE_TTL_S and cached[0] == fp:
+                return _conditional_response_from_encoded(request, cached[2], cached[3])
+
     def _stats(store):
         count = store.sessions.count_sessions
         out = {
@@ -809,7 +944,16 @@ async def get_session_stats(profile: Optional[str] = None):
             pass
         return out
 
-    return await asyncio.to_thread(_with_db, profile, _stats, read_only=True)
+    payload = await asyncio.to_thread(_with_db, profile, _stats, read_only=True)
+    if request is None:
+        return payload
+    body, etag = _encode_conditional_list(payload)
+    if db_path:
+        with _SESSION_SUMMARY_CACHE_LOCK:
+            if len(_SESSION_STATS_CACHE) >= _SESSION_SUMMARY_CACHE_MAX:
+                _SESSION_STATS_CACHE.clear()
+            _SESSION_STATS_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @manage_router.get("/api/sessions/{session_id}")
@@ -906,30 +1050,41 @@ async def get_session_latest_descendant(session_id: str, profile: Optional[str] 
         "changed": bool(path and latest != path[0])}
 
 
-def _stored_tool_call_labels(message: dict) -> dict:
-    from agent.display import tool_labels_for_call
-    from tools.tool_labels import BRIDGE_TOOL_NAMES
+def _stored_tool_call_labels(message: dict, *, _tool_labels_for_call=None, _bridge_tool_names=None) -> dict:
+    tool_calls = message.get("tool_calls")
+    if not tool_calls:
+        return {}
+    if _tool_labels_for_call is None:
+        from agent.display import tool_labels_for_call as _tool_labels_for_call
+    if _bridge_tool_names is None:
+        from tools.tool_labels import BRIDGE_TOOL_NAMES as _bridge_tool_names
 
     out = {}
-    for call in message.get("tool_calls") or ():
+    for call in tool_calls:
         if not isinstance(call, dict):
             continue
         fn = call.get("function") if isinstance(call.get("function"), dict) else {}
         call_id, name = str(call.get("id") or ""), str(fn.get("name") or "")
-        if not call_id or name not in BRIDGE_TOOL_NAMES:
+        if not call_id or name not in _bridge_tool_names:
             continue
         try:
             args = json.loads(fn.get("arguments") or "{}")
         except (TypeError, ValueError):
             args = {}
-        labels = [label.as_payload() for label in tool_labels_for_call(name, args if isinstance(args, dict) else {})]
+        labels = [label.as_payload() for label in _tool_labels_for_call(name, args if isinstance(args, dict) else {})]
         if labels:
             out[call_id] = labels
     return out
 
 
-def _with_tool_call_labels(message: dict) -> dict:
-    labels = _stored_tool_call_labels(message)
+def _with_tool_call_labels(message: dict, *, _tool_labels_for_call=None, _bridge_tool_names=None) -> dict:
+    if not message.get("tool_calls"):
+        return message
+    labels = _stored_tool_call_labels(
+        message,
+        _tool_labels_for_call=_tool_labels_for_call,
+        _bridge_tool_names=_bridge_tool_names,
+    )
     return {**message, "tool_call_labels": labels} if labels else message
 
 
@@ -1004,9 +1159,18 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
 
     from session_rules.voice_transcripts import without_voice_transcript
 
+    tool_labels_for_call = None
+    bridge_tool_names = None
+    if any(isinstance(m, dict) and m.get("tool_calls") for m in messages):
+        from agent.display import tool_labels_for_call
+        from tools.tool_labels import BRIDGE_TOOL_NAMES as bridge_tool_names
+
     projected_messages = []
     for message in declare_delivered_reports(messages, home):
-        message = _with_tool_call_labels(without_voice_transcript(message))  # model-only speech stays off display
+        message = without_voice_transcript(message)  # model-only speech stays off display
+        if message.get("tool_calls"):
+            message = _with_tool_call_labels(
+                message, _tool_labels_for_call=tool_labels_for_call, _bridge_tool_names=bridge_tool_names)
         # Unwrap compaction before cutting the image turn's injected context, while the
         # original parts are still available.
         sent = (job_prompt_view(message) or typed_ask_view(project_compaction_message_for_display(message))
@@ -1124,10 +1288,44 @@ def _history_session_id(store, sid: str, owner: str) -> tuple[str, str]:
     return sid, sid
 
 
-# Read contracts this route honours, named in its own reply: the process serving REST may be older than the
-# gateway a client's socket reaches. ``session-history-reads-v1``: the default (active) view keeps the live
-# ``model_only`` rows of a rotated chat, and ``omit_tool_outputs`` works.
+_TRANSCRIPT_CACHE_TTL_S = 10.0
+_MESSAGES_CACHE_MAX = 64
+_TIMELINE_CACHE_MAX = 128
+_transcript_cache_lock = threading.Lock()
+_messages_response_cache: OrderedDict[tuple, tuple[float, tuple, bytes, str]] = OrderedDict()
+_timeline_response_cache: OrderedDict[tuple, tuple[float, tuple, bytes, str]] = OrderedDict()
+
+
+# Read contracts this route honours, named in its own reply.
 _MESSAGE_READ_CAPABILITIES = ["session-history-reads-v1"]
+
+
+def _transcript_cache_fingerprint(profile: Optional[str]) -> Optional[tuple]:
+    from hermes_cli import web_server_sessions as _wss
+
+    if (
+        _open_session_db_for_profile is not _DEFAULT_OPEN_SESSION_DB_FOR_PROFILE
+        or _wss._open_session_db_for_profile is not _DEFAULT_WSS_OPEN_DB
+        or _with_db is not _DEFAULT_WITH_DB
+        or _project_for_display is not _DEFAULT_PROJECT_FOR_DISPLAY
+        or storage_health is not _DEFAULT_STORAGE_HEALTH
+    ):
+        return None
+    db_path = _session_db_path_for_profile(profile)
+    db_sig = _stat_sig(db_path)
+    if db_sig is None:
+        return None
+    wal_sig = _stat_sig(Path(f"{db_path}-wal"))
+    if wal_sig is not None and wal_sig[2] == 0:
+        wal_sig = None
+    home = db_path.parent
+    health = storage_health(profile_scope(home=home))
+    return (str(db_path), _serving_profile(profile), db_sig, wal_sig,
+            _stat_sig(home / "config.yaml"), health.storage_state().value)
+
+
+_DEFAULT_WITH_DB = _with_db
+_DEFAULT_PROJECT_FOR_DISPLAY = _project_for_display
 
 
 @manage_router.get("/api/sessions/{session_id}/messages")
@@ -1142,6 +1340,26 @@ async def get_session_messages(
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
     parsed_cursor = _parse_before_cursor(before_cursor, order=order, offset=offset, view=view)
+
+    fp = _transcript_cache_fingerprint(profile) if request is not None else None
+    cache_key = (
+        session_id,
+        profile,
+        limit,
+        offset,
+        order,
+        bool(include_compacted),
+        bool(inline_images),
+        tool_preview_chars,
+        before_cursor,
+    )
+    if fp is not None:
+        now = time.monotonic()
+        with _transcript_cache_lock:
+            entry = _messages_response_cache.get(cache_key)
+            if entry is not None and entry[1] == fp and (now - entry[0]) < _TRANSCRIPT_CACHE_TTL_S:
+                _messages_response_cache.move_to_end(cache_key)
+                return _conditional_response_from_encoded(request, entry[2], entry[3])
 
     def _read(store):
         sid = _resolve_session_id(store, session_id)
@@ -1200,7 +1418,16 @@ async def get_session_messages(
         "pagination": pagination,
         "capabilities": _MESSAGE_READ_CAPABILITIES,
     }
-    return payload if request is None else await _on_transcript_pool(_conditional_list_response, request, payload)
+    if request is None:
+        return payload
+    body, etag = _encode_conditional_list(payload)
+    if fp is not None:
+        with _transcript_cache_lock:
+            _messages_response_cache[cache_key] = (time.monotonic(), fp, body, etag)
+            _messages_response_cache.move_to_end(cache_key)
+            while len(_messages_response_cache) > _MESSAGES_CACHE_MAX:
+                _messages_response_cache.popitem(last=False)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 def _timeline_session_id(store, session_id: str, owner: str) -> tuple[str, str]:
@@ -1228,12 +1455,23 @@ def _timeline_session_id(store, session_id: str, owner: str) -> tuple[str, str]:
 async def get_session_timeline(
     session_id: str, profile: Optional[str] = None,
     limit: int = Query(500, ge=1, le=500), after_row_id: int = Query(0, ge=0),
+    request: Request = None,
 ):
     """Prompt metadata only, including compacted display history (never rewind rows).
 
     ``next_cursor`` is a stable logical first-row id; pass it as ``after_row_id``.
     Entry ``row_id`` addresses the current representative for /messages/around.
     """
+    fp = _transcript_cache_fingerprint(profile) if request is not None else None
+    cache_key = (session_id, profile, limit, after_row_id)
+    if fp is not None:
+        now = time.monotonic()
+        with _transcript_cache_lock:
+            entry = _timeline_response_cache.get(cache_key)
+            if entry is not None and entry[1] == fp and (now - entry[0]) < _TRANSCRIPT_CACHE_TTL_S:
+                _timeline_response_cache.move_to_end(cache_key)
+                return _conditional_response_from_encoded(request, entry[2], entry[3])
+
     owner = _serving_profile(profile)
 
     def _read(store):
@@ -1246,7 +1484,17 @@ async def get_session_timeline(
                                "returned": timeline.returned, "total": timeline.total,
                                "has_more": timeline.has_more, "next_cursor": timeline.next_cursor}}
 
-    return await _on_transcript_pool(_with_db, profile, _read, read_only=True)
+    payload = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
+    if request is None:
+        return payload
+    body, etag = _encode_conditional_list(payload)
+    if fp is not None:
+        with _transcript_cache_lock:
+            _timeline_response_cache[cache_key] = (time.monotonic(), fp, body, etag)
+            _timeline_response_cache.move_to_end(cache_key)
+            while len(_timeline_response_cache) > _TIMELINE_CACHE_MAX:
+                _timeline_response_cache.popitem(last=False)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @manage_router.get("/api/sessions/{session_id}/messages/around")

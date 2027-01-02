@@ -1023,7 +1023,15 @@ _CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0, 
 # ``_MAX_PROBE_BACKOFF_S``) after completion instead of spinning back-to-back on every 0.5 s tick.
 _PROBE_COST_BACKOFF_FACTOR = 20.0
 _MAX_PROBE_BACKOFF_S = 60.0
-_IDLE_BACKOFF_MAX_S: dict[str, float] = {"skills.changed": 30.0, "plugins.changed": 10.0}
+_IDLE_BACKOFF_MAX_S: dict[str, float] = {
+    "skills.changed": 30.0,
+    "plugins.changed": 10.0,
+    "pet.changed": 8.0,
+    "platforms.changed": 8.0,
+    "pairing.changed": 8.0,
+    "model_catalog.changed": 10.0,
+    "projects.changed": 6.0,
+}
 
 # Watches that act beyond the broadcast, so they run with nobody connected: ``skills.changed`` retires this process's
 # command catalogs, and ``groups.changed`` reads the stores ``_wake_room_drivers`` wakes a room's driver from.
@@ -1112,6 +1120,10 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
         _broadcast_global_event(event, payload)
 
 
+_CONFIG_POLL_INTERVAL_S = 2.0
+_last_config_poll_at = 0.0
+
+
 def _broadcast_watched_changes(now: float | None = None, *, attended: bool = True) -> None:
     """One pass: recompute due signatures, broadcast events whose signature moved.
     First sighting seeds silently so a gateway boot never fires a refresh storm. *now* pins the
@@ -1119,6 +1131,7 @@ def _broadcast_watched_changes(now: float | None = None, *, attended: bool = Tru
 
     Not *attended* (no client to send to): a seeded broadcast-only watch rests. It keeps its last signature, so the
     first pass after a client connects reports whatever moved meanwhile."""
+    global _last_config_poll_at
     clock = time.monotonic if now is None else (lambda: now)
     for event, (interval, sig_fn, payload_fn, *diff_slot) in _CHANGE_WATCHES.items():
         if not attended and event in _change_sigs and event not in _UNATTENDED_WATCHES:
@@ -1130,8 +1143,11 @@ def _broadcast_watched_changes(now: float | None = None, *, attended: bool = Tru
         _process_watch_event(
             event, interval, sig_fn, payload_fn, diff_slot[0] if diff_slot else None, clock=clock,
         )
-    with contextlib.suppress(Exception):  # health: allow BLE001 -- a failed poll must never end the watcher thread
-        _push_approval_mode_changes()
+    poll_now = clock()
+    if now is not None or poll_now - _last_config_poll_at >= _CONFIG_POLL_INTERVAL_S:
+        _last_config_poll_at = poll_now
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- a failed poll must never end the watcher thread
+            _push_approval_mode_changes()
 
 
 def _push_approval_mode_changes() -> None:

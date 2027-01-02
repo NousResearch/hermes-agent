@@ -81,17 +81,16 @@ def _active_manifests() -> Iterator:
     """Manifests of the plugins the loader would activate, by its own discovery, precedence and gate."""
     from hermes_cli.plugins_discovery import (
         _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests, discover_entrypoint_manifests,
-        gate_manifest, resolve_manifest_winners,
+        duplicate_entrypoints, gate_manifest, merge_entrypoint_manifests,
     )
-    from hermes_cli.plugins_manifest import manifest_key, requires_hermes_error
+    from hermes_cli.plugins_manifest import requires_hermes_error
 
-    manifests = collect_directory_manifests()
-    # Same merge as PluginManager._discover_and_load_inner: a directory install keeps its identity.
-    directory_keys = {manifest_key(m) for m in manifests}
-    manifests += [m for m in discover_entrypoint_manifests() if manifest_key(m) not in directory_keys]
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
-    winners = resolve_manifest_winners(manifests)
-    for manifest in winners.values():
+    winners = merge_entrypoint_manifests(collect_directory_manifests(), discover_entrypoint_manifests())
+    duplicates = duplicate_entrypoints(winners, disabled, enabled)
+    for key, manifest in winners.items():
+        if key in duplicates:
+            continue
         verdict = gate_manifest(manifest, disabled, enabled, frozenset(winners))
         if (verdict.action != "placeholder" or verdict.enabled) and requires_hermes_error(manifest) is None:
             yield manifest

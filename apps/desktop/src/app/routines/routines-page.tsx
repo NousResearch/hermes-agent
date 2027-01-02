@@ -8,7 +8,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { isCronAuthError } from '@/store/cron'
+import { isAuthRejection } from '@/lib/auth-rejection'
 import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 
 import { useJobFocus } from '../cron/use-job-focus'
@@ -158,7 +158,7 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
 
   const empty = source.jobs.length === 0
   const failed = empty && (Boolean(source.error) || retryingHere !== null)
-  const authFailed = source.error ? isCronAuthError(source.error) : retryingHere === 'auth'
+  const authFailed = source.error ? isAuthRejection(source.error) : retryingHere === 'auth'
   const none = empty && !failed && !source.loading
 
   // One frame for every state of the list, so the field keeps its place (and its cursor) while the list loads.

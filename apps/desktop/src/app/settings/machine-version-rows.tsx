@@ -11,7 +11,8 @@ import { Loader2, RefreshCw } from '@/lib/icons'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { type MachineState, useMachineState } from '@/store/machine-status'
-import { $machineVersions, isCloudMachineRow, machineVersionFrom, refreshMachineVersions } from '@/store/machine-versions'
+import { clearSettledMachineUpdates } from '@/store/machine-update-progress'
+import { $machineVersions, isCloudMachineRow, type MachineVersion, machineVersionFrom, refreshMachineVersions } from '@/store/machine-versions'
 import {
   $backendUpdateStatus,
   $backendUpdateStatusScope,
@@ -22,6 +23,7 @@ import {
   startActiveUpdate
 } from '@/store/updates'
 
+import { ConnectedMachineUpdateLine, MachineUpdateAnnouncer, useMachineUpdateRun } from './machine-update-line'
 import {
   MachineUpdateAction,
   machineUpdateBadge,
@@ -29,7 +31,7 @@ import {
   useUpdateAllMachines,
   useWindowMachineId
 } from './machine-version'
-import { useMachineVersionCopy } from './machine-version-copy'
+import { type MachineVersionCopy, useMachineVersionCopy } from './machine-version-copy'
 import { ListRow, Pill } from './primitives'
 import { SettingsCard, SettingsGroup } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
@@ -84,6 +86,22 @@ function WindowBackendUpdateAction({ badge }: { badge: null | string }) {
   )
 }
 
+/** What a row says about its machine when no update of it is running. */
+function machineFacts(
+  connection: DesktopRegistryConnection,
+  version: MachineVersion | undefined,
+  copy: MachineVersionCopy,
+  reach: null | string
+): string {
+  const current =
+    version?.state === 'known' && version.checked && !version.behind && !version.cloud ? copy.upToDate : null
+  // Cloud's answer names itself when it gives one; a sleeping Cloud machine still says who updates it.
+  const cloudNote =
+    isCloudMachineRow(connection) && !(version?.state === 'known' && version.cloud) ? copy.cloudManaged : null
+
+  return [machineVersionLine(version, copy), cloudNote, current, reach].filter(Boolean).join(' · ')
+}
+
 /** One saved machine on About & Updates: its name, the version it runs, whether it is current, its
  *  reachability, and its own Update when one waits. This device is the desktop app and its agent:
  *  its version and update are the app's, and it keeps the app's release notes (What's new). */
@@ -105,17 +123,13 @@ function MachineVersionRow({ connection, liveBackend, thisWindow }: MachineVersi
   const version =
     live && saved?.state === 'known' ? { ...live, current: live.current ?? saved.current } : (live ?? saved)
   const reach = STATUS_KEY[useMachineState(connection.id)]
-  const current =
-    version?.state === 'known' && version.checked && !version.behind && !version.cloud ? copy.upToDate : null
-  // Cloud's answer names itself when it gives one; a sleeping Cloud machine still says who updates it.
-  const cloudNote =
-    isCloudMachineRow(connection) && !(version?.state === 'known' && version.cloud) ? copy.cloudManaged : null
+  const updateRun = useMachineUpdateRun(connection.id)
 
   return (
     <ListRow
       action={
         <span className="flex items-center gap-2">
-          {liveBackend ? (
+          {liveBackend && !updateRun ? (
             <WindowBackendUpdateAction badge={machineUpdateBadge(version, copy)} />
           ) : (
             <MachineUpdateAction row={connection} />
@@ -127,9 +141,13 @@ function MachineVersionRow({ connection, liveBackend, thisWindow }: MachineVersi
           )}
         </span>
       }
-      description={[machineVersionLine(version, copy), cloudNote, current, reach ? status[reach] : null]
-        .filter((part): part is string => Boolean(part))
-        .join(' · ')}
+      description={
+        updateRun ? (
+          <ConnectedMachineUpdateLine run={updateRun} />
+        ) : (
+          machineFacts(connection, version, copy, reach && status[reach])
+        )
+      }
       title={
         <span className="flex min-w-0 items-center gap-2" data-machine-id={connection.id} data-slot="machine-title">
           <span className="truncate">{connection.label}</span>
@@ -172,6 +190,8 @@ export function MachineVersionList({ checkWindowBackend, id, remote }: MachineVe
 
   const check = async () => {
     setChecking(true)
+    // The new answers take the place of what the last updates said.
+    clearSettledMachineUpdates()
 
     try {
       await Promise.all([
@@ -201,6 +221,7 @@ export function MachineVersionList({ checkWindowBackend, id, remote }: MachineVe
 
   return (
     <SettingsGroup action={action} id={id} title={copy.machinesTitle}>
+      <MachineUpdateAnnouncer connections={sorted} />
       <SettingsCard>
         {sorted.map(connection => (
           <MachineVersionRow

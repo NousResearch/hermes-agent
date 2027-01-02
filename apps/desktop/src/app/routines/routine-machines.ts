@@ -6,9 +6,10 @@ import { useCallback, useEffect } from 'react'
 import { $apiRequestScope } from '@/api/client'
 import type { DesktopRegistryConnection } from '@/global'
 import { type CronJob, type CronOwnerScope, getMachineCronJobs, getOwnerCronJobs } from '@/hermes'
+import { isAuthRejection } from '@/lib/auth-rejection'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, refreshConnectionsRegistry } from '@/store/connections'
-import { isCronAuthError, unreadAgentsOf } from '@/store/cron'
+import { unreadAgentsOf } from '@/store/cron'
 import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { signInToGateway } from '@/store/machine-sign-in'
@@ -121,7 +122,7 @@ export async function isRoutineListed(id: string, scope: CronOwnerScope): Promis
 function failureOf(id: string, error: unknown, passive: boolean): MachineReadFailure {
   const source = $fleetRoster.get()?.sources.find(row => row.connectionId === id)
 
-  if (source?.needsSignIn || isCronAuthError(error)) {
+  if (source?.needsSignIn || isAuthRejection(error)) {
     return 'signed-out'
   }
 

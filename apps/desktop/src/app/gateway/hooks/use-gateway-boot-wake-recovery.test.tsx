@@ -1241,7 +1241,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
 
   it('recovers a token-rotated remote descriptor on cron auth recovery and stops before cron refresh when sign-in is required', async () => {
     const { recoverCronAuth, refreshCronJobs } = await import('@/app/cron/cron-actions')
-    const { isCronAuthError } = await import('@/store/cron')
+    const { isAuthRejection } = await import('@/lib/auth-rejection')
 
     let cached = { ...primaryConn }
     let rotated = false
@@ -1285,7 +1285,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
 
     rotated = true
     const before = await refreshCronJobs('default')
-    expect(isCronAuthError(before.refreshError)).toBe(true)
+    expect(isAuthRejection(before.refreshError)).toBe(true)
 
     // Plain reconnect without force keeps the stale token when /api/status stays 200;
     // recoverCronAuth() requests forced revalidation so the rotated descriptor is reset.

@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { WritableAtom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
@@ -14,6 +15,12 @@ import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import {
+  $machineUpdateRuns,
+  beginMachineUpdate,
+  failMachineUpdate,
+  stopMachineUpdateFollowing
+} from '@/store/machine-update-progress'
 import { $machineVersions, startMachineVersionWatch, stopMachineVersionWatch } from '@/store/machine-versions'
 import { notifyError } from '@/store/notifications'
 import type * as SessionStore from '@/store/session'
@@ -52,6 +59,7 @@ vi.mock('@/api/system', async (importOriginal): Promise<Record<string, unknown>>
 }))
 
 vi.mock('@/store/notifications', () => ({
+  notify: vi.fn(),
   notifyError: vi.fn()
 }))
 
@@ -499,7 +507,7 @@ describe('AboutSettings', (): void => {
 
         const row = (await screen.findByText('Mac mini')).closest('[data-slot=settings-row]') as HTMLElement
         expect(within(row).getByText(machineCopy.updateAvailableMove('1.0.2', '1.0.3'))).toBeTruthy()
-        expect(within(row).queryByRole('button', { name: machineCopy.update })).toBeNull()
+        expect(within(row).queryByRole('button', { name: `${machineCopy.update}: Mac mini` })).toBeNull()
         expect(within(row).getByText(machineCopy.updateOnRemote)).toBeTruthy()
 
         fireEvent.click(screen.getByRole('button', { name: machineCopy.updateAll }))
@@ -517,7 +525,7 @@ describe('AboutSettings', (): void => {
         cleanup()
         $connection.set({ ...connection('remote'), connectionId: 'mac-mini' })
         render(<MachineUpdateAction row={mac as DesktopRegistryConnection} />)
-        expect(screen.getByRole('button', { name: machineCopy.update })).toBeTruthy()
+        expect(screen.getByRole('button', { name: `${machineCopy.update}: Mac mini` })).toBeTruthy()
         expect(screen.queryByText(machineCopy.updateOnRemote)).toBeNull()
       } finally {
         vi.unstubAllGlobals()
@@ -537,6 +545,36 @@ describe('AboutSettings', (): void => {
       const row = container.querySelector('[data-machine-id=studio]')!.closest('[data-slot=settings-row]')!
       expect(within(row as HTMLElement).queryByText(/Up to date/)).toBeNull()
       expect(within(row as HTMLElement).getByText(machineCopy.updateAvailableMove('1.0.3', '1.0.4'))).toBeTruthy()
+    })
+
+    it('follows an update of the window’s own machine on its row too', () => {
+      registry(FLEET)
+      $connection.set({ ...connection('remote'), connectionId: 'studio' })
+      const { container } = render(<AboutSettings />)
+
+      try {
+        act(() => failMachineUpdate(beginMachineUpdate(FLEET[0] as never), 'refused', 'busy'))
+
+        const row = container.querySelector('[data-machine-id=studio]')!.closest('[data-slot=settings-row]')!
+        expect(row.textContent).toContain('Update failed: busy')
+      } finally {
+        stopMachineUpdateFollowing()
+      }
+    })
+
+    it('forgets a finished update when the machines are checked again', async () => {
+      registry(FLEET)
+      const { container } = render(<AboutSettings />)
+      const line = () => container.querySelector('[data-slot=machine-update-line]')
+      act(() =>
+        ($machineUpdateRuns as WritableAtom<object>).set({
+          studio: { connectionId: 'studio', phase: 'done', runId: 'r1' }
+        })
+      )
+      expect(line()).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: settingsPagesCopy('en').about.checkForUpdates }))
+      await waitFor(() => expect(line()).toBeNull())
     })
 
     it('updates This device through the app’s own update, from whichever machine the window is on', async () => {
@@ -568,7 +606,7 @@ describe('AboutSettings', (): void => {
         fireEvent.click(within(thisDevice).getByRole('button', { name: pages.about.whatsNew }))
         expect(openUpdateOverlayFor).toHaveBeenCalledWith('client')
 
-        fireEvent.click(within(thisDevice).getByRole('button', { name: machineCopy.update }))
+        fireEvent.click(within(thisDevice).getByRole('button', { name: `${machineCopy.update}: This device` }))
         await waitFor((): void => {
           expect(startActiveUpdate).toHaveBeenCalledWith('client')
         })
@@ -621,7 +659,7 @@ describe('AboutSettings', (): void => {
       render(<AboutSettings />)
 
       expect(refreshPrestagePreference).toHaveBeenCalled()
-      fireEvent.click(await screen.findByRole('button', { name: en.updates.restartToUpdate }))
+      fireEvent.click(await screen.findByRole('button', { name: `${en.updates.restartToUpdate}: This device` }))
       expect(startActiveUpdate).toHaveBeenCalledWith('client')
 
       const toggle = screen.getByRole('switch', { name: en.settings.about.prestageTitle })

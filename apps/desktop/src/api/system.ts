@@ -330,6 +330,20 @@ export function getActionStatus(
   })
 }
 
+/** The parts of the full update receipt that its summary leaves out. */
+export interface UpdateReceiptDetail {
+  action_id?: string | null
+  /** Recorded when each stage ENDS (skipped ones too). */
+  stages?: { name: string; outcome: string }[]
+  stop_reason?: string | null
+}
+
+/** The full receipt of the machine's latest update, for the stages the status route's summary
+ *  leaves out. It may be another run's: match `action_id` before believing it. */
+export function getUpdateReceipt(owner: ResolvedOwner): Promise<{ receipt: UpdateReceiptDetail }> {
+  return hermesApiAs(owner, { path: '/api/hermes/update/receipt' })
+}
+
 /** `owner` = the recording's owner, resolved when the mic opened: the audio is
  *  decoded on the backend its STT warm-up targeted. Omitted → the active scope.
  *  `handsFree`: an open-mic take, which comes back empty when nobody spoke in it. */

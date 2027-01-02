@@ -91,6 +91,7 @@ const {
 } = await import('./updates')
 
 const { CANONICAL_GATEWAY_PROTOCOL } = await import('@/api/canonical-protocol')
+const { stopMachineUpdateFollowing } = await import('./machine-update-progress')
 const { setConnection } = await import('./session')
 
 const registryOf = (ids: string[]) => ({
@@ -751,6 +752,7 @@ describe('applyEverythingUpdate', () => {
   afterEach(async () => {
     await vi.waitFor(() => expect($updateEverything.get().running).toBe(false), { timeout: 5000 })
     await vi.waitFor(() => expect($backendUpdateApply.get().applying).toBe(false), { timeout: 5000 })
+    stopMachineUpdateFollowing()
     setRemote(false)
     $mockConnectionsRegistry.set(null)
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
@@ -833,12 +835,15 @@ describe('applyEverythingUpdate', () => {
 
   it('surfaces per-row fan-out outcomes as notifications', async () => {
     setRemote(false)
-    $mockConnectionsRegistry.set(registryOf(['local', 'vps', 'dead-box']))
+    const registry = registryOf(['local', 'vps', 'dead-box'])
+    // SSH: a URL machine is followed on its own row instead.
+    registry.connections.forEach(row => row.id !== 'local' && (row.kind = 'ssh'))
+    $mockConnectionsRegistry.set(registry)
     updateAllMock.mockResolvedValue({
       ok: true,
       results: [
-        { connectionId: 'vps', label: 'vps', kind: 'remote', ok: true, detail: 'update started' },
-        { connectionId: 'dead-box', label: 'dead-box', kind: 'remote', ok: false, error: 'ECONNREFUSED' }
+        { connectionId: 'vps', label: 'vps', kind: 'ssh', ok: true, detail: 'update started' },
+        { connectionId: 'dead-box', label: 'dead-box', kind: 'ssh', ok: false, error: 'ECONNREFUSED' }
       ]
     })
 

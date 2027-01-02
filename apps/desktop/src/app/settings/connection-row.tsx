@@ -17,6 +17,7 @@ import { useI18n } from '@/i18n'
 import { sameBackendPeerLabel } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { Check, Cloud, Globe, Loader2, Monitor, MoreHorizontal, Pencil, RefreshCw, Terminal, Trash2 } from '@/lib/icons'
+import { isLive, type MachineUpdateRun } from '@/lib/machine-update-rules'
 import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $connectionSockets } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
@@ -35,6 +36,8 @@ import {
   STATUS_TONE
 } from './cloud-machines-state'
 import { connectionAddress, connectionAgentCount, type ConnectionStatus, connectionStatus } from './connection-status'
+import { useMachineUpdateCopy } from './machine-update-copy'
+import { ConnectedMachineUpdateLine, useMachineUpdateRun } from './machine-update-line'
 import { MachineUpdateAction, machineVersionLine } from './machine-version'
 import { useMachineVersionCopy } from './machine-version-copy'
 import { ListRow, Pill } from './primitives'
@@ -99,6 +102,7 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
   const sameBackendPeer = sameBackendPeerLabel(conn, peers)
   const peerHint = sameBackendPeer ? s.sameBackendHint(sameBackendPeer) : null
   const toolOnly = isAgentToolsOnlyConnection(conn)
+  const updateRun = useMachineUpdateRun(conn.id)
 
   if (redesign) {
     return (
@@ -108,6 +112,7 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
         isCurrent={isCurrent}
         kindMeta={kindMeta}
         peerHint={peerHint}
+        updateRun={updateRun}
       />
     )
   }
@@ -118,8 +123,21 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
 
   return (
     <ListRow
-      action={<ClassicConnectionActions {...actions} />}
-      description={peerHint ? `${description} · ${peerHint}` : description}
+      action={
+        <>
+          {updateRun && <MachineUpdateAction row={conn} />}
+          <ClassicConnectionActions {...actions} />
+        </>
+      }
+      description={
+        updateRun ? (
+          <ConnectedMachineUpdateLine run={updateRun} />
+        ) : peerHint ? (
+          `${description} · ${peerHint}`
+        ) : (
+          description
+        )
+      }
       title={
         <span className="flex items-center gap-2">
           <Icon className="size-4 shrink-0 text-muted-foreground" />
@@ -144,11 +162,19 @@ interface PortalConnectionRowProps extends ConnectionActions {
   isCurrent: boolean
   kindMeta: ConnectionKindMeta
   peerHint: null | string
+  updateRun?: MachineUpdateRun
 }
 
 /** The redesign's row (18563:12574): name and its one state tag, then where it lives, how many agents
  *  it serves and its role (Primary); its one status and every action sit at the row's end. */
-function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...actions }: PortalConnectionRowProps) {
+function PortalConnectionRow({
+  cloudOrigin,
+  isCurrent,
+  kindMeta,
+  peerHint,
+  updateRun,
+  ...actions
+}: PortalConnectionRowProps) {
   const { t } = useI18n()
   const cloudCopy = useCloudMachinesCopy()
   const s = t.settings.connections
@@ -202,11 +228,11 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
         // The row's one status sits right-aligned before the row's own menu.
         <>
           <MachineUpdateAction row={conn} />
-          {!toolOnly && <ConnectionStatusIndicator cloudOrigin={cloudOrigin} status={status} />}
+          {!toolOnly && <ConnectionStatusIndicator cloudOrigin={cloudOrigin} status={status} updateRun={updateRun} />}
           <ConnectionManageMenu {...actions} />
         </>
       }
-      description={description}
+      description={updateRun ? <ConnectedMachineUpdateLine run={updateRun} /> : description}
       title={
         // The one state tag a row carries: the window it is on. Its role (Primary) reads in the
         // metadata line, so a name never wears a row of pills.
@@ -245,12 +271,15 @@ type ConnectionTone = 'destructive' | 'muted' | 'success' | 'warn'
  *  what the sidebar and the machine's own page read; every other saved row speaks reachability. */
 function ConnectionStatusIndicator({
   cloudOrigin,
-  status
+  status: reached,
+  updateRun
 }: {
   cloudOrigin?: CloudConnectionOrigin
   status: ConnectionStatus | null
+  updateRun?: MachineUpdateRun
 }) {
   const copy = useI18n().t.shell.gatewayMenu
+  const updateCopy = useMachineUpdateCopy()
   const cloudCopy = useCloudMachinesCopy()
 
   if (cloudOrigin) {
@@ -262,13 +291,18 @@ function ConnectionStatusIndicator({
     )
   }
 
-  if (!status) {
+  if (!reached) {
     return null
   }
 
+  // An update restarts the machine, so a gap in contact during one is expected, not a fault.
+  const updating = updateRun !== undefined && isLive(updateRun)
+  const status = updating && reached === 'offline' ? 'pending' : reached
+  const pending = updating && updateRun.step === 5 ? updateCopy.restarting : copy.connecting
+
   return (
     <ConnectionStatusReadout
-      label={{ offline: copy.offline, online: copy.connected, pending: copy.connecting }[status]}
+      label={{ offline: copy.offline, online: copy.connected, pending }[status]}
       tone={REACHABILITY_TONE[status]}
     />
   )

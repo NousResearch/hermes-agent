@@ -22,6 +22,7 @@ import type {
 import { checkHermesUpdate, getActionStatus, setHermesUpdateChannel, updateHermes } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { persistString, storedString } from '@/lib/storage'
+import { completedAfterRestart, receiptProvesOutcome } from '@/lib/update-proof'
 import {
   $backendUpdateWait,
   awaitPendingBackendCancel,
@@ -50,6 +51,7 @@ import { cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $connectionsRegistry } from '@/store/connections'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { recordIaAction } from '@/store/ia-metrics'
+import { startMachineUpdateFollowing, stopMachineUpdateFollowing } from '@/store/machine-update-progress'
 import { refreshMachineVersions, startMachineVersionWatch, stopMachineVersionWatch } from '@/store/machine-versions'
 import { $notifications, dismissNotification, notify } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -1112,44 +1114,6 @@ function ingestBackendActionStatus(status: Awaited<ReturnType<typeof getActionSt
   })
 }
 
-function completedAfterRestart(
-  status: Awaited<ReturnType<typeof getActionStatus>>,
-  actionId: string | undefined
-): boolean {
-  return !!actionId && status.lines.some(line => line === `=== hermes-update completed ${actionId} ===`)
-}
-
-/** Whether the durable update receipt attached to the status proves the
- *  outcome of THIS apply (#91277 bullet 3). Only a finished receipt whose
- *  run started at-or-after we kicked the update off counts — an older
- *  receipt describes a previous update, and a still-running one proves
- *  nothing yet. The 60s slack absorbs client/backend clock skew. */
-function receiptProvesOutcome(
-  status: Awaited<ReturnType<typeof getActionStatus>>,
-  applyStartedAtMs: number,
-  actionId: string | undefined
-): boolean {
-  const receipt = status.receipt
-
-  if (!receipt || !receipt.finished_at || !receipt.started_at) {
-    return false
-  }
-
-  if (receipt.outcome !== 'success' && receipt.outcome !== 'partial' && receipt.outcome !== 'failed') {
-    return false
-  }
-
-  // A backend that records the writing action (null for a CLI run) proves
-  // identity directly: another action's success cannot certify this one.
-  if (actionId && receipt.action_id !== undefined) {
-    return receipt.action_id === actionId
-  }
-
-  const startedMs = Date.parse(receipt.started_at)
-
-  return Number.isFinite(startedMs) && startedMs >= applyStartedAtMs - 60_000
-}
-
 function legacyBackendReachedTarget(
   status: BackendUpdateCheckResponse,
   targetSha: string | undefined,
@@ -1891,6 +1855,7 @@ export function startUpdatePoller(): void {
 
   pollerStarted = true
   startMachineVersionWatch({ backendStatus: $backendUpdateStatus, clientStatus: $updateStatus })
+  startMachineUpdateFollowing()
   runPassiveChecks()
   lastVersionScopeKey = versionScopeKey()
   void refreshDesktopVersion()
@@ -1954,6 +1919,7 @@ export function stopUpdatePoller(): void {
   versionScopeUnsub?.()
   versionScopeUnsub = null
   stopMachineVersionWatch()
+  stopMachineUpdateFollowing()
   lastConnectionKey = undefined
   lastVersionScopeKey = undefined
   versionRequestSeq++

@@ -1,6 +1,8 @@
 import { GatewayReauthRequiredError } from '@hermes/shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { isAuthRejection } from '@/lib/auth-rejection'
+
 import {
   $cronJobs,
   $cronJobsFailedScope,
@@ -9,7 +11,6 @@ import {
   beginCronJobsRequest,
   commitCronJobsRequest,
   failCronJobsRequest,
-  isCronAuthError,
   setCronJobs,
   updateCronJobs
 } from './cron'
@@ -99,13 +100,13 @@ describe('cron jobs first-load outcome', () => {
   it('classifies 401/403 auth rejections without matching ports or 5xx', () => {
     const unauthorized = new Error('401: {"detail":"Unauthorized"}')
 
-    expect(isCronAuthError(unauthorized)).toBe(true)
-    expect(isCronAuthError(new Error("Error invoking remote method 'hermes:api': Error: 401: {\"detail\":\"Unauthorized\"}"))).toBe(true)
-    expect(isCronAuthError(new Error('HTTP 401 {"reason":"no_cookie","login_url":"/login"}'))).toBe(true)
-    expect(isCronAuthError(new GatewayReauthRequiredError('expired'))).toBe(true)
-    expect(isCronAuthError({ statusCode: 403 })).toBe(true)
-    expect(isCronAuthError(new Error('ECONNREFUSED 127.0.0.1:40115'))).toBe(false)
-    expect(isCronAuthError(new Error('500: Internal Server Error'))).toBe(false)
+    expect(isAuthRejection(unauthorized)).toBe(true)
+    expect(isAuthRejection(new Error("Error invoking remote method 'hermes:api': Error: 401: {\"detail\":\"Unauthorized\"}"))).toBe(true)
+    expect(isAuthRejection(new Error('HTTP 401 {"reason":"no_cookie","login_url":"/login"}'))).toBe(true)
+    expect(isAuthRejection(new GatewayReauthRequiredError('expired'))).toBe(true)
+    expect(isAuthRejection({ statusCode: 403 })).toBe(true)
+    expect(isAuthRejection(new Error('ECONNREFUSED 127.0.0.1:40115'))).toBe(false)
+    expect(isAuthRejection(new Error('500: Internal Server Error'))).toBe(false)
   })
 })
 

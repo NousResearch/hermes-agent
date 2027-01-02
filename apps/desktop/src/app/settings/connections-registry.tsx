@@ -29,6 +29,7 @@ import { useCloudRegistryWiring } from './cloud-machines-panel'
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
 import { disconnectSavedConnection } from './disconnect-connection'
+import { MachineUpdateAnnouncer } from './machine-update-line'
 import { useUpdateAllMachines } from './machine-version'
 import { SettingsPageHeaderActions } from './page-header-slot'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
@@ -743,6 +744,7 @@ export function ConnectionsRegistrySection({
 
         {searchField}
 
+        <MachineUpdateAnnouncer connections={sortedConnections} />
         <SettingsCard>{connectionRows}</SettingsCard>
 
         {editor ? (
@@ -825,6 +827,7 @@ export function ConnectionsRegistrySection({
       </SettingsPageHeaderActions>
       <SettingsGroup>
         {searchField}
+        <MachineUpdateAnnouncer connections={sortedConnections} />
         <SettingsCard>{connectionRows}</SettingsCard>
         {editor && <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>}
       </SettingsGroup>

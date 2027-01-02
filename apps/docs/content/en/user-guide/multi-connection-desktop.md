@@ -393,6 +393,28 @@ appears (hover it to see which machine) and opens Settings → Machines. When th
 window is on the machine that is behind, the updates window names it: *Cloud
 box: update available — Currently on v1.0.2. Updating installs v1.0.3.*
 
+### Following a machine's update
+
+Once you start an update on a machine you reach by URL, its row says what that
+machine is doing, with how long it has taken, in place of its description:
+
+| The row says | What it means |
+|---|---|
+| **Getting ready…**, **Downloading…**, **Installing…**, **Building…**, **Restarting…** | The step the machine is on, out of five |
+| **Waiting for 2 running tasks** | The machine lets its running work finish first |
+| **Updating…** | The machine runs an older Hermes that does not report steps |
+| **Trying to reach it again…** | The machine has not answered for a minute; it often restarts during an update |
+| **Updated to v1.0.3** | The update finished |
+| **Updated, but one step is left** | The update is in, and the machine names something for you to do |
+| **Update failed** | The machine said the update failed, with its reason when it gave one. **Retry** starts another. The row keeps saying so until then, even if the machine already has the new code |
+| **Couldn't confirm this update** | Hermes lost track of it, which does not mean it failed. **Check again** asks the machine without starting another update; if nothing is running there, the row shows its version again, with **Update** if it is still behind |
+| **Sign in to see this update** | The machine no longer accepts this app's sign-in |
+
+The update runs on the machine, so closing Settings, reloading the window or
+restarting Desktop does not stop it: the row picks it up again. A result that
+needs you also raises a notification. An SSH machine does not report its steps
+yet: its row changes when the update ends.
+
 ## Updating every instance at once
 
 **Settings → Machines → Update all instances** (shown once more than one

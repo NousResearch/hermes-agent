@@ -5,7 +5,15 @@ import { ConfirmHost } from '@/components/confirm-host'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
 import { settleConfirm } from '@/store/confirm'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { _resetFleetRosterForTests, refreshFleetRoster } from '@/store/fleet-roster'
+import {
+  $machineUpdateRuns,
+  beginMachineUpdate,
+  failMachineUpdate,
+  followMachineUpdate,
+  stopMachineUpdateFollowing
+} from '@/store/machine-update-progress'
 import { $machineVersions } from '@/store/machine-versions'
 import { $notifications } from '@/store/notifications'
 import { $connection, setGatewayState } from '@/store/session'
@@ -39,9 +47,13 @@ const fleetCheck = (_force: boolean, owner?: { connectionId: null | string }) =>
 
 const checkHermesUpdate = vi.fn(fleetCheck)
 
+const getActionStatus = vi.fn()
+
 vi.mock('@/api/system', async importOriginal => ({
   ...(await importOriginal<object>()),
-  checkHermesUpdate: (force: boolean, owner?: { connectionId: null | string }) => checkHermesUpdate(force, owner)
+  checkHermesUpdate: (force: boolean, owner?: { connectionId: null | string }) => checkHermesUpdate(force, owner),
+  getActionStatus: (...args: unknown[]) => getActionStatus(...args),
+  getUpdateReceipt: () => Promise.reject(new Error('404: none'))
 }))
 
 const list = vi.fn()
@@ -760,6 +772,10 @@ describe.each([
       ]
     })
     const apply = vi.fn()
+    // This device is the one behind: each machine is asked on its own, so only its own answer counts.
+    checkHermesUpdate.mockImplementation((force, owner) =>
+      fleetCheck(force, { connectionId: owner?.connectionId === 'homelab' ? null : 'homelab' })
+    )
     Object.assign(window.hermesDesktop, { updates: { apply, check: vi.fn() } })
     Object.assign(window.hermesDesktop.connections!, { updateAll })
     render(
@@ -780,6 +796,7 @@ describe.each([
     )
     // Asking again could answer differently, and install.
     expect(apply).not.toHaveBeenCalled()
+    expect(updateAll).toHaveBeenLastCalledWith({ onlyTargets: [expect.objectContaining({ id: 'local' })] })
     $updateOverlayOpen.set(false)
     $updateRunningWork.set([])
   })
@@ -1022,5 +1039,197 @@ describe('dedupe helpers', () => {
         connections
       )
     ).toBeNull()
+  })
+})
+
+describe.each([
+  ['redesign', true],
+  ['classic', false]
+])('a machine being updated, in the %s shell', (_shell, redesign) => {
+  const copy = machineVersionCopy('en')
+  const homelab = registry.connections[1]!
+  const rowOf = () => screen.getByText('Homelab').closest<HTMLElement>('[data-slot="settings-row"]')!
+  const button = (name: string) => within(rowOf()).getByRole('button', { name: `${name}: Homelab` })
+
+  const show = async () => {
+    $shellChoice.set(redesign)
+    const view = render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+    await screen.findByText('Homelab')
+
+    return view
+  }
+
+  beforeEach(() => {
+    localStorage.clear()
+    $connectionsRegistry.set(registry)
+    getActionStatus.mockReset().mockReturnValue(new Promise(() => undefined))
+  })
+
+  afterEach(() => {
+    stopMachineUpdateFollowing()
+    $connectionsRegistry.set(null)
+  })
+
+  it('shows its progress in place of its description, and only while there is some', async () => {
+    await show()
+    expect(rowOf().querySelector('[data-slot="machine-update-line"]')).toBeNull()
+
+    act(() => void beginMachineUpdate(homelab))
+
+    expect(rowOf().textContent).toContain('Getting ready…')
+    expect(rowOf().textContent).not.toContain('homelab.lan')
+    expect(button('Updating').getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('keeps showing it while the version cannot be read', async () => {
+    checkHermesUpdate.mockRejectedValue(new Error('offline'))
+    await show()
+    act(() => {
+      beginMachineUpdate(homelab)
+      $machineVersions.set({ homelab: { state: 'unknown' } })
+    })
+
+    expect(rowOf().textContent).toContain('Getting ready…')
+  })
+
+  it('a failure offers Retry, which asks before it starts again', async () => {
+    const updateAll = vi.fn().mockReturnValue(new Promise(() => undefined))
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    $connection.set(null)
+    await show()
+    act(() => failMachineUpdate(beginMachineUpdate(homelab), 'refused', 'not enough disk space'))
+    expect(rowOf().textContent).toContain('Update failed: not enough disk space')
+
+    fireEvent.click(button('Retry'))
+    const dialog = await screen.findByRole('dialog')
+    expect(updateAll).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: copy.update }))
+
+    await waitFor(() => expect(rowOf().textContent).toContain('Getting ready…'))
+    expect(updateAll).toHaveBeenCalledTimes(1)
+  })
+
+  it('an unconfirmed update can be checked again without starting another', async () => {
+    const updateAll = vi.fn()
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    getActionStatus.mockRejectedValue(new Error('401: Unauthorized'))
+    await show()
+    act(() => followMachineUpdate(beginMachineUpdate(homelab), { actionId: 'a1' }))
+    await waitFor(() => expect(rowOf().textContent).toContain('Sign in to see this update'))
+
+    getActionStatus.mockClear().mockReturnValue(new Promise(() => undefined))
+    fireEvent.click(button('Check again'))
+
+    await waitFor(() => expect(getActionStatus).toHaveBeenCalledTimes(1))
+    expect(rowOf().textContent).toContain('Getting ready…')
+    expect(updateAll).not.toHaveBeenCalled()
+  })
+
+  it('leaving the page clears a finished update and keeps a failed one', async () => {
+    const view = await show()
+    getActionStatus.mockResolvedValue({ cancelled: true, exit_code: 1, lines: [], name: 'x', pid: 1, running: false })
+    act(() => followMachineUpdate(beginMachineUpdate(homelab), { actionId: 'a1' }))
+    await waitFor(() => expect(rowOf().textContent).toContain('Update cancelled'))
+    view.unmount()
+    await waitFor(() => expect($machineUpdateRuns.get()).toEqual({}))
+
+    const again = await show()
+    act(() => failMachineUpdate(beginMachineUpdate(homelab), 'refused', 'busy'))
+    again.unmount()
+    await Promise.resolve()
+    expect($machineUpdateRuns.get().homelab?.phase).toBe('failed')
+  })
+
+  it('says each new step once to a screen reader', async () => {
+    await show()
+    act(() => void beginMachineUpdate(homelab))
+
+    expect(screen.getByRole('status').textContent).toBe('Homelab: Getting ready…')
+  })
+
+  it('raises one toast for a failure and none for a start', async () => {
+    $notifications.set([])
+    await show()
+    let runId = ''
+    act(() => void (runId = beginMachineUpdate(homelab)))
+    expect($notifications.get()).toEqual([])
+
+    act(() => failMachineUpdate(runId, 'refused', 'busy'))
+    expect($notifications.get().map(({ message, title }) => ({ message, title }))).toEqual([
+      { message: 'Update failed: busy', title: 'Homelab' }
+    ])
+  })
+})
+
+describe('the button of a machine being updated', () => {
+  const homelab = registry.connections[1]!
+
+  afterEach(() => {
+    stopMachineUpdateFollowing()
+    $connectionsRegistry.set(null)
+  })
+
+  const showBehind = async () => {
+    localStorage.clear()
+    $connectionsRegistry.set(registry)
+    getActionStatus.mockReset().mockReturnValue(new Promise(() => undefined))
+    $shellChoice.set(true)
+    render(<ConnectionsRegistrySection />)
+
+    return screen.findByRole('button', { name: 'Update: Homelab' })
+  }
+
+  it('is the same one before and during, so it keeps the keyboard’s place', async () => {
+    const button = await showBehind()
+    button.focus()
+    act(() => void beginMachineUpdate(homelab))
+
+    expect(button.ownerDocument.activeElement).toBe(button)
+    expect(button.textContent).toBe('Updating')
+  })
+
+  it('hands the keyboard’s place to the row’s menu when it goes', async () => {
+    const button = await showBehind()
+    button.focus()
+    getActionStatus.mockResolvedValue({
+      exit_code: 0,
+      lines: [],
+      name: 'hermes-update',
+      pid: 1,
+      receipt: { action_id: 'a1', finished_at: '2026-12-27T10:00:00Z', outcome: 'success', started_at: 'x' },
+      running: false
+    })
+    act(() => followMachineUpdate(beginMachineUpdate(homelab), { actionId: 'a1' }))
+    await screen.findByText(/^Updated/)
+
+    expect(button.ownerDocument.activeElement?.getAttribute('aria-label')).toBe('Manage: Homelab')
+  })
+
+  it('leaves the machine under way out of Update all', async () => {
+    const updateAll = vi.fn()
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    await showBehind()
+    act(() => void beginMachineUpdate(homelab))
+    fireEvent.click(screen.getByRole('button', { name: en.settings.connections.updateAll }))
+    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))))
+
+    expect(updateAll).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('still names the machines Update all could not check', async () => {
+    Object.assign(window.hermesDesktop.connections!, { updateAll: vi.fn() })
+    await showBehind()
+    act(() => void beginMachineUpdate(homelab))
+    $notifications.set([])
+    checkHermesUpdate.mockRejectedValue(new Error('ECONNREFUSED'))
+    fireEvent.click(screen.getByRole('button', { name: en.settings.connections.updateAll }))
+
+    await waitFor(() => expect($notifications.get().map(({ title }) => title)).toEqual(['This device']))
   })
 })

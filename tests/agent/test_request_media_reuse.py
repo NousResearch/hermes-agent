@@ -14,6 +14,7 @@ from agent.compaction.context_accounting import capture_usage_anchor, set_usage_
 from session_rules.turns import _durable_content
 from tests.agent.test_image_replay import _PNG, _live_turn
 from tests.agent.test_session_reset_fix import _make_minimal_agent
+from tests.waiting import wait_for_ctime_tick
 
 
 @pytest.fixture
@@ -87,6 +88,8 @@ def test_a_changed_file_is_never_sent_from_the_kept_copy(photo, settled, change)
     held = {}
     assert _replay(saved, held) == live and held
     path.chmod(0o600)
+    # ``settled`` turns off the guard for a write in the clock tick of an earlier one, so leave that tick.
+    wait_for_ctime_tick(path.parent.parent, path.stat().st_ctime_ns)
     change(path, bytes([*_PNG[:-1], _PNG[-1] ^ 1]))
     assert _replay(saved, held) == _replay(saved, {}) != live
     assert held == {}

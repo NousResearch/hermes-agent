@@ -32,6 +32,14 @@ def _reconcile(root, params=None):
     return wait_until(_settled, timeout=180, interval=0.1, what="the reconcile to settle")
 
 
+def _save(path, text):
+    """Replace *path* in one step, as Hermes saves it. The running gateway looks at its files on its own
+    too: ``write_text`` empties the file first, and a look in between stops the platform, then starts it."""
+    fresh = path.with_name(path.name + ".new")
+    fresh.write_text(text, encoding="utf-8")
+    fresh.replace(path)
+
+
 def _accepts(port):
     with socket.socket() as peer:
         peer.settimeout(1)
@@ -53,19 +61,19 @@ def test_single_profile_gateway_starts_restarts_and_stops_a_platform_live(tmp_pa
     try:
         first, second = _free_port(), _free_port()
         dotenv = root / ".env"
-        dotenv.write_text(f"WEBHOOK_ENABLED=true\nWEBHOOK_PORT={first}\n", encoding="utf-8")
+        _save(dotenv, f"WEBHOOK_ENABLED=true\nWEBHOOK_PORT={first}\n")
         answer = _reconcile(root)
         assert answer["applied"] is True and answer["started"] == ["webhook"], (answer, tail(mux))
         assert answer["platforms"]["webhook"] == "connected"
         wait_until(lambda: _accepts(first), timeout=10, interval=0.1, what="webhook listening")
 
-        dotenv.write_text(f"WEBHOOK_ENABLED=true\nWEBHOOK_PORT={second}\n", encoding="utf-8")
+        _save(dotenv, f"WEBHOOK_ENABLED=true\nWEBHOOK_PORT={second}\n")
         answer = _reconcile(root)
         assert answer["restarted"] == ["webhook"] and answer["platforms"]["webhook"] == "connected", answer
         wait_until(lambda: _accepts(second) and not _accepts(first), timeout=10, interval=0.1,
                    what="webhook moved to the new port")
 
-        dotenv.write_text(f"WEBHOOK_ENABLED=false\nWEBHOOK_PORT={second}\n", encoding="utf-8")
+        _save(dotenv, f"WEBHOOK_ENABLED=false\nWEBHOOK_PORT={second}\n")
         answer = _reconcile(root)
         assert answer["stopped"] == ["webhook"], answer
         wait_until(lambda: not _accepts(second), timeout=10, interval=0.1, what="webhook stopped")
@@ -93,7 +101,7 @@ def test_a_platform_configured_by_the_launch_environment_survives_a_reconcile(tm
     proc, _desc = start_daemon(mux)
     try:
         wait_until(lambda: _accepts(port), timeout=15, interval=0.1, what="webhook listening")
-        (root / ".env").write_text("SOME_UNRELATED_SETTING=1\n", encoding="utf-8")
+        _save(root / ".env", "SOME_UNRELATED_SETTING=1\n")
         answer = _reconcile(root)
         assert answer["stopped"] == [] and answer["platforms"].get("webhook") == "connected", (answer, tail(mux))
         assert _accepts(port), tail(mux)
@@ -144,7 +152,7 @@ def test_an_edit_while_the_gateway_boots_is_applied_once_it_runs(tmp_path, befor
     booting.start()
     try:
         held, _peer = gate.accept()  # MCP discovery is running: boot has read its config
-        (root / ".env").write_text(after.format(port=port), encoding="utf-8")
+        _save(root / ".env", after.format(port=port))
         held.close()
         booting.join(timeout=120)
         assert "started" in mux, tail(mux)
@@ -193,7 +201,7 @@ def test_named_profile_restart_with_the_same_token_comes_back_up_live(tmp_path):
     try:
         first = _reconcile(root, {"home": str(named)})
         assert first["profile"] == "b" and first["platforms"].get("line") == "connected", (first, tail(mux))
-        dotenv.write_text("LINE_CHANNEL_ACCESS_TOKEN=same-token\nLINE_CHANNEL_SECRET=second\n", encoding="utf-8")
+        _save(dotenv, "LINE_CHANNEL_ACCESS_TOKEN=same-token\nLINE_CHANNEL_SECRET=second\n")
         answer = _reconcile(root, {"home": str(named)})
         assert answer["restarted"] == ["line"], (answer, tail(mux))
         assert answer["platforms"]["line"] == "connected", (answer, tail(mux))
@@ -228,7 +236,7 @@ def test_a_named_profile_rescan_leaves_its_restart_for_the_next_answer(tmp_path)
     try:
         first = _reconcile(root, {"home": str(named)})
         assert first["platforms"].get("line") == "connected", (first, tail(mux))
-        dotenv.write_text("LINE_CHANNEL_ACCESS_TOKEN=same-token\nLINE_CHANNEL_SECRET=second\n", encoding="utf-8")
+        _save(dotenv, "LINE_CHANNEL_ACCESS_TOKEN=same-token\nLINE_CHANNEL_SECRET=second\n")
         scan = control(root, "rescan-profiles", timeout=30)
         # A loaded host outlasts the rescan's 5 s window: it answers ``pending`` and applies on; either
         # way the restart is the next answer's.
@@ -935,7 +943,7 @@ def test_an_unreadable_config_keeps_the_running_platforms_until_it_is_fixed(tmp_
     proc, _desc = start_daemon(mux)
     try:
         wait_until(lambda: _accepts(first), timeout=15, interval=0.1, what="webhook listening")
-        config.write_text("platforms: [\n", encoding="utf-8")
+        _save(config, "platforms: [\n")
         for _ in range(2):  # a second ask about the same broken file warns no more
             answer = _reconcile(root)
             assert answer["applied"] is False and answer["reason"] == "config_unreadable", (answer, tail(mux))
@@ -943,7 +951,7 @@ def test_an_unreadable_config_keeps_the_running_platforms_until_it_is_fixed(tmp_
             assert "config.yaml cannot be read" in answer["error"]
         assert _accepts(first), tail(mux)
 
-        config.write_text(_webhook_yaml(second), encoding="utf-8")
+        _save(config, _webhook_yaml(second))
         answer = _reconcile(root)
         assert answer["applied"] is True and answer["restarted"] == ["webhook"], (answer, tail(mux))
         wait_until(lambda: _accepts(second) and not _accepts(first), timeout=10, interval=0.1,
@@ -980,7 +988,7 @@ def test_a_named_profile_port_binder_with_no_default_listener_is_not_started_liv
     mux = {"root": root, "env": env, "log": tmp_path / "gateway.log"}
     proc, _desc = start_daemon(mux)
     try:
-        answer = control(root, "reconcile-platforms", {"home": str(named)}, timeout=20)
+        answer = _reconcile(root, {"home": str(named)})
         assert answer["profile"] == "b" and answer["started"] == [], (answer, tail(mux))
         assert answer["platforms"].get("line") != "connected", (answer, tail(mux))
         assert "the default runs neither. Not starting it" in tail(mux), tail(mux)
@@ -1015,11 +1023,11 @@ def test_an_unreadable_named_profile_config_keeps_its_platforms(tmp_path):
     try:
         first = _reconcile(root, {"home": str(named)})
         assert first["platforms"].get("line") == "connected", (first, tail(mux))
-        (named / "config.yaml").write_text("platforms: [\n", encoding="utf-8")
+        _save(named / "config.yaml", "platforms: [\n")
         answer = _reconcile(root, {"home": str(named)})
         assert answer["applied"] is False and answer["reason"] == "config_unreadable", (answer, tail(mux))
         assert answer["stopped"] == [] and answer["platforms"].get("line") == "connected", (answer, tail(mux))
-        (named / "config.yaml").write_text(good, encoding="utf-8")
+        _save(named / "config.yaml", good)
         answer = _reconcile(root, {"home": str(named)})
         assert answer["applied"] is True and answer["changed"] is False, (answer, tail(mux))
         assert answer["platforms"].get("line") == "connected", (answer, tail(mux))

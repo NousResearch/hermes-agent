@@ -19,11 +19,10 @@ from types import SimpleNamespace
 import pytest
 
 import hermes_constants
-from hermes_cli import gateway as gw
-from hermes_cli import gateway_service_owner as gso
-from hermes_cli import gateway_service_writes
+from hermes_cli import config, gateway as gw, gateway_service_owner as gso, gateway_service_writes
 from hermes_cli.gateway_systemd_unit_text import unit_service_user
 from hermes_cli.subcommands.gateway import build_gateway_parser
+from tests.leftover_threads import ignore_leftover_threads
 
 SERVICE_USER = "hermes-test-svc"
 _REAL_PREPARE_LAUNCHER = gw._prepare_service_launcher
@@ -81,6 +80,7 @@ def service_account(tmp_path, monkeypatch):
     monkeypatch.setattr(hermes_constants, "account_default_hermes_home", lambda: caller_home)
     monkeypatch.setattr(gso, "refuse_service_write", lambda *a, **k: False)
     monkeypatch.setattr(gso, "refuse_foreign_systemd_unit", lambda *a, **k: None)
+    ignore_leftover_threads(monkeypatch, config, "ensure_hermes_home")  # the verbs switch the whole process's home
 
     def snapshot():
         return (sorted(str(p.relative_to(account)) for p in account.rglob("*")), sorted(os.listdir(elsewhere)),

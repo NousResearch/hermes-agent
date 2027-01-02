@@ -6,6 +6,9 @@ import random
 import socket
 from pathlib import Path
 
+# One UDP socket per port handed out, held until this process ends: the claim other test processes see.
+_CLAIMS: list[socket.socket] = []
+
 
 def listen_port():
     """A free loopback port below the kernel's ephemeral range, for a daemon to bind later.
@@ -14,6 +17,10 @@ def listen_port():
     ``bind(0)`` and every outbound connect's source port draw from; on a 32-worker CI runner one
     of them takes it before the daemon binds (or rebinds after a crash) -> EADDRINUSE.
     Ports below the range are only handed out by explicit binds like this one.
+
+    The port is also claimed for the life of this process, by binding its UDP twin: free now is not
+    enough, because the parallel test processes pick from the same few thousand ports and a daemon may
+    bind its own a minute later. UDP and TCP ports are separate, so the claim never blocks the daemon.
     """
     try:
         low = int(Path('/proc/sys/net/ipv4/ip_local_port_range').read_text(encoding='ascii').split()[0])
@@ -28,10 +35,14 @@ def listen_port():
     picker = random.SystemRandom()
     for _ in range(100):
         port = picker.randrange(floor, low)
-        with socket.socket() as sock:
-            try:
+        claim = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            claim.bind(('127.0.0.1', port))
+            with socket.socket() as sock:
                 sock.bind(('127.0.0.1', port))
-            except OSError:
-                continue
+        except OSError:
+            claim.close()
+            continue
+        _CLAIMS.append(claim)
         return port
     raise RuntimeError('no free loopback port below the ephemeral range')

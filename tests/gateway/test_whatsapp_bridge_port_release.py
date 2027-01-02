@@ -197,7 +197,7 @@ def _stop(proc: subprocess.Popen) -> None:
 class TestPortReleasedBeforeSpawn:
     @linux
     @pytest.mark.asyncio
-    async def test_slow_exiting_bridge_is_escalated_and_port_is_free_at_spawn(self, tmp_path):
+    async def test_slow_exiting_bridge_is_escalated_and_port_is_free_at_spawn(self, tmp_path, monkeypatch):
         """The full connect() flow against a real bridge that ignores SIGTERM: the reap waits out the
         grace, SIGKILLs it, and the new bridge is spawned ONCE — with the port already free."""
         from plugins.platforms.whatsapp import adapter as whatsapp_adapter
@@ -220,7 +220,9 @@ class TestPortReleasedBeforeSpawn:
                 proc.pid = 4190000  # a PID that is not alive
                 return proc
 
-            # The gateway loop serves every platform: the SIGTERM grace must not freeze it.
+            # The gateway loop serves every platform: the SIGTERM grace must not freeze it. The grace is
+            # long here, so a loop frozen for all of it stands apart from a loaded machine's pauses.
+            monkeypatch.setattr(whatsapp_adapter, "_SIGTERM_GRACE_S", 4.0)
             loop = asyncio.get_running_loop()
             ticks, handle = [], {}
 
@@ -235,7 +237,7 @@ class TestPortReleasedBeforeSpawn:
                     await adapter.connect()
             handle["next"].cancel()
 
-            assert max(b - a for a, b in itertools.pairwise(ticks)) < 0.5, "connect() blocked the event loop"
+            assert max(b - a for a, b in itertools.pairwise(ticks)) < 2.0, "connect() blocked the event loop"
             assert adapter._fatal_error_code != "whatsapp_bridge_port_busy"
             assert spawn_state.get("spawns") == 1, "the new bridge was not spawned exactly once"
             assert spawn_state["port_free_at_spawn"] is True, "spawned while the port was still held"

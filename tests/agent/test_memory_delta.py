@@ -183,7 +183,10 @@ def test_compaction_inside_a_turn_leaves_no_older_note_against_the_rebuilt_promp
     agent.close()
     after = chat.srv.main_requests()[-1]
     assert "7070" in _system(after) and after["messages"][-1]["role"] == "tool"
-    assert _user_texts(after)[-1] == "two" and "9090" not in str(after["messages"]) + str(chat.stored())
+    assert _user_texts(after)[-1] == "two"
+    # Text only: the rows' random ids and timestamps can hold any four digits.
+    sent = [row.get(field) for row in [*after["messages"], *chat.stored()] for field in ("content", "api_content", "tool_calls")]
+    assert "9090" not in str(sent)
     chat.srv._responder = None
     assert chat.send("three") == "three"
 

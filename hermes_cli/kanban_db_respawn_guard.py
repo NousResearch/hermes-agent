@@ -512,11 +512,18 @@ def check_respawn_guard(
     stamp is the operator's "retry"; the breaker still trips eventually), then
     for the ready lane only ``"recent_success"`` (completed run within the window, unless
     a re-queue event arrived after it — a deliberate re-run) and ``"active_pr"``
-    (PR URL in a recent comment; re-spawning risks a duplicate PR — unless a
-    handoff event followed the comment: the named profile must work on that
-    PR). The review lane skips the last two: they are the *inputs* to a review
-    handoff. Stale / dead claim locks are NOT a guard reason — the reclaim
-    passes own those.
+    (PR URL in a recent comment; re-spawning risks a duplicate PR). The
+    ``active_pr`` guard is scoped to cards a worker actually executed: with no
+    run at all (or only a refused ``spawn_failed``), the URL is card contract —
+    a merge-gate/review card, an operator's create-time note — and the card
+    spawns. On a card that did execute it still yields when every PR URL a
+    comment names after the newest review-trail rework demand was already
+    carried by the card before that verdict (the worker reporting progress on
+    the PR under rework, not opening a new one), when a handoff event followed
+    the comment (the named profile must work on that PR), or when an operator
+    re-queue followed it (a deliberate "run it again"). The review lane skips
+    the last two: they are the *inputs* to a review handoff. Stale / dead claim
+    locks are NOT a guard reason — the reclaim passes own those.
     """
     row = conn.execute(
         "SELECT last_failure_error FROM tasks WHERE id = ?",
@@ -589,21 +596,81 @@ def check_respawn_guard(
         return "recent_success"
 
     # 4. GitHub PR URL in a recent comment — prior worker already opened a PR.
-    #    Exception: a handoff AFTER the newest PR comment (operator reassign,
-    #    reviewer changes_requested, review reopen) names the profile that must
-    #    now work on THAT PR — a closer or the implementer finishing it, not a
-    #    duplicate implementation (#111910). A crash/reclaim is not a handoff,
-    #    so the worker that opened the PR is still not re-spawned against it.
-    pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
-                                          cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
-                if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
-    if pr_times:
+    #    A spawn can only duplicate a PR if a worker actually ran on THIS card
+    #    (#62418 shape A): with no executed run the URL is card contract — a
+    #    merge-gate/review card, an operator's create-time note — or a peer's
+    #    citation, and the card must spawn. ``spawn_failed`` and other
+    #    pre-execution outcomes are not "a worker ran", so a failed first spawn
+    #    cannot arm the 24h guard. On a never-run card the yield is narrowed to
+    #    citations: a comment that is the creator's own contract note, or relays
+    #    a PR URL the card itself already carries (creation notes, result, run
+    #    records, an earlier comment), is still classified per comment — see
+    #    ``_zero_run_comment_is_card_publication``.
+    executed_run = conn.execute(
+        "SELECT 1 FROM task_runs WHERE task_id = ? "
+        "AND outcome IS NOT NULL AND outcome != 'spawn_failed' LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    zero_run = executed_run is None
+    creator_row = conn.execute(
+        "SELECT created_by FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    created_by = creator_row["created_by"] if creator_row is not None else None
+
+    #    Demanded rework (#62418 shape B): while the newest review-trail event
+    #    is a rework demand, a comment that restates a PR URL the card already
+    #    carried BEFORE the verdict is the worker reporting progress on the PR
+    #    under rework, so it does not re-arm the guard. The carried set is
+    #    anchored at the verdict, not at the comment: a URL first named after
+    #    the verdict is a genuinely new PR and guards, even on a later mention.
+    #    A handoff AFTER the newest PR comment (operator reassign, reviewer
+    #    changes_requested, review reopen) names the profile that must now work
+    #    on THAT PR — a closer or the implementer finishing it, not a duplicate
+    #    implementation (#111910). A crash/reclaim is not a handoff, so the
+    #    worker that opened the PR is still not re-spawned against it — and the
+    #    stale-claim sweep's ``reclaimed`` event does not lift the operator
+    #    re-queue relief below either.
+    #    Newest first: a progress note is skipped rather than ending the scan,
+    #    so a new PR published between the verdict and the note still guards.
+    demand_at = _rework_demand_at(conn, task_id)
+    pr_comments = sorted(
+        _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
+                    cols=", body, author, id", unreadable=now),  # duplicate-PR risk: fail closed
+        key=lambda row: row[0], reverse=True,
+    )
+    for pr_time, c in pr_comments:
+        body = _kb._lossy_text(c["body"])
+        if not (body and _RESPAWN_GUARD_PR_URL_RE.search(body)):
+            continue
+        if zero_run and not _zero_run_comment_is_card_publication(
+            conn, task_id, c["id"], pr_time, c["author"], body, created_by,
+        ):
+            # Never-run card: the comment's URLs are none the card itself
+            # carries, so this is a citation, not proof this card opened a PR.
+            continue
+        if demand_at is not None and _is_demanded_rework_note(
+            conn, task_id, pr_time, body, demand_at=demand_at,
+        ):
+            # Progress note on the PR under rework: it does not re-arm the
+            # guard, and the scan continues so an older post-verdict comment
+            # naming a new PR is still checked.
+            continue
         # Strictly after: a same-second tie stays guarded (fail closed).
         if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(
-                conn, "task_events", task_id, max(pr_times),
-                "AND kind IN ('assigned', 'changes_requested', 'review_reopened')", cols=", kind, payload", strict=True)):
+                conn, "task_events", task_id, pr_time,
+                "AND kind IN ('assigned', 'changes_requested', 'review_reopened')",
+                cols=", kind, payload", strict=True)):
             return None
-        return "active_pr"
+        # An explicit OPERATOR re-queue strictly after the PR comment is a
+        # deliberate "run it again" — honor it instead of deferring. Mirrors the
+        # bypass the recent_success check applies to completed runs above.
+        # Strictly after, like the handoff check: a same-second tie stays
+        # guarded (fail closed).
+        if not any(_is_operator_requeue_event(e["kind"], e["payload"]) for _, e in _rows_since(
+                conn, "task_events", task_id, pr_time,
+                "AND kind IN ('unblocked', 'promoted_manual', 'status')",
+                cols=", kind, payload", strict=True)):
+            return "active_pr"
 
     return None
 
@@ -659,6 +726,209 @@ def _is_handoff_event(kind: str, payload: Optional[str]) -> bool:
         return False
     to = data.get("assignee")
     return bool(to) and "from" in data and data["from"] != to
+
+
+def _pr_urls_in(text: Optional[str]) -> set[str]:
+    """Normalized GitHub PR URLs contained in ``text``.
+
+    Trailing sentence punctuation is stripped and the result lowercased, so a
+    worker's "rework pushed on <url>." note matches the bare URL an earlier
+    comment (or a run handoff) carried.
+    """
+    if not text:
+        return set()
+    return {
+        match.rstrip(".,;:!?)]}'\"`").lower()
+        for match in _RESPAWN_GUARD_PR_URL_RE.findall(text)
+    }
+
+
+def _rework_demand_at(conn: sqlite3.Connection, task_id: str) -> Optional[int]:
+    """Timestamp of the newest live rework demand, else ``None``.
+
+    A rework demand is ``changes_requested`` (the reviewer's verdict, which
+    hands the card back to its implementer) or ``review_reopened``. Only the
+    newest review-trail event counts: a later ``review_requested`` means the
+    card left for review again and the demand is spent.
+
+    Stamps are ordered on their parsed epoch (#97455: the column is INTEGER but
+    text stamps exist, and SQLite sorts TEXT above every INTEGER), a tie on the
+    epoch goes to the later row (rowid), and an unreadable stamp fails closed:
+    the newest event cannot be established, so no demand is claimed.
+    """
+    best_at: Optional[int] = None
+    best_rowid = -1
+    best_kind: Optional[str] = None
+    for row in conn.execute(
+        "SELECT kind, created_at, rowid AS rid FROM task_events "
+        "WHERE task_id = ? AND kind IN "
+        "('changes_requested', 'review_reopened', 'review_requested')",
+        (task_id,),
+    ).fetchall():
+        stamp = _kb._to_epoch(row["created_at"])
+        if stamp is None:
+            return None
+        if best_at is None or (stamp, row["rid"]) > (best_at, best_rowid):
+            best_at, best_rowid, best_kind = stamp, row["rid"], row["kind"]
+    if best_kind == "review_requested":
+        return None
+    return best_at
+
+
+def _card_carried_pr_urls(
+    conn: sqlite3.Connection,
+    task_id: str,
+    *,
+    before_comment_id: Optional[int],
+    comment_at: int,
+    as_of: Optional[int] = None,
+) -> set[str]:
+    """PR URLs the card itself already carries.
+
+    The card's own records are its creation notes (``tasks.body``), its result,
+    every run's ``summary``/``metadata``, and comments posted up to
+    ``comment_at``. ``before_comment_id`` excludes the comment under test so a
+    citation cannot certify itself by being on the card.
+
+    ``as_of`` anchors the set to an instant (the rework verdict): only runs
+    ended at or before it and comments created strictly before it count, so a
+    PR URL first named after that instant is a new publication, not one the
+    card already carried. Comment stamps are compared on their parsed epoch.
+    """
+    known: set[str] = set()
+    task = conn.execute(
+        "SELECT body, result FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    if task is not None:
+        known |= _pr_urls_in(_kb._lossy_text(task["body"]))
+        known |= _pr_urls_in(_kb._lossy_text(task["result"]))
+    for row in conn.execute(
+        "SELECT summary, metadata, ended_at FROM task_runs WHERE task_id = ?",
+        (task_id,),
+    ).fetchall():
+        if as_of is not None:
+            ended = _kb._to_epoch(row["ended_at"])
+            if ended is None or ended > as_of:
+                continue
+        known |= _pr_urls_in(_kb._lossy_text(row["summary"]))
+        known |= _pr_urls_in(_kb._lossy_text(row["metadata"]))
+    for row in conn.execute(
+        "SELECT id, body, created_at FROM task_comments WHERE task_id = ?",
+        (task_id,),
+    ).fetchall():
+        stamp = _kb._to_epoch(row["created_at"])
+        if stamp is None:
+            continue
+        if as_of is not None:
+            if stamp >= as_of:
+                continue
+        elif before_comment_id is None:
+            if stamp >= comment_at:
+                continue
+        elif stamp > comment_at or row["id"] == before_comment_id:
+            continue
+        known |= _pr_urls_in(_kb._lossy_text(row["body"]))
+    return known
+
+
+def _is_demanded_rework_note(
+    conn: sqlite3.Connection, task_id: str, comment_at: int, body: str, *,
+    demand_at: Optional[int] = None,
+) -> bool:
+    """True when a PR-bearing comment restates the PR under a demanded rework.
+
+    Shape (B) of #62418: ordering alone cannot tell a worker's own "rework
+    pushed on <url>" note from a fresh duplicate PR — both post-date the
+    ``changes_requested`` verdict that handed the card back. State can: when
+    the newest review-trail event is still a rework demand, and every PR URL
+    the comment names was already carried by the card *before* that verdict,
+    the note reports progress on the PR under rework rather than opening a new
+    one. A URL first named after the verdict is a genuinely new PR and stays
+    outside the carried set however many later comments repeat it.
+    """
+    demand = _rework_demand_at(conn, task_id) if demand_at is None else demand_at
+    if demand is None or comment_at < demand:
+        return False
+    urls = _pr_urls_in(body)
+    if not urls:
+        return False
+    return urls <= _card_carried_pr_urls(
+        conn, task_id, before_comment_id=None, comment_at=comment_at, as_of=demand,
+    )
+
+
+def _zero_run_comment_is_card_publication(
+    conn: sqlite3.Connection,
+    task_id: str,
+    comment_id: Optional[int],
+    comment_at: int,
+    author: Optional[str],
+    body: str,
+    created_by: Optional[str],
+) -> bool:
+    """True when a PR-bearing comment on a NEVER-RUN card reports the card's PR.
+
+    A card with no executed run has no worker publication to duplicate, so a
+    PR URL in a comment is by default a *citation* (peer research, a related
+    PR) and must not hold the card (#62418 shape A). Two signals keep the
+    guard instead:
+
+    * at least one of the comment's PR URLs is already carried by the card
+      itself (creation notes, result, run records, or an earlier comment) —
+      a relay or restatement of the card's own publication. Mixed
+      publication/citation comments stay protected: one carried URL is
+      enough to hold.
+
+    A comment from the card's CREATOR (a contract note naming the PR the card
+    exists to handle) is not publication evidence and is discounted. A peer
+    comment naming a URL the card carries nowhere is treated as a citation:
+    with no run on the card there is no card publication it could duplicate,
+    and a first-mention relay is structurally indistinguishable from a
+    citation unless the card carries the URL.
+    """
+    urls = _pr_urls_in(body)
+    if not urls:
+        return False
+    if created_by and (author or "").strip() == created_by.strip():
+        return False
+    carried = _card_carried_pr_urls(
+        conn, task_id, before_comment_id=comment_id, comment_at=comment_at,
+    )
+    return bool(urls & carried)
+
+
+def _is_operator_requeue_event(kind: str, payload: Optional[str]) -> bool:
+    """True when a task event is an OPERATOR-initiated re-queue of this card.
+
+    Only these may lift ``active_pr``. The dispatcher's own housekeeping must
+    not: ``reclaimed`` is written by the stale-claim sweep
+    (``kanban_db._record_reclaim``, called uncommanded whenever a claim TTL
+    expires) and ``promoted`` by ``recompute_ready`` on every tick, so
+    honouring either respawns a worker against the PR it already opened — the
+    duplicate-PR path this guard exists to close.
+
+    ``unblocked`` (``kanban_db.unblock_task``) and ``promoted_manual``
+    (``kanban_db.promote_task``) are the structured operator verbs. A scheduled
+    park waking on its own timer also writes ``unblocked``, with
+    ``automatic: true`` in the payload (``kanban_db_schedule.wake_due_scheduled``)
+    — that is the timer, not an operator, so it is rejected; an explicit
+    unblock carries no ``automatic`` flag. ``status`` is the dashboard's direct
+    status write (drag-drop done→ready), which names the acting surface in
+    ``actor``; the ancestor-reopen cascade
+    (``invalidate_descendants_for_parent_reopen``) writes ``status`` too but
+    names no operator — the operator acted on a different card — so it stays
+    guarded. A ``status`` event without an ``actor`` (written before it was
+    recorded) is not trusted either: fail closed.
+    """
+    if kind == "unblocked":
+        data = _kb._json_or(payload, {})
+        return not (isinstance(data, dict) and data.get("automatic"))
+    if kind == "promoted_manual":
+        return True
+    if kind != "status":
+        return False
+    data = _kb._json_or(payload, {})
+    return isinstance(data, dict) and bool(data.get("actor"))
 
 
 from hermes_cli import kanban_db as _kb

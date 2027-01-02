@@ -16,7 +16,7 @@ from cron import jobs
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    with jobs.use_cron_store(tmp_path / "cron"):
+    with jobs.use_cron_store(tmp_path):
         yield tmp_path
 
 

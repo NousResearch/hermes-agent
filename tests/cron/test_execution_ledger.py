@@ -128,19 +128,36 @@ def test_foreign_process_cannot_start_or_finish_execution(monkeypatch, tmp_path)
 def test_execution_ledger_follows_the_current_profile_home(monkeypatch, tmp_path):
     from cron import executions
 
-    current_home = {"path": tmp_path / "default"}
     monkeypatch.setattr(executions, "EXECUTIONS_FILE", None)
-    monkeypatch.setattr(executions, "get_hermes_home", lambda: current_home["path"])
-
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "default"))
     default_row = executions.create_execution("default-job", source="builtin")
-    current_home["path"] = tmp_path / "worker"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "worker"))
     worker_row = executions.create_execution("worker-job", source="builtin")
 
     assert executions.list_executions() == [worker_row]
-    current_home["path"] = tmp_path / "default"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "default"))
     assert executions.list_executions() == [default_row]
     assert (tmp_path / "default" / "cron" / "executions.db").is_file()
     assert (tmp_path / "worker" / "cron" / "executions.db").is_file()
+
+
+def test_cron_store_override_keeps_job_history_and_incidents_together(monkeypatch, tmp_path):
+    from cron import executions, incidents, jobs
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    other = tmp_path / "other"
+    with jobs.use_cron_store(other):
+        job = jobs.create_job(prompt="check", schedule="every 1h", deliver="local")
+        row = executions.create_execution(job["id"], source="direct")
+        incident, _ = incidents.upsert_incident(job["id"], "test failure")
+        assert jobs.list_jobs()[0]["latest_execution"]["id"] == row["id"]
+
+    assert not (tmp_path / "cron" / "executions.db").exists()
+    assert executions.get_execution(row["id"]) is None
+    assert incidents.get_incident(incident) is None
+    with jobs.use_cron_store(other):
+        assert executions.get_execution(row["id"]) == row
+        assert incidents.get_incident(incident)["job_id"] == job["id"]
 
 
 def test_terminal_execution_cannot_be_rewritten(monkeypatch, tmp_path):

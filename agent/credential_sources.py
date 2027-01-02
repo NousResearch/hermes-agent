@@ -18,7 +18,10 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional
+from typing import TYPE_CHECKING, Callable, List, Optional
+
+if TYPE_CHECKING:  # the registry imports this module; only the message helper reads a profile
+    from providers.base import ProviderProfile
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +52,10 @@ def adopt_external_logins_enabled() -> bool:
     return enabled
 
 
-def cli_login_served_by(source: str) -> str:
-    """Display name of a registered provider that serves the CLI login *source* itself (its profile
-    lists it in ``serves_cli_logins``), else "". The built-in provider then leaves that login alone:
-    two providers on one refresh grant log each other out, and the user picked the plugin for it.
+def cli_login_serving_provider(source: str) -> Optional[ProviderProfile]:
+    """The registered provider that serves the CLI login *source* itself (its profile lists it in
+    ``serves_cli_logins``), else None. The built-in provider then leaves that login alone: two
+    providers on one refresh grant log each other out, and the user picked the plugin for it.
     Only this home's own plugins count (``provider_source == "user"``): they load per profile with its
     enable/disable list, while a process-wide registration may come from another profile's choice."""
     try:
@@ -60,10 +63,16 @@ def cli_login_served_by(source: str) -> str:
         for profile in list_providers():
             if (source in (getattr(profile, "serves_cli_logins", None) or ())
                     and provider_source(profile.name) == "user"):
-                return profile.display_name or profile.name
+                return profile
     except Exception:
         logger.debug("provider registry unavailable; %s login not claimed", source, exc_info=True)
-    return ""
+    return None
+
+
+def cli_login_served_by(source: str) -> str:
+    """Display name of the provider that serves the CLI login *source*, else ""."""
+    profile = cli_login_serving_provider(source)
+    return (profile.display_name or profile.name) if profile is not None else ""
 
 
 def adopt_claude_code_login_enabled() -> bool:

@@ -380,6 +380,43 @@ _NO_ANTHROPIC_CREDENTIALS_MSG = ("No Anthropic credentials found. Run 'hermes au
                                  "or set ANTHROPIC_TOKEN / ANTHROPIC_API_KEY.")
 
 
+def _provider_disabled_in_config(provider_id: str) -> bool:
+    """Whether ``providers.<provider_id>.enabled: false`` makes the resolver refuse that provider.
+
+    Same ``providers.<name>`` block and predicate as the ladder's disabled-provider guard, so advice
+    built on it offers the switch only when the resolver will accept it."""
+    full_cfg = load_config()
+    provs_cfg = full_cfg.get("providers") if isinstance(full_cfg, dict) else None
+    block = provs_cfg.get(provider_id) if isinstance(provs_cfg, dict) else None
+    return isinstance(block, dict) and not _config_mod.is_provider_enabled(block)
+
+
+def _missing_anthropic_credentials_message() -> str:
+    """Refusal for a profile left on the built-in provider with no Anthropic credential of its own.
+
+    Once a provider plugin serves the Claude Code login the built-in provider stops borrowing it, so a
+    profile still on ``model.provider: anthropic`` gets only API-key remedies for what was meant to be
+    a subscription. Name the plugin and the switch to it; no plugin serving the login keeps the old text.
+    A serving plugin whose provider is explicitly disabled in config is named as disabled with the
+    setting and the enable step, because the bare switch alone would be refused by the resolver guard."""
+    from agent.credential_sources import cli_login_serving_provider
+    from hermes_constants import profile_cli_selector
+
+    serving = cli_login_serving_provider("claude_code")
+    if serving is None:
+        return _NO_ANTHROPIC_CREDENTIALS_MSG
+    name = serving.display_name or serving.name
+    selector = profile_cli_selector()
+    if _provider_disabled_in_config(serving.name):
+        return (f"{_NO_ANTHROPIC_CREDENTIALS_MSG} The built-in provider no longer borrows the Claude Code login — "
+                f"'{name}' serves it, but it is disabled in config (providers.{serving.name}.enabled: false). "
+                f"Enable it with `hermes {selector}config set providers.{serving.name}.enabled true`, then "
+                f"switch with `hermes {selector}config set model.provider {serving.name}`, or choose another provider.")
+    return (f"{_NO_ANTHROPIC_CREDENTIALS_MSG} The built-in provider no longer borrows the Claude Code login — "
+            f"'{name}' serves it. If you meant to use your Claude subscription, switch with "
+            f"`hermes {selector}config set model.provider {serving.name}`.")
+
+
 def _runtime(provider: str, api_mode: str, base_url: Any, api_key: Any, **extra: Any) -> dict[str, Any]:
     """Build a resolved-runtime dict; ``extra`` carries source/requested_provider/provider-specific keys."""
     if is_actual_route(provider, base_url):
@@ -547,7 +584,7 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
         if blocked:
             raise AuthError(CLAUDE_CODE_RENEWAL_MESSAGE, provider="anthropic", code=CLAUDE_CODE_REFRESH_BLOCKED,
                             retryable=False)
-        raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG, provider="anthropic")
+        raise AuthError(_missing_anthropic_credentials_message(), provider="anthropic")
     return token
 
 
@@ -1298,10 +1335,7 @@ _LOCAL_BYPASS_CLOUD_HOSTS = ("openrouter.ai", "anthropic.com", "openai.com")
 def _raise_if_provider_disabled(requested_provider: str) -> None:
     """Honour ``providers.<name>.enabled: false`` for built-ins too (the custom lookup gate only
     covers custom blocks); a typed error lets the fallback chain advance."""
-    full_cfg = load_config()
-    provs_cfg = full_cfg.get("providers") if isinstance(full_cfg, dict) else None
-    block = provs_cfg.get(requested_provider) if isinstance(provs_cfg, dict) else None
-    if isinstance(block, dict) and not _config_mod.is_provider_enabled(block):
+    if _provider_disabled_in_config(requested_provider):
         raise ValueError(f"provider {requested_provider!r} is disabled in config "
                          f"(providers.{requested_provider}.enabled: false)")
 

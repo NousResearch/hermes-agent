@@ -171,7 +171,7 @@ Should print `AUTHENTICATED`. `NOT_GRANTED` lists what the user left unticked: r
 - Token is stored at `~/.hermes/google_token.json` and auto-refreshes.
 - Pending OAuth session state/verifier are stored temporarily at `~/.hermes/google_oauth_pending.json` until exchange completes.
 - If `gws` is installed, `google_api.py` points it at the same `~/.hermes/google_token.json` credentials file. Users do not need to run a separate `gws auth login` flow.
-- To revoke: `$GSETUP --revoke`
+- To revoke: `$GSETUP --revoke`. On `REVOKE_FAILED` (exit 1) the token is kept: retry.
 
 ## Usage
 
@@ -197,7 +197,9 @@ $GAPI gmail send --to user@example.com --subject "Hello" --body "Message text"
 $GAPI gmail send --to user@example.com --subject "Report" --body "<h1>Q4</h1><p>Details...</p>" --html
 $GAPI gmail send --to user@example.com --subject "Hello" --from '"Research Agent" <user@example.com>' --body "Message text"
 
-# Reply (automatically threads and sets In-Reply-To)
+# Reply (automatically threads and sets In-Reply-To). It goes to the
+# `replyRecipients` that `gmail get` shows: Reply-To, else From, or the
+# recipients of a message you sent yourself. Confirm those, not `from`.
 $GAPI gmail reply MESSAGE_ID --body "Thanks, that works for me."
 $GAPI gmail reply MESSAGE_ID --from '"Support Bot" <user@example.com>' --body "Thanks"
 
@@ -238,7 +240,9 @@ $GAPI drive upload /path/to/report.pdf
 $GAPI drive upload /path/to/image.png --name "Logo.png" --parent FOLDER_ID
 
 # Download (binary files download as-is; Google-native files export to a
-# sensible default — Docs→pdf, Sheets→csv, Slides→pdf, Drawings→png)
+# sensible default — Docs→pdf, Sheets→csv, Slides→pdf, Drawings→png).
+# Without --output an existing file is never replaced: pass --output to
+# choose or overwrite a path.
 $GAPI drive download FILE_ID
 $GAPI drive download DOC_ID --output ~/doc.pdf
 $GAPI drive download DOC_ID --export-mime text/plain --output ~/doc.txt
@@ -303,8 +307,8 @@ $GAPI docs append DOC_ID --tab TAB_ID --text "..."   # --tab required when the D
 All commands return JSON. Parse with `jq` or read directly. Key fields:
 
 - **Gmail search**: `[{id, threadId, from, to, subject, date, snippet, labels}]`
-- **Gmail get**: `{id, threadId, from, to, subject, date, labels, body}`
-- **Gmail send/reply**: `{status: "sent", id, threadId}`
+- **Gmail get**: `{id, threadId, from, to, subject, date, labels, replyRecipients, body}`
+- **Gmail send/reply**: `{status: "sent", id, threadId}`; reply adds `to`
 - **Calendar list**: `[{id, summary, start, end, location, description, htmlLink}]`
 - **Calendar create**: `{status: "created", id, summary, htmlLink}`
 - **Drive search**: `[{id, name, mimeType, modifiedTime, webViewLink}]`

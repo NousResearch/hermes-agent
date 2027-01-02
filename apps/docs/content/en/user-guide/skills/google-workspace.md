@@ -98,6 +98,8 @@ $GAPI gmail reply MESSAGE_ID --body "Thanks, that works for me."
 
 Automatically threads the reply (sets `In-Reply-To` and `References` headers) and uses the original message's thread ID.
 
+The reply goes to the original's `Reply-To` address, or to `From` when there is none. A reply to a message you sent goes to its recipients. `gmail get` shows the result as `replyRecipients`, so you can check it before sending.
+
 ### Labels
 
 ```bash
@@ -174,8 +176,8 @@ All commands return JSON. Key fields per service:
 | Command | Fields |
 |---------|--------|
 | `gmail search` | `id`, `threadId`, `from`, `to`, `subject`, `date`, `snippet`, `labels` |
-| `gmail get` | `id`, `threadId`, `from`, `to`, `subject`, `date`, `labels`, `body` |
-| `gmail send/reply` | `status`, `id`, `threadId` |
+| `gmail get` | `id`, `threadId`, `from`, `to`, `subject`, `date`, `labels`, `replyRecipients`, `body` |
+| `gmail send/reply` | `status`, `id`, `threadId` (`reply` adds `to`) |
 | `calendar list` | `id`, `summary`, `start`, `end`, `location`, `description`, `htmlLink` |
 | `calendar create` | `status`, `id`, `summary`, `htmlLink` |
 | `drive search` | `id`, `name`, `mimeType`, `modifiedTime`, `webViewLink` |

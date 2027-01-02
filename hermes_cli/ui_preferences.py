@@ -263,7 +263,9 @@ def _rebase_write(base: Optional[str], theirs: Optional[str], mine: Optional[str
     ``fill_fields`` names record entries that fill only what the store still lacks instead of
     overwriting one it added meanwhile (a migration, not a choice).
     """
-    if theirs == base:
+    # A fill-only entry still yields to the store's value, even when the store has not moved since
+    # this window's read: the entry is a migration, not an edit.
+    if theirs == base and not fill_fields:
         return mine
     sides = (_parse_json_container(base), _parse_json_container(theirs), _parse_json_container(mine))
     shape = next((side for side in sides if side is not None), None)

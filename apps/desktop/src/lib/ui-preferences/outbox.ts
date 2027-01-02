@@ -185,36 +185,72 @@ export function adoptOrphanedOutboxes(): Outbox {
   return adopted
 }
 
-/** Two unsent values for one key: a JSON record merges per property (each side's edit rebased
- *  onto the other's), so a closed tab's toggle of another plugin is kept rather than dropped by
- *  whichever entry landed first. Anything else is the incoming entry's value. */
-function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
-  const held = into.values.get(name) ?? null
-  const incoming = doc.values[name] ?? null
+/** One window's unsent change for a key: its value, the value it was made on, and the record
+ *  entries it only fills (a migration). */
+export interface PendingChange {
+  base: null | string
+  fillFields: readonly string[]
+  value: null | string
+}
 
-  // An explicit delete (`null`) is a choice, never something to merge away.
-  const merged =
-    incoming === null || held === null || held === incoming
-      ? incoming
-      : rebaseWrite(doc.bases[name] ?? null, held, incoming)
-
-  into.values.set(name, merged)
-
-  // An entry neither side edited stays fill-only across the hand-off.
-  const fills = new Set([...(into.fillFields.get(name) ?? []), ...(doc.fillFields?.[name] ?? [])])
-  const before = parseRecord(held)
-  const after = parseRecord(incoming)
-
-  // Only an entry whose value one side actually changed is an edit; with a single side there is
-  // nothing to compare, so the fills stay.
-  for (const field of fills) {
-    if (before && after && before[field] !== after[field]) {
-      fills.delete(field)
-    }
+/** A side's explicit edit of *field*: it moved from that side's own base and is not fill-only
+ *  there. */
+function editedField(change: PendingChange, field: string): boolean {
+  if (change.fillFields.includes(field)) {
+    return false
   }
 
-  if (fills.size > 0) {
-    into.fillFields.set(name, [...fills])
+  return parseRecord(change.base)?.[field] !== parseRecord(change.value)?.[field]
+}
+
+/** Two unsent changes for one key, as a reload or a live hand-off joins them: an explicit delete
+ *  wins, a JSON record merges per property (the incoming change rebased from its own base onto the
+ *  held value, its fill-only entries never overwriting an explicit edit), and an entry stays
+ *  fill-only only while neither side edited it — an untouched migration survives a neighbouring
+ *  toggle (#167887 review). */
+export function mergePending(
+  held: PendingChange,
+  incoming: PendingChange
+): { fillFields: string[]; value: null | string } {
+  if (held.value === null || incoming.value === null) {
+    return { fillFields: [], value: null }
+  }
+
+  const fillFields = [...new Set([...held.fillFields, ...incoming.fillFields])].filter(
+    field => !editedField(held, field) && !editedField(incoming, field)
+  )
+
+  const value =
+    held.value === incoming.value
+      ? incoming.value
+      : rebaseWrite(incoming.base, held.value, incoming.value, new Set(incoming.fillFields))
+
+  return { fillFields, value }
+}
+
+/** One key's entry from another tab or an earlier load, merged into this outbox. */
+function mergeEntry(into: Outbox, doc: OutboxDoc, name: string) {
+  const incoming: PendingChange = {
+    base: doc.bases[name] ?? null,
+    fillFields: doc.fillFields?.[name] ?? [],
+    value: doc.values[name] ?? null
+  }
+
+  const merged = into.values.has(name)
+    ? mergePending(
+        {
+          base: into.bases.get(name) ?? null,
+          fillFields: into.fillFields.get(name) ?? [],
+          value: into.values.get(name) ?? null
+        },
+        incoming
+      )
+    : { fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
+
+  into.values.set(name, merged.value)
+
+  if (merged.fillFields.length > 0) {
+    into.fillFields.set(name, merged.fillFields)
   } else {
     into.fillFields.delete(name)
   }

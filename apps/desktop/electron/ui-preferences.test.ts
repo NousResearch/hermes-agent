@@ -286,6 +286,27 @@ test('a fill-only write keeps an entry another window saved between the read and
   assert.deepEqual(JSON.parse(filled.values[bundled]), { kanban: false, radio: true })
 })
 
+test('a fill-only entry yields to the store even when the store has not moved since the read', async () => {
+  const home = scratchHome()
+  const file = path.join(home, 'ui-preferences.json')
+  const bundled = 'hermes.desktop.bundledPluginDecisions.v1'
+  const stored = JSON.stringify({ kanban: false })
+
+  await writeUiPreferences(file, { values: { [bundled]: stored } })
+
+  const written = await writeUiPreferences(
+    file,
+    parseUiPreferencesWrite({
+      bases: { [bundled]: stored },
+      fillFields: { [bundled]: ['kanban'] },
+      values: { [bundled]: JSON.stringify({ kanban: true, radio: true }) }
+    })
+  )
+
+  // The store has not moved since the read, yet the migrated Kanban entry still yields to it.
+  assert.deepEqual(JSON.parse(written.values[bundled]), { kanban: false, radio: true })
+})
+
 test('list rebase handles large catalog lists in linear time while preserving order and edits', async () => {
   const home = scratchHome()
   const root = path.join(home, 'root')

@@ -132,7 +132,9 @@ export function rebaseWrite(
   mine: null | string,
   fillFields?: ReadonlySet<string>
 ): null | string {
-  if (theirs === base) {
+  // A fill-only entry still yields to the store's value, even when the store has not moved since
+  // this window's read: the entry is a migration, not an edit.
+  if (theirs === base && !(fillFields && fillFields.size > 0)) {
     return mine
   }
 

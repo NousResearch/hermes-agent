@@ -215,6 +215,47 @@ it('two unsent changes to one record keep each tab’s switch when the next load
   expect(outboxes()).toEqual([mine])
 })
 
+it('a reload keeps a queued migration fill-only when this tab only toggled another switch', async () => {
+  const BUNDLED = 'hermes.desktop.bundledPluginDecisions.v1'
+  const outbox = (id: string) => `${OUTBOX_PREFIX}${id}`
+  const migrated = JSON.stringify({ kanban: true })
+  const toggled = JSON.stringify({ kanban: true, radio: false })
+
+  vi.resetModules()
+
+  // This tab's previous load turned Radio off; the base it started from already had Kanban on.
+  window.sessionStorage.setItem('hermes:ui-preferences:tab', 'mine')
+  window.localStorage.setItem(
+    outbox('mine'),
+    JSON.stringify({
+      bases: { [BUNDLED]: migrated },
+      beat: Date.now(),
+      values: { [BUNDLED]: toggled }
+    })
+  )
+
+  // A tab that closed while its migration of Kanban was still pending.
+  window.localStorage.setItem(BUNDLED, migrated)
+  window.localStorage.setItem(
+    outbox('gone'),
+    JSON.stringify({
+      bases: { [BUNDLED]: JSON.stringify({}) },
+      beat: Date.now() - 60_000,
+      closed: true,
+      fillFields: { [BUNDLED]: ['kanban'] },
+      values: { [BUNDLED]: migrated }
+    })
+  )
+
+  const { claimOutboxKey, readOutbox } = await import('./outbox')
+  claimOutboxKey()
+
+  const held = readOutbox()
+
+  expect(held.values.get(BUNDLED)).toBe(toggled)
+  expect(held.fillFields.get(BUNDLED)).toEqual(['kanban'])
+})
+
 it('a first snapshot that lands after the app read its cache never drops the store’s favorites on the next star', async () => {
   const file = storeFile()
   await writeUiPreferences(file, { values: { [FAVORITES]: JSON.stringify(['host::kept']) } })

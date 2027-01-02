@@ -132,6 +132,10 @@ export const $effectivePluginDecisions = computed(
  *  `recordBundledDecisions` publishes them once the store has answered. */
 let migratedIds: string[] = []
 
+/** The seeded ids the machine has not answered yet: a store with no snapshot to apply (a fresh
+ *  machine) still marks these fill-only when the migration publishes. */
+const seededIds = new Set<string>()
+
 /** True once `recordBundledDecisions` published this boot's migration. */
 let migrationPublished = false
 
@@ -177,6 +181,12 @@ $bundledPluginDecisions.listen(value => {
       delete unsavedBundled[id]
     }
   }
+
+  for (const id of seededIds) {
+    if (id in value) {
+      seededIds.delete(id)
+    }
+  }
 })
 
 /** Fill in the ids the machine map has no answer for from this origin's pre-shared-map choices.
@@ -203,6 +213,11 @@ export function seedBundledDecisions(ids: readonly string[]): void {
   const local = $pluginDecisions.get()
 
   migratedIds = ids.filter(id => !(id in shared) && id in local)
+
+  for (const id of migratedIds) {
+    seededIds.add(id)
+  }
+
   adoptLocalChoices(migratedIds)
 }
 
@@ -251,8 +266,13 @@ export function recordBundledDecisions(): void {
 
   // Only the ids migrated from this origin's pre-shared choices are fill-only: each fills where the
   // store has none, so an answer a peer saved between our read and this write stands. A switch the
-  // user flipped here (`switched`) is a choice and keeps ordinary last-write-wins semantics.
-  const migrated = Object.keys(adopted)
+  // user flipped here (`switched`) is a choice and keeps ordinary last-write-wins semantics — and
+  // a store with no snapshot to apply (a fresh machine) still marks the seeded ids.
+  const migrated = [...seededIds].filter(id => !(id in switched))
+
+  for (const id of migrated) {
+    seededIds.delete(id)
+  }
 
   if (migrated.length > 0) {
     writeKey(BUNDLED_DECISIONS_KEY, JSON.stringify(next), { fillFields: migrated })

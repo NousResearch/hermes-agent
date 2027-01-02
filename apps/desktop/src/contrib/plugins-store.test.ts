@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { isSharedPreferenceKey } from '@/lib/ui-preferences/keys'
 
@@ -135,6 +135,60 @@ function refuseStorageFor(key: string): () => void {
     storage.setItem = setItem
   }
 }
+
+it('marks the migrated switches fill-only, even when there is no snapshot to apply', async () => {
+  // A fresh module graph: the migration state belongs to one boot.
+  vi.resetModules()
+
+  const { onPersistenceEvent } = await import('@/lib/storage')
+  const store = await import('./plugins-store')
+  const marks: string[][] = []
+  const stop = onPersistenceEvent(event => {
+    if (event.fillFields) {
+      marks.push(event.fillFields)
+    }
+  })
+
+  try {
+    store.$pluginDecisions.set({ kanban: true, radio: true })
+    store.seedBundledDecisions(['kanban', 'radio'])
+
+    // A machine store with nothing to apply (its first launch) leaves the seeded map in place.
+    store.recordBundledDecisions()
+
+    expect(marks.at(-1)).toEqual(['kanban', 'radio'])
+  } finally {
+    stop()
+  }
+})
+
+it('keeps a switch the user flipped before the store answered out of the fill-only set', async () => {
+  vi.resetModules()
+
+  const { onPersistenceEvent } = await import('@/lib/storage')
+  const store = await import('./plugins-store')
+  const handles = { activate: async () => undefined, deactivate: () => undefined }
+  const marks: string[][] = []
+  const stop = onPersistenceEvent(event => {
+    if (event.fillFields) {
+      marks.push(event.fillFields)
+    }
+  })
+
+  try {
+    store.$pluginDecisions.set({ kanban: true, radio: true })
+    store.seedBundledDecisions(['kanban', 'radio'])
+    store.publishPlugin({ id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' }, handles)
+
+    // The user turns Radio off before the store's first answer: that is a choice, not a migration.
+    await store.setPluginEnabled('radio', false)
+    store.recordBundledDecisions()
+
+    expect(marks.at(-1)).toEqual(['kanban'])
+  } finally {
+    stop()
+  }
+})
 
 it('keeps a bundled switch storage refused when the next toggle in this window lands', async () => {
   const bundled = 'hermes.desktop.bundledPluginDecisions.v1'

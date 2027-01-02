@@ -3,7 +3,16 @@ import type { UiPreferencesSnapshot, UiPreferencesWrite } from '../../../electro
 import { markProvisionalPreference, onPersistenceEvent, previousValueOf, provisionalPreferenceKeys } from '../storage'
 
 import { isSharedPreferenceKey, LATE_SHARED_KEYS } from './keys'
-import { adoptOrphanedOutboxes, outboxTakenOver, readOutbox, saveOutbox, siblingPendingKeys, watchOutbox } from './outbox'
+import {
+  adoptOrphanedOutboxes,
+  mergePending,
+  outboxTakenOver,
+  type PendingChange,
+  readOutbox,
+  saveOutbox,
+  siblingPendingKeys,
+  watchOutbox
+} from './outbox'
 
 export type { UiPreferencesSnapshot, UiPreferencesWrite }
 
@@ -303,12 +312,14 @@ export function startUiPreferencesSync(
     pending.set(key, rebaseLocal(key, pendingBase.get(key) ?? null, current, pending.get(key) ?? null, fill))
     pendingBase.set(key, current)
 
-    // The store answered these migrated entries, so they are no longer fill-only.
+    // A migrated entry the store's answer overrode is spent; one it took as written stays
+    // fill-only, so a later peer answer still wins.
     if (fill) {
       const answered = parseRecord(current)
+      const mine = parseRecord(pending.get(key) ?? null)
 
       for (const field of [...fill]) {
-        if (answered && Object.hasOwn(answered, field)) {
+        if (answered && mine && Object.hasOwn(answered, field) && answered[field] !== mine[field]) {
           fill.delete(field)
         }
       }
@@ -494,9 +505,10 @@ export function startUiPreferencesSync(
 
   const settle = (batch: Map<string, null | string>) => {
     for (const [key, value] of batch) {
-      fillFields.delete(key)
-
       if (pending.get(key) === value) {
+        // A newer edit advanced the key while this batch was in flight: it keeps its fills (and
+        // its rebase) until that edit is written.
+        fillFields.delete(key)
         pending.delete(key)
         pendingBase.delete(key)
       }
@@ -589,34 +601,32 @@ export function startUiPreferencesSync(
       const adopted = adoptOrphanedOutboxes()
 
       for (const [key, value] of adopted.values) {
-        // Two unsent changes for one key: merge a JSON record per entry (the closed tab's edit
-        // rebased onto this tab's), so neither tab's toggle of another plugin is dropped.
-        // An explicit delete (`null`) is a choice, never something to merge away.
-        const held = pending.get(key) ?? null
-        const merged =
-          value === null || held === null || held === value
-            ? value
-            : rebaseWrite(adopted.bases.get(key) ?? null, held, value)
-
-        // The orphan's own edits are choices: they stop being fill-only here.
-        const fill = fillFields.get(key)
-
-        if (fill) {
-          const before = parseRecord(held)
-          const after = parseRecord(merged)
-
-          for (const field of [...fill]) {
-            if (before?.[field] !== after?.[field]) {
-              fill.delete(field)
-            }
-          }
-
-          if (fill.size === 0) {
-            fillFields.delete(key)
-          }
+        // Two unsent changes for one key: the same merge a reload uses, so the closed tab's
+        // migration stays fill-only and an explicit edit on either side still wins.
+        const incoming: PendingChange = {
+          base: adopted.bases.get(key) ?? null,
+          fillFields: adopted.fillFields.get(key) ?? [],
+          value
         }
 
-        pending.set(key, merged)
+        const merged = pending.has(key)
+          ? mergePending(
+              {
+                base: pendingBase.get(key) ?? null,
+                fillFields: [...(fillFields.get(key) ?? [])],
+                value: pending.get(key) ?? null
+              },
+              incoming
+            )
+          : { fillFields: [...new Set(incoming.fillFields)], value: incoming.value }
+
+        pending.set(key, merged.value)
+
+        if (merged.fillFields.length > 0) {
+          fillFields.set(key, new Set(merged.fillFields))
+        } else {
+          fillFields.delete(key)
+        }
 
         if (adopted.bases.has(key) && !pendingBase.has(key)) {
           pendingBase.set(key, adopted.bases.get(key) ?? null)

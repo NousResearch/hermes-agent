@@ -252,6 +252,23 @@ def test_a_fill_only_write_keeps_an_entry_a_peer_saved_meanwhile(tmp_path):
     assert json.loads(snapshot["values"][key]) == {"kanban": False, "radio": True}
 
 
+def test_a_fill_field_yields_to_the_store_even_when_it_has_not_moved(tmp_path):
+    store = tmp_path / "ui-preferences.json"
+    key = "hermes.desktop.bundledPluginDecisions.v1"
+    stored = json.dumps({"kanban": False})
+
+    ui_preferences.write_preferences({key: stored}, path=store)
+    snapshot = ui_preferences.write_preferences(
+        {key: json.dumps({"kanban": True, "radio": True})},
+        bases={key: stored},
+        fill_fields={key: ["kanban"]},
+        path=store,
+    )
+
+    # The store has not moved since the read, yet the migrated Kanban entry still yields to it.
+    assert json.loads(snapshot["values"][key]) == {"kanban": False, "radio": True}
+
+
 def test_list_rebase_scales_linearly_on_large_catalog_lists(tmp_path):
     path = tmp_path / ui_preferences.STORE_NAME
     key = "hermes.desktop.known-models"

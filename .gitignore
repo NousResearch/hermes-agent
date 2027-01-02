@@ -367,3 +367,6 @@ infografico/
 /pm/.lock.json.lock
 
 apps/desktop/.dist-build*
+venv
+.web_dist-build-*/
+hermes_cli/.web_dist-build-*/

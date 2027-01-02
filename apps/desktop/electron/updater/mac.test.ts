@@ -5,7 +5,13 @@ import path from 'node:path'
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
-import { macReadOnlyBundleReason, MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
+import {
+  MAC_VERIFY_TIMEOUT_MS,
+  macReadOnlyBundleReason,
+  MacStrategy,
+  type MacStrategyDeps,
+  prepareMacInstall
+} from './mac'
 import { consumePendingRelaunch } from './relaunch'
 
 function fixture(version = '0.29.0') {
@@ -74,6 +80,7 @@ describe('macOS strategy', () => {
     const steps: string[] = []
     const applied = strategy.apply({ onStep: step => steps.push(step) })
     expect(steps).toEqual(['fetch'])
+    expect(deps.emitProgress).not.toHaveBeenCalledWith(expect.objectContaining({ stage: 'prepare' }))
     download.resolve([])
     await background
     await applied
@@ -95,9 +102,29 @@ describe('macOS strategy', () => {
     download.resolve([])
     await vi.waitFor(() => expect(hold).toHaveBeenCalled())
     expect(steps).toEqual(['fetch', 'prepare'])
+    expect(deps.emitProgress).toHaveBeenCalledWith(expect.objectContaining({ stage: 'prepare', percent: null }))
     held.resolve()
     await background
     await applied
+  })
+
+  it('reports light verification only once when Apply joins during download verification', async () => {
+    const { deps } = fixture()
+    const verify = Promise.withResolvers<void>()
+    const verifyDownload = vi.fn(() => verify.promise)
+    const strategy = new MacStrategy({ ...deps, light: true, verifyDownload })
+    const preparing = strategy.prepare()
+    await vi.waitFor(() => expect(verifyDownload).toHaveBeenCalled())
+    expect(deps.emitProgress).not.toHaveBeenCalled()
+    const applying = strategy.apply()
+    expect(deps.emitProgress).toHaveBeenCalledWith(expect.objectContaining({ stage: 'prepare' }))
+    verify.resolve()
+    await preparing
+    await applying
+    const progress = vi.mocked(deps.emitProgress).mock.calls.map(([event]) => event.stage)
+    expect(progress.filter(stage => stage === 'prepare')).toHaveLength(1)
+    expect(progress.at(-1)).toBe('restart')
+    expect(deps.prepareInstall).toHaveBeenCalledTimes(1)
   })
 
   it('stops reporting steps to an update that has ended', async () => {
@@ -136,6 +163,11 @@ describe('macOS strategy', () => {
     const steps: string[] = []
     const applied = strategy.apply({ onStep: step => steps.push(step) })
     expect(steps).toEqual(['prepare'])
+    expect(deps.emitProgress).toHaveBeenCalledWith({
+      stage: 'prepare',
+      message: 'Verifying the signed macOS update.',
+      percent: null
+    })
     verified.resolve()
     await background
     await applied
@@ -145,7 +177,14 @@ describe('macOS strategy', () => {
     const { events, strategy } = fixture()
     await strategy.apply({ onStep: step => events.push(`step:${step}`) })
     const start = events.indexOf('step:fetch')
-    expect(events.slice(start, start + 6)).toEqual(['step:fetch', 'download', 'step:prepare', 'verify', 'step:install', 'stop'])
+    expect(events.slice(start, start + 6)).toEqual([
+      'step:fetch',
+      'download',
+      'step:prepare',
+      'verify',
+      'step:install',
+      'stop'
+    ])
   })
 
   it('records the intended build only after teardown and reports the old build once', async () => {
@@ -331,6 +370,45 @@ describe('native signature verification', () => {
     await timeout
     expect(native.listenerCount('error')).toBe(0)
     expect(native.listenerCount('update-downloaded')).toBe(0)
+    expect(native.listenerCount('update-not-available')).toBe(0)
+  })
+
+  it('allows large macOS bundle verification past 2 minutes and bounds a stuck check at the default timeout', async () => {
+    vi.useFakeTimers()
+    const native = Object.assign(new EventEmitter(), { checkForUpdates: vi.fn() })
+
+    let resolved = false
+    const slowVerify = prepareMacInstall(native).then(() => {
+      resolved = true
+    })
+
+    // Exceeds the former 120s timeout while Squirrel unpacks and verifies a bundled app.
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(resolved).toBe(false)
+    native.emit('update-downloaded')
+    await slowVerify
+    expect(resolved).toBe(true)
+    expect(native.listenerCount('error')).toBe(0)
+    expect(native.listenerCount('update-downloaded')).toBe(0)
+    expect(native.listenerCount('update-not-available')).toBe(0)
+
+    const stuck = expect(prepareMacInstall(native)).rejects.toThrow('macOS update verification timed out.')
+    await vi.advanceTimersByTimeAsync(MAC_VERIFY_TIMEOUT_MS)
+    await stuck
+    expect(native.listenerCount('error')).toBe(0)
+    expect(native.listenerCount('update-downloaded')).toBe(0)
+    expect(native.listenerCount('update-not-available')).toBe(0)
+  })
+
+  it('fails fast if Squirrel emits update-not-available instead of waiting for timeout', async () => {
+    vi.useFakeTimers()
+    const native = Object.assign(new EventEmitter(), { checkForUpdates: vi.fn() })
+    const rejected = expect(prepareMacInstall(native)).rejects.toThrow('no update available to verify')
+    native.emit('update-not-available')
+    await rejected
+    expect(native.listenerCount('error')).toBe(0)
+    expect(native.listenerCount('update-downloaded')).toBe(0)
+    expect(native.listenerCount('update-not-available')).toBe(0)
   })
 
   it('pre-stages download in the background and defers Squirrel handoff until apply passes D7b', async () => {

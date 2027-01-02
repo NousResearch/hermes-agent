@@ -557,6 +557,37 @@ class TestTryRecoverPrimaryTransport:
         assert agent.request_overrides is not agent._primary_runtime["request_overrides"]
 
 
+    @pytest.mark.parametrize("error_factory", [
+        pytest.param(lambda: BrokenPipeError("broken pipe"), id="BrokenPipeError"),
+        pytest.param(lambda: ConnectionResetError("reset by peer"), id="ConnectionResetError"),
+        pytest.param(lambda: ConnectionAbortedError("aborted"), id="ConnectionAbortedError"),
+        pytest.param(lambda: ConnectionError("disconnected"), id="ConnectionError"),
+        pytest.param(lambda: TimeoutError("timed out"), id="TimeoutError"),
+        pytest.param(lambda: _make_transport_error("ReadError"), id="ReadError"),
+        pytest.param(lambda: _make_transport_error("ServerDisconnectedError"), id="ServerDisconnectedError"),
+    ])
+    def test_recovers_on_socket_layer_transport_errors(self, error_factory):
+        """Raw socket and transport errors recognized by error_classifier trigger a pool rebuild (#52216)."""
+        agent = _make_agent(provider="custom")
+        error = error_factory()
+
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()) as mock_openai, \
+             patch("time.sleep"):
+            result = agent._try_recover_primary_transport(
+                error, retry_count=3, max_retries=3,
+            )
+
+        assert result is True
+        assert mock_openai.called
+
+
+    def test_transient_transport_errors_covers_classifier_set(self):
+        from agent.agent_runtime_helpers import _TRANSIENT_TRANSPORT_ERRORS
+        from agent.error_classifier import _TRANSPORT_ERROR_TYPES
+
+        assert _TRANSIENT_TRANSPORT_ERRORS >= _TRANSPORT_ERROR_TYPES
+
+
     def test_skipped_when_already_on_fallback(self):
         agent = _make_agent(provider="custom")
         agent._fallback_activated = True

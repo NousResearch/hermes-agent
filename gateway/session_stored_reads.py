@@ -139,9 +139,18 @@ def _decode_cursor(cursor, binding):
 
 def _lineage_window(store, target, latest, after, count, lineage):
     """A rotated lineage: the one display dedupe over every segment (``messages.display_generations``, as a
-    resume shows it), keyed by first durable id. The page starts next to the row the cursor names,
-    wherever a compaction since moved it. The last part is the row ids before the window. Only the window's
-    ``PagedMessage``s are converted back with ``as_openai_message``."""
+    resume shows it), keyed by first durable id. For ``latest=True`` reads, first attempts reverse-segment
+    lineage paging (``messages.lineage_window_generations``) so opening or paging the tail of a
+    multi-segment compressed conversation never loads older ancestor segments that cannot reach the page.
+    The page starts next to the row the cursor names, wherever a compaction since moved it. The last part
+    is the row ids before the window (or ``(tail_pre_ids, handoff_bound)`` on the fast path). Only the
+    window's ``PagedMessage``s are converted back with ``as_openai_message``."""
+    fast_fn = getattr(store.messages, 'lineage_window_generations', None)
+    if callable(fast_fn):
+        fast = fast_fn(target, lineage, latest=latest, after=after, count=count)
+        if fast is not None:
+            paged, window_keys, has_more, edge_key, tail_pre_ids, handoff_bound = fast
+            return _messages(paged), window_keys, has_more, edge_key, (tail_pre_ids, handoff_bound)
     generations = store.messages.display_generations(target, lineage)
     keys = [(int(paged.durable_id),) * 2 for paged in generations]
     durable = [key[1] for key in keys]
@@ -228,9 +237,36 @@ def _window(store, target, latest, after, count, lineage, whole=None):
     if whole is None:
         whole = _whole_lineage(store, target, lineage)
     if whole:
-        *window, ids = _lineage_window(store, target, latest, after, count, lineage)
-        return (*window, lineage, lambda candidates: shown_occurrences(
-            message for messages in handoff_rows(store, ids, lineage).values() for message in messages))
+        *window, pre_info = _lineage_window(store, target, latest, after, count, lineage)
+        first_row_id = window[0][0].get('_row_id') if window[0] else None
+        first_durable = window[1][0][1] if window[1] else None
+
+        def _earlier_lineage(candidates):
+            if isinstance(pre_info, tuple):
+                tail_pre_ids, handoff_bound = pre_info
+                probe_fn = getattr(store.messages, 'any_handoff_at_or_below', None)
+                pairs = [(m.get('message_uid'), m.get('content')) for m in candidates]
+                if callable(probe_fn) and not probe_fn(lineage, handoff_bound, pairs):
+                    ids = tail_pre_ids
+                elif first_row_id is None and first_durable is None:
+                    ids = []
+                else:
+                    gens = store.messages.display_generations(target, lineage)
+                    if first_row_id is not None:
+                        cut = next(
+                            (i for i, p in enumerate(gens)
+                             if p.message.row_id is not None and int(p.message.row_id) == first_row_id),
+                            0,
+                        )
+                    else:
+                        cut = next((i for i, p in enumerate(gens) if int(p.durable_id) == first_durable), 0)
+                    ids = _row_ids(gens[:cut])
+            else:
+                ids = pre_info
+            return shown_occurrences(
+                message for messages in handoff_rows(store, ids, lineage).values() for message in messages)
+
+        return (*window, lineage, _earlier_lineage)
     *window, start = _segment_window(store, target, latest, after, count)
     return (*window, [target], lambda candidates: set() if start is None else shown_occurrences(
         row.as_wire_row() for row in store.messages.transcript_handoffs_shown_before(

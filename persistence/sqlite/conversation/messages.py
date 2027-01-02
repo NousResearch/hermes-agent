@@ -930,6 +930,44 @@ class SQLiteMessageRepository:
         return tuple(PagedMessage(message=ConversationMessage.from_openai_message(message), position=int(durable),
                                   durable_id=MessageId(int(durable))) for message, durable in found)
 
+    def lineage_window_generations(
+        self,
+        session_id: SessionId,
+        lineage_ids: Sequence[SessionId],
+        *,
+        latest: bool,
+        after: Optional[tuple[int, ...]],
+        count: int,
+    ) -> Optional[tuple[tuple[PagedMessage, ...], list[tuple[int, int]], bool, Optional[tuple[int, int]], list[int], int]]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            found = stored_reads.lineage_window_generations(
+                holder, str(session_id), [str(sid) for sid in lineage_ids],
+                latest=latest, after=None if after is None else tuple(int(x) for x in after), count=int(count),
+            )
+        if found is None:
+            return None
+        window_pairs, window_keys, has_more, edge_key, tail_pre_ids, handoff_bound = found
+        paged = tuple(
+            PagedMessage(
+                message=ConversationMessage.from_openai_message(message),
+                position=int(durable),
+                durable_id=MessageId(int(durable)),
+            )
+            for message, durable in window_pairs
+        )
+        return paged, window_keys, has_more, edge_key, tail_pre_ids, handoff_bound
+
+    def any_handoff_at_or_below(
+        self,
+        segment_ids: Sequence[SessionId],
+        max_id: int,
+        handoffs: Sequence[tuple[Optional[str], JsonValue]],
+    ) -> bool:
+        holder = self._store.holder()
+        with _refusals(holder):
+            return stored_reads.any_handoff_at_or_below(holder, [str(s) for s in segment_ids], int(max_id), handoffs)
+
     def transcript_segment_page(self, session_id: SessionId, *, latest: bool, after: Optional[tuple[int, int]], count: int,
                                 inclusive: bool = False) -> SegmentPage:
         holder = self._store.holder()

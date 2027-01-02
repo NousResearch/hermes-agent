@@ -25,6 +25,7 @@ from pm import (
     runtime,
     uv_cache_prune,
     workspace,
+    workspace_members,
 )
 from hermes_cli import runtime_state
 
@@ -132,16 +133,20 @@ def test_workspace_member_and_replay_copy_and_members_stamp_use_long_root(tmp_pa
         return real_walk(top, *args, **kwargs)
 
     returned, seen = _track_long_root(monkeypatch, workspace, shutil.copytree, "copytree")
+    # The member snapshot walks and copies through the member module's own long_root.
+    monkeypatch.setattr(workspace_members, "long_root", workspace.long_root)
     monkeypatch.setattr(workspace.os, "walk", observe_walk)
     assert workspace.members_stamp([plugin]) == plain_digest
     assert walked_roots and _was_long_rooted(walked_roots[0], returned)
 
     root = tmp_path / "gen1" / "workspace"
     root.mkdir(parents=True)
+    walked_roots.clear()
     member = workspace._workspace_member(plugin, root, identity=plugin)
     assert (member / "src" / "mod.py").is_file()
     assert not (member / "__pycache__").exists()
-    assert seen and _was_long_rooted(seen[-1][0], returned) and _was_long_rooted(seen[-1][1], returned)
+    assert walked_roots and _was_long_rooted(walked_roots[0], returned)
+    seen.clear()
 
     # Replay branch in lock_and_sync
     (root / "pyproject.toml").write_text('[project]\nname = "core"\nversion = "0.1.0"\n', encoding="utf-8")
@@ -158,6 +163,35 @@ def test_workspace_member_and_replay_copy_and_members_stamp_use_long_root(tmp_pa
     )
     assert (replayed / "uv.lock").is_file()
     assert _was_long_rooted(seen[-1][0], returned) and _was_long_rooted(seen[-1][1], returned)
+
+
+def test_git_listed_member_probes_long_paths(tmp_path, monkeypatch):
+    plugin = tmp_path / "plugin"
+    (plugin / "src").mkdir(parents=True)
+    (plugin / ".git").mkdir()
+    (plugin / "src/module.py").write_text("VALUE = 1\n", encoding="utf-8")
+    rooted = filesystem.long_root(plugin) if os.name == "nt" else plugin / ".." / plugin.name
+    probes = []
+    real_is_file = Path.is_file
+    real_is_symlink = Path.is_symlink
+
+    def is_file(path):
+        probes.append(path)
+        return real_is_file(path)
+
+    def is_symlink(path):
+        probes.append(path)
+        return real_is_symlink(path)
+
+    monkeypatch.setattr(workspace_members, "long_root", lambda root: rooted)
+    monkeypatch.setattr(workspace_members, "_git_listed", lambda root: ["src/module.py"])
+    monkeypatch.setattr(Path, "is_file", is_file)
+    monkeypatch.setattr(Path, "is_symlink", is_symlink)
+    assert workspace_members.member_files(plugin) == ["src/module.py"]
+    assert rooted / "src/module.py" in probes
+    assert rooted / "src" in probes
+    assert plugin / "src/module.py" not in probes
+    assert plugin / "src" not in probes
 
 
 def test_fresh_build_cleanup_uses_long_root(tmp_path, monkeypatch):

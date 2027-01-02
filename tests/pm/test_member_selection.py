@@ -181,7 +181,8 @@ def test_tooling_only_pyproject_with_dev_group_stages_the_manifest_dependencies(
     assert "dependency-groups" not in document
 
 
-def test_identical_buildable_copies_in_two_homes_join_the_workspace_once(tmp_path):
+@pytest.mark.parametrize("git_checkouts", [False, True])
+def test_identical_buildable_copies_in_two_homes_join_the_workspace_once(tmp_path, git_checkouts):
     """A buildable member keeps its declared [project].name, so the same plugin in the default
     home and a cloned profile put one name into the workspace twice and every ``uv lock``
     failed with "Two workspace members are both named" (#142712). Copies that differ only in
@@ -208,6 +209,15 @@ def test_identical_buildable_copies_in_two_homes_join_the_workspace_once(tmp_pat
             '[tool.uv.sources]\ndevlib = { path = "../devlib", group = "dev" }\n', encoding="utf-8")
         (plugin / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
         (plugin / ".hermes-catalog.json").write_text(f'{{"installed_at": "{installed_at}"}}', encoding="utf-8")
+        if git_checkouts:
+            if shutil.which("git") is None:
+                pytest.skip("git not on PATH")
+            (plugin / ".gitignore").write_text("/media/\n", encoding="utf-8")
+            (plugin / "media").mkdir()
+            (plugin / "media/render.bin").write_text(installed_at, encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=plugin, check=True, timeout=30)
+            subprocess.run(["git", "add", "-f", ".gitignore", "__init__.py", "pyproject.toml",
+                            ".hermes-catalog.json"], cwd=plugin, check=True, timeout=30)
         return plugin
 
     default = plugin_at("home", "2026-11-01")
@@ -221,6 +231,7 @@ def test_identical_buildable_copies_in_two_homes_join_the_workspace_once(tmp_pat
     assert len(folded) == 1, folded
     kept = tomllib.loads((tmp_path / "gen" / folded[0] / "pyproject.toml").read_text(encoding="utf-8"))
     assert kept["project"]["name"] == "hermes-custodian-plugin"  # still buildable, not renamed
+    assert not (tmp_path / "gen" / folded[0] / "media").exists()
 
     (profile / "__init__.py").write_text("VALUE = 2\n", encoding="utf-8")  # the copies diverge
     assert len(members(tmp_path / "gen2")) == 2

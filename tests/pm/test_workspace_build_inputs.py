@@ -79,6 +79,7 @@ def test_real_build_inputs_stay_in_generated_root(tmp_path, monkeypatch):
     assert not (core / "uv.lock").exists()
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not on PATH")
 def test_repair_replays_saved_in_tree_build_backend(tmp_path):
     import os
     import tomllib
@@ -93,7 +94,14 @@ def test_repair_replays_saved_in_tree_build_backend(tmp_path):
         '[tool.uv]\npackage=false\nno-index=true\n', encoding="utf-8",
     )
     _buildable_source(plugin)
-    inputs = {p.relative_to(plugin): p.read_bytes() for p in plugin.rglob("*") if p.is_file()}
+    (plugin / ".gitignore").write_text("/build/\n/media/\n/README.md\n/LICENSE\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=plugin, check=True, timeout=30)
+    subprocess.run(["git", "add", "-f", ".gitignore", "pyproject.toml", "plugin.yaml",
+                    "replay_plugin"], cwd=plugin, check=True, timeout=30)
+    inputs = {p.relative_to(plugin): p.read_bytes() for p in plugin.rglob("*")
+              if p.is_file() and ".git" not in p.relative_to(plugin).parts}
+    (plugin / "media").mkdir()
+    (plugin / "media/render.bin").write_bytes(b"ignored runtime data")
     uv = shutil.which("uv")
     assert uv, "saved backend replay test requires real uv"
     saved, repaired = tmp_path / "saved", tmp_path / "repaired"
@@ -124,6 +132,7 @@ def test_repair_replays_saved_in_tree_build_backend(tmp_path):
     assert (saved / "uv.lock").read_bytes() == saved_lock
     for root in (saved, repaired):
         assert all((root / relative / path).read_bytes() == data for path, data in inputs.items())
+        assert not (root / relative / "media").exists()
     for environment in (initial, repair):
         probe = subprocess.run(
             [str(environment.executable), "-I", "-c", "import replay_plugin; print(replay_plugin.VALUE)"],

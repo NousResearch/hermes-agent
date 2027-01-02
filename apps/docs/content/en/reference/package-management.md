@@ -183,9 +183,17 @@ the plugins allow. The new environment records core's lock, so later updates
 apply core's exact versions again; an upgrade that resolves, or a seed that
 already has the record, never takes the fallback.
 Each candidate gets a fresh workspace with explicit source, lock seed, and
-prepared environment inputs. Plugin snapshots keep a plugin's runtime dependencies
-and the optional extras this install selects (or the plugin's own requirements name);
-its `dependency-groups`, legacy uv development dependencies and unselected extras
+prepared environment inputs. For a plugin in a Git checkout, the snapshot contains tracked
+files, untracked files allowed by Git's ignore rules (including global excludes), and
+declared build inputs such as in-tree backends. Nested checkouts use their own Git
+ignore rules. Without a Git file list, PM walks the directory. In either case,
+PM excludes `.git`, `.venv`, `venv`, `node_modules`, `__pycache__` and `*.egg-info`.
+Copies can share data blocks on supported filesystems such as APFS, Btrfs and XFS
+when the source and destination support cloning. PM otherwise copies file contents.
+
+Plugin snapshots keep a plugin's runtime dependencies and the optional extras this
+install selects (or the plugin's own requirements name).
+Its `dependency-groups`, legacy uv development dependencies and unselected extras
 (`dev`, `test`) are left out, together with the `tool.uv.sources` entries scoped to
 them, because PM never installs them yet uv would still
 resolve them against core's pins. The original plugin metadata and core development

@@ -1136,7 +1136,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 history = resume_unanswered_history(list(history), api['content'], agent)
             self._live_resume_history = history
             return history, None, _collect_history_media_paths(history)
-        # Transcript rows ({role, content, timestamp}) lose timestamps; interrupt-path agent messages
+        # Transcript rows keep their timestamps for idle compaction and stale-confirmation checks; interrupt-path agent messages
         # (tool_calls/tool_call_id/reasoning) pass through intact so the API sees valid assistant→tool
         # sequences. Telegram observed=True rows are withheld from replayable history and attached to
         # the current addressed message as API-only context.
@@ -1225,8 +1225,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         self._prepend_pending_note("_pending_model_notes")
         # Auto-continue: history ending with a tool result means the previous turn was cut off
         # (restart, crash, SIGTERM). Session-level resume_pending (drain-timeout shutdown) uses
-        # stronger reason-aware wording that subsumes this case. Both gate on the age of
-        # ``history[-1]`` (not agent_history, which stripped tool-row timestamps); no stamp = fresh.
+        # stronger reason-aware wording that subsumes this case. Both gate on the raw
+        # ``history[-1]`` timestamp (before replay canonicalization); no stamp = fresh.
         window = _auto_continue_freshness_window()
         interruption_is_fresh = _is_fresh_gateway_interruption(_last_transcript_timestamp(ctx.history), window_secs=window)
         entry = None

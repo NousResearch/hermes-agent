@@ -132,6 +132,58 @@ def test_fires_after_turn_lease_restamps_the_activity_clock(tmp_path: Path) -> N
     _assert_fired_once(agent.context_compressor.compress)
 
 
+def test_gateway_long_turn_does_not_count_as_idle_time(tmp_path: Path) -> None:
+    from gateway.run import _build_gateway_agent_history
+
+    agent = _fresh(tmp_path, "IDLE_GATEWAY", idle_after=3600)
+    now = time.time()
+    rows = _timed_history(now - 3 * 3600)
+    rows[-1]["timestamp"] = now - 600
+    replay, _ = _build_gateway_agent_history(rows)
+
+    _run_prologue(agent, replay)
+
+    agent.context_compressor.compress.assert_not_called()
+
+
+def test_gateway_tool_activity_survives_replay() -> None:
+    from gateway.run import _build_gateway_agent_history
+
+    call = {"id": "t1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+    rows = [
+        {"role": "user", "content": "read", "timestamp": 100},
+        {"role": "assistant", "content": "", "tool_calls": [call], "timestamp": 200},
+        {"role": "tool", "tool_call_id": "t1", "content": "result", "timestamp": 300},
+        {"role": "assistant", "content": "done"},
+    ]
+    replay, _ = _build_gateway_agent_history(rows)
+
+    assert idle_reference_timestamp(replay, 2) == 200
+    assert idle_reference_timestamp(replay, None) == 300
+
+
+def test_gateway_consecutive_user_repair_respects_recent_assistant(tmp_path: Path) -> None:
+    """When consecutive-user repair folds a later user row into an older one, a recent assistant
+    reply still anchors the idle check (#175972)."""
+    from gateway.run import _build_gateway_agent_history
+    from session_rules.turns import _merge_consecutive_users
+
+    agent = _fresh(tmp_path, "IDLE_GATEWAY_CONSEC_USER", idle_after=3600)
+    now = time.time()
+    rows = _timed_history(now - 3 * 3600)
+    # Insert a consecutive user message before the final assistant reply: repair folds it into the
+    # earlier 3h-old user row (keeping the older timestamp), so only the assistant row is recent.
+    rows.insert(-1, {"role": "user", "content": "follow-up before reply", "timestamp": now - 1800})
+    rows[-1]["timestamp"] = now - 600
+    replay, _ = _build_gateway_agent_history(rows)
+    repaired, repairs = _merge_consecutive_users(replay)
+    assert repairs == 1
+
+    _run_prologue(agent, repaired)
+
+    agent.context_compressor.compress.assert_not_called()
+
+
 def test_recent_transcript_does_not_fire_even_if_the_clock_is_stale(tmp_path: Path) -> None:
     """The transcript wins over the in-memory clock in both directions."""
     agent = _fresh(tmp_path, "IDLE_RECENT")

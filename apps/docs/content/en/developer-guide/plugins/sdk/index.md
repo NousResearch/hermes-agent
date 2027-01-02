@@ -22,7 +22,10 @@ Public imports from `hermes_sdk` and its submodules.
 [`CliArgument`](./commands.md#cli-argument), [`CliContext`](./commands.md#cli-context),
 [`CliResult`](./commands.md#cli-result), [`CliUI`](./commands.md#cli-ui),
 [`CommandContext`](./commands.md#command-context), [`CliStyle`](./commands.md#cli-style),
-[`CliValue`](./commands.md#cli-value), [`RpcContext`](./commands.md#rpc-context)
+[`CliValue`](./commands.md#cli-value), [`ImportOutcome`](./commands.md#import-outcome),
+[`ImportService`](./commands.md#import-service), [`ImportStatus`](./commands.md#import-status),
+[`ImportTarget`](./commands.md#import-target), [`InstalledSkill`](./commands.md#installed-skill),
+[`MemoryImport`](./commands.md#memory-import), [`RpcContext`](./commands.md#rpc-context)
 
 ## [Profile services and media](./services.md)
 

@@ -70,7 +70,7 @@ def scan(markdown: str) -> tuple[set[str], list[int]]:
             continue
         tree = _parse(textwrap.dedent(body))
         if tree is None:
-            if "import" in body:
+            if re.search(r"\bimport\b", body):  # not a signature with an ``imports`` parameter
                 unparsable.append(line)
             continue
         skipped = _type_checking_nodes(tree)

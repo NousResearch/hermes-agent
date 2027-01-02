@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 from .commands import CliCommand, CliContext, CliUI, CliValue, SlashCommand
 from .hooks import Hook, lower
+from .imports import ImportService
 from .invocation import CommandContext, HookContext, ToolCall
 from .models import ModelFacts
 from .plugin import Plugin
@@ -1042,8 +1043,8 @@ class TestHost:
     The host owns those fakes. Setup tasks need an async test: use ``async with TestHost(plugin) as host:``
     or ``await host.aclose()`` so their cleanup finishes before the fakes are disposed. `wait` never sleeps:
     `interrupt_after` counts timed waits before interruption per command (default: interrupt immediately).
-    A wait without a timeout always interrupts. Does not simulate cross-plugin hook reducer
-    ordering or ``plugin_host`` subprocess RPC.
+    A wait without a timeout always interrupts. `imports` is what CLI handlers get as `ctx.imports`.
+    Does not simulate cross-plugin hook reducer ordering or ``plugin_host`` subprocess RPC.
     """
 
     __test__ = False
@@ -1055,6 +1056,7 @@ class TestHost:
         services: FakeServices | None = None,
         plugin_id: str = "test-plugin",
         ui: CliUI | None = None,
+        imports: ImportService | None = None,
         interrupt_after: int = 0,
     ) -> None:
         if type(interrupt_after) is not int or interrupt_after < 0:
@@ -1065,6 +1067,7 @@ class TestHost:
         self._bound = self.services.to_services()
         self._session = self.services.session.to_session_service()
         self._ui = ui
+        self._imports = imports
         self._interrupt_after = interrupt_after
         self._finalizers = ExitStack()
         self._finalizers.callback(self.services.dispose)
@@ -1235,7 +1238,7 @@ class TestHost:
                 self.plugin_id,
                 self._bound,
                 _echo=self.echoed.append,
-                _wait=wait, ui=self._ui,
+                _wait=wait, ui=self._ui, imports=self._imports,
             )
             return command.callback(ctx, values)
         normalized = name.removeprefix("/").lower()

@@ -565,16 +565,16 @@ propagate directly to the test. Pass `services=FakeServices(...)` to configure a
 The host owns those fakes. Setup tasks need an async test: use `async with TestHost(plugin) as host:`
 or `await host.aclose()` so their cleanup finishes before the fakes are disposed. `wait` never sleeps:
 `interrupt_after` counts timed waits before interruption per command (default: interrupt immediately).
-A wait without a timeout always interrupts. Does not simulate cross-plugin hook reducer
-ordering or `plugin_host` subprocess RPC.
+A wait without a timeout always interrupts. `imports` is what CLI handlers get as `ctx.imports`.
+Does not simulate cross-plugin hook reducer ordering or `plugin_host` subprocess RPC.
 
 `from hermes_sdk.testing import TestHost`
 
 ```python
-TestHost(plugin: Plugin, *, services: FakeServices | None = None, plugin_id: str = 'test-plugin', ui: CliUI | None = None, interrupt_after: int = 0)
+TestHost(plugin: Plugin, *, services: FakeServices | None = None, plugin_id: str = 'test-plugin', ui: CliUI | None = None, imports: ImportService | None = None, interrupt_after: int = 0)
 ```
 
-See [`Plugin`](./plugin.md#plugin), [`FakeServices`](./testing.md#fake-services), [`CliUI`](./commands.md#cli-ui).
+See [`Plugin`](./plugin.md#plugin), [`FakeServices`](./testing.md#fake-services), [`CliUI`](./commands.md#cli-ui), [`ImportService`](./commands.md#import-service).
 
 ### TestHost.echoed [#test-host-echoed]
 

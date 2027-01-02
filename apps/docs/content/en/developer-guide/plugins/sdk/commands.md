@@ -70,6 +70,9 @@ Call `echo` and `wait` from the handler's own thread. The first Ctrl-C
 makes `wait` return `True`. A second Ctrl-C ends the command with status
 130 while the handler is still running.
 
+`imports` brings another agent's setup into profiles. It is `None` unless the plugin is bundled with
+Hermes or a verified or official catalog install at the reviewed pin.
+
 `from hermes_sdk import CliContext` or `from hermes_sdk.commands import CliContext`
 
 ```python
@@ -78,9 +81,10 @@ class CliContext:
     plugin_id: str
     services: Services
     ui: CliUI | None = field(default=None, kw_only=True)
+    imports: ImportService | None = field(default=None, kw_only=True)
 ```
 
-See [`Services`](./services.md#services), [`CliUI`](./commands.md#cli-ui).
+See [`Services`](./services.md#services), [`CliUI`](./commands.md#cli-ui), [`ImportService`](./commands.md#import-service).
 
 ### CliContext.interactive [#cli-context-interactive]
 
@@ -278,6 +282,213 @@ A parsed CLI value: a scalar, a tuple for a repeated option, or `None` when omit
 ```python
 CliValue = CliScalar | tuple[CliScalar, ...] | None
 ```
+
+## ImportOutcome [#import-outcome]
+
+The result for one item.
+
+`conflict`: something else is there and you did not ask to replace it. `refused`: Hermes does not
+accept the item. `reason` explains both, and names what the security scan flagged in a skill that
+was installed anyway. `backup` is the path of the copy Hermes kept of what it
+replaced, empty in a dry run.
+
+`from hermes_sdk.commands import ImportOutcome`
+
+```python
+ImportOutcome(status: ImportStatus, reason: str = '', backup: str = '')
+```
+
+See [`ImportStatus`](./commands.md#import-status).
+
+## ImportService [#import-service]
+
+Import into this machine's profiles. Usable only while the CLI command it was given to runs.
+
+Call it from the handler's own thread.
+
+`from hermes_sdk.commands import ImportService`
+
+```python
+class ImportService(Protocol): ...
+```
+
+### ImportService.target [#import-service-target]
+
+The named profile, or the serving profile for `None`.
+
+Raises `FileNotFoundError` for a profile that does not exist, unless you pass `planned` to
+preview it. Raises `ValueError` for a name no profile can have.
+
+```python
+ImportService.target(name: str | None = None, *, planned: bool = False, dry_run: bool = False) -> ImportTarget
+```
+
+See [`ImportTarget`](./commands.md#import-target).
+
+### ImportService.create [#import-service-create]
+
+Create a profile as a clone of the serving one, without its messaging channels.
+
+Raises `FileExistsError` when the name is taken and `ValueError` when it is not allowed. Raises
+`RuntimeError` when Hermes is set to use a gateway that does not serve this machine's profiles.
+
+```python
+ImportService.create(name: str) -> ImportTarget
+```
+
+See [`ImportTarget`](./commands.md#import-target).
+
+## ImportStatus [#import-status]
+
+What happened to one item, or would happen in a dry run.
+
+`from hermes_sdk.commands import ImportStatus`
+
+```python
+ImportStatus = Literal['added', 'replaced', 'unchanged', 'conflict', 'refused']
+```
+
+## ImportTarget [#import-target]
+
+One profile to import into. In a dry run every write only reports what it would do.
+
+A profile that does not exist yet is always a dry run. Its preview is based on the serving profile,
+which `ImportService.create` clones. Every call raises `RuntimeError` when Hermes cannot read or
+write the profile's files, such as an unreadable `config.yaml`; nothing is replaced then.
+
+`from hermes_sdk.commands import ImportTarget`
+
+```python
+class ImportTarget(Protocol): ...
+```
+
+### ImportTarget.name [#import-target-name]
+
+The profile's name.
+
+```python
+ImportTarget.name: str
+```
+
+### ImportTarget.display_home [#import-target-display-home]
+
+The profile's folder as Hermes shows it to the user, such as `~/.hermes/profiles/work`.
+
+```python
+ImportTarget.display_home: str
+```
+
+### ImportTarget.exists [#import-target-exists]
+
+Whether the profile existed when you asked for this target.
+
+```python
+ImportTarget.exists: bool
+```
+
+### ImportTarget.data_dir [#import-target-data-dir]
+
+Your plugin's own data folder in that profile. Not created.
+
+```python
+ImportTarget.data_dir: Path
+```
+
+### ImportTarget.working_folder [#import-target-working-folder]
+
+The profile's `terminal.cwd`. Empty when unset and for a profile that does not exist yet.
+
+```python
+ImportTarget.working_folder() -> str
+```
+
+### ImportTarget.add_memories [#import-target-add-memories]
+
+Append entries to the profile's `USER.md` or `MEMORY.md`.
+
+An entry already there is `unchanged`. One that does not fit the configured limit, or that
+Hermes' content scan rejects, is `refused`; the others are still added.
+
+```python
+ImportTarget.add_memories(store: CuratedMemory, entries: Sequence[str]) -> MemoryImport
+```
+
+See [`CuratedMemory`](./services.md#curated-memory), [`MemoryImport`](./commands.md#memory-import).
+
+### ImportTarget.set_persona [#import-target-set-persona]
+
+Make *text* the profile's `SOUL.md`.
+
+An empty persona or an unedited Hermes default is replaced. One the user wrote is a `conflict`
+unless you pass `overwrite`. The result is `unchanged` when the persona already contains
+`same_if_contains`.
+
+```python
+ImportTarget.set_persona(text: str, *, overwrite: bool = False, same_if_contains: str = '') -> ImportOutcome
+```
+
+See [`ImportOutcome`](./commands.md#import-outcome).
+
+### ImportTarget.skills [#import-target-skills]
+
+The skill folders in the profile.
+
+```python
+ImportTarget.skills() -> tuple[InstalledSkill, ...]
+```
+
+See [`InstalledSkill`](./commands.md#installed-skill).
+
+### ImportTarget.install_skill [#import-target-install-skill]
+
+Install the skill folder at *staged* as `category/folder`.
+
+Prepare the folder below your own `Services.data_dir`, with a `SKILL.md` and without links.
+Hermes copies it, scans it and leaves your copy alone. A skill the scan finds `dangerous` is
+`refused`. One it marks `caution` is installed, with the findings in `reason`. A different skill
+already there is a `conflict` unless you pass `replace`. One the Skills Hub installed always is, and
+so is a skill with a name that another skill of the profile already uses. `category_note` describes a category that has no description yet.
+
+```python
+ImportTarget.install_skill(category: str, folder: str, staged: str, *, replace: bool = False, category_note: str = '') -> ImportOutcome
+```
+
+See [`ImportOutcome`](./commands.md#import-outcome).
+
+## InstalledSkill [#installed-skill]
+
+A skill folder of a profile. `category` is empty for a skill outside any category.
+
+`files` maps each file's path inside the folder, with `/` separators, to the SHA-256 of its
+content in hexadecimal. The digest is empty for a file Hermes cannot read.
+
+`from hermes_sdk.commands import InstalledSkill`
+
+```python
+InstalledSkill(category: str, folder: str, files: Mapping[str, str] = dict())
+```
+
+## MemoryImport [#memory-import]
+
+The result of `ImportTarget.add_memories`.
+
+`outcomes` has one item per entry you passed, in order. `existing` counts the entries saved before.
+`used` is the size of the memory in characters with the added entries, and `limit` its configured
+maximum. `backup` is the path of the copy of the earlier file, if there was one and it changed.
+
+`from hermes_sdk.commands import MemoryImport`
+
+```python
+MemoryImport(
+    outcomes: tuple[ImportOutcome, ...],
+    existing: int,
+    limit: int,
+    used: int,
+    backup: str = '',
+)
+```
+
+See [`ImportOutcome`](./commands.md#import-outcome).
 
 ## RpcContext [#rpc-context]
 

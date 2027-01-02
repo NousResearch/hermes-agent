@@ -11,6 +11,7 @@ import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, wait
+from contextlib import AbstractContextManager, nullcontext
 from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -71,7 +72,8 @@ def _add_level(parser: argparse.ArgumentParser, by_path: Mapping[tuple[str, ...]
         destinations.append(dest)
     if action is not None:
         handler = action["handler"] if action.get("terminal") else _without_terminal(action["handler"])
-        parser.set_defaults(_plugin_action=handler, _plugin_arguments=tuple(destinations))
+        parser.set_defaults(_plugin_action=handler, _plugin_arguments=tuple(destinations),
+                            _plugin_imports=bool(action.get("imports")))
     if not children:
         return
     commands = parser.add_subparsers(required=action is None)
@@ -107,16 +109,20 @@ def _add_field(parser: argparse.ArgumentParser, field: Mapping[str, Any]) -> str
     return parser.add_argument(name, *field.get("aliases", ()), **options).dest
 
 
-def run_action(namespace: argparse.Namespace) -> int:
-    """``func`` of ``hermes <name>``: run the selected handler, print its text, exit with its status."""
+def run_action(namespace: argparse.Namespace, *,
+               open_imports: Callable[[], AbstractContextManager[Callable[..., Any] | None]] = nullcontext) -> int:
+    """``func`` of ``hermes <name>``: run the selected handler, print its text, exit with its status.
+    An action that declares ``imports`` also gets the calls *open_imports* yields, for this run only."""
     values = {
         key: tuple(value) if isinstance(value, list) else value
         for key in namespace._plugin_arguments
         for value in (vars(namespace)[key],)
     }
-    outcome = _run_interruptible(namespace._plugin_action, values, lambda interrupted: {
-        "cli_interactive": _interactive(), "cli_read_input": partial(_read_input, interrupted),
-        "cli_open_browser": _open_browser})
+    wants_imports = vars(namespace).get("_plugin_imports", False)
+    with open_imports() if wants_imports else nullcontext() as imports:
+        outcome = _run_interruptible(namespace._plugin_action, values, lambda interrupted: {
+            "cli_interactive": _interactive(), "cli_read_input": partial(_read_input, interrupted),
+            "cli_open_browser": _open_browser, **({"cli_imports": imports} if wants_imports else {})})
     if outcome is None:
         return 0
     text, status = outcome

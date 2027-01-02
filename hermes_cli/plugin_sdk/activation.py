@@ -234,6 +234,7 @@ class Activation:
     def cli_handler(
         self, command: "CliCommand"
     ) -> Callable[..., tuple[str, int] | None]:
+        from hermes_cli.plugin_sdk.imports import Imports
         from hermes_sdk import CliContext, CliResult
         from hermes_sdk.commands import CliScalar, CliUI, CliValue
 
@@ -250,6 +251,7 @@ class Activation:
             cli_interactive: bool = False,
             cli_read_input: Callable[[bool, int], str] | None = None,
             cli_open_browser: Callable[[str], bool] | None = None,
+            cli_imports: Callable[..., object] | None = None,
         ) -> tuple[str, int] | None:
             frozen: dict[str, CliValue] = {
                 key: tuple(value) if isinstance(value, list) else value
@@ -259,6 +261,7 @@ class Activation:
                 self.ctx.plugin_id, self.services, _echo=cli_echo, _wait=cli_wait, _styled=cli_echo,
                 ui=CliUI(cli_choose, cli_checklist, cli_ask, cli_confirm, cli_model, interactive=cli_interactive,
                          _read_input=cli_read_input, _open_browser=cli_open_browser),
+                imports=None if cli_imports is None else Imports(cli_imports),
             )
             result = command.callback(context, frozen)
             if result is None:
@@ -351,6 +354,7 @@ class Activation:
                         "fields": fields,
                         "handler": self.cli_handler(item),
                         "terminal": True,
+                        "imports": True,
                     }
                 )
             else:

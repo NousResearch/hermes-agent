@@ -413,6 +413,29 @@ def watch(ctx: CliContext, args):
 
 Call `echo` and `wait` on the handler thread. The first Ctrl-C wakes `wait` for cleanup. A second exits with status 130. A hosted handler cannot read the terminal's stdin.
 
+### Import another agent's setup
+
+A command of a plugin that is bundled with Hermes, or installed from the catalog at tier verified or official and at the reviewed pin, gets [`ctx.imports`](./sdk/commands.md#import-service). For every other plugin it is `None`, and no setting changes that.
+
+```python
+@plugin.cli_command("bring-notes", arguments=(CliArgument("--dry-run", flag=True),))
+def bring_notes(ctx: CliContext, args):
+    if ctx.imports is None:
+        return "Install this plugin from the Hermes catalog to import."
+    work = ctx.imports.target("work", planned=True, dry_run=args["dry_run"])
+    if not work.exists and not args["dry_run"]:
+        work = ctx.imports.create("work")
+    report = work.add_memories("memory", ["Prefers short answers"])
+    for item in report.outcomes:
+        ctx.echo(f"{item.status} {item.reason}")
+```
+
+- A target writes only to its own profile. A target for a profile that does not exist yet is always a dry run.
+- `add_memories`, `set_persona` and `install_skill` return an outcome for each item instead of raising. Show the reason whenever there is one: it explains `conflict` and `refused`, and names what the security scan flagged in a skill that was installed.
+- Hermes keeps a copy of what it replaces in the profile's `backups/imports` folder and returns its path.
+- Stage a skill below your own `services.data_dir` before you call `install_skill`. A dry run needs the staged folder too, because it runs the same checks.
+- The handle works without a terminal and stops working when the command ends. Ask the user yourself where that matters.
+
 ## Use a declared OAuth client
 
 Declare `oauth:` in `plugin.yaml` and list its client ID setting under `optional_env`. Keep the login command available when signed out. Use `ctx.services.oauth.sign_in("reader")` from an interactive CLI and `ctx.services.oauth.status("reader").signed_in` to check readiness. `sign_out("reader")` clears this profile's grant.

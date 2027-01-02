@@ -6,10 +6,12 @@ Capabilities → Plugins. Playback starts only when you press Play.
 ## Controls
 
 The status-bar widget has a compact braille waveform, station picker,
-play/pause, and double-arrow Next. The picker includes pinned stations,
-search, a larger waveform, available song metadata, volume, and a broadcaster
-website link. Next changes stations; live broadcasts do not support skipping
-songs. Pause releases the stream; playing again returns to live.
+play/pause, and double-arrow Next. While playing it also shows the current
+track (artist — title) beside the station name, so the song is visible
+without opening the picker. The picker includes pinned stations, search, a
+larger waveform, available song metadata, volume, and a broadcaster website
+link. Next changes stations; live broadcasts do not support skipping songs.
+Pause releases the stream; playing again returns to live.
 
 Presets include Nightride FM, Radio Paradise, and EVE Radio (GamingNow).
 Search combines local stations with [Radio Browser](https://api.radio-browser.info/)
@@ -35,8 +37,15 @@ service. Other windows pause when a window starts playing.
 Both waveform sizes use real audio samples, with two dim previous traces.
 Silence stays flat; reduced motion freezes the display. Streams that cannot
 be analysed retry without CORS and show an activity indicator, not invented
-levels. Nightride and EVE Radio song metadata is fetched while the picker is
-open and playback is active. Artist names link directly to their profile, never
+levels. Song metadata is fetched while playback is active — whether or not the
+picker is open — so the status bar can show the current track: Nightride and
+EVE Radio (Icecast status JSON), Radio Paradise (now-playing API), and any
+other station's own Shoutcast/Icecast stats endpoint (`/stats?json=1`,
+`/status-json.xsl`). Stats endpoints that send no CORS header cannot be read
+from the renderer directly; those are requested through the public r.jina.ai
+reader, which receives only the station's public stats URL and is used only
+when a direct fetch fails. A station that exposes no stats endpoint is probed
+once per session. Artist names link directly to their profile, never
 search results or a song. Apple's public artist lookup resolves unambiguous exact
 names to Apple Music profiles. MusicBrainz is a fallback for Spotify, Bandcamp,
 or official artist homepages. Missing or ambiguous matches stay plain text, with

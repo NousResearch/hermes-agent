@@ -1366,7 +1366,7 @@ def _api_key_credentials(normalized: str) -> tuple[str, str]:
 
 
 def _api_key_provider_live(normalized: str, force_refresh: bool) -> Optional[list[str]]:
-    """Live /v1/models for a simple api-key provider (stepfun, gmi); None on any miss."""
+    """Live /v1/models for a simple API-key provider; None on any miss."""
     api_key, base_url = _api_key_credentials(normalized)
     if not (api_key and base_url):
         return None
@@ -1501,7 +1501,6 @@ _PROVIDER_CATALOG_FETCHERS: dict[str, Any] = {
     "openai-codex": _codex_catalog,
     "nous": _nous_catalog,
     "stepfun": _stepfun_catalog,
-    "gmi": _api_key_provider_live,
     "anthropic": _anthropic_catalog,
     "ai-gateway": lambda normalized, force_refresh: _fetch_ai_gateway_models() or None,
     # DeepInfra's generic /models mixes chat, image, video, speech and embedding models; the tagged
@@ -1589,7 +1588,7 @@ def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -
     if not live:
         rows = CuratedFallbackModels(profile.fallback_models) if profile.fallback_models else None
     else:
-        curated = list(static_catalog(normalized)) or list(profile.fallback_models or ())
+        curated = [] if normalized == "gmi" else list(static_catalog(normalized)) or list(profile.fallback_models or ())
         if not curated:
             rows = live
         else:

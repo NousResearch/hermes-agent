@@ -41,18 +41,20 @@ class TestGmiModelCatalog:
                 "source": "GMI_API_KEY",
             },
         )
-        monkeypatch.setattr(
-            "hermes_cli.models.fetch_api_models",
-            lambda api_key, base_url: [
-                "openai/gpt-5.4-mini",
-                "zai-org/GLM-5.1-FP8",
-            ],
-        )
+        live = ["openai/gpt-5.4-mini", "zai-org/GLM-5.1-FP8"]
+        with patch("providers.base.ProviderProfile.fetch_models", return_value=live) as fetch:
+            assert provider_model_ids("gmi") == live
+        fetch.assert_called_once_with(api_key="gmi-live-key", base_url="https://api.gmi-serving.com/v1")
 
-        assert provider_model_ids("gmi") == [
-            "openai/gpt-5.4-mini",
-            "zai-org/GLM-5.1-FP8",
-        ]
+    def test_empty_catalog_uses_profile_fallback_after_one_probe(self, monkeypatch):
+        from providers import get_provider_profile
+
+        monkeypatch.setenv("GMI_API_KEY", "gmi-test-key")
+        with patch("hermes_cli.models.fetch_api_models") as legacy, \
+             patch("providers.base.ProviderProfile.fetch_models", return_value=None) as fetch:
+            assert provider_model_ids("gmi") == list(get_provider_profile("gmi").fallback_models)
+        fetch.assert_called_once()
+        legacy.assert_not_called()
 
 
 class TestGmiModelMetadata:

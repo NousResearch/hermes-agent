@@ -14,8 +14,9 @@ from typing import Any, Literal, Optional
 
 import snowballstemmer
 
+from tools.connectors.gateway.names import parse_connector_name
 from tools.mcp.models import _resolve_server_key, get_runtime_store, mcp_field
-from tools.mcp.schema import mcp_prefixed_tool_name
+from tools.mcp.schema import MCP_TOOL_NAME_PREFIX, mcp_prefixed_tool_name
 
 # Reserved bridge names imported from session_rules.tool_call_entries (shared with replay matching).
 from session_rules.tool_call_entries import TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME
@@ -301,23 +302,45 @@ def asks_to_publish(query: str) -> bool:
     return not _PUBLISH_STEMS.isdisjoint(_tokenize(query))
 
 
-def _exact(entries: list[CatalogEntry], query: str) -> CatalogEntry | None:
+def _exact(entries: list[CatalogEntry], query: str, *, allow_suffix: bool = True) -> CatalogEntry | None:
     wanted = query.strip().lower()
     tails = []
     for entry in entries:
         if entry.name.lower() == wanted:
             return entry
-        if entry.name.rsplit("__", 1)[-1].lower() == wanted:
+        if allow_suffix and entry.name.rsplit("__", 1)[-1].lower() == wanted:
             tails.append(entry)
     return tails[0] if len(tails) == 1 else None
+
+
+def _offline_services(services: set[Service]) -> set[str]:
+    return {s.name for s in services if s.connected is False} - {s.name for s in services if s.connected}
+
+
+def _qualified_lookup(query: str, exact: CatalogEntry | None, services: set[Service],
+                      degraded: bool) -> Resolution | None:
+    """A server in a tool identifier is mandatory, even when it would be a stop word in prose."""
+    name = query.strip().lower()
+    connector = parse_connector_name(name)
+    if not connector and not re.fullmatch(rf"{MCP_TOOL_NAME_PREFIX}\S+__\S+", name):
+        return None
+    if exact:
+        return Resolution("found", (Match(exact),))
+    if connector and degraded:
+        return Resolution("partial")
+    if connector and connector.connector in _offline_services(services):
+        return Resolution("not_connected", apps=(connector.connector,))
+    return Resolution("none")
 
 
 def resolve_search(catalog: list[CatalogEntry], query: str, limit: int, *,
                    loaded: list[CatalogEntry], services: set[Service], degraded: bool = False,
                    stats: Counter[str] | None = None) -> Resolution:
     exact = _exact(catalog, query)
-    if not exact and (direct := _exact(loaded, "_".join(query.split()))):
+    if direct := _exact(loaded, "_".join(query.split()), allow_suffix=not exact):
         return Resolution("loaded", loaded=(direct.name,))
+    if named := _qualified_lookup(query, exact, services, degraded):
+        return named
     words = set(_words(query))
     services = services | {Service(e.service) for e in catalog if e.service}
     anchors = _anchors(words, services)
@@ -326,8 +349,7 @@ def resolve_search(catalog: list[CatalogEntry], query: str, limit: int, *,
         tail = "_".join(w for w in _words(query) if w in words)
         exact = _exact(pool, tail)
     if not exact and anchors and not pool and not degraded:
-        offline = {s.name for s in services if s.connected is False} - {s.name for s in services if s.connected}
-        if anchors <= offline:
+        if anchors <= _offline_services(services):
             return Resolution("not_connected", apps=tuple(sorted(anchors)))
     vendor = [Match(e) for e in pool if e.semantic]
     local = [e for e in pool if not e.semantic]

@@ -1,0 +1,20 @@
+name: commonquant
+title: CommonQuant
+repo: https://github.com/Replikate-Labs/commonquant-plugins
+sha: e2a0c92ba1344638f624aa26785c7124bf266f09
+subdir: plugins/commonquant
+description: "For people who choose CommonQuant (18+) by Replikate Labs. Check stock research against dated sources or test a rule with virtual cash. The plugin requests Hermes approval for tool calls. Additional research can spend credits."
+maintainer: Nasdin
+tier: community
+category: tools
+requires_hermes: ">=1.1.1"
+version: "1.4.1"
+docs_url: https://github.com/Replikate-Labs/commonquant-plugins#hermes-agent
+known_issues:
+  - Sign in through Hermes with device OAuth before using the MCP tools. See the setup guide for the public client ID and permissions.
+  - "Hermes shows bundled credit estimates. Check current costs before approving. A remembered approval or local override can suppress prompts. Sandbox availability depends on account permissions and market data."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

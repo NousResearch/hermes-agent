@@ -725,6 +725,24 @@ export const arSettings = {
     },
 
     config: {
+      previewUblockTitle: 'تفعيل uBlock Origin Lite في المعاينة',
+      previewUblockDescription:
+        'ينزّل uBlock Origin Lite من إصداره الرسمي على GitHub، ويحجب الإعلانات وأدوات التتبّع في المعاينة فقط، ويحتفظ به محليًا لاستخدامه لاحقًا.',
+      previewUblockDownloading: 'جارٍ تنزيل uBlock Origin Lite وتفعيله…',
+      previewUblockFailure: 'تعذّر تحديث إعداد حجب المحتوى في المعاينة.',
+      previewUblock: {
+        checkingCache: 'جارٍ التحقق من الإصدار المحفوظ…',
+        downloading: 'جارٍ تنزيل uBlock Origin Lite…',
+        extracting: 'جارٍ فك ضغط الإصدار…',
+        loading: 'جارٍ تحميل إضافة المعاينة…',
+        preparing: 'جارٍ تجهيز التوافق مع Electron…',
+        validating: 'جارٍ اختبار حجب المحتوى…',
+        verifying: 'جارٍ التحقق من الإصدار الرسمي…',
+        enabled: version => `مفعّل · ${version}`,
+        transferred: amount => `تم نقل ${amount}`,
+        downloadProgress: 'تقدّم تنزيل uBlock Origin Lite',
+        retry: 'إعادة المحاولة'
+      },
       minimizeToTrayTitle: 'التصغير إلى علبة النظام',
       minimizeToTrayDesc:
         'تصغير النوافذ أو إغلاق النافذة الرئيسية يخفيها في علبة النظام (شريط القوائم على macOS) مع استمرار Hermes في العمل. استخدم إنهاء Hermes من قائمة العلبة أو Cmd+Q للخروج. معطّل افتراضيًا ويُطبّق على هذا الجهاز فقط.',

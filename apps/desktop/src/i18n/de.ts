@@ -1756,6 +1756,24 @@ export const deOverrides = {
       invalidJson: 'Ungültige Konfigurations-JSON',
       toolsetsWipeConfirm:
         'Alle aktivierten Toolsets entfernen? Das deaktiviert Speicher, Terminal, Websuche, Delegation und die meisten anderen Tools, bis Sie sie wieder aktivieren.',
+      previewUblockTitle: 'uBlock Origin Lite in der Vorschau aktivieren',
+      previewUblockDescription:
+        'Lädt uBlock Origin Lite aus der offiziellen GitHub-Veröffentlichung herunter, blockiert Werbung und Tracker nur in der Vorschau und behält es lokal für die spätere Nutzung.',
+      previewUblockDownloading: 'uBlock Origin Lite wird heruntergeladen und aktiviert…',
+      previewUblockFailure: 'Die Einstellung zur Inhaltsblockierung der Vorschau konnte nicht geändert werden.',
+      previewUblock: {
+        checkingCache: 'Zwischengespeicherte Version wird geprüft…',
+        downloading: 'uBlock Origin Lite wird heruntergeladen…',
+        extracting: 'Version wird entpackt…',
+        loading: 'Vorschau-Erweiterung wird geladen…',
+        preparing: 'Electron-Kompatibilität wird vorbereitet…',
+        validating: 'Inhaltsblockierung wird getestet…',
+        verifying: 'Offizielle Version wird überprüft…',
+        enabled: version => `Aktiviert · ${version}`,
+        transferred: amount => `${amount} übertragen`,
+        downloadProgress: 'Download-Fortschritt von uBlock Origin Lite',
+        retry: 'Erneut versuchen'
+      },
       keepAwakeTitle: 'Computer wach halten',
       keepAwakeDesc:
         'Verhindert, dass dieser Rechner in den Ruhezustand wechselt. „Während der Arbeit“ gilt nur, solange ein Durchlauf läuft: Läufe über Nacht laufen weiter, ohne den Laptop die ganze Woche wach zu halten. Der Bildschirm kann trotzdem abdunkeln.',

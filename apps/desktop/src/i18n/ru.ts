@@ -1141,6 +1141,24 @@ export const ruOverrides = {
       invalidJson: 'Неверный JSON конфигурации',
       toolsetsWipeConfirm:
         'Удалить все включённые наборы инструментов? Это отключит память, терминал, веб-поиск, делегирование и большинство других инструментов, пока вы не включите их снова.',
+      previewUblockTitle: 'Включить uBlock Origin Lite в предпросмотре',
+      previewUblockDescription:
+        'Загружает uBlock Origin Lite из официального релиза на GitHub, блокирует рекламу и трекеры только в предпросмотре и сохраняет расширение локально.',
+      previewUblockDownloading: 'Загрузка и включение uBlock Origin Lite…',
+      previewUblockFailure: 'Не удалось изменить блокировку содержимого в предпросмотре.',
+      previewUblock: {
+        checkingCache: 'Проверка сохранённой версии…',
+        downloading: 'Загрузка uBlock Origin Lite…',
+        extracting: 'Распаковка релиза…',
+        loading: 'Загрузка расширения предпросмотра…',
+        preparing: 'Подготовка совместимости с Electron…',
+        validating: 'Проверка блокировки содержимого…',
+        verifying: 'Проверка официального релиза…',
+        enabled: version => `Включено · ${version}`,
+        transferred: amount => `Передано: ${amount}`,
+        downloadProgress: 'Ход загрузки uBlock Origin Lite',
+        retry: 'Повторить'
+      },
       keepAwakeTitle: 'Не давать компьютеру засыпать',
       keepAwakeDesc:
         'Не давать этому компьютеру засыпать. «Во время работы» держит его только пока выполняется ход — ночные запуски переживут сон, а ноутбук не останется включённым всю неделю. Экран по‑прежнему может гаснуть.',

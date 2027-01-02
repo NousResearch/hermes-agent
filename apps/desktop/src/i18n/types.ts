@@ -1123,6 +1123,23 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       imported: string
       invalidJson: string
       toolsetsWipeConfirm: string
+      previewUblockTitle: string
+      previewUblockDescription: string
+      previewUblockDownloading: string
+      previewUblockFailure: string
+      previewUblock: {
+        checkingCache: string
+        downloading: string
+        extracting: string
+        loading: string
+        preparing: string
+        validating: string
+        verifying: string
+        enabled: (version: string) => string
+        transferred: (amount: string) => string
+        downloadProgress: string
+        retry: string
+      }
       keepAwakeTitle: string
       keepAwakeDesc: string
       keepAwakeOff: string
@@ -4322,6 +4339,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       expand: string
       restoreSize: string
       reload: string
+      ublockDashboard: string
+      ublockPopup: string
+      ublockPopupBlockedRequests: (count: number) => string
+      ublockPopupFailed: string
+      ublockPopupRetry: string
       address: string
       addressPlaceholder: string
       stopLoading: string

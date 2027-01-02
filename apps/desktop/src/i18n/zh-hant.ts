@@ -14,6 +14,7 @@ import { zhHantConnectors } from './zh-hant_connectors'
 import { zhHantDiagnostics } from './zh-hant_diagnostics'
 import { zhHantFirstRun } from './zh-hant_first_run'
 import { zhHantInbox } from './zh-hant_inbox'
+import { zhHantPreviewUblockSettings } from './zh-hant_preview_ublock'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
@@ -244,7 +245,10 @@ export const zhHantOverrides = {
   sendDiagnostics: zhHantDiagnostics.sendDiagnostics,
   titlebar: zhHantChrome.titlebar,
   language: zhHantSettings.language,
-  settings: zhHantSettings.settings,
+  settings: {
+    ...zhHantSettings.settings,
+    config: { ...zhHantSettings.settings.config, ...zhHantPreviewUblockSettings }
+  },
   skills: zhHantCapabilities.skills,
   starmap: zhHantCapabilities.starmap,
   agents: zhHantCapabilities.agents,

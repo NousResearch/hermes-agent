@@ -86,6 +86,7 @@ import { OnboardingSettings } from './onboarding-settings'
 import { PersonalityField } from './personality-field'
 import { PortalSafetySettings } from './portal-safety-fields'
 import { PortalVoiceCards, splitLiveVoiceFields } from './portal-voice-engines'
+import { PreviewUblockSetting } from './preview-ublock-setting'
 import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
 import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
 import { QuickEntrySettings } from './quick-entry-settings'
@@ -1343,6 +1344,7 @@ function DesktopDeviceSettings() {
           onChange={setAlwaysExternalLinks}
         />
       )}
+      {NATIVE_CONTROL_OFFERED.previewUblock() && <PreviewUblockSetting />}
       <QuickEntrySettings />
       <OnboardingSettings />
     </>

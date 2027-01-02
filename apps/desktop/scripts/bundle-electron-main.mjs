@@ -110,7 +110,8 @@ export async function bundleElectronMain({ source, out, stamp, dev = false }) {
     outdir: out,
     chunkNames: `${ELECTRON_CHUNK_PREFIX}[name]-[hash]`,
     outExtension: { '.js': '.mjs' },
-    banner: { js: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);" + envBanner },
+    // Aliased: fflate's Node build imports createRequire into the same ESM scope.
+    banner: { js: "import { createRequire as createNodeRequire } from 'module'; const require = createNodeRequire(import.meta.url);" + envBanner },
   })
   await build({
     ...common,

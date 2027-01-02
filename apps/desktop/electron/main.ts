@@ -495,17 +495,17 @@ import { pendingSubmissionWrites, registerPreparedSubmissions } from './prepared
 import { attachPresenceSource, sendToEveryWindow } from './presence'
 import { capturePreviewContents } from './preview-capture'
 import { previewFileMetadata, TEXT_PREVIEW_MAX_BYTES } from './preview-file-metadata'
-import { installPreviewFileScope } from './preview-file-scope'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
-import { guestHoldsScreen, handBackScreen, previewGuestInputAction, trackGuestFullscreen } from './preview-guest-escape'
+import { guestHoldsScreen, handBackScreen, previewGuestInputAction } from './preview-guest-escape'
+import { installPreviewGuestPreload } from './preview-guest-install'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
-import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
-import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
+import { focusedAppWindow } from './preview-guest-popups'
 import { allPreviewGuests, guardBrowserWindowClose, guardDockedPages } from './preview-guest-unsaved'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
+import { createPreviewUblockHost } from './preview-ublock-host'
 import { previewHttpUrlTarget } from './preview-url-target'
 import { FirstRunSetupResetError, runPrimaryBackendStartup } from './primary-backend-startup'
 import { joinPrimaryBoot, primaryBootRequest, primaryProfileRestorable } from './primary-boot-join'
@@ -10759,33 +10759,6 @@ function installPreviewGuestEscapeHatch() {
   })
 }
 
-/**
- * Give the preview pane's `<webview>` guests a preload and a file:// gate (preview-file-scope.ts) — and ONLY
- * those guests. The pane's webview is the one `webview` tag in the app and it always carries a preview-family
- * partition, so the partition is the ownership key: any future webview that does not opt into that partition
- * gets no preload at all, not even one it names itself; web security stays on for every guest.
- *
- * What a guest page may open (tabs, sign-in popups) and the click that has to be behind it live in
- * preview-guest-popups.ts (GHSA-9f4c-93c8-jc8g).
- */
-function installPreviewGuestPreload() {
-  app.on('web-contents-created', (_event, contents) => {
-    if (contents.getType() !== 'window') {
-      return
-    }
-
-    contents.on('will-attach-webview', (_attachEvent, webPreferences, params) => {
-      applyPreviewGuestAttachPrefs(webPreferences, params.partition, PREVIEW_GUEST_PRELOAD_PATH, p =>
-        installPreviewFileScope(session.fromPartition(p))
-      )
-    })
-    contents.on('did-attach-webview', (_attachEvent, guest) => {
-      installPreviewGuestPopups(guest, contents, { log: rememberLog, openExternal: openExternalUrl })
-      trackGuestFullscreen(guest, BrowserWindow.fromWebContents(contents))
-    })
-  })
-}
-
 // Every window we open starts with `show: false` so the renderer's first themed
 // paint lands before it appears, and `ready-to-show` is what reveals it.
 // Electron 40 can drop that event entirely (electron/electron#51972) on
@@ -15000,6 +14973,7 @@ app.on('will-quit', () => {
   closeGatewayTicketBridges()
   killTimedGitChildren()
   sshIsolatedKeepalives.stopAll()
+  previewUblockHost.dispose()
   destroyKeepaliveAgents()
   nativeNotifications.dispose()
   quitFinalization.arm()
@@ -15227,6 +15201,8 @@ ipcMain.on('hermes:devtools:disable-f12', (_event, on) => {
     rememberLog(`[disable-f12] write failed: ${errorMessage(error)}`)
   }
 })
+
+const previewUblockHost = createPreviewUblockHost({ log: rememberLog, openExternal: openExternalUrl })
 
 // Free-tier browser challenge: a hidden portal window (electron/challenge-window.ts).
 registerChallengeWindowIpc({
@@ -16235,8 +16211,20 @@ app.whenReady().then(async () => {
   }
 
   installPreviewGuestEscapeHatch()
-  installPreviewGuestPreload()
+  installPreviewGuestPreload({
+    log: rememberLog,
+    openExternal: openExternalUrl,
+    preloadPath: PREVIEW_GUEST_PRELOAD_PATH,
+    ublock: previewUblockHost
+  })
   watchHeldKeys(app)
+
+  // Before any window exists, so no Preview page loads unfiltered. After the call above: the smoke
+  // run attaches its own webviews.
+  if (!(await previewUblockHost.start())) {
+    return
+  }
+
   installPreviewPageZoom()
 
   ensureWslWindowsFonts()

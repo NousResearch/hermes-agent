@@ -19,6 +19,7 @@ import type { PreviewPermissionEvent } from '../electron/preview-guest-permissio
 import type { PreviewPrintNotice, PrintAsker } from '../electron/preview-guest-print'
 import type { PreviewSignInAnswer, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
 import type { PageIconEvent } from '../electron/preview-page-icon'
+import type { PreviewUblockState } from '../electron/preview-ublock'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
@@ -875,6 +876,16 @@ declare global {
           registryScoped?: boolean
         } | null
       ) => void
+      /** Electron only: the Webapp has no `<webview>` to filter. */
+      previewUblock?: {
+        getState: () => Promise<PreviewUblockState>
+        onState?: (callback: (state: PreviewUblockState) => void) => () => void
+        onBlockedRequestCount?: (
+          callback: (update: { blockedRequestCount: number; webContentsId: number }) => void
+        ) => () => void
+        openPopup?: (webContentsId: number) => Promise<{ ok: boolean; error?: string }>
+        setEnabled: (enabled: boolean) => Promise<PreviewUblockState>
+      }
       onClosePreviewRequested?: (callback: () => void) => () => void
       /** A page in the in-app Browser opened a new tab (electron/preview-guest-popups.ts). */
       onPreviewGuestOpenTab?: (callback: (request: { guestId: number; url: string }) => void) => () => void

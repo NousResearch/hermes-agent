@@ -44,6 +44,8 @@ export const NATIVE_CONTROL_OFFERED = {
   disableF12: nativeControl(() => Boolean(window.hermesDesktop?.setDisableF12)),
   /** The power-save blocker lives in the main process, likewise. */
   keepAwake: nativeControl(() => Boolean(window.hermesDesktop?.setKeepAwake)),
+  /** Content blocking runs in the main process; the Webapp has no `<webview>` to filter. */
+  previewUblock: () => Boolean(window.hermesDesktop?.previewUblock),
   /** The Marketplace is searched by the main process; the Webapp's bridge answers every query with nothing. */
   themeMarketplace: nativeControl(() => !isBrowserHostedDesktop())
 }
@@ -434,6 +436,15 @@ export const SETTINGS_MANIFEST = {
       copy: t => ({
         label: t.settings.config.alwaysExternalLinksTitle,
         description: t.settings.config.alwaysExternalLinksDesc
+      })
+    },
+    previewUblock: {
+      subpage: 'desktop',
+      keywords: ['ublock', 'ad', 'ads', 'adblock', 'ad blocker', 'tracker', 'content blocking', 'preview'],
+      available: NATIVE_CONTROL_OFFERED.previewUblock,
+      copy: t => ({
+        label: t.settings.config.previewUblockTitle,
+        description: t.settings.config.previewUblockDescription
       })
     },
     quickEntry: {

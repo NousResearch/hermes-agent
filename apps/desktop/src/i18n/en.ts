@@ -1327,6 +1327,24 @@ export const en: Translations = {
       invalidJson: 'Invalid config JSON',
       toolsetsWipeConfirm:
         'Remove all enabled toolsets? This disables memory, terminal, web search, delegation, and most other tools until you re-enable them.',
+      previewUblockTitle: 'Enable uBlock Origin Lite in Preview',
+      previewUblockDescription:
+        'Downloads uBlock Origin Lite from its official GitHub release, blocks ads and trackers only in Preview, and keeps it locally for later use.',
+      previewUblockDownloading: 'Downloading and enabling uBlock Origin Lite…',
+      previewUblockFailure: 'Could not update the Preview content-blocking setting.',
+      previewUblock: {
+        checkingCache: 'Checking cached release…',
+        downloading: 'Downloading uBlock Origin Lite…',
+        extracting: 'Extracting release…',
+        loading: 'Loading Preview extension…',
+        preparing: 'Preparing Electron compatibility…',
+        validating: 'Testing content blocking…',
+        verifying: 'Verifying official release…',
+        enabled: version => `Enabled · ${version}`,
+        transferred: amount => `${amount} transferred`,
+        downloadProgress: 'uBlock Origin Lite download progress',
+        retry: 'Retry'
+      },
       keepAwakeTitle: 'Keep computer awake',
       keepAwakeDesc:
         'Stop this machine from sleeping. "While working" holds it only while a turn is in flight, so overnight runs survive without pinning the laptop awake all week. The display can still dim.',

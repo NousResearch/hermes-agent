@@ -1178,6 +1178,24 @@ export const jaOverrides = {
       autosaveFailed: '自動保存に失敗しました',
       imported: '設定をインポートしました',
       invalidJson: '設定 JSON が無効です',
+      previewUblockTitle: 'Preview で uBlock Origin Lite を有効化',
+      previewUblockDescription:
+        '公式 GitHub リリースから uBlock Origin Lite をダウンロードし、Preview のみで広告とトラッカーをブロックします。ダウンロードは後で使えるようローカルに保持されます。',
+      previewUblockDownloading: 'uBlock Origin Lite をダウンロードして有効化しています…',
+      previewUblockFailure: 'Preview のコンテンツブロック設定を更新できませんでした。',
+      previewUblock: {
+        checkingCache: 'キャッシュ済みリリースを確認中…',
+        downloading: 'uBlock Origin Lite をダウンロード中…',
+        extracting: 'リリースを展開中…',
+        loading: 'Preview 拡張機能を読み込み中…',
+        preparing: 'Electron の互換性を準備中…',
+        validating: 'コンテンツブロックをテスト中…',
+        verifying: '公式リリースを検証中…',
+        enabled: version => '有効 · ' + version,
+        transferred: amount => amount + ' 転送済み',
+        downloadProgress: 'uBlock Origin Lite のダウンロード進捗',
+        retry: '再試行'
+      },
       keepAwakeTitle: 'コンピューターをスリープさせない',
       keepAwakeDesc:
         '本体のスリープを防ぎます。「実行中のみ」はターンの実行中だけ有効になるため、夜通しの実行を継続しつつ、ノートPCを一週間つけたままにはしません。画面は暗転できます。',

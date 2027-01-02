@@ -1475,6 +1475,24 @@ export const zhOverrides = {
       invalidJson: '配置 JSON 无效',
       toolsetsWipeConfirm:
         '确定移除所有已启用的工具集吗？这将禁用记忆、终端、网络搜索、委派以及大多数其他工具，直到你重新启用它们。',
+      previewUblockTitle: '在 Preview 中启用 uBlock Origin Lite',
+      previewUblockDescription:
+        '从官方 GitHub 发布下载 uBlock Origin Lite，仅在 Preview 中拦截广告和跟踪器，并将下载内容保留在本地供以后使用。',
+      previewUblockDownloading: '正在下载并启用 uBlock Origin Lite…',
+      previewUblockFailure: '无法更新 Preview 内容拦截设置。',
+      previewUblock: {
+        checkingCache: '正在检查缓存的版本…',
+        downloading: '正在下载 uBlock Origin Lite…',
+        extracting: '正在解压版本…',
+        loading: '正在加载 Preview 扩展…',
+        preparing: '正在准备 Electron 兼容性…',
+        validating: '正在测试内容拦截…',
+        verifying: '正在验证官方版本…',
+        enabled: version => '已启用 · ' + version,
+        transferred: amount => '已传输 ' + amount,
+        downloadProgress: 'uBlock Origin Lite 下载进度',
+        retry: '重试'
+      },
       keepAwakeTitle: '保持电脑唤醒',
       keepAwakeDesc:
         '阻止本机休眠。“运行期间”仅在有回合进行时生效，通宵运行得以继续，又不会让笔记本整周保持唤醒。屏幕仍可变暗。',

@@ -1760,6 +1760,24 @@ export const esOverrides = {
       invalidJson: 'JSON de configuración no válido',
       toolsetsWipeConfirm:
         '¿Quitar todos los conjuntos de herramientas activados? Esto desactiva la memoria, el terminal, la búsqueda web, la delegación y la mayoría de las demás herramientas hasta que los vuelvas a activar.',
+      previewUblockTitle: 'Activar uBlock Origin Lite en la vista previa',
+      previewUblockDescription:
+        'Descarga uBlock Origin Lite de su versión oficial en GitHub, bloquea anuncios y rastreadores solo en la vista previa y lo guarda localmente para usarlo después.',
+      previewUblockDownloading: 'Descargando y activando uBlock Origin Lite…',
+      previewUblockFailure: 'No se pudo actualizar el bloqueo de contenido de la vista previa.',
+      previewUblock: {
+        checkingCache: 'Comprobando la versión en caché…',
+        downloading: 'Descargando uBlock Origin Lite…',
+        extracting: 'Extrayendo la versión…',
+        loading: 'Cargando la extensión de vista previa…',
+        preparing: 'Preparando la compatibilidad con Electron…',
+        validating: 'Probando el bloqueo de contenido…',
+        verifying: 'Verificando la versión oficial…',
+        enabled: version => `Activado · ${version}`,
+        transferred: amount => `${amount} transferidos`,
+        downloadProgress: 'Progreso de descarga de uBlock Origin Lite',
+        retry: 'Reintentar'
+      },
       keepAwakeTitle: 'Mantener el equipo activo',
       keepAwakeDesc:
         'Impide que este equipo entre en reposo. «Mientras trabaja» solo se aplica mientras hay un turno en curso: las ejecuciones nocturnas continúan sin mantener el portátil despierto toda la semana. La pantalla puede seguir atenuándose.',

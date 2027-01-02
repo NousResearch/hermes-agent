@@ -1765,6 +1765,24 @@ export const frOverrides = {
       invalidJson: 'JSON de configuration invalide',
       toolsetsWipeConfirm:
         "Retirer tous les ensembles d'outils activés ? Cela désactive la mémoire, le terminal, la recherche web, la délégation et la plupart des autres outils jusqu'à leur réactivation.",
+      previewUblockTitle: 'Activer uBlock Origin Lite dans l’aperçu',
+      previewUblockDescription:
+        'Télécharge uBlock Origin Lite depuis sa version officielle sur GitHub, bloque les publicités et les traqueurs uniquement dans l’aperçu et le conserve localement pour plus tard.',
+      previewUblockDownloading: 'Téléchargement et activation d’uBlock Origin Lite…',
+      previewUblockFailure: 'Impossible de modifier le blocage de contenu de l’aperçu.',
+      previewUblock: {
+        checkingCache: 'Vérification de la version en cache…',
+        downloading: 'Téléchargement d’uBlock Origin Lite…',
+        extracting: 'Extraction de la version…',
+        loading: 'Chargement de l’extension d’aperçu…',
+        preparing: 'Préparation de la compatibilité Electron…',
+        validating: 'Test du blocage de contenu…',
+        verifying: 'Vérification de la version officielle…',
+        enabled: version => `Activé · ${version}`,
+        transferred: amount => `${amount} transférés`,
+        downloadProgress: 'Progression du téléchargement d’uBlock Origin Lite',
+        retry: 'Réessayer'
+      },
       keepAwakeTitle: "Garder l'ordinateur éveillé",
       keepAwakeDesc:
         "Empêcher cette machine de se mettre en veille. « Pendant le travail » ne s'applique que pendant qu'un tour est en cours : les exécutions nocturnes continuent sans garder le portable éveillé toute la semaine. L'écran peut toujours s'obscurcir.",

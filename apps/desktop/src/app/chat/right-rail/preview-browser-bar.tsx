@@ -43,9 +43,10 @@ import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 import { PreviewAddressField } from './preview-address-field'
 import { type BarCapture, PreviewCaptureButton } from './preview-capture-button'
 import { type PageZoom, PageZoomMenuRow } from './preview-page-zoom'
+import { PreviewUblockControls, type PreviewUblockControlsProps } from './preview-ublock-controls'
 import { PreviewVaultButton } from './preview-vault-picker'
 
-interface PreviewBrowserBarProps {
+interface PreviewBrowserBarProps extends PreviewUblockControlsProps {
   nativeControls?: boolean
   annotateMode?: boolean
   canGoBack: boolean
@@ -101,6 +102,7 @@ export function externalOpenerFor(url: string): (() => void) | undefined {
 
 export function PreviewBrowserBar({
   annotateMode = false,
+  blockedRequestCount = 0,
   canGoBack,
   canGoForward,
   capture,
@@ -110,6 +112,8 @@ export function PreviewBrowserBar({
   loadFailed = false,
   loading,
   nativeControls = true,
+  onOpenUblockDashboard,
+  onOpenUblockPopup,
   onBack,
   onClose,
   onFlushComments,
@@ -178,6 +182,12 @@ export function PreviewBrowserBar({
       />
       {/* In both shells: a page must not hold the camera or microphone without a sign and a way out. */}
       {capture ? <PreviewCaptureButton capture={capture} glyph={portal ? PortalBarGlyph : PaneStripGlyph} /> : null}
+      <PreviewUblockControls
+        blockedRequestCount={blockedRequestCount}
+        glyph={portal ? PortalBarGlyph : PaneStripGlyph}
+        onOpenUblockDashboard={onOpenUblockDashboard}
+        onOpenUblockPopup={onOpenUblockPopup}
+      />
       {portal ? (
         <PortalBrowserTrailingControls
           annotateMode={annotateMode}

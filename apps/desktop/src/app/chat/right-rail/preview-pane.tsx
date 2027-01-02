@@ -102,6 +102,7 @@ import { useKeptTabLocation } from './preview-tab-location'
 import { readPreviewView } from './preview-view'
 import { visitRecorder, watchVisitedPages } from './preview-visits'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
+import { usePreviewUblock } from './use-preview-ublock'
 
 type PreviewWebview = HTMLElement &
   PreviewNavigationSurface & {
@@ -258,6 +259,14 @@ function backOnEscape(event: React.KeyboardEvent<HTMLElement>, goBack: () => boo
 
   if (goBack()) {
     event.preventDefault()
+  }
+}
+
+function previewTargetKind({ dataUrl, kind, previewKind, renderMode, transient }: PreviewTarget) {
+  return {
+    isRemoteHtmlTarget: kind === 'file' && previewKind === 'html' && Boolean(dataUrl || transient),
+    // Artifacts have no URL to load — they render from the registry, never in a webview.
+    isWebPreview: kind !== 'artifact' && (kind === 'url' || (previewKind === 'html' && renderMode !== 'source'))
   }
 }
 
@@ -585,13 +594,11 @@ export function PreviewPane({
 
   const renderMode = target.renderMode
 
-  // Artifacts have no URL to load — they render from the registry, never in a
-  // webview.
-  const isWebPreview =
-    target.kind !== 'artifact' && (target.kind === 'url' || (target.previewKind === 'html' && renderMode !== 'source'))
+  const { isRemoteHtmlTarget, isWebPreview } = previewTargetKind(target)
 
-  const isRemoteHtmlTarget =
-    target.kind === 'file' && target.previewKind === 'html' && Boolean(target.dataUrl || target.transient)
+  const { followUblockGuest, ublockToolbarProps } = usePreviewUblock(
+    { failedToLoad: copy.failedToLoad, isWebPreview, setLoadError, setLoading, webviewRef }
+  )
 
   // Transient remote files have no inline data URL. The warning offers
   // Preview explicitly; selecting it must never navigate a native webview.
@@ -1430,6 +1437,7 @@ export function PreviewPane({
     webview.addEventListener('did-navigate-in-page', onNavigate)
     webview.addEventListener('did-start-loading', onStart)
     webview.addEventListener('did-stop-loading', onStop)
+    const unfollowUblockGuest = followUblockGuest(webview)
     // SPAs title themselves long after the load settles, and a route change
     // renames the page without navigating at all.
     webview.addEventListener('page-title-updated', notePage)
@@ -1466,13 +1474,14 @@ export function PreviewPane({
       webview.removeEventListener('did-navigate-in-page', onNavigate)
       webview.removeEventListener('did-start-loading', onStart)
       webview.removeEventListener('did-stop-loading', onStop)
+      unfollowUblockGuest()
       webview.removeEventListener('page-title-updated', notePage)
       webview.removeEventListener('dom-ready', noteGuestReady)
       webview.removeEventListener('did-attach', noteOffscreen)
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, menuFor, noteGuestReady, noteOffscreen, tabId, target.kind, watchCommands, watchLeave])
+  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, menuFor, noteGuestReady, followUblockGuest, noteOffscreen, tabId, target.kind, watchCommands, watchLeave])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,
@@ -1564,6 +1573,7 @@ export function PreviewPane({
           <PreviewBrowserToolbar
             {...pagePrompts.bar}
             annotateMode={annotate.mode}
+            {...ublockToolbarProps}
             canGoBack={history.back}
             canGoForward={history.forward}
             commentCount={annotate.stack.pins.length}

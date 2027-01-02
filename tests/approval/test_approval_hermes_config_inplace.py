@@ -367,6 +367,20 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     "find ~/.hermes -name '*.yaml' -exec sed -i 's/a/b/' {} +",
     "find ~/.hermes -iname '.ENV*' -exec sed -i 's/a/b/' {} +",
     "find ~/.hermes -name '*.md' -o -name config.yaml -exec sed -i 's/a/b/' {} +",
+    # A mid-word `)` is the word's own character, and the command around the editor still ends where
+    # the shell ends it: a group/substitution wrapper, and a `-name` whose value spells an action.
+    r"(sed -i s/\)/x/ ~/.hermes/config.yaml)",
+    r"cd ~/.hermes && (sed -i s/\)/x/ config.yaml)",
+    r"echo $(sed -i s/\)/x/ ~/.hermes/config.yaml)",
+    r"(xargs sed -i s/\)/x/ ~/.hermes/config.yaml)",
+    r"(busybox sed -i s/\)/x/ ~/.hermes/config.yaml)",
+    r"(ssh box sed -i s/\)/x/ ~/.hermes/config.yaml)",
+    "find ~/.hermes -exec echo -name \\; \\( -type f \\) -exec sed -i 's/a/b/' {} +",
+    # A test's own word is not an action (`-printf -exec`) and not a group (`-regex \(…\)`).
+    "find ~/.hermes -printf -exec -exec sed -i 's/a/b/' {} +",
+    "find ~/.hermes -fprintf /dev/null -exec -exec sed -i 's/a/b/' {} +",
+    "find ~/.hermes -regex \\(.*config\\.yaml\\) -exec sed -i 's/a/b/' {} +",
+    "find ~/.hermes -name \\(x\\) -o -name config.yaml -exec sed -i 's/a/b/' {} +",
 ])
 def test_an_editor_behind_a_launcher_is_read(command):
     assert _hit(command) == DESCRIPTION, command
@@ -415,6 +429,8 @@ def test_an_editor_behind_a_launcher_is_read(command):
     # The protected path belongs to a later command, and a substitution's closer ends this one.
     "echo $(xargs sed -i s/a/b/ README.md) && cat ~/.hermes/config.yaml",
     "diff <(xargs sed -i s/a/b/ README.md) <(cat ~/.hermes/config.yaml)",
+    # A `-name` written for an action's command is that command's argument, so its `;` ends the action.
+    "find ~/.hermes -exec echo -name ';'; find /tmp -exec sed -i 's/a/b/' {} +",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command
@@ -453,6 +469,16 @@ def test_benign_ssh_payloads_stay_clean(command):
 def test_the_text_fallback_reads_the_long_in_place_flag():
     """An unreadable payload is read as text, where `--in-place` counts as much as `-i`."""
     assert _hit("ssh 2>/dev/null box 'sed --in-place s/a/b/ ~/.hermes/config.yaml'") == DESCRIPTION
+
+
+@pytest.mark.parametrize("command", [
+    r"xargs sed -i s/\)/x/ ~/.hermes/config.yaml",
+    r"busybox sed -i s/\)/x/ ~/.hermes/config.yaml",
+    r"sed -i s/\)/x/ ~/.hermes/config.yaml",
+])
+def test_a_mid_word_paren_keeps_the_operand_of_its_command(command):
+    """The `)` a word reader ends a word at is the pattern's own, and the operand survives it."""
+    assert _hit(command) == DESCRIPTION, command
 
 
 def test_a_cp_around_an_edit_does_not_become_its_operand():

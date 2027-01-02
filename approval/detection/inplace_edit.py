@@ -425,9 +425,13 @@ def _find_actions(args: list[str]) -> list[tuple[list[str], list[str], bool]]:
     and a filter written after an action only narrows the actions that follow it."""
     actions: list[tuple[list[str], list[str], bool]] = []
     expression: list[str] = []
+    values_left = 0
     index = _find_expression_start(args)
     while index < len(args):
-        if args[index] in ("-exec", "-execdir"):
+        token = args[index]
+        is_value = values_left > 0  # `-printf -exec …`: that `-exec` is the test's own value
+        values_left = values_left - 1 if is_value else _find_value_arity(token)
+        if not is_value and token in ("-exec", "-execdir"):
             end = index + 1
             while end < len(args) and args[end] != ";" and not (args[end] == "+" and args[end - 1] == "{}"):
                 end += 1
@@ -461,12 +465,25 @@ def _find_target(expression: list[str], paths: list[str]) -> str | None:
     return None
 
 
+def _mid_word_paren(text: str, index: int, start: int) -> bool:
+    r"""Whether the `)` at *index* is a character of its word rather than a closer.
+
+    Normalization un-escapes the characters an argument carries (`sed -i s/\)/x/` reaches the walk as
+    `s/)/x/`), and a word continues past such a `)`. A quote after it is not a continuation: the `)"`
+    of `echo "$(cd ~/.hermes && sed -i … config.yaml)"` closes the substitution."""
+    return (index > start and not text[index - 1].isspace() and text[index - 1] not in ";|&(<"
+            and index + 1 < len(text) and not text[index + 1].isspace()
+            and text[index + 1] not in ";|&)>'\"")
+
+
 def _scope_closer(text: str, opener: int) -> int | None:
-    """Index of the `)` (or backtick) that closes the scope opened at *opener*, else ``None``.
+    r"""Index of the `)` (or backtick) that closes the scope opened at *opener*, else ``None``.
 
     The scan does not take a nested `$(` as one span: a raw-character depth count is what finds the
-    closer of the outer scope (`$( (a) && b )`), which a span-based reader cuts short."""
-    depth, backtick = 0, False
+    closer of the outer scope (`$( (a) && b )`), which a span-based reader cuts short. A `)` that its
+    word continues past (`(sed -i s/\)/x/ config.yaml)`) is kept as a *fallback*: the scope still ends
+    at the later `)` that closes it, and only a command with no other closer ends at the word's own."""
+    depth, backtick, fallback = 0, False, None
     for kind, index, _next_index, quote in _scan_shell(text, opener, comments=True):
         if kind != "char" or quote is not None:
             continue
@@ -474,15 +491,22 @@ def _scope_closer(text: str, opener: int) -> int | None:
         if backtick:
             if char == "`":
                 return index
-        elif char == "`" and index == opener:
+            continue
+        if char == "`" and index == opener:
             backtick = True
-        elif char == "(":
+            continue
+        if char == "(":
             depth += 1
-        elif char == ")" and depth:
-            depth -= 1
-            if depth == 0 and index > opener:
-                return index
-    return None
+            continue
+        if char != ")" or not depth:
+            continue
+        if depth == 1 and fallback is None and _mid_word_paren(text, index, opener):
+            fallback = index
+            continue
+        depth -= 1
+        if depth == 0 and index > opener:
+            return index
+    return fallback
 
 
 def _scope_cap(
@@ -518,9 +542,7 @@ def _segment(text: str, start: int, cap: int | None = None) -> str:
             redirect_end = next_index
             continue
         if char in ")`":
-            if char == ")" and index > start and not text[index - 1].isspace() \
-                    and text[index - 1] not in ";|&(<" and next_index < len(text) \
-                    and not text[next_index].isspace() and text[next_index] not in ";|&)>'\"":
+            if char == ")" and _mid_word_paren(text, index, start):
                 continue  # a word continues past it: this `)` is the word's own character
             end = index
             break
@@ -533,6 +555,40 @@ def _segment(text: str, start: int, cap: int | None = None) -> str:
             break
         redirect_end = -1
     return text[start:end].strip()
+
+
+def _launcher_words(segment: str) -> list[str]:
+    r"""The words of a bounded launcher segment, with redirects stripped and a mid-word `)` kept.
+
+    `shell_commands._words` reads the same words but ends one at an unquoted `)`, which normalization
+    un-escapes inside an argument (`xargs sed -i s/\)/x/ ~/.hermes/config.yaml` reaches the walk as
+    `s/)/x/`, where that `)` belongs to the pattern). The segment already ended at every `)` that
+    closes something, so the ones left are masked before the reader sees them."""
+    from approval.detection.shell_commands import _words
+
+    masked = "".join("_" if char == ")" and _mid_word_paren(segment, index, 0) else char
+                     for index, char in enumerate(segment))
+    return _words(masked, 0)
+
+
+def _value_word(text: str, pos: int) -> tuple[str, int]:
+    r"""The word a `find` test takes at *pos*, read through the `(`/`)` characters it may carry.
+
+    `find ~/.hermes -regex \(.*config\.yaml\) -exec …` un-escapes the pattern's parentheses, and the
+    shell word reader ends a word at each of them, so the pieces are joined until whitespace."""
+    from approval.detection.patterns import _read_shell_word
+    from approval.detection.shell_commands import unquoted
+
+    pieces: list[str] = []
+    while pos < len(text) and not text[pos].isspace() and text[pos] not in "\n;&|":
+        word_start, word_end, word = _read_shell_word(text, pos)
+        if word_start == word_end:  # a `(`/`)` the reader has no word for: it is part of this value
+            pieces.append(text[pos])
+            pos += 1
+            continue
+        pieces.append(word)
+        pos = word_end
+    return unquoted("".join(pieces)), pos
 
 
 def _find_words(text: str, start: int) -> list[str]:
@@ -560,9 +616,16 @@ def _find_words(text: str, start: int) -> list[str]:
         if char == "#" and _is_shell_comment_start(text, pos):
             break  # a comment runs to the end of its line: it is not one of find's words
         if values_left > 0 and not in_action and char in "(),":
-            words.append(char)  # a value of the test before it (`-name )`), not an operator
+            # A value of the test before it (`-name )` / `-regex (.*config.yaml)`), not an operator: a
+            # standalone parenthesis, or one that starts a longer value word.
+            if pos + 1 >= len(text) or text[pos + 1].isspace() or text[pos + 1] in "\n;&|)":
+                words.append(char)
+                values_left -= 1
+                pos += 1
+                continue
+            value, pos = _value_word(text, pos)
+            words.append(value)
             values_left -= 1
-            pos += 1
             continue
         if char in "()":
             # The normalized text leaves `\(`/`\)` bare, and the word reader drops a bare `(`: the
@@ -588,8 +651,8 @@ def _find_words(text: str, start: int) -> list[str]:
             pos += 1
             continue
         token = unquoted(word)
-        is_value = values_left > 0  # a word a test before it takes: its value, whatever it spells
-        values_left = values_left - 1 if is_value else _find_value_arity(token)
+        is_value = not in_action and values_left > 0  # a test's own word, whatever it spells
+        values_left = (values_left - 1 if is_value else _find_value_arity(token)) if not in_action else 0
         words.append(token)
         if not is_value:
             if not in_action and token in ("(", ")"):  # a quoted group is still a group of the expression
@@ -771,7 +834,6 @@ class InPlaceHermesEditMatcher:
             _iter_shell_command_word_spans, _shell_command_segment, _shell_segment_tokens,
         )
         from approval.detection.self_repo_guard import _scope_keys
-        from approval.detection.shell_commands import _words
 
         spans = sorted(_iter_shell_command_word_spans(text))
         # Each word's own enclosing `(`/`$(`/backtick: an assignment or an option value before it
@@ -817,7 +879,7 @@ class InPlaceHermesEditMatcher:
             if name == "find":
                 tokens = _find_words(text, word_start)
             elif name in _LAUNCHERS:
-                tokens = _words(segment, 0)
+                tokens = _launcher_words(segment)
             else:
                 tokens = _shell_segment_tokens(segment, 0)
             if tokens is None:  # quoting the tokenizer cannot read: fall back to the path text

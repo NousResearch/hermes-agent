@@ -19,7 +19,7 @@ Query and edit a SiYuan knowledge base via its API.
 | Version | `1.0.0` |
 | Author | FEUAZUR |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `SiYuan`, `Notes`, `Knowledge Base`, `PKM`, `API` |
 | Related skills | [`obsidian`](../../bundled/note-taking/note-taking-obsidian.md) |
 

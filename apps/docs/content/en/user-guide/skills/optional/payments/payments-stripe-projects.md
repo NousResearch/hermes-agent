@@ -19,7 +19,7 @@ Provision SaaS services + sync creds via Stripe Projects.
 | Version | `0.1.0` |
 | Author | Teknium (teknium1), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `Payments`, `Stripe`, `Projects`, `Provisioning`, `Infrastructure` |
 | Related skills | [`stripe-link-cli`](../../optional/payments/payments-stripe-link-cli.md) |
 

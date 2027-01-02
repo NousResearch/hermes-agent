@@ -19,7 +19,7 @@ Roleplay a hostile user to find and triage UX pain points.
 | Version | `1.0.0` |
 | Author | Omni @ Comelse |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `qa`, `ux`, `testing`, `adversarial`, `dogfood`, `personas`, `user-testing` |
 | Related skills | [`dogfood`](../../bundled/software-development/software-development-dogfood.md) |
 

@@ -20,7 +20,7 @@ Reference-free preference alignment, simpler than DPO.
 | Author | Orchestra Research |
 | License | MIT |
 | Dependencies | `torch`, `transformers`, `datasets`, `trl`, `accelerate` |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Post-Training`, `SimPO`, `Preference Optimization`, `Alignment`, `DPO Alternative`, `Reference-Free`, `LLM Alignment`, `Efficient Training` |
 
 ## Reference: full SKILL.md

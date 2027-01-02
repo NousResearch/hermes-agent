@@ -19,7 +19,7 @@ Rewrite text to ASD-STE100 Simplified Technical English.
 | Version | `1.2.0` |
 | Author | AminBlg (https://github.com/AminBlg/SimpleEnglish), ported by Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `writing`, `documentation`, `ste`, `asd-ste100`, `technical-writing`, `editing`, `anti-ai-slop` |
 | Related skills | [`humanizer`](../../bundled/creative/creative-humanizer.md) |
 

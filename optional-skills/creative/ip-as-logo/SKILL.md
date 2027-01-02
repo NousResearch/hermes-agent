@@ -4,7 +4,7 @@ description: "Design minimal cute IP mascot marks readable at 32px."
 version: 1.0.0
 author: s1dashu (https://github.com/s1dashu, upstream s1dashu/ip-as-logo-skill), ported by Hermes Agent
 license: MIT
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 metadata:
   hermes:
     tags: [logo, mascot, branding, ip-character, image-generation, creative]

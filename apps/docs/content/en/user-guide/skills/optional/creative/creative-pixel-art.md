@@ -19,7 +19,7 @@ Pixel art w/ era palettes (NES, Game Boy, PICO-8).
 | Version | `2.0.0` |
 | Author | dodo-reach |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `creative`, `pixel-art`, `arcade`, `snes`, `nes`, `gameboy`, `retro`, `image`, `video` |
 
 ## Reference: full SKILL.md

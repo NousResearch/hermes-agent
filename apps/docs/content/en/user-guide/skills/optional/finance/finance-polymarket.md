@@ -19,7 +19,7 @@ Query Polymarket: markets, prices, orderbooks, history.
 | Version | `1.0.0` |
 | Author | Hermes Agent + Teknium |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 
 ## Reference: full SKILL.md
 

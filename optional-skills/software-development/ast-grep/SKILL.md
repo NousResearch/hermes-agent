@@ -4,7 +4,7 @@ description: "AST-aware structural code search and rewrite via ast-grep."
 version: 1.0.0
 author: Yeongyu Kim (code-yeongyu), adapted by Hermes Agent
 license: MIT
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 metadata:
   hermes:
     tags: [ast, codemod, refactoring, structural-search, code-search, rewrite, tree-sitter]

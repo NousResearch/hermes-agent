@@ -19,7 +19,7 @@ Monitor blogs and RSS/Atom feeds via blogwatcher-cli tool.
 | Version | `2.0.0` |
 | Author | JulienTant (fork of Hyaxia/blogwatcher) |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `RSS`, `Blogs`, `Feed-Reader`, `Monitoring` |
 
 ## Reference: full SKILL.md

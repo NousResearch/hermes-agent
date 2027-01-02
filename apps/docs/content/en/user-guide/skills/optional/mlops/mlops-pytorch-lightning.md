@@ -20,7 +20,7 @@ Clean training loops with built-in distributed support.
 | Author | Orchestra Research |
 | License | MIT |
 | Dependencies | `lightning`, `torch`, `transformers` |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `PyTorch Lightning`, `Training Framework`, `Distributed Training`, `DDP`, `FSDP`, `DeepSpeed`, `High-Level API`, `Callbacks`, `Best Practices`, `Scalable` |
 
 ## Reference: full SKILL.md

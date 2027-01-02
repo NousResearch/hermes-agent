@@ -19,7 +19,7 @@ Generate a bash wizard guiding a human through manual setup.
 | Version | `1.0.0` |
 | Author | Matt Pocock (mattpocock/skills, wizard) + Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `wizard`, `setup`, `onboarding`, `credentials`, `secrets`, `migration`, `bash`, `human-in-the-loop` |
 
 ## Reference: full SKILL.md

@@ -19,7 +19,7 @@ Drug discovery: ChEMBL search, drug-likeness, interactions.
 | Version | `1.0.0` |
 | Author | bennytimz |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `science`, `chemistry`, `pharmacology`, `research`, `health` |
 
 ## Reference: full SKILL.md

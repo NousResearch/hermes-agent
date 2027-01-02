@@ -19,7 +19,7 @@ Control Philips Hue lights, scenes, rooms via OpenHue CLI.
 | Version | `1.0.1` |
 | Author | community |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Smart-Home`, `Hue`, `Lights`, `IoT`, `Automation` |
 
 ## Reference: full SKILL.md

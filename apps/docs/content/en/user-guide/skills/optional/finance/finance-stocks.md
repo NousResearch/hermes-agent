@@ -19,7 +19,7 @@ Stock quotes, history, search, compare, crypto via Yahoo.
 | Version | `0.1.0` |
 | Author | Mibay (Mibayy), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Stocks`, `Finance`, `Market`, `Crypto`, `Investing` |
 | Related skills | [`dcf-model`](../../optional/finance/finance-dcf-model.md), [`comps-analysis`](../../optional/finance/finance-comps-analysis.md), [`lbo-model`](../../optional/finance/finance-lbo-model.md) |
 

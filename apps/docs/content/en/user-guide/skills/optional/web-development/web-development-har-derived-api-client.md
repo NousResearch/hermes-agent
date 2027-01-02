@@ -19,7 +19,7 @@ Record a site's XHR into a HAR, derive an HTTP client.
 | Version | `0.1.0` |
 | Author | Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Browser`, `HAR`, `API`, `Reverse-Engineering`, `Playwright` |
 
 ## Reference: full SKILL.md

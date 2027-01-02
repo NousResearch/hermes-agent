@@ -4,7 +4,7 @@ description: Deploy a Worker live, no account, via wrangler --temporary.
 version: 1.0.0
 author: Hermes Agent
 license: MIT
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 metadata:
   hermes:
     tags: [cloudflare, workers, wrangler, deploy, temporary, agent, serverless, web-development]

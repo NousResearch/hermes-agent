@@ -19,7 +19,7 @@ Fetch Canvas LMS courses and assignments via API token.
 | Version | `1.0.0` |
 | Author | community |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Canvas`, `LMS`, `Education`, `Courses`, `Assignments` |
 
 ## Reference: full SKILL.md

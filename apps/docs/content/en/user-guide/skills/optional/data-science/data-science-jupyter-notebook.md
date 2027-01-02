@@ -19,7 +19,7 @@ Iterative Python via live Jupyter kernel (hamelnb).
 | Version | `1.0.0` |
 | Author | Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `jupyter`, `notebook`, `repl`, `data-science`, `exploration`, `iterative` |
 
 ## Reference: full SKILL.md

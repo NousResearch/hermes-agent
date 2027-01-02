@@ -19,7 +19,7 @@ Shop catalog search, checkout, order tracking, returns.
 | Version | `1.0.1` |
 | Author | Joe Rinaldi Johnson (joerj123), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Shopping`, `E-commerce`, `Shop`, `Products`, `Orders`, `Returns`, `Checkout`, `Reorder` |
 | Related skills | [`maps`](../../bundled/productivity/productivity-maps.md) |
 

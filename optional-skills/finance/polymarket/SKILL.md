@@ -5,7 +5,7 @@ version: 1.0.0
 author: Hermes Agent + Teknium
 license: MIT
 tags: [polymarket, prediction-markets, market-data, trading]
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 ---
 
 # Polymarket — Prediction Market Data

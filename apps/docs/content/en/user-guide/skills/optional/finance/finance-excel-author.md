@@ -19,7 +19,7 @@ Build auditable financial workbooks headless via openpyxl.
 | Version | `1.0.0` |
 | Author | Anthropic (adapted by Nous Research) |
 | License | Apache-2.0 |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `excel`, `openpyxl`, `finance`, `spreadsheet`, `modeling` |
 | Related skills | [`microsoft-office`](../../bundled/productivity/productivity-microsoft-office.md), [`pptx-author`](../../optional/finance/finance-pptx-author.md), [`dcf-model`](../../optional/finance/finance-dcf-model.md), [`comps-analysis`](../../optional/finance/finance-comps-analysis.md), [`lbo-model`](../../optional/finance/finance-lbo-model.md), [`3-statement-model`](../../optional/finance/finance-3-statement-model.md) |
 

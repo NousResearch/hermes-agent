@@ -19,7 +19,7 @@ Article illustrations: type × style × palette consistency.
 | Version | `1.57.0` |
 | Author | 宝玉 (JimLiu) |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `article-illustration`, `creative`, `image-generation` |
 
 ## Reference: full SKILL.md

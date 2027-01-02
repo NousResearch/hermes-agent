@@ -5,7 +5,7 @@ version: 1.0.0
 author: Teknium (teknium1), Hermes Agent
 license: MIT
 tags: [minecraft, gaming, server, neoforge, forge, modpack]
-platforms: [linux, macos]
+platforms: [linux, macos, freebsd]
 ---
 
 # Minecraft Modpack Server Setup

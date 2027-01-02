@@ -19,7 +19,7 @@ Publish sites to &#123;slug&#125;.here.now and store files in Drives.
 | Version | `1.15.3` |
 | Author | here.now |
 | License | MIT |
-| Platforms | macos, linux |
+| Platforms | macos, linux, freebsd |
 | Tags | `here.now`, `herenow`, `publish`, `deploy`, `hosting`, `static-site`, `web`, `share`, `URL`, `drive`, `storage` |
 
 ## Reference: full SKILL.md

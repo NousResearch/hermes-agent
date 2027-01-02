@@ -19,7 +19,7 @@ Present property and rental listings as desktop cards.
 | Version | `0.1.0` |
 | Author | Teknium (teknium1), Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `property`, `rental`, `real-estate`, `listings`, `desktop`, `cards` |
 
 ## Reference: full SKILL.md

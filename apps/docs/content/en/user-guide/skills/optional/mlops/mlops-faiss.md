@@ -20,7 +20,7 @@ Fast vector similarity search at billion scale.
 | Author | Orchestra Research |
 | License | MIT |
 | Dependencies | `faiss-cpu`, `faiss-gpu`, `numpy` |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `RAG`, `FAISS`, `Similarity Search`, `Vector Search`, `Facebook AI`, `GPU Acceleration`, `Billion-Scale`, `K-NN`, `HNSW`, `High Performance`, `Large Scale` |
 
 ## Reference: full SKILL.md

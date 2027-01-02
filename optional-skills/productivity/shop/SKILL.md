@@ -4,7 +4,7 @@ description: "Shop catalog search, checkout, order tracking, returns."
 version: 1.0.1
 author: Joe Rinaldi Johnson (joerj123), Hermes Agent
 license: MIT
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 prerequisites:
   commands: [curl, node]
 metadata:

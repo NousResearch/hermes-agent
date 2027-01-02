@@ -209,13 +209,19 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     return frontmatter, body
 
 
-def skill_matches_platform_list(platforms: Any) -> bool:
-    """Return True when *platforms* is compatible with the current OS."""
+def skill_matches_platform_list(
+    platforms: Any, *, current_platform: str | None = None
+) -> bool:
+    """Return True when *platforms* is compatible with the current OS.
+
+    ``current_platform`` defaults to ``sys.platform`` and can be supplied as
+    data by platform-independent callers and tests.
+    """
     if not platforms:
         return True
     if not isinstance(platforms, list):
         platforms = [platforms]
-    current = sys.platform
+    current = sys.platform if current_platform is None else current_platform
     for platform in platforms:
         normalized = str(platform).lower().strip()
         mapped = PLATFORM_MAP.get(normalized, normalized)
@@ -224,9 +230,13 @@ def skill_matches_platform_list(platforms: Any) -> bool:
     return False
 
 
-def skill_matches_platform(frontmatter: dict[str, Any]) -> bool:
+def skill_matches_platform(
+    frontmatter: dict[str, Any], *, current_platform: str | None = None
+) -> bool:
     """True when the skill's ``platforms:`` list (absent = all) matches this OS."""
-    return skill_matches_platform_list(frontmatter.get("platforms"))
+    return skill_matches_platform_list(
+        frontmatter.get("platforms"), current_platform=current_platform
+    )
 
 
 # An ``environments:`` tag is a *relevance* gate for offer surfaces (index,

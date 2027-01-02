@@ -4,7 +4,7 @@ description: "Build explorable isometric architecture atlases as HTML."
 version: 1.0.0
 author: Harshyt Goel (adapted by Nous Research)
 license: MIT
-platforms: [linux, macos]
+platforms: [linux, macos, freebsd]
 metadata:
   hermes:
     tags: [architecture, diagrams, isometric, documentation]

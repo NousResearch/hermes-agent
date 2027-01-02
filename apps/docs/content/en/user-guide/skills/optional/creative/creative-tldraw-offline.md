@@ -19,7 +19,7 @@ Drive and script tldraw offline canvases with an agent.
 | Version | `1.0.0` |
 | Author | Teknium + Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `tldraw`, `canvas`, `whiteboard`, `document-script`, `diagramming` |
 
 ## Reference: full SKILL.md

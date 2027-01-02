@@ -19,7 +19,7 @@ Premium scroll-driven landing pages; scroll = timeline.
 | Version | `1.0.0` |
 | Author | nateherkai (upstream scroll-craft), ported by Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `web-development`, `landing-page`, `scrollytelling`, `animation`, `design`, `frontend` |
 
 ## Reference: full SKILL.md

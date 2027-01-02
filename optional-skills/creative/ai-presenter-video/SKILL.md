@@ -4,7 +4,7 @@ description: "Make a verified AI presenter video from script + image."
 version: 1.0.0
 author: cclank (https://github.com/cclank/lanshu-create-ai-presenter-video), ported by Hermes Agent
 license: MIT
-platforms: [linux, macos]
+platforms: [linux, macos, freebsd]
 required_commands: [ffmpeg, ffprobe, python3]
 metadata:
   hermes:

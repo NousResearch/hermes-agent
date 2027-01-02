@@ -19,7 +19,7 @@ Query Solana wallets, tokens, txs, and NFTs in USD.
 | Version | `0.2.0` |
 | Author | Deniz Alagoz (gizdusum), enhanced by Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Solana`, `Blockchain`, `Crypto`, `Web3`, `RPC`, `DeFi`, `NFT` |
 
 ## Reference: full SKILL.md

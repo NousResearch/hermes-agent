@@ -19,7 +19,7 @@ Generate flat, minimal educational SVG visuals as HTML.
 | Version | `0.1.0` |
 | Author | v1k22 (original PR), ported into hermes-agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `diagrams`, `svg`, `visualization`, `education`, `physics`, `chemistry`, `engineering` |
 | Related skills | [`architecture-diagram`](../../bundled/creative/creative-architecture-diagram.md), [`excalidraw`](../../optional/creative/creative-excalidraw.md) |
 

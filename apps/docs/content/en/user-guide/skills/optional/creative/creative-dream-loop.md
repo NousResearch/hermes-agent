@@ -19,7 +19,7 @@ Build stunning 3D scenes via a concept-art fidelity loop.
 | Version | `1.0.0` |
 | Author | Anshu Chimala (adapted by Nous Research) |
 | License | MIT |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `3d`, `games`, `webgl`, `threejs`, `image-generation`, `visual-fidelity`, `creative` |
 | Related skills | [`p5js`](../../bundled/creative/creative-p5js.md), [`claude-design`](../../bundled/creative/creative-claude-design.md), [`manim-video`](../../bundled/creative/creative-manim-video.md) |
 

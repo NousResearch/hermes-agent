@@ -4,7 +4,7 @@ description: Provision SaaS services + sync creds via Stripe Projects.
 version: 0.1.0
 author: Teknium (teknium1), Hermes Agent
 license: MIT
-platforms: [linux, macos]
+platforms: [linux, macos, freebsd]
 metadata:
   hermes:
     tags: [Payments, Stripe, Projects, Provisioning, Infrastructure]

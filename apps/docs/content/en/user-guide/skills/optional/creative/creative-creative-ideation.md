@@ -19,7 +19,7 @@ Generate ideas via named methods from creative practice.
 | Version | `2.1.0` |
 | Author | SHL0MS |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Creative`, `Ideation`, `Brainstorming`, `Methods`, `Inspiration` |
 
 ## Reference: full SKILL.md

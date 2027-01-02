@@ -4,7 +4,7 @@ description: "p5.js sketches: gen art, shaders, interactive, 3D."
 version: 1.0.0
 author: SHL0MS, Hermes Agent
 license: MIT
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 metadata:
   hermes:
     tags: [creative-coding, generative-art, p5js, canvas, interactive, visualization, webgl, shaders, animation]

@@ -19,7 +19,7 @@ Agent-native web search, deep research, and enrichment.
 | Version | `1.2.0` |
 | Author | Hermes Agent |
 | License | MIT |
-| Platforms | linux, macos, windows |
+| Platforms | linux, macos, windows, freebsd |
 | Tags | `Research`, `Web`, `Search`, `Deep-Research`, `Enrichment`, `CLI` |
 | Related skills | [`mcporter`](../../optional/mcp/mcp-mcporter.md) |
 

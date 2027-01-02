@@ -4,7 +4,7 @@ description: Hybrid local search over notes, docs, and transcripts.
 version: 1.0.0
 author: Hermes Agent + Teknium
 license: MIT
-platforms: [macos, linux]
+platforms: [macos, linux, freebsd]
 metadata:
   hermes:
     tags: [Search, Knowledge-Base, RAG, Notes, MCP, Local-AI]

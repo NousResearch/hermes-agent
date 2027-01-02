@@ -4,7 +4,7 @@ description: Record a site's XHR into a HAR, derive an HTTP client.
 version: 0.1.0
 author: Hermes Agent
 license: MIT
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 metadata:
   hermes:
     tags: [Browser, HAR, API, Reverse-Engineering, Playwright]

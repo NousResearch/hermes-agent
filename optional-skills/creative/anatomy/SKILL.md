@@ -4,7 +4,7 @@ description: Explain an idea as an interactive isometric machine figure.
 version: 1.0.0
 author: Ryan (wheresryan22), ported to Hermes by Nous Research
 license: MIT
-platforms: [linux, macos, windows]
+platforms: [linux, macos, windows, freebsd]
 metadata:
   hermes:
     tags: [isometric, svg, webgl, 3d, diagram, explainer, illustration, docs, html, react]

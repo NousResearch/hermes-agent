@@ -20,7 +20,7 @@ Speed up long-sequence transformer training and inference.
 | Author | Orchestra Research |
 | License | MIT |
 | Dependencies | `flash-attn`, `torch`, `transformers` |
-| Platforms | linux, macos |
+| Platforms | linux, macos, freebsd |
 | Tags | `Optimization`, `Flash Attention`, `Attention Optimization`, `Memory Efficiency`, `Speed Optimization`, `Long Context`, `PyTorch`, `SDPA`, `H100`, `FP8`, `Transformers` |
 
 ## Reference: full SKILL.md

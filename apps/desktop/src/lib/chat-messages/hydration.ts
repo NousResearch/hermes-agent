@@ -37,6 +37,7 @@ import {
   isTurnPrompt,
   storedToolMessagePart,
   toolPartFromStoredCall,
+  toolPartsFromStoredCalls,
   withUniqueToolCallIds
 } from './tool-parts'
 import type { ChatMessage, ChatMessagePart } from './types'
@@ -1024,12 +1025,8 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       )
     }
 
-    if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
-      parts.push(
-        ...message.tool_calls.map((call, callIndex) =>
-          toolPartFromStoredCall(call, callIndex, message.timestamp, message.tool_call_labels)
-        )
-      )
+    if (message.role === 'assistant') {
+      parts.push(...toolPartsFromStoredCalls(message))
     }
 
     // A hidden row draws nothing — including the reasoning and tool calls stored

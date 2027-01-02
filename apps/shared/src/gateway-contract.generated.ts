@@ -7113,6 +7113,7 @@ export interface AgentPrintPayload {
 /** ``tool_progress._on_tool_start`` (+ ``agent_callbacks._mirror_subagent_to_child`` rows with ``preview`` and empty ``args``). ``todos``/``revision`` are NOT set by the emitter; kept optional because tool.start rows may pass through connector redaction unchanged. */
 export interface ToolStartPayload {
   tool_id: string
+  tool_call_uid?: string | null
   name: string
   context?: string | null
   args?: Record<string, unknown> | null
@@ -7123,6 +7124,7 @@ export interface ToolStartPayload {
 /** ``tool_progress._on_tool_complete``; ``todos``/``revision`` merged in for the todo tools. */
 export interface ToolCompletePayload {
   tool_id: string
+  tool_call_uid?: string | null
   name: string
   args?: Record<string, unknown> | null
   duration_s?: number | null

@@ -924,6 +924,8 @@ export interface SessionMessage {
   text?: unknown
   timestamp?: number
   tool_call_id?: null | string
+  tool_call_uid?: null | string
+  tool_call_uids?: unknown
   tool_calls?: unknown
   tool_name?: string
 }

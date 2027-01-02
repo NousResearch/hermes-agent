@@ -54,6 +54,15 @@ def test_worker_tool_frames_publish_the_in_process_payload(tmp_path):
         assert observed == [('start', ('call-1', 'terminal', args)), ('complete', ('call-1', 'terminal', args, result))]
         # Progress-only observers (the session chat stream) can pair parallel same-name calls by id.
         assert progress == [('tool.started', 'call-1'), ('tool.completed', 'call-1')]
+
+        from agent.tool_attempts import record_tool_attempts
+        request = {'tool_calls': [{'id': 'call-1'}], '_tool_call_uids': {'call-1': 'occurrence-2'}}
+        with record_tool_attempts(SimpleNamespace(session_id='s'), request):
+            with_uid = _wire({'type': 'tool.complete', **tool_frame('call-1', 'terminal', args, result)})
+        assert publish_worker_tool_event(authority, 's', row['generation'], with_uid)
+        assert frames[-1]['params']['payload']['tool_call_uid'] == 'occurrence-2'
+        assert not publish_worker_tool_event(authority, 's', row['generation'], {**with_uid, 'tool_call_uid': 1})
+
         # Anything else (the retired id/name-only shape included) is not a tool frame.
         assert not publish_worker_tool_event(authority, 's', row['generation'],
                                              {'type': 'tool.start', 'tool_call_id': 'x', 'name': 'terminal'})

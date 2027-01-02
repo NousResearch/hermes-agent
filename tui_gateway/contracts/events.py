@@ -496,6 +496,7 @@ class ToolStartPayload(Payload):
     because tool.start rows may pass through connector redaction unchanged."""
 
     tool_id: str
+    tool_call_uid: str | None = None
     name: str
     context: str | None = None
     args: dict[str, JsonValue] | None = None
@@ -511,6 +512,7 @@ class ToolCompletePayload(Payload):
     """``tool_progress._on_tool_complete``; ``todos``/``revision`` merged in for the todo tools."""
 
     tool_id: str
+    tool_call_uid: str | None = None
     name: str
     args: dict[str, JsonValue] | None = None  # mirrored child rows / room relays omit it
     duration_s: float | None = None

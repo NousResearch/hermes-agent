@@ -4,8 +4,10 @@ import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
 import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import { sealAcceptedCorrection } from '@/app/session/hooks/use-prompt-actions/rewind'
 import { type ChatMessage, toChatMessages, upsertToolPart } from '@/lib/chat-messages'
+import { isRedeliveredToolEvent, toolEventOwnerMessageId } from '@/lib/chat-messages/tool-parts'
 import type { SessionMessage } from '@/types/hermes'
 
+import { chatPartsEquivalent } from './message-equivalence'
 import { reconcileAuthoritativeChatMessages } from './resume-reconcile'
 import { withoutStoredLiveSteps } from './stored-live-steps'
 import { overlayConcurrentMessageChanges } from './utils'
@@ -184,6 +186,58 @@ it('keeps an ambiguous result live when two stored calls have the same id and ar
   const results = shown.flatMap(message => message.parts.flatMap(part => part.type === 'tool-call' ? [part.result] : []))
 
   expect(results).toEqual([undefined, undefined, 'ok'])
+})
+
+it('keeps a later result separate when the page only has an older occurrence of the same call', () => {
+  const older = { ...step(2, 't1', 'make test'), tool_call_uids: JSON.stringify({ t1: 'first-call' }) }
+  const later = { ...step(4, 't1', 'make test'), tool_call_uids: JSON.stringify({ t1: 'second-call' }) }
+  const completion = { ...call('t1', 'make test'), tool_call_uid: 'second-call', result: 'ok' }
+  const stale = toChatMessages([prompt, older])
+  expect(toolEventOwnerMessageId(stale, completion, 'complete', true)).toBeNull()
+  const completedFirst = [...stale, reply(upsertToolPart([], { ...completion, tool_call_uid: 'first-call' }, 'complete'))]
+  expect(isRedeliveredToolEvent(completedFirst, completion, 'complete')).toBe(false)
+  expect(isRedeliveredToolEvent(completedFirst, { ...completion, tool_call_uid: 'first-call' }, 'complete')).toBe(true)
+
+  const live = reply(upsertToolPart([], completion, 'complete'))
+  const shown = withoutStoredLiveSteps([...stale, live], [stale[0], live])
+
+  expect(shown[1].parts.find(part => part.type === 'tool-call')?.result).toBeUndefined()
+  expect(shown.at(-1)).toBe(live)
+
+  const refreshed = toChatMessages([prompt, older, later])
+  const reconciled = withoutStoredLiveSteps([...refreshed, live], [refreshed[0], live])
+  expect(reconciled.flatMap(message => message.parts.flatMap(part => part.type === 'tool-call' ? [part.result] : [])))
+    .toEqual([undefined, 'ok'])
+})
+
+it('hydrates a stored result onto the call with the same occurrence UID', () => {
+  const args = 'make test'
+  const first = { ...step(2, 't1', args), tool_call_uids: JSON.stringify({ t1: 'first-call' }) }
+  const second = { ...step(4, 't1', args), tool_call_uids: JSON.stringify({ t1: 'second-call' }) }
+  const result = { ...saved(5, 't1'), tool_call_uid: 'second-call' }
+  const calls = toChatMessages([prompt, first, second, result]).flatMap(message => message.parts)
+    .filter(part => part.type === 'tool-call')
+
+  expect(calls.map(part => [part.toolCallUid, part.result])).toEqual([
+    ['first-call', undefined], ['second-call', 'lint ok']
+  ])
+})
+
+it('repaints a full tool result that replaces a preview at the same timestamp', () => {
+  const preview = {
+    type: 'tool-call' as const,
+    toolCallId: 'tc-1',
+    toolName: 'read_file',
+    args: {} as never,
+    argsText: '{}',
+    completedAt: 11,
+    result: 'preview',
+    resultTruncated: true,
+    resultRowId: 3
+  }
+  const full = { ...preview, result: 'full result', resultTruncated: undefined, resultRowId: undefined }
+
+  expect(chatPartsEquivalent(preview, full)).toBe(false)
 })
 
 it('uses a tool’s durable source occurrence when a page omits both prompts', () => {

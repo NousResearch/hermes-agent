@@ -1,6 +1,7 @@
 """Bind registry attempts to the flushed assistant request, never to the agent's next turn."""
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from threading import Lock
 from uuid import uuid4
 
@@ -8,6 +9,13 @@ from agent import turn_tool_tally
 from agent.agent_init_session import agent_interface
 from session_rules.turns import TOOL_CALL_UIDS, coalesce_tool_call_id, message_uid_or_none
 from tools.context import CallIds, ToolNotStarted, before_tool_handler, is_interrupted
+
+_request_call_uids: ContextVar[dict[str, str] | None] = ContextVar("request_call_uids", default=None)
+
+
+def request_tool_call_uid(call_id: str) -> str | None:
+    """The occurrence already persisted for this batch, if the caller has one."""
+    return (_request_call_uids.get() or {}).get(call_id)
 
 
 def bind_attempt_recorder(dispatch):
@@ -81,6 +89,7 @@ def record_tool_attempts(agent, request):
             raise
 
     token = before_tool_handler.set(record if store is not None else None)
+    uid_token = _request_call_uids.set({key: uid for key, uid in calls.items() if isinstance(uid, str) and uid})
     try:
         yield
     finally:
@@ -89,3 +98,4 @@ def record_tool_attempts(agent, request):
             if failure is not None:
                 agent._last_persistence_error_cause = failure
         before_tool_handler.reset(token)
+        _request_call_uids.reset(uid_token)

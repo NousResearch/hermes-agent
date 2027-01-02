@@ -47,6 +47,7 @@ export interface TimelinePartMetadata {
   sourceSessionId?: string
   /** Provider call id before hydration renamed a duplicate for rendering. */
   originalToolCallId?: string
+  toolCallUid?: string
   /** Physical result identity even for full responses. Never a lazy-load address. */
   storedResultRowId?: number
   /** This unpaired result is the very first row returned by the history read. */
@@ -203,6 +204,7 @@ export type GatewayEventPayload = {
   name?: string
   tool_id?: string
   tool_call_id?: string
+  tool_call_uid?: string
   /** tool.progress: 0-100 when the MCP server sent a total. */
   percent?: number | null
   args?: unknown

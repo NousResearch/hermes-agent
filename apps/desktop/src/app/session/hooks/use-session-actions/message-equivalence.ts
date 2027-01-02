@@ -155,7 +155,8 @@ export function chatPartsEquivalent(aPart: ChatMessage['parts'][number], bPart: 
     const aHasResult = aCall.result !== undefined
     const bHasResult = bCall.result !== undefined
 
-    return aHasResult === bHasResult
+    return aHasResult === bHasResult &&
+      aPart.resultTruncated === bPart.resultTruncated && aPart.resultRowId === bPart.resultRowId
   }
 
   // For all other handled part types (source, image, file, data, generative-ui,

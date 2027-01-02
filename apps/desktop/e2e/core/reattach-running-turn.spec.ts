@@ -156,6 +156,16 @@ test('re-attaching to a running tool turn renders each segment once', async () =
       fs.writeFileSync(release, '')
       await settled(page, ws, A(2))
       await assertTranscriptOracle(page, ws, provider, session, 're-attach during the tool')
+
+      const started = ws.events.find(event => event.type === 'tool.start' && event.payload?.args?.command?.includes(ready))
+      expect(started?.payload?.tool_call_uid).toEqual(expect.any(String))
+      const completed = ws.events.find(event => event.type === 'tool.complete' && event.payload?.tool_id === started?.payload?.tool_id)
+      expect(completed?.payload?.tool_call_uid).toBe(started?.payload?.tool_call_uid)
+      const storedUid = await page.evaluate(async ({ sid, id }) => {
+        const transcript = await (window as any).hermesDesktop.api({ path: `/api/sessions/${sid}/messages?order=oldest&limit=500` })
+        return transcript.messages.find((row: { tool_call_id?: string }) => row.tool_call_id === id)?.tool_call_uid
+      }, { sid: session.sessionId, id: started?.payload?.tool_id })
+      expect(storedUid).toBe(started?.payload?.tool_call_uid)
     })
 
     await test.step('reload while the answer after a tool streams', async () => {
@@ -169,8 +179,29 @@ test('re-attaching to a running tool turn renders each segment once', async () =
       await provider.streamStarted(U(4), 1)
       await expect(viewport(page)).toContainText(A(4))
       session.expectUserMarkers.push(U(4))
+      let resumed = false
+      // Seeing saved narration does not mean the new socket is attached yet.
+      page.on('websocket', socket => {
+        if (!socket.url().includes('/api/ws')) {
+          return
+        }
+        const resumes = new Set<number | string>()
+        socket.on('framesent', ({ payload }) => {
+          const frame = JSON.parse(String(payload))
+          if (frame.method === 'session.resume' && frame.params?.session_id === session.sessionId) {
+            resumes.add(frame.id)
+          }
+        })
+        socket.on('framereceived', ({ payload }) => {
+          const frame = JSON.parse(String(payload))
+          if (resumes.delete(frame.id) && !frame.error) {
+            resumed = true
+          }
+        })
+      })
       await page.reload()
       await expect(viewport(page)).toContainText(AI(4), { timeout: 60_000 })
+      await expect.poll(() => resumed, { timeout: 60_000, message: 'reloaded chat attached' }).toBe(true)
       await installDuplicateSampler(page)
       hold.open()
 

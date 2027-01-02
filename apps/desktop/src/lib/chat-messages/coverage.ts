@@ -142,6 +142,7 @@ export function sameToolCall(stored: ChatMessagePart, local: ChatMessagePart): b
   return (
     stored.type === 'tool-call' &&
     local.type === 'tool-call' &&
+    (!stored.toolCallUid || !local.toolCallUid || stored.toolCallUid === local.toolCallUid) &&
     Boolean(stored.toolCallId) &&
     stored.toolCallId === local.toolCallId &&
     (!stored.toolName || !local.toolName || stored.toolName === local.toolName)

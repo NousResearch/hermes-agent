@@ -72,6 +72,9 @@ function sameCallSource(local: ToolCall, stored: ToolCall): boolean {
   if (differentSourceSessions(local, stored)) {
     return false
   }
+  if (local.toolCallUid) {
+    return local.toolCallUid === stored.toolCallUid
+  }
   if (local.sourceRowId !== undefined && stored.sourceRowId !== undefined) {
     return local.sourceRowId === stored.sourceRowId
   }
@@ -80,7 +83,8 @@ function sameCallSource(local: ToolCall, stored: ToolCall): boolean {
     local.sourceMessageUid && local.sourceMessageUid === stored.sourceMessageUid)
 }
 
-const hasCallSource = (call: ToolCall): boolean => call.sourceRowId !== undefined || Boolean(call.sourceMessageUid)
+const hasCallSource = (call: ToolCall): boolean =>
+  call.sourceRowId !== undefined || Boolean(call.toolCallUid || call.sourceMessageUid)
 
 const hasFullResult = (call: ToolCall): boolean => call.result !== undefined && !call.resultTruncated
 
@@ -144,7 +148,7 @@ function storedCallPositions(stored: ChatMessagePart[], local: ChatMessagePart[]
       at = exact.length === 1 ? exact[0] : -1
     } else if (anchored) {
       const candidates = stored.flatMap((part, index) => {
-        if (index <= after || !matches(part, index)) {
+        if (index <= after || !matches(part, index) || part.toolCallUid) {
           return []
         }
 

@@ -54371,6 +54371,18 @@
             "title": "Tool Id",
             "type": "string"
           },
+          "tool_call_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Call Uid"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -54716,6 +54728,18 @@
           "tool_id": {
             "title": "Tool Id",
             "type": "string"
+          },
+          "tool_call_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Call Uid"
           },
           "name": {
             "title": "Name",

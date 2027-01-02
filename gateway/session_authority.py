@@ -871,8 +871,8 @@ class SessionAuthority:
         self._route_epochs[route] = (epoch + 1, max(cutoff, stop))
 
     async def _admit_native(self, event, fence=None, after_prepare=None):
-        import json
-        from gateway.session_envelope import prepare_native, restore_native_source
+        from gateway.session_envelope import (
+            native_principal_id, native_request_id, prepare_native, restore_native_source)
         self._require_admission_open()
         payload = await prepare_native(self.runner, event)
         if after_prepare is not None:
@@ -884,11 +884,8 @@ class SessionAuthority:
         self._require_admission_open()
         source = restore_native_source(payload)  # no re-hash of the just-captured media on the loop
         ref = self._publish_route(source, *await tracked_write(self, partial(self._reserve_route, source)))
-        identity = json.dumps([source.profile, source.platform.value, source.chat_id,
-                               source.thread_id, source.user_id], separators=(',', ':'))
-        request_id = str(payload['native_text_v1']['event']['message_id'] or uuid.uuid4().hex)
-        if revision := payload['native_text_v1']['event'].get('edit_revision'):
-            request_id += ':edit:' + revision  # an edit is its own input, not a changed replay of the send
+        native = payload['native_text_v1']['event']
+        request_id = native_request_id(native['message_id'], native.get('edit_revision')) or uuid.uuid4().hex
         committed = [ref]  # the row's target: the write may retarget a rotated-away reservation
         # A /retry re-send carries its transcript rewrite: it commits in this admission's own write.
         from gateway import session_retry_admission
@@ -912,7 +909,7 @@ class SessionAuthority:
         raw = getattr(event, 'raw_message', None)
         opted = callable(getattr(type(self.runner._adapter_for_source(source)), 'claim_admission_turn', None))
         return await tracked_write(self, partial(
-            self._admit_native_write, principal_id='messaging:' + identity, session_id=ref.session_id,
+            self._admit_native_write, principal_id=native_principal_id(source), session_id=ref.session_id,
             request_id=request_id, payload=payload, fence=fence, rewrite=rewrite,
             raw=raw, owner_raw=raw if opted else None, relay_arrival=getattr(event, '_relay_arrival', None)),
             then=admitted, ordered=True, after=lambda _receipt: self._schedule_admitted(committed[0]),

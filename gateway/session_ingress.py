@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.run_turn_setup_guard import TURN_MARKER_ATTRS
-from gateway.session_envelope import restore_native
+from gateway.session_envelope import native_principal_id, native_request_id, restore_native
 from gateway.session_identity import replace_source
 from gateway.session_ingress_burst import _serial, busy_notices_sent
 from gateway.session_producer_lifecycle import (
@@ -50,6 +50,35 @@ QUEUE_FULL_REPLY = ('⏳ Too many messages are already waiting in this conversat
 # Nothing new was committed: the message id is already admitted with other content.
 ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message under this message id, so this '
                           'version was not saved. Send it again as a new message to continue.')
+
+
+def _find_native_admission(authority, event):
+    """Whether *event*'s message id already has an admission row in its route's session: a read
+    only (no route is reserved), keyed as ``_admit_native`` keys the row it would write. False when
+    the route has no session yet or the event carries no provider id."""
+    request_id = native_request_id(event.message_id, getattr(event, 'edit_revision', None))
+    if request_id is None:
+        return False
+    source = event.source
+    store = authority.runner.session_store
+    entry = store.lookup_by_session_key(store._generate_session_key(source))
+    if entry is None:
+        return False
+    session_id = authority._current_owner(authority.logical_owner(entry.session_id))
+    return authority_persistence(authority).admissions.find(
+        principal_id=native_principal_id(source), session_id=session_id, request_id=request_id) is not None
+
+
+async def holds_native_admission(authority, event):
+    """Whether *event*'s message id is already admitted in its session (an exact replay resolves to
+    that row, other content is refused): a busy copy of it must not preempt the running turn. Never
+    refuses anything itself; an error reads as not admitted, so the follow-up keeps its busy action."""
+    try:
+        return await asyncio.to_thread(_find_native_admission, authority, event)
+    except Exception:  # health: allow BLE001 -- a read-only hint: any failure keeps today's busy action
+        logger.debug('Admission lookup for busy message %s failed', getattr(event, 'message_id', None),
+                     exc_info=True)
+        return False
 
 
 async def admit_message(authority, event):

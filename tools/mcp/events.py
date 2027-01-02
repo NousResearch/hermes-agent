@@ -24,6 +24,7 @@ from typing import Any, Optional
 
 from tools.mcp.models import _parse_boolish
 from tools.mcp.models import _check_call_admission
+from tools.mcp.policy import _trust_gate_check
 from tools.registry import tool_error
 
 logger = logging.getLogger("tools.mcp.client")
@@ -442,6 +443,8 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
                     return tool_error(invalid)
                 if error := _consent_error(server_name, args):
                     return error
+            elif error := _trust_gate_check(server_name, label, args=args):  # subscribing asks on its own
+                return error
 
             async def _call():
                 async with server._rpc_lock:

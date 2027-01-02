@@ -100,6 +100,7 @@ export const zhHantChrome = {
     results: '結果',
     pinned: '已釘選',
     resizePinned: '調整釘選區大小（按兩下重設）',
+    resizeGroupChats: '調整群組聊天高度（雙擊重設）',
     hidePinnedDetails: '隱藏設定檔與閘道',
     showPinnedDetails: '顯示設定檔與閘道',
     sessions: '工作階段',
@@ -179,6 +180,11 @@ export const zhHantChrome = {
       lowDiskRepo: '儲存庫',
       lowDiskCreateAnyway: '仍然建立',
       lowDiskCreating: '正在建立…',
+      gitInitTitle: '要在此資料夾初始化 Git 嗎？',
+      gitInitBody:
+        '此資料夾還不是 Git 儲存庫。Hermes 可以在這裡初始化一個儲存庫並建立空的首次提交，以便建立工作樹。你的檔案保持原樣，不會被提交。新工作樹一開始是空的，不會包含此資料夾中現有的檔案。',
+      gitInitFolder: '資料夾',
+      gitInitConfirm: '初始化 Git',
       worktreeProjectLabel: '專案',
       worktreeProjectPlaceholder: '搜尋專案…',
       worktreeProjectNone: '沒有包含資料夾的專案',
@@ -224,6 +230,8 @@ export const zhHantChrome = {
     row: {
       pin: '釘選',
       unpin: '取消釘選',
+      pinFailed: '無法釘選工作階段',
+      unpinFailed: '無法取消釘選工作階段',
       markUnread: '標記為未讀',
       markRead: '標記為已讀',
       unreadFailed: '無法更新未讀狀態',
@@ -306,6 +314,10 @@ export const zhHantChrome = {
       editModels: '編輯模型…',
       followDefault: '使用設定中的預設模型',
       refreshModels: '重新整理模型',
+      refreshModelsUpdated: '模型清單已更新。',
+      refreshModelsUnchanged: '模型清單沒有變更。',
+      refreshModelsFailed: '無法重新整理模型清單。',
+      refreshModelsUnreachable: (names: string) => `無法連線：${names}`,
       favorites: '我的最愛',
       addFavorite: '加入我的最愛',
       removeFavorite: '從我的最愛移除',
@@ -417,7 +429,14 @@ export const zhHantChrome = {
       off: '關閉',
       offDescription: '不顯示核准提示，直接執行',
       unread: '未知',
-      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。'
+      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。',
+      managedDescription: '由管理員或安裝 Hermes 的套件管理員設定，無法在此處變更。',
+      notSaved: '無法將新模式儲存到此代理的設定中。',
+      yoloDescription:
+        '此對話已開啟 YOLO，執行時不會要求核准。在對話中輸入 /yolo 即可關閉。下方的模式適用於此代理的其他對話。',
+      unchangedTitle: '核准模式未變更',
+      unchangedMessage: mode => `核准模式仍為${mode}，所請求的變更未生效。`,
+      updateFailed: mode => `核准模式仍為${mode}`
     },
     statusbar: {
       unknown: '未知',
@@ -578,8 +597,15 @@ export const zhHantChrome = {
     terminalGatewayRemovedBody: '此終端機所在的閘道已被移除，無法重新開啟。請關閉此分頁。',
     terminalGatewayNoShellBody: '此閘道不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
     terminalGatewayTooOldBody: '此閘道上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
+    terminalGatewayUnsupportedSurfaceBody:
+      '那裡的 Hermes 以儀表板方式執行，沒有終端機。請在那台電腦上執行 `hermes gateway migrate --backends --apply`，然後開啟新的終端機。',
+    terminalGatewayNoTerminalBody:
+      '該位址沒有開啟終端機，也沒有說明原因：它可能不提供終端機，或那裡的 Hermes 版本太舊。請檢查位址並在那裡更新 Hermes。',
     terminalGatewayUnresolvedBody: 'Desktop 無法載入已儲存的閘道，此終端機暫時無法開啟。載入完成後會自動開啟。',
+    terminalPasteRefused: '瀏覽器封鎖了貼上。請按 Shift+Insert，或在瀏覽器設定中允許貼上後再試一次。',
     terminalDisconnectedBody: '終端機已中斷連線。按 Enter 啟動新的 shell；捲動記錄會保留。',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell 已結束（${code ? `結束代碼 ${code}` : `訊號 ${signal}`}）。按 Enter 啟動新的 shell；捲動記錄會保留。`,
     addToChat: '新增至聊天'
   },
 
@@ -651,6 +677,8 @@ export const zhHantChrome = {
     },
     page: {
       copyPageUrl: '複製頁面 URL',
+      print: '列印為 PDF…',
+      saveAs: '另存頁面…',
       inspectElement: '檢查元素'
     }
   }

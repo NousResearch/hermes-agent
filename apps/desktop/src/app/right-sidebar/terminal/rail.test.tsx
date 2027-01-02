@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { DesktopConnectionsRegistry } from '@/global'
@@ -7,6 +7,8 @@ import { $bindings } from '@/store/keybinds'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+
+import { $terminalTakeover } from '../store'
 
 import { TerminalRail } from './rail'
 import { $activeTerminalId, $terminals } from './terminals'
@@ -33,17 +35,93 @@ describe('TerminalRail', () => {
     expect(screen.getByRole('button', { name: 'Hide terminal' })).toBeTruthy()
   })
 
-  it('⌘-click closes the tab; a plain click selects it', () => {
+  it('classic tabs carry no × and close only through rail gestures or the context menu', async () => {
+    $shellChoice.set(false)
+    const term2 = { auto: true, cwd: 'C:\\repo', id: 'term-2', kind: 'user' as const, title: 'zsh' }
+    const term3 = { auto: true, cwd: 'C:\\repo', id: 'term-3', kind: 'user' as const, title: 'bash' }
+    $terminals.set([...$terminals.get(), term2, term3])
+
+    render(<TerminalRail />)
+
+    // A 28px classic tab is all activation: no close control overlays it, so
+    // tapping/clicking any pixel can never end the shell.
+    expect(screen.queryAllByRole('button', { name: /^Close / })).toHaveLength(0)
+
+    // Middle-click closes exactly the pressed tab.
+    fireEvent.pointerDown(screen.getByRole('tab', { name: '2. zsh' }), { button: 1 })
+    fireEvent.pointerUp(screen.getByRole('tab', { name: '2. zsh' }), { button: 1 })
+    expect($terminals.get().map(term => term.id)).toEqual(['term-1', 'term-3'])
+
+    // ⌘-click closes exactly the clicked tab.
+    fireEvent.click(screen.getByRole('tab', { name: '2. bash' }), { metaKey: true })
+    expect($terminals.get().map(term => term.id)).toEqual(['term-1'])
+
+    act(() => $terminals.set([...$terminals.get(), term2]))
+
+    // A plain click only selects.
+    fireEvent.click(screen.getByRole('tab', { name: '2. zsh' }))
+    expect($activeTerminalId.get()).toBe('term-2')
+    expect($terminals.get().map(term => term.id)).toEqual(['term-1', 'term-2'])
+
+    // The context menu's Close targets the tab it was opened on, and only it.
+    fireEvent.contextMenu(screen.getByRole('tab', { name: '2. zsh' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Close' }))
+    expect($terminals.get().map(term => term.id)).toEqual(['term-1'])
+  })
+
+  it('redesigned pills keep an always-visible × on every tab, active or not', () => {
+    $shellChoice.set(true)
     $terminals.set([...$terminals.get(), { auto: true, cwd: 'C:\\repo', id: 'term-2', kind: 'user', title: 'zsh' }])
 
     render(<TerminalRail />)
 
-    fireEvent.click(screen.getByRole('tab', { name: '2. zsh' }), { metaKey: true })
-    expect($terminals.get().map(term => term.id)).toEqual(['term-1'])
+    for (const name of ['Close PowerShell', 'Close zsh']) {
+      const close = screen.getByRole('button', { name })
 
-    fireEvent.click(screen.getByRole('tab', { name: '1. PowerShell' }))
-    expect($activeTerminalId.get()).toBe('term-1')
+      expect(close.className).not.toContain('opacity-0')
+    }
+  })
+
+  it('closing one tab with its × keeps every other tab and its shell alive', () => {
+    $shellChoice.set(true)
+    $terminals.set([
+      { auto: true, cwd: 'C:\\repo', id: 'term-1', kind: 'user', title: 'PowerShell' },
+      { auto: true, cwd: 'C:\\repo', id: 'term-2', kind: 'user', title: 'zsh' },
+      { auto: true, cwd: 'C:\\repo', id: 'term-3', kind: 'user', title: 'bash' }
+    ])
+    $activeTerminalId.set('term-2')
+
+    render(<TerminalRail />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close zsh' }))
+
+    expect($terminals.get().map(term => term.id)).toEqual(['term-1', 'term-3'])
+    expect($activeTerminalId.get()).not.toBe('term-2')
+  })
+
+  it('shows a readable, full title on every tab pill', () => {
+    $shellChoice.set(true)
+    const title = 'npm run dev -- --host 0.0.0.0'
+    $terminals.set([{ auto: true, cwd: '/srv/app', id: 'term-1', kind: 'user', title }])
+
+    render(<TerminalRail />)
+
+    const tab = screen.getByRole('tab', { name: `1. ${title}` })
+
+    expect(tab.textContent).toContain(title)
+    expect(tab.hasAttribute('title')).toBe(false)
+    expect(screen.getByRole('button', { name: 'Close ' + title })).toBeTruthy()
+  })
+
+  it('the pane-hide control hides without closing the tabs or their shells', () => {
+    $shellChoice.set(false)
+
+    render(<TerminalRail />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide terminal' }))
+
     expect($terminals.get()).toHaveLength(1)
+    expect($terminalTakeover.get()).toBe(false)
   })
 
   it('right-click on + opens the gateway menu and opens a tab on the picked gateway', async () => {

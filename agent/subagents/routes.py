@@ -145,6 +145,7 @@ def delegated_profile_scope(home: Any) -> Iterator[None]:
     from gateway.hosted_room_execution_policy import bind_profile_routed, reset_profile_routed
     from hermes_cli.env_loader import hydrate_profile_secret_sources
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from terminal_backends.process_owner import pin_conversation_home, unpin_conversation_home
     from terminal_backends.terminal_scope import install_profile_terminal_scope, reset_terminal_scope
     from tui_gateway.launch_profile_policy import owner_secret_scope
 
@@ -153,6 +154,7 @@ def delegated_profile_scope(home: Any) -> Iterator[None]:
     # Each step is entered inside the stack, so one that raises unwinds the ones already bound and the
     # parent never stays in the child's profile (same discipline as the gateway's routed-turn scope).
     with contextlib.ExitStack() as stack:
+        stack.callback(unpin_conversation_home, pin_conversation_home())
         stack.callback(reset_hermes_home_override, set_hermes_home_override(str(home)))
         stack.callback(reset_secret_scope, set_secret_scope(owner_secret_scope(home), profile_home=str(home)))
         # This route's own scope marks the child: a hosted room's execution
@@ -164,6 +166,12 @@ def delegated_profile_scope(home: Any) -> Iterator[None]:
             stack.callback(reset_multiplex_context, set_multiplex_context(True))
         stack.callback(reset_terminal_scope, install_profile_terminal_scope(home))
         yield
+
+
+def leaves_profile(home: Any) -> bool:
+    """Whether a child routed to profile ``home`` runs outside the profile in effect (``None``: no profile route)."""
+    from hermes_constants import get_hermes_home, hermes_home_key
+    return home is not None and hermes_home_key(home) != hermes_home_key(get_hermes_home())
 
 
 def child_profile_scope(child: Any) -> contextlib.AbstractContextManager:
@@ -186,8 +194,9 @@ def _profile_model_request(cfg: Mapping[str, Any]) -> dict[str, Any]:
     request: dict[str, Any] = {"target_model": model or None}
     if not isinstance(model, str) or not model.strip():
         return request
+    # The model came from config, so its provider is a pin: a vendor prefix stays in the model id (#125578).
     startup = resolve_startup_model_route(
-        model, current_provider=cfg_provider.lower(), user_providers=cfg.get("providers"),
+        model, current_provider=cfg_provider.lower(), pinned_provider=cfg_provider, user_providers=cfg.get("providers"),
         custom_providers=cfg.get("custom_providers"), alias_config=dict(cfg))
     if startup is not None:
         request = {"target_model": startup.model, "requested": startup.provider or None,
@@ -392,7 +401,7 @@ class _ChildStart:
             provider, route.configured_provider or endpoint.requested_provider, endpoint.base_url, model)
         return cls(provider, names, identities, endpoint.base_url,
                    child_api_mode(parent_agent, endpoint.provider, configured, creds.get("api_mode")),
-                   str(model or ""), model != startup_spelling(configured, provider))
+                   str(model or ""), model != startup_spelling(configured, provider, endpoint.base_url))
 
     def runs_on(self, name: str, value: Any) -> bool:
         """Whether *value* names this start's ``model``/``provider``. Another spelling startup resolves to the same one
@@ -404,7 +413,7 @@ class _ChildStart:
             from hermes_cli.runtime_provider_custom import startup_provider_identity  # health: allow PLC0415 -- keep model_tools startup lazy
             return (asked.lower() in self.provider_names
                     or startup_provider_identity(asked, self.base_url, self.model) in self.provider_identities)
-        respelled = str(startup_spelling(asked, self.provider))
+        respelled = str(startup_spelling(asked, self.provider, self.base_url))
         return (self.model.lower() in (asked.lower(), respelled.lower())
                 or self._request_model(self.model).lower() == self._request_model(respelled).lower())
 

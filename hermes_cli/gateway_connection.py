@@ -17,9 +17,10 @@ import queue
 import threading
 import time
 from concurrent.futures import CancelledError
+from functools import partial
 
 from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NO_ANSWER, NOT_SENT, RESUME_KEY_MISMATCH,
-                                       GatewayClientError, GatewayRPCError, cli_reply_surface)
+                                       CLI_IDENTITY, GatewayClientError, GatewayRPCError, cli_reply_surface)
 from hermes_cli import prompt_suggestion
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,8 @@ _REMEMBERED_ROWS = 256
 # Uploads an owner also queues for a later plain submit unless the socket carrying them declared, with
 # ``runtime.describe``, that its submits name their attachments (``gateway/session_images.py``).
 _UPLOADS = frozenset({"image.attach_bytes", "media.attach_bytes"})
+# What a person types in the CLI goes out as one of these.
+_TYPED = frozenset({"prompt.submit", "prompt.replace_queued", "session.steer", "session.redirect"})
 _DESCRIBE_BUDGET = 10
 
 
@@ -271,6 +274,7 @@ class GatewayConnection:
         # another life's epoch (``call_tagged``).
         self._live = None
         self._declared_epoch = None  # the socket life whose owner heard ``runtime.describe``
+        self._named_epoch = None  # the socket life whose owner heard ``CLI_IDENTITY``
         self.loop = None
         self._thread = None
         self._ready = threading.Event()
@@ -373,7 +377,7 @@ class GatewayConnection:
         connect = self._connect
         if connect is None:
             from hermes_cli.gateway_client import connect_gateway
-            connect = connect_gateway
+            connect = partial(connect_gateway, early=True)
         try:
             async with connect() as client:
                 if self.epoch:
@@ -586,6 +590,14 @@ class GatewayConnection:
             params = {**cli_reply_surface(client), **params}  # Explicit voice delegation wins.
             if getattr(client, "observe_computer_supported", False) is not True:
                 params.pop("observe_computer", None)  # older or remote owner: remain manual
+            if getattr(client, "automatic_turns_supported", False) is not True:
+                params.pop("automatic", None)
+        if (method in _TYPED and self._named_epoch != epoch and not (params.get("finite") or params.get("automatic"))
+                and getattr(client, "automatic_turns_supported", False) is True):
+            # Once per socket, ahead of the first input typed on it; the answer is not awaited. An owner
+            # that cannot tell a /goal or /loop prompt from a typed one is not told: it would name both.
+            self._named_epoch = epoch
+            asyncio.run_coroutine_threadsafe(client.rpc("client.capabilities", client=CLI_IDENTITY), loop)
         return asyncio.run_coroutine_threadsafe(client.rpc(method, _timeout=budget, **params), loop), epoch
 
     def _declare_explicit_attachments(self, client, loop, epoch):
@@ -647,7 +659,7 @@ class GatewayConnection:
         connect = self._connect
         if connect is None:
             from hermes_cli.gateway_client import connect_gateway
-            connect = connect_gateway
+            connect = partial(connect_gateway, early=True)
         task = asyncio.current_task()
         stop = asyncio.ensure_future(asyncio.to_thread(wake.wait))
         stop.add_done_callback(lambda _stop: answer.done() or task.cancel())

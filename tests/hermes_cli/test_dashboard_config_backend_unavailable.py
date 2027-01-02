@@ -217,6 +217,8 @@ def test_journal_mode_explicitly_configured_does_not_swallow_plain_system_exit(m
 
 @pytest.mark.asyncio
 async def test_plugin_ws_gate_suppresses_double_close_runtime_error(daemon, monkeypatch):
+    from hermes_cli import web_server
+
     _setup_beta(daemon, enabled=True)
 
     def _boom(_home):
@@ -240,7 +242,7 @@ async def test_plugin_ws_gate_suppresses_double_close_runtime_error(daemon, monk
     scope = {
         "type": "websocket",
         "path": EVENTS,
-        "query_string": b"profile=beta",
+        "query_string": f"token={web_server._SESSION_TOKEN}&profile=beta".encode(),
         "scheme": "ws",
         "server": ("testserver", 80),
         "client": ("127.0.0.1", 50000),

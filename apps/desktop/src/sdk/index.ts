@@ -50,6 +50,7 @@ import { safeConnectionId, traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import { stableRecord } from '@/lib/stable-array'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
+import { frontFor, type OpenWatch, watchOpen } from '@/store/fronted-chat'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -88,6 +89,7 @@ import {
   setResumeExhaustedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
+import { $userRequest } from '@/store/session-card-wait'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import {
   $focusedRuntimeId,
@@ -109,7 +111,7 @@ import { logBotWake } from './bot-wake-log'
 import { pluginDecisions, profiles, skills, toolsets } from './bridge'
 import { composerHost } from './composer'
 import { i18nHost } from './i18n'
-import { openPluginWorkspace } from './open-workspace'
+import { openPluginWorkspace, setWorkspaceTitle } from './open-workspace'
 import { planPluginOpenSession } from './plugin-open-session-plan'
 import { profileBackendHost } from './profile-backend'
 import { dropLeftoverProfilePrefs, warmProfile } from './profile-local'
@@ -255,6 +257,8 @@ export interface PluginOpenSessionOptions {
    *  itself because only this SDK layer sees $resumeExhaustedSessionId. */
   retryHydrationTimeoutOnce?: boolean
   tabTitle?: string
+  /** From `prepareUserOpen`, when the click came before this call. */
+  watch?: OpenWatch
 }
 
 export interface PluginNewChatOptions {
@@ -525,11 +529,12 @@ export const host = {
      *  should follow the user between tiles (context, tokens, cost). */
     focusedSessionId: readonlyAtom<null | string>($focusedRuntimeId),
     /** Connection-qualified owner of the focused chat. Prefer this for any
-     *  readout or mutation where separate sources can share a profile name. */
+     *  readout or mutation where separate sources can share a profile name.
+     *  Null when no single machine is known for it: `ctx.rest` then goes to
+     *  `profile` on `connectionId`. */
     focusedSessionOwner: readonlyAtom<PluginFocusedSessionOwner | null>($focusedAgentOwner),
-    /** Owner profile of the focused chat (session-row stamp, falling back to
-     *  the gateway profile for drafts/uncached ids). Compatibility projection
-     *  of `focusedSessionOwner`; use the complete owner for source routing. */
+    /** Same value as `profile`, kept for older plugins; use
+     *  `focusedSessionOwner` for source routing. */
     focusedSessionProfile: readonlyAtom<string>($focusedAgentProfile),
     /** Stored (durable) id of the focused session — for navigation and
      *  session-list matching, where runtime ids don't survive reloads. */
@@ -549,7 +554,7 @@ export const host = {
     /** True while the Portal Overview side-panel tab is open and visible. */
     overviewOpen: readonlyAtom<boolean>($overviewPaneVisible),
     /** The agent the plugin is being used for: the focused chat's owner, a draft's agent, else the
-     *  window's own agent. Same derivation as `focusedSessionOwner`; follows focus live. */
+     *  window's own agent. Always the agent `ctx.rest` / `ctx.socket` reach; follows focus live. */
     profile: readonlyAtom<string>($focusedAgentProfile),
     /** The agent the window's gateway socket is homed on. One backend serves every agent, so this
      *  does not follow the chat on screen — read it only to fence work to that socket (with
@@ -758,9 +763,14 @@ export const host = {
     ensureGatewayAgent(connectionId ?? null, (profile ?? '').trim() || 'default'),
 
   /** Before a user-initiated open (row click, Open chat) of an agent: redial the window's own
-   *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`). */
-  prepareUserOpen: (connectionId: null | string | undefined): Promise<void> =>
-    redialWindowMachineForUserOpen(connectionId),
+   *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`).
+   *  Pass the result to `openSession` as `watch`: it knows whether the user moved on since the click. */
+  prepareUserOpen: async (connectionId: null | string | undefined): Promise<OpenWatch> => {
+    const watch = watchOpen()
+    await redialWindowMachineForUserOpen(connectionId)
+
+    return watch
+  },
 
   /** Session-list mutations (pin, reorder, colour) — see `./sessions`. */
   sessions: sessionsHost,
@@ -781,6 +791,7 @@ export const host = {
    *  also scope chrome onto that profile and collapse the sidebar. */
   openSession: async (storedSessionId: string, options: PluginOpenSessionOptions = {}): Promise<void> => {
     const generation = ++openSessionGeneration
+    const watch = options.refreshInPlace ? null : (options.watch ?? watchOpen())
 
     // A new wake owns the syncing affordance — a lingering badge from an
     // earlier paint-first wake must not survive into this one.
@@ -983,14 +994,16 @@ export const host = {
           }
 
           if (options.workspaceMode === 'bots') {
-            openSession(storedSessionId, navigate, intent, {
-              ownerRoute: ownerRoute ?? undefined,
-              workspaceMode: 'bots',
-              workspaceOwnerKey: options.workspaceOwnerKey,
-              ...(options.tabTitle ? { workspaceTabTitle: options.tabTitle } : {})
-            })
+            frontFor(watch, () =>
+              openSession(storedSessionId, navigate, intent, {
+                ownerRoute: ownerRoute ?? undefined,
+                workspaceMode: 'bots',
+                workspaceOwnerKey: options.workspaceOwnerKey,
+                ...(options.tabTitle ? { workspaceTabTitle: options.tabTitle } : {})
+              })
+            )
           } else {
-            openSession(storedSessionId, navigate, intent)
+            frontFor(watch, () => openSession(storedSessionId, navigate, intent))
           }
 
           // Judge the main surface AFTER the open: on a cold start the persisted
@@ -1116,18 +1129,22 @@ export const host = {
     }
   },
 
-  /** Open (or re-front) a plugin-rendered MAIN-AREA workspace tile — the same
-   *  surface a session tile or a preview occupies: a closeable tab docked
-   *  beside the main workspace, taking over the chat area when active. This is
-   *  the generic main-view door for plugins whose surface is not a stored
-   *  session (`openSession` stays the door for those). Re-opening the same
-   *  `id` refreshes `render`/`title` in place and fronts the existing tab
-   *  instead of stacking a duplicate. Returns a disposer that closes the tab;
-   *  the tab's own Close (⌘W / strip ✕) routes through the same teardown and
-   *  fires `onClose`. Feature-detect on older desktops
+  /** A card in this pane now waits for the user: a page expanded over it gives the layout back. */
+  paneNeedsUser: (paneId: string): void => $userRequest.set({ paneId }),
+
+  /** Open (or re-front) a plugin-rendered MAIN-AREA workspace tile: a closeable tab docked beside the
+   *  main workspace, as a session tile is. The main-view door for plugins whose surface is not a
+   *  stored session (`openSession` is the door for those). Re-opening the same `id` refreshes
+   *  `render`/`title` in place and fronts the existing tab. Returns a disposer that closes the tab;
+   *  the tab's own Close (⌘W / strip ✕) does the same and fires `onClose`. Feature-detect on older desktops
    *  (`typeof host.openWorkspace === 'function'`) and keep an in-panel
    *  fallback. */
   openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),
+
+  /** Rename the open workspace in pane `paneId` (`plugin-workspace:<id>`) without fronting it: its tab,
+   *  and the browser tab while it is in front. Feature-detect on older desktops
+   *  (`typeof host.setWorkspaceTitle === 'function'`). */
+  setWorkspaceTitle,
 
   /** Say which agent New chat starts while the workspace in pane `paneId`
    *  (`plugin-workspace:<id>`) is the conversation in front: the button, the
@@ -1354,14 +1371,13 @@ export const host = {
       throw new Error('Persisted session reads require a profile')
     }
 
-    const limit = Math.min(500, Math.max(0, options.limit ?? 200))
-
     const query = new URLSearchParams({
-      limit: String(limit),
+      limit: String(Math.min(500, Math.max(0, options.limit ?? 200))),
       offset: '0',
       min_messages: '0',
       archived: 'exclude',
       order: 'created',
+      include_internal: '1',
       profile
     })
 
@@ -1453,6 +1469,8 @@ export const host = {
 // -- react bridge -------------------------------------------------------------
 
 export type { DesktopSettingKey, DesktopSettingValues } from './settings'
+/** Unread marks and hidden chats' read state; see `./unread`. */
+export * from './unread'
 
 // -- ui: the design language --------------------------------------------------
 
@@ -1765,6 +1783,7 @@ export {
   useI18nConfigStatus,
   usePluginI18n
 } from '@/i18n'
+export { type FirstStrongDirection, firstStrongDirection } from '@/lib/bidi'
 /** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */
 export { onBrowserZoomSettled } from '@/lib/browser-zoom'
 /** THE way to run a decorative rAF animation (avatars, shimmer, sprites):
@@ -1871,6 +1890,7 @@ export {
 export { cn } from '@/lib/utils'
 export { $artifactRegistry, artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
+export { takeAnnouncedTurn } from '@/store/native-notifications'
 export {
   type OverviewContribution,
   publishOverviewContribution,
@@ -1892,26 +1912,6 @@ export { trackRoomView } from '@/store/room-views'
  *  resolves its owner through this scope (or the roster's `canonical_session`),
  *  never through the stored title alone. */
 export { $botChatScopes, $botChatSessionIds, type SessionTileWorkspaceScope } from '@/store/session-states'
-/** THE unread store behind `SessionStatusDot`'s emerald dot. A plugin that
- *  learns out-of-band that a session produced something the user hasn't seen
- *  (a roster poll's activity watermark, say) writes HERE rather than keeping
- *  its own unread map — core's dot only paints what this store claims, and a
- *  parallel map means a second badge that drifts. Works for sessions core
- *  cannot see: a hidden session is never in the session list, so the backend
- *  watermark can never claim it, but the transient marker resolves to the id
- *  you pass. Key every call by the SAME stored id you hand the dot.
- *  `markSessionUnreadFinished` lights it, `ackStoredSessionId` clears it when
- *  the user opens the session, `forgetSessionUnread` drops it when the session
- *  is gone. Pass the owning profile — a hidden session has no row to read it
- *  from, and the persisted half is bucketed per profile. */
-export {
-  ackStoredSessionId,
-  forgetBotChatUnread,
-  forgetSessionUnread,
-  markSessionUnreadFinished,
-  setBotChatUnreadOwners,
-  waitForBotChatReply
-} from '@/store/session-unread'
 export { usePortalShell } from '@/store/shell-variant'
 /** `sidebarNav.prefs`: hide / re-order the sidebar's nav rows by CONTRIBUTING a
  *  preference (union of hides, `capabilities` never hidden; the first order

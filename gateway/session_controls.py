@@ -25,6 +25,7 @@ from hermes_constants import profile_name_for_home
 from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 from storage_errors import is_disk_full_error
+from tui_gateway.server_requests import answers_requests
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,7 @@ def _refusal_data(exc: AuthorityRefusal) -> dict:
     """The ``error.data`` for one ``AuthorityRefusal``: always the reason, plus the field and the
     detail when the raiser named them."""
     data = _storage_failure_data(exc.__cause__) if exc.reason == 'storage_unavailable' else {'reason': exc.reason}
-    for key in ('field', 'detail', 'model_reasoning_effort'):
+    for key in ('field', 'detail', 'platform', 'model_reasoning_effort'):
         value = getattr(exc, key, None)
         if value:
             data[key] = value
@@ -69,13 +70,51 @@ def _profile_label(profile_id) -> str:
     return profile_name_for_home(text) or 'default'
 
 
+# The refused turn controls whose ``execution_generation`` a Desktop/Webapp build older than its
+# ``session.mutate``-only adoption takes as its own next fence (``canonical-protocol.failure``).
+_CONTROL_REFUSALS = frozenset({'session.interrupt', 'session.steer', 'session.redirect',
+                               'approval.respond', 'clarify.respond', 'prompt.cancel'})
+_DESKTOP_CLIENT_KINDS = frozenset({'desktop', 'webapp'})
+
+
+def _withholds_control_generation(transport) -> bool:
+    """Whether *transport* is a Desktop/Webapp peer that has not declared
+    ``control_refusal_generation``. The self-declared ``client`` label and the local-Desktop ticket
+    only pick the refusal shape; neither grants anything."""
+    if getattr(transport, 'control_refusal_generation', False):
+        return False
+    if getattr(transport, 'desktop_local', False):
+        return True
+    kind = (getattr(transport, 'client_identity', None) or {}).get('kind')
+    if kind is not None:
+        return kind in _DESKTOP_CLIENT_KINDS
+    # A Desktop that opens with ``client.hello {server_requests: true}`` announces its client label in
+    # a second call: until then, a peer that answers server→client requests can be that build. A CLI,
+    # TUI or API client that never advertised them (or already named its kind) keeps the fence.
+    return answers_requests(transport)
+
+
+def _wire_refusal_data(exc: AuthorityRefusal, method: str, transport) -> dict:
+    """The ``error.data`` for one refusal. An older Desktop/Webapp peer moves its cached generation
+    on a refused turn control naming one, ahead of the turn's own ``message.start``; it gets the fence
+    only once it declares ``control_refusal_generation``. Every other client (CLI, TUI, API) never
+    adopts it, so it keeps the generation."""
+    data = _refusal_data(exc)
+    if method in _CONTROL_REFUSALS and _withholds_control_generation(transport):
+        data.pop('execution_generation', None)
+    return data
+
+
 def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     """One line per refusal, at the level its audience deserves.
 
     A refusal that names the check that fired is a launch diagnostic (warning). A bare reason code is
     the client's own state: ``permission_denied`` on a submit, ``not_found``, ``session_busy`` are
     routine, and a retrying client must not be able to flood the gateway log, so those stay at debug
-    where they were silent before. ``admission_conflict field=request_id`` is a client's explicit retry of
+    where they were silent before. A ``stale_generation`` naming the turn's ``execution_generation`` or
+    ``execution_state`` is the same client state (a Stop or steer that lost the turn-claim race), so it
+    stays at debug; a route or deadline one is a launch diagnostic and warns.
+    ``admission_conflict field=request_id`` is a client's explicit retry of
     a send already admitted (the dedupe working), so it is info: expected, never in errors.log; so is
     ``admission_started field=admission_id``, an exact steer retry after its turn ended. Any other
     reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning.
@@ -88,7 +127,9 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
             f' field={exc.field}' if getattr(exc, 'field', None) else '',
             f' detail={exc.detail}' if getattr(exc, 'detail', None) else '')
     field = getattr(exc, 'field', None)
-    if exc.reason == 'session_busy' or not (field or getattr(exc, 'detail', None)):
+    if (exc.reason == 'session_busy'
+            or (exc.reason == 'stale_generation' and field in {'execution_generation', 'execution_state'})
+            or not (field or getattr(exc, 'detail', None))):
         logger.debug(line, *args)
     elif (field, exc.reason) in (('request_id', 'admission_conflict'), ('admission_id', 'admission_started')):
         logger.info(line, *args)
@@ -490,8 +531,9 @@ class AuthorityConnection:
         handlers['session.automation'] = partial(automation, self)
         from gateway.session_reactions import react
         handlers['message.react'] = partial(react, self)
-        from gateway.session_clarify_lock import clarify_lock
+        from gateway.session_clarify_lock import clarify_activity, clarify_lock
         handlers['clarify.lock'] = partial(clarify_lock, self)
+        handlers['clarify.activity'] = partial(clarify_activity, self)
         from gateway.session_connections import handlers as connection_handlers
         handlers.update(connection_handlers(self))
         from gateway.session_handoff import handlers as handoff_handlers
@@ -525,8 +567,13 @@ class AuthorityConnection:
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
         from gateway.drain_control import ws_method_refused_while_draining
         from tui_gateway.connection_capabilities import owner_draining
-        with owner_draining(bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))):
-            return await self._dispatch_checked(request, rid, method, params)
+        from gateway.early_attach import client_request
+        token = client_request.set(True)
+        try:
+            with owner_draining(bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))):
+                return await self._dispatch_checked(request, rid, method, params)
+        finally:
+            client_request.reset(token)
 
     async def _dispatch_checked(self, request, rid, method, params):
         from gateway.drain_control import ws_method_refused_while_draining
@@ -627,7 +674,7 @@ class AuthorityConnection:
             # A connector refusal keeps the legacy handlers' code and message (gateway/session_connections.py).
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': getattr(exc, 'wire_code', 4001), 'message': getattr(exc, 'wire_message', exc.reason),
-                'data': _refusal_data(exc)}}
+                'data': _wire_refusal_data(exc, method, self.transport)}}
         except (sqlite3.Error, *STORE_FAILURES) as exc:
             _log_storage_failure(getattr(self.actor, 'profile_id', None), method,
                                  params.get('session_id'), exc)
@@ -1074,8 +1121,11 @@ class AuthorityConnection:
         history, display = list(snapshot.history), {}
         if params.get('display_projection'):
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
-            display['display_messages'] = display_projection(
-                [row for row in history if not model_only(row)], self.authority.profile_id)
+            from cron.bot_chat_provenance import holds_old_reports
+            shown = [row for row in history if not model_only(row)]
+            display['display_messages'] = (
+                await to_thread(display_projection, shown, self.authority.profile_id) if holds_old_reports(shown)
+                else display_projection(shown, self.authority.profile_id))
         transcript = await _resume_transcript(self.authority, ref, snapshot, history, omit)
         if params.get('source') == 'desktop' and not omit:
             # Desktop paints ``messages`` as it paints a REST history page, so they get that page's display
@@ -1085,6 +1135,8 @@ class AuthorityConnection:
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id, **transcript, **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'turn_started_at': snapshot.turn_started_at,
+                'wait_notice': (live.event_stream.wait_for(snapshot.handle.execution_generation)
+                                if snapshot.handle.execution_state == 'running' else None),
                 'authority_epoch': snapshot.handle.authority_epoch,
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
@@ -1196,6 +1248,8 @@ class AuthorityConnection:
         self.authority.authorize(self.actor, ref, 'session:submit')
         from gateway.session_inbox import continue_if_inbox
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
+        from gateway.session_cron_fork import note_reply_client
+        note_reply_client(self, ref, submission.request_id)  # any other job's chat forks the reply, if this client may
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         # A session closed and restored during those waits is a new ``LiveSession`` with its own Stop count.
@@ -1273,7 +1327,8 @@ class AuthorityConnection:
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside', 'hud_origin',
                                    'display_kind', 'title_preview', 'reply_to',
-                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer'}
+                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer',
+                                   'automatic'}
         if forbidden or (params.get('observe_computer') and not self.native_owner):
             raise AuthorityRefusal('invalid_params')
         request_id = params.get('submission_id') or params.get('input_id')
@@ -1293,7 +1348,7 @@ class AuthorityConnection:
                     payload['attachments'] = list(replayed)
             elif (staged := self.staged_images.get(ref.session_id)):
                 payload['attachments'] = list(staged)
-        if self.client is not None:
+        if self.client is not None and not params.get('automatic'):
             # The owner stamps the turn with the connection's announced label; the wire cannot.
             payload['client'] = self.client
         return Submission(request_id, ref, payload, 'queue')

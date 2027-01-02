@@ -270,7 +270,12 @@ running:
   refuses it (`profile_runs_elsewhere`);
 - the dashboard's cron, session, file and Webapp requests for it answer `409`,
   and the Kanban dispatcher leaves cards assigned to it in `ready`
-  (`skipped_nonspawnable`).
+  (`skipped_nonspawnable`);
+- `hermes profile rename` and `hermes profile create` with a clone option
+  refuse it (`409` from the dashboard), because the marker would not follow the
+  renamed or copied home. Setting the default agent's display name still works.
+  Deleting a marked agent leaves its marker, so `hermes profile rename` also
+  refuses a new name that is still marked.
 
 The default agent can be marked too. The host gateway runs as the default
 agent, so it then refuses to start; stop it before marking `default`. A
@@ -505,7 +510,8 @@ no API server is enabled); it serves three kinds of agent-prefixed paths:
   credential without starting a listener).
 - **Every other inbound-port platform runs in shared-listener mode.** A
   secondary that configures Twilio SMS, LINE, Teams, BlueBubbles, Microsoft
-  Graph, WhatsApp Cloud, WeCom callback or Feishu webhook mode gets its **own**
+  Graph, WhatsApp Cloud, WeCom callback, Feishu webhook mode or an SDK plugin platform
+  that declares a webhook gets its **own**
   adapter instance built without a port; the default listener forwards
   `/p/<profile>/<the adapter's usual path>` to it. See
   [Inbound-port platforms under the multiplexer](#inbound-port-platforms-under-the-multiplexer).

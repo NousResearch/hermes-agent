@@ -56,7 +56,6 @@ async function resend(attachmentRefs: string[]): Promise<Record<string, unknown>
     false,
     undefined,
     plan.truncateRowId,
-    plan.sourceText,
     undefined,
     plan.confirmDeepTruncate,
     plan.submissionId,

@@ -60,6 +60,13 @@ _submitted = 0
 _records_lock = threading.Lock()
 # delegation_id -> record dict; kept for the run plus a short completed tail.
 _records: dict[str, dict[str, Any]] = {}
+# delegation_id -> None for every completion this process published, pruned records included: a wait
+# must not hold on a durable row whose result already reached the queue (oldest dropped first).
+_MAX_PUBLISHED_IDS = 2048
+_published_ids: dict[str, None] = {}
+# Published in memory while the durable completion write failed: never evicted, because the row that
+# write left behind keeps reading running and would otherwise block the goal again after the cap.
+_unpersisted_published_ids: set[str] = set()
 # A closed session's token -> the (field, value) selectors a new dispatch is refused for (``refuse_for_session``),
 # and each selector -> the tokens refusing it, so a dispatch checks its own selectors, not every fence.
 _refused: dict[Any, frozenset] = {}
@@ -140,7 +147,7 @@ _LIVE_STATES = {"running", "stalling", "finalizing"}
 _ACTIVE_STATES = ("running", "stalling")
 # Routing origin persisted at dispatch so a restart-recovered completion can
 # reconstruct a full SessionSource (scope_id drives relay tenant egress).
-_ROUTING_KEYS = ("scope_id", "user_id", "user_name", "private_to")
+_ROUTING_KEYS = ("scope_id", "user_id", "user_name", "private_to", "borrowed_sender")
 # Structured stall metadata — additive, present only on stall finalizations.
 _STALL_META_KEYS = ("stalled_after_quiet_seconds", "stall_threshold_seconds", "stall_phase", "stall_grace_seconds")
 # output_schema verdict of a single child — present only when the call declared a schema.
@@ -182,10 +189,11 @@ def _capture_routing_origin() -> dict[str, Any]:
     has no contextvars) so a restart-replayed completion can rebuild a SessionSource.
     Best-effort: empty values are omitted."""
     try:
-        from gateway.session_context import get_session_env
+        from gateway.session_context import borrowed_sender, get_session_env  # health: allow PLC0415 -- agent code loads without a gateway
         from gateway.session_private_reply import private_asker  # health: allow PLC0415 -- as the import above: agent code loads without a gateway
-        origin = {k: get_session_env(f"HERMES_SESSION_{k.upper()}", "") for k in _ROUTING_KEYS[:-1]}
-        return {k: v for k, v in {**origin, "private_to": private_asker()}.items() if v}
+        origin = {k: get_session_env(f"HERMES_SESSION_{k.upper()}", "") for k in _ROUTING_KEYS[:-2]}
+        return {k: v for k, v in {**origin, "private_to": private_asker(),
+                                  "borrowed_sender": borrowed_sender()}.items() if v}
     except Exception:
         return {}
 
@@ -1255,9 +1263,13 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
     with _records_lock:
         record["_approval_lease"] = lease
 
+    from terminal_backends.process_owner import conversation_home, pin_conversation_home  # health: allow PLC0415 -- as the terminal_backends imports below: the package loads the tool environments
+    home = conversation_home()  # now: the profile's name can go to another directory before the worker starts
+
     def _worker() -> None:
         result: dict[str, Any] = {}
         status = "error"
+        pin_conversation_home(home)  # this thread's own context: the unit may outlive a rename of its profile
         with _records_lock:
             rec = _records.get(delegation_id)
             if rec is not None:
@@ -1491,7 +1503,9 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
             "summary": result.get("summary"), "error": result.get("error"),
             **({"api_calls": result["api_calls"]} if result.get("api_calls") is not None else {}),
             "duration_seconds": result.get("duration_seconds", round(completed_at - dispatched_at, 2)),
-            **{k: result[k] for k in _SCHEMA_KEYS if k in result}}
+            **{k: result[k] for k in _SCHEMA_KEYS if k in result},
+            # The late steer is a typed field beside the summary (see ``_missed_steer_lines``).
+            **({"missed_steer": result["missed_steer"]} if result.get("missed_steer") else {})}
     evt = {
         "type": "async_delegation", "delegation_id": record.get("delegation_id"),
         # session_key routes back to the originating gateway session; "" => CLI.
@@ -1513,6 +1527,20 @@ def _mark_result_published(delegation_id: Optional[str]) -> None:
     with _records_lock:
         if delegation_id in _records:
             _records[delegation_id]["_result_published"] = True
+        if delegation_id:
+            # Kept outside the record: a pruned record must not resurrect a goal's wait on a row the
+            # completion write left behind (bounded, oldest dropped first).
+            _published_ids[delegation_id] = None
+            while len(_published_ids) > _MAX_PUBLISHED_IDS:
+                _published_ids.pop(next(iter(_published_ids)))
+
+
+def published_delegation_ids() -> frozenset[str]:
+    """Ids whose completion THIS process already delivered, records pruned or not. A durable row that
+    still reads running (a failed completion write) must not hold its parent's goal wait; the ids whose
+    write failed are kept forever, so retention can never turn one of them back into a blocker."""
+    with _records_lock:
+        return frozenset(_published_ids) | frozenset(_unpersisted_published_ids)
 
 
 def _push_completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> None:
@@ -1531,8 +1559,10 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
                      "result lost: %s", record.get("delegation_id"), exc)
         return
     evt, result, silent = completion_event(record, result, status)
+    persisted = None
     try:
-        if _persist_completion(evt, result, delivery="delivered" if silent else "pending") == "dropped":
+        persisted = _persist_completion(evt, result, delivery="delivered" if silent else "pending")
+        if persisted == "dropped":
             return
     except Exception as exc:
         logger.error(f"Async delegation{label} %s: durable completion write failed; delivering in-memory "
@@ -1541,6 +1571,9 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
         logger.info("Async delegation %s: every child waits on an automatic resume; no completion delivered",
                     record.get("delegation_id"))
         return
+    if not persisted and (unit_id := str(record.get("delegation_id") or "")):
+        with _records_lock:  # the row stayed running: this id must never age out of the published set
+            _unpersisted_published_ids.add(unit_id)
     _mark_result_published(record.get("delegation_id"))  # before the put: a consumer must never see it owed
     try:
         process_registry.completion_queue.put(evt)
@@ -1859,6 +1892,8 @@ def _reset_for_tests() -> None:
         thread.join(timeout=2)
     with _records_lock:
         _records.clear()
+        _published_ids.clear()
+        _unpersisted_published_ids.clear()
         _refused.clear()
         _refused_by.clear()
     with _orphan_lock:

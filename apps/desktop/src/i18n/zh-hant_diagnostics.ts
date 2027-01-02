@@ -3,6 +3,9 @@ import type { TranslationOverrides } from './define-locale'
 export const zhHantDiagnostics = {
   notifications: {
     region: '通知',
+    providerAuth: {
+      signInExpired: provider => `${provider} 登入已過期。請重新登入。`
+    },
     hide: '隱藏',
     show: '顯示',
     more: count => `另外 ${count} 則通知`,
@@ -73,9 +76,11 @@ export const zhHantDiagnostics = {
       microphoneInUse: '麥克風正被其他應用程式使用中。',
       microphoneNeedsHttps: '麥克風需要安全連線。請透過 HTTPS 或到 127.0.0.1 的 SSH 通道開啟 Webapp 後使用。',
       microphonePermissionDenied: '麥克風權限被拒絕。',
+      microphoneBlockedByWindows: 'Windows 正在封鎖麥克風。請在 Windows 設定 > 隱私權與安全性 > 麥克風中開啟 Hermes Agent（或傳統型應用程式），然後再試一次。',
       microphoneStartFailed: '無法開始麥克風錄音。',
       microphoneUnsupported: '目前執行環境不支援麥克風錄音。',
       noMicrophone: '找不到麥克風。',
+      chosenMicrophoneMissing: name => `「${name}」未連接，正在使用預設麥克風。`,
       noSpeechDetected: '未偵測到語音',
       playbackFailed: '語音播放失敗',
       ackCode: '正在處理。',
@@ -84,6 +89,7 @@ export const zhHantDiagnostics = {
       ackWeb: '我這就查一下。',
       promptApproval: what => `Hermes 想要${what}。要繼續嗎？請說是或否。`,
       promptChoices: list => `選項：${list}。`,
+      promptNotChosen: '我還沒有選擇任何選項。',
       fullAnswerInChat: '完整回答在聊天裡。',
       progressCode: '還在處理，正在看細節。',
       progressCodeLater: '還在處理，正在整理到一起。',
@@ -127,6 +133,8 @@ export const zhHantDiagnostics = {
       scheduleTitleNamed: session => `Hermes 想要排定一項工作 — ${session}`,
       scheduleEditTitle: 'Hermes 想要修改一項排程工作',
       scheduleEditTitleNamed: session => `Hermes 想要修改一項排程工作 — ${session}`,
+      spendTitle: 'Hermes 想要開始產生一部付費影片',
+      spendTitleNamed: session => `Hermes 想要開始產生一部付費影片 — ${session}`,
       allowAction: '允許',
       denyAction: '拒絕',
       inputTitle: '需要輸入',

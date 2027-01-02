@@ -33,6 +33,58 @@ CYAN='\033[0;36m'
 RED='\033[0;31m'
 NC='\033[0m'
 
+# Wire ~/.local/bin into the startup file a *new* shell reads (#149621). The
+# inherited PATH is not evidence: a repair run already carries the previous
+# install's line, while the login shell it reports for may still be broken.
+# A login bash reads only the first of ~/.bash_profile, ~/.bash_login,
+# ~/.profile, so this never creates ~/.bash_profile — it would hide an existing
+# ~/.profile — and it repairs a shadower that already exists.
+wire_shell_path() {
+    local pattern='^[[:space:]]*([^#[:space:]].*)?(PATH=.*\.local/bin|fish_add_path.*\.local/bin)'
+    local posix='case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac'
+    local files=() snippets=() rc
+    case "${SHELL##*/}" in
+        zsh)
+            files=("$HOME/.zshrc")
+            snippets=("$posix")
+            ;;
+        fish)
+            files=("$HOME/.config/fish/config.fish")
+            snippets=('fish_add_path "$HOME/.local/bin"')
+            ;;
+        *)
+            files=("$HOME/.profile" "$HOME/.bashrc")
+            snippets=("$posix" "$posix")
+            for rc in "$HOME/.bash_profile" "$HOME/.bash_login"; do
+                if [ -f "$rc" ]; then
+                    files+=("$rc")
+                    snippets+=("$posix")
+                fi
+            done
+            ;;
+    esac
+    local i
+    for i in "${!files[@]}"; do
+        rc="${files[$i]}"
+        # Existing user PATH setup wins: never append a second line on a repair run.
+        if [ -f "$rc" ] && grep -Eq "$pattern" "$rc" 2>/dev/null; then
+            echo -e "${GREEN}✓${NC} ~/.local/bin already in $rc"
+            continue
+        fi
+        mkdir -p "$(dirname "$rc")" 2>/dev/null || true
+        if printf '\n# Hermes Agent — ensure ~/.local/bin is on PATH\n%s\n' "${snippets[$i]}" >> "$rc" 2>/dev/null; then
+            echo -e "${GREEN}✓${NC} Added ~/.local/bin to PATH in $rc"
+        else
+            echo -e "${RED}✗${NC} Could not add ~/.local/bin to PATH in $rc" >&2
+        fi
+    done
+}
+
+# Sourced (tests): define the functions above and stop before setup runs.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+    return 0
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
@@ -117,7 +169,27 @@ else
   [ -n "$url" ] && [ -n "$sha" ] || { echo -e "${RED}✗${NC} no uv artifact for $target" >&2; exit 1; }
   echo -e "${CYAN}→${NC} Staging pinned uv $uv_version ($target) into the pm store..."
   mkdir -p "$store"
-  tmp="$(mktemp -d "$store/.bootstrap-XXXXXX")"; trap 'rm -rf "$tmp"' EXIT
+  tmp="$(mktemp -d "$store/.bootstrap-XXXXXX")"
+  # A previous $entry moved aside mid-swap is restored here before $tmp goes
+  # away, and only then is the staging dir removed. A failed restore keeps the
+  # backup on disk instead of deleting the only remaining copy.
+  uv_restore_entry() {
+    if [ ! -e "$tmp/old" ] && [ ! -L "$tmp/old" ]; then return 0; fi
+    if mv "$tmp/old" "$entry" 2>/dev/null; then return 0; fi
+    echo -e "${RED}✗${NC} Could not restore $entry; the previous uv is kept at $tmp/old" >&2
+    return 1
+  }
+  uv_cleanup() {
+    if [ -e "$entry" ] || [ -L "$entry" ]; then
+      rm -rf "$tmp"
+    elif ! uv_restore_entry; then
+      # Keep $tmp: it holds the only remaining copy of the previous entry.
+      return
+    else
+      rm -rf "$tmp"
+    fi
+  }
+  trap uv_cleanup EXIT
   archive="$tmp/${url##*/}"
   # curl has no idle timeout of its own, so a stalled transfer would hang here
   # and never reach the mirror; < 1 KiB/s for 30s exits 28 instead.
@@ -157,8 +229,15 @@ else
   else
     mv "$tmp/tree" "$tmp/entry"
   fi
-  rm -rf "$entry"
-  mv "$tmp/entry" "$entry"
+  # Never delete the installed entry before its replacement is in place: move
+  # it aside (same filesystem) and restore it if the swap fails.
+  if [ -e "$entry" ] || [ -L "$entry" ]; then
+    mv "$entry" "$tmp/old"
+  fi
+  if ! mv "$tmp/entry" "$entry"; then
+    echo -e "${RED}✗${NC} Failed to install uv into $entry" >&2
+    exit 1 # the EXIT trap puts the moved-aside entry back
+  fi
   echo -e "${GREEN}✓${NC} uv installed ($("$uv" --version 2>/dev/null))"
 fi
 
@@ -229,41 +308,7 @@ fi
 echo -e "${GREEN}✓${NC} Published Hermes commands in $bin_dir"
 
 if [ "$os" != win32 ]; then
-    # Determine the appropriate shell config file
-    SHELL_CONFIG=""
-    if [[ "$SHELL" == *"zsh"* ]]; then
-            SHELL_CONFIG="$HOME/.zshrc"
-        elif [[ "$SHELL" == *"bash"* ]]; then
-            SHELL_CONFIG="$HOME/.bashrc"
-            [ ! -f "$SHELL_CONFIG" ] && SHELL_CONFIG="$HOME/.bash_profile"
-        else
-            # Fallback to checking existing files
-            if [ -f "$HOME/.zshrc" ]; then
-                SHELL_CONFIG="$HOME/.zshrc"
-            elif [ -f "$HOME/.bashrc" ]; then
-                SHELL_CONFIG="$HOME/.bashrc"
-            elif [ -f "$HOME/.bash_profile" ]; then
-                SHELL_CONFIG="$HOME/.bash_profile"
-            fi
-        fi
-
-        if [ -n "$SHELL_CONFIG" ]; then
-            # Touch the file just in case it doesn't exist yet but was selected
-            touch "$SHELL_CONFIG" 2>/dev/null || true
-
-            if ! echo "$PATH" | tr ':' '\n' | grep -q "^$HOME/.local/bin$"; then
-                if ! grep -q '\.local/bin' "$SHELL_CONFIG" 2>/dev/null; then
-                    echo "" >> "$SHELL_CONFIG"
-                    echo "# Hermes Agent — ensure ~/.local/bin is on PATH" >> "$SHELL_CONFIG"
-                    echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$SHELL_CONFIG"
-                    echo -e "${GREEN}✓${NC} Added ~/.local/bin to PATH in $SHELL_CONFIG"
-                else
-                    echo -e "${GREEN}✓${NC} ~/.local/bin already in $SHELL_CONFIG"
-                fi
-            else
-                echo -e "${GREEN}✓${NC} ~/.local/bin already on PATH"
-            fi
-        fi
+    wire_shell_path
 fi
 
 # ============================================================================

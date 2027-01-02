@@ -125,6 +125,9 @@ describe('fmtTokens', () => {
     expect(fmtTokens(542)).toBe('542')
     expect(fmtTokens(1234)).toBe('1.2k')
     expect(fmtTokens(45678)).toBe('46k')
+    expect(fmtTokens(9_960)).toBe('10k')
+    expect(fmtTokens(999_500)).toBe('1M')
+    expect(fmtTokens(2_345_678)).toBe('2.3M')
   })
 })
 
@@ -339,6 +342,11 @@ describe('fmtDuration', () => {
   it('mixes minutes and seconds', () => {
     expect(fmtDuration(134)).toBe('2m 14s')
     expect(fmtDuration(605)).toBe('10m 5s')
+  })
+
+  it('rolls a value that rounds up to 60 into the next unit', () => {
+    expect(fmtDuration(59.6)).toBe('1m')
+    expect(fmtDuration(119.7)).toBe('2m')
   })
 })
 

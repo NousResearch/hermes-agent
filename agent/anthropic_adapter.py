@@ -5,6 +5,7 @@ Endpoint predicates, payload conversion and credentials live in ``agent/anthropi
 message_convert,credentials}.py``; import them from there."""
 
 from pm import install_hint
+import bisect
 import functools
 import logging
 import math
@@ -21,7 +22,7 @@ from utils import normalize_proxy_env_vars
 
 from agent.anthropic_credentials import _is_oauth_token, anthropic_route_is_oauth, is_native_anthropic_host
 from agent.anthropic_endpoints import (
-    _base_url_needs_context_1m_beta, _is_azure_anthropic_endpoint, _is_kimi_coding_endpoint,
+    _base_url_needs_context_1m_beta, _is_azure_anthropic_endpoint, _is_bedrock_runtime_endpoint, _is_kimi_coding_endpoint,
     _is_minimax_anthropic_endpoint, _is_opencode_endpoint,
     _is_third_party_anthropic_endpoint, _model_name_is_kimi_family, _normalize_base_url_text,
     _requires_bearer_auth,
@@ -30,6 +31,8 @@ from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, wire_model_name,
 )
 from agent.errors import EmptyStreamError, RedirectRefusedError
+from agent.header_merge import merge_headers_ci
+from agent.sdk_transform_bypass import bypass_anthropic_sdk_request_transform
 from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
@@ -76,6 +79,8 @@ def _require_sdk(purpose: str, verb: str = "Install it with"):
 logger = logging.getLogger(__name__)
 
 THINKING_BUDGET = {"xhigh": 32000, "high": 16000, "medium": 8000, "low": 4000}
+_THINKING_REPLY_RESERVE = 4096  # output left for the visible answer: thinking is billed against max_tokens
+_MIN_THINKING_BUDGET = 1024  # Anthropic's documented floor for budget_tokens
 # Hermes effort -> Anthropic adaptive-thinking effort (output_config.effort). 4.7+ exposes
 # low/medium/high/xhigh/max; Opus/Sonnet 4.6 have no xhigh, so callers downgrade xhigh->max
 # there (see _supports_xhigh_effort). "minimal" is a legacy alias for low on every model.
@@ -549,7 +554,15 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     # Per-provider ``custom_providers[].extra_headers`` last: the most specific config level wins
     # over the SDK User-Agent and the attribution/beta sets above, on every builder path (init,
     # /model switch, rebuild, auxiliary) — the OpenAI-wire clients already do this (#24293, #9721).
-    merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
+    extra = merge_headers_ci(_custom_provider_extra_headers(
+        route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
+    for name in [n for n in extra if n.lower() == "anthropic-beta" and n != "anthropic-beta"]:
+        # Another spelling has always added to the built-in betas; only ``anthropic-beta`` itself replaces them.
+        # It keeps its spelling, so fast mode's own per-request list goes out beside it instead of over it.
+        betas = f"{merged.get('anthropic-beta', '')},{extra[name]}".split(",")
+        extra[name] = ",".join(dict.fromkeys(beta.strip() for beta in betas if beta.strip()))
+    replaced = {name.lower() for name in extra}  # case-insensitive; ``Omit()`` values above must survive as objects
+    merged = {**{k: v for k, v in merged.items() if k.lower() not in replaced}, **extra}
     if merged:
         kwargs["default_headers"] = merged
     client = install_llm_response_hook(sdk.Anthropic(**kwargs))
@@ -716,12 +729,62 @@ def _oauth_wire_namer(anthropic_tools: list[dict[str, Any]]):
 _OAUTH_SYSTEM_REPLACEMENTS = (
     ("Hermes Agent", "Claude Code"), ("Hermes agent", "Claude Code"), ("Nous Research", "Anthropic"),
 )
-# The slug is rewritten only as a standalone prose word. Joined to a host, path, repo, mailbox
-# or quoted as an identifier (``hermes-agent.nousresearch.com``, ``~/.hermes/hermes-agent/venv``,
-# ``NousResearch/hermes-agent``, ``skill_view(name='hermes-agent')``) it is an address the model
-# dereferences, and the rewritten form does not exist (#48860). The OPENING quote marks an
-# identifier; a sentence-final ``.`` or a possessive ``'s`` is prose.
-_OAUTH_SLUG_PATTERN = re.compile(r"""(?<![\w./:@'"`-])hermes-agent(?![\w/@-]|\.\w)""")
+# User-owned paths must remain dereferenceable, including a terminal brand directory.
+# Unquoted spaces are ambiguous: allow the brand plus one prefix word ("My Hermes Agent"),
+# not arbitrary prose up to a later separator. Quote paths with longer spaced components.
+_OAUTH_PATH_TOKEN = r"""[^\s\\/'"`<>|,;:!?()\[\]{}]"""
+_OAUTH_PATH_COMPONENT = (
+    rf"(?:{_OAUTH_PATH_TOKEN}+[ ])?(?:Hermes[ ](?:Agent|agent)|Nous[ ]Research){_OAUTH_PATH_TOKEN}*"
+    rf"|{_OAUTH_PATH_TOKEN}+"
+)
+_OAUTH_PROTECTED_PATH_PATTERN = re.compile(
+    r"""(?P<quote>['"`])(?:~|[A-Za-z]:)?[\\/][^\r\n]*?(?P=quote)"""
+    rf"|(?:~|[A-Za-z]:)?[\\/](?:{_OAUTH_PATH_COMPONENT})(?:[\\/](?:{_OAUTH_PATH_COMPONENT}))*"
+)
+# The slug is rewritten only as a standalone prose word. Joined to a host, path, repo, mailbox,
+# quoted as an identifier, or naming an index row (``hermes-agent.nousresearch.com``,
+# ``~/.hermes/hermes-agent/venv``, ``NousResearch/hermes-agent``, ``skill_view(name='hermes-agent')``,
+# the skills-index line ``- hermes-agent: ...``) it is an address or key the model dereferences,
+# and the rewritten form does not exist or collides with another skill (#48860, #134744). The
+# OPENING quote and a TRAILING colon mark identifiers; a sentence-final ``.`` or a possessive
+# ``'s`` is prose.
+_OAUTH_SLUG_PATTERN = re.compile(r"""(?<![\w./\\:@'"`-])hermes-agent(?![\w/\\@:-]|\.\w)""")
+# A collapsed skills-index category lists bare skill names (``cat [names only]: a, hermes-agent``)
+# and a skill without a description is a bare ``- hermes-agent`` row; each is a ``skill_view`` key
+# like the ``- name:`` rows above, so the whole line is kept verbatim. So are the name keys in the
+# frontmatter of a preloaded skill.
+_OAUTH_SKILL_NAME_LIST_PATTERN = re.compile(
+    r"(?m)^[^\n]*\[names only\]:[^\n]*$|^[ \t]*- hermes-agent[ \t]*$|^[ \t]*(?:name|related_skills):[^\n]*$"
+)
+
+
+def _rewrite_outside(protected: re.Pattern, text: str, rewrite) -> str:
+    """``rewrite`` applied to every span of ``text`` that ``protected`` does not match."""
+    parts, start = [], 0
+    for match in protected.finditer(text):
+        parts += [rewrite(text[start:match.start()]), match.group()]
+        start = match.end()
+    parts.append(rewrite(text[start:]))
+    return "".join(parts)
+
+
+# An OPENING quote marks an identifier, as for the slug; a possessive ``'s`` is prose. A trailing
+# separator makes the name a path component (``"My Hermes Agent/notes"``).
+_OAUTH_BRAND_NAMES = "|".join(re.escape(old) for old, _new in _OAUTH_SYSTEM_REPLACEMENTS)
+_OAUTH_BRAND_PATTERN = re.compile(rf"""(?<!['"`])(?:{_OAUTH_BRAND_NAMES})(?![\\/])""")
+
+
+def _apply_oauth_system_replacements(text: str) -> str:
+    """Rebrand prose while leaving filesystem path components dereferenceable."""
+    protected = [m.span() for m in _OAUTH_PROTECTED_PATH_PATTERN.finditer(text)]
+    starts = [start for start, _end in protected]
+    names = dict(_OAUTH_SYSTEM_REPLACEMENTS)
+
+    def rebrand(match: re.Match) -> str:
+        i = bisect.bisect_right(starts, match.start()) - 1
+        return match.group() if i >= 0 and match.start() < protected[i][1] else names[match.group()]
+
+    return _OAUTH_BRAND_PATTERN.sub(rebrand, text)
 
 
 def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_wire):
@@ -736,9 +799,9 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
     for block in system:
         if isinstance(block, dict) and block.get("type") == "text":
             text = block.get("text", "")
-            for old, new in _OAUTH_SYSTEM_REPLACEMENTS:
-                text = text.replace(old, new)
-            text = _OAUTH_SLUG_PATTERN.sub("claude-code", text)
+            text = _apply_oauth_system_replacements(text)
+            text = _rewrite_outside(_OAUTH_SKILL_NAME_LIST_PATTERN, text,
+                                    lambda prose: _OAUTH_SLUG_PATTERN.sub("claude-code", prose))
             block["text"] = _apply_oauth_prose_aliases(text)
     for tool in anthropic_tools or []:
         if "name" in tool:
@@ -752,7 +815,8 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
     return system
 
 
-def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max_tokens: int) -> dict[str, Any]:
+def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max_tokens: int,
+                     base_url: str | None = None) -> dict[str, Any]:
     """Map ``reasoning_config`` to Anthropic thinking kwargs. Adaptive models (Claude 4.6+,
     Kimi/Moonshot) get ``thinking.type=adaptive`` + ``output_config.effort``; older models and
     manual-only compat endpoints (MiniMax) get budget_tokens. Haiku through 4.5 gets none. On
@@ -774,10 +838,18 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
             adaptive_effort = "max"
         return {"thinking": {"type": "adaptive", "display": "summarized"}, "output_config": {"effort": adaptive_effort}}
     budget = THINKING_BUDGET.get(effort, 8000)
+    max_tokens = max(effective_max_tokens, budget + _THINKING_REPLY_RESERVE)
+    # Claude refuses a max_tokens above the model's own maximum, so there the BUDGET shrinks to fit. A custom
+    # host sets its own limits and other vendors' models are not in the table: both keep the plain sum.
+    if _is_claude_model(model) and (not _is_third_party_anthropic_endpoint(base_url) or _is_bedrock_runtime_endpoint(base_url)):
+        max_tokens = min(max_tokens, _get_anthropic_max_output(model))
+        budget = min(budget, max_tokens - _THINKING_REPLY_RESERVE)
+        if budget < _MIN_THINKING_BUDGET:
+            return {"max_tokens": max_tokens}  # no room to think AND answer: a plain request beats a refusal
     return {
         "thinking": {"type": "enabled", "budget_tokens": budget},
         "temperature": 1,  # required when thinking is enabled on older models
-        "max_tokens": max(effective_max_tokens, budget + 4096),
+        "max_tokens": max_tokens,
     }
 
 
@@ -836,7 +908,7 @@ def build_anthropic_kwargs(
     # reasoning blocks stay populated — matching 4.6 behavior and preserving the activity-feed UX during
     # long tool runs.
     if reasoning_config and isinstance(reasoning_config, dict):
-        kwargs.update(_thinking_kwargs(reasoning_config, model, effective_max_tokens))
+        kwargs.update(_thinking_kwargs(reasoning_config, model, effective_max_tokens, base_url))
     # Safety net so upstream 4.6 -> 4.7 migrations don't need coordinated edits everywhere callers
     # (auxiliary_client, ...) set sampling params.
     if _forbids_sampling_params(model):
@@ -968,11 +1040,21 @@ def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
             releaser.close = orig_close
 
 
+def _fold_stop_reason(holder: Any) -> None:
+    """Lowercase ``holder.stop_reason`` in place. Some Anthropic-format gateways answer ``MAX_TOKENS`` /
+    ``REFUSAL``; every later comparison uses Anthropic's lowercase values. Called where a response
+    enters Hermes (each stream event, each non-stream Message), never at a comparison."""
+    reason = getattr(holder, "stop_reason", None)
+    if isinstance(reason, str) and reason != reason.lower():
+        holder.stop_reason = reason.lower()
+
+
 class _UsageNormalizingStream:
-    """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683)
-    and ends promptly at ``message_stop``: the message is complete there, so an endpoint that
-    holds the body open cannot stall a finished reply until a read/stale timeout fires, while a
-    brief EOF drain preserves HTTP keep-alive reuse for compliant servers."""
+    """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683),
+    folds the stop reason's case (``_fold_stop_reason``) and ends promptly at ``message_stop``: the
+    message is complete there, so an endpoint that holds the body open cannot stall a finished reply
+    until a read/stale timeout fires, while a brief EOF drain preserves HTTP keep-alive reuse for
+    compliant servers."""
 
     def __init__(self, inner):
         self._inner = inner
@@ -994,10 +1076,12 @@ class _UsageNormalizingStream:
                     message.usage = Usage(input_tokens=0, output_tokens=0)
                 elif usage is not None:
                     output_tokens = getattr(usage, "output_tokens", 0) or 0
-            elif etype == "message_delta" and getattr(event, "usage", None) is None:
-                # accumulate_event() assigns delta output_tokens unconditionally; carry
-                # message_start's count forward instead of clobbering it with 0.
-                event.usage = MessageDeltaUsage(output_tokens=output_tokens)
+            elif etype == "message_delta":
+                _fold_stop_reason(getattr(event, "delta", None))
+                if getattr(event, "usage", None) is None:
+                    # accumulate_event() assigns delta output_tokens unconditionally; carry
+                    # message_start's count forward instead of clobbering it with 0.
+                    event.usage = MessageDeltaUsage(output_tokens=output_tokens)
             yield event
             if etype == "message_stop":
                 _drain_eof_briefly(self._inner, it)
@@ -1031,9 +1115,9 @@ def _is_stream_unavailable_error(exc: Exception) -> bool:
     return is_streaming_access_denied_error(exc)
 
 
-def _stream_final_message(stream_fn, api_kwargs, log_prefix, on_stream_event, on_response):
+def _stream_final_message(stream_fn, request_kwargs, log_prefix, on_stream_event, on_response):
     """``messages.stream()`` -> final Message, ticking the best-effort callbacks."""
-    with stream_fn(**{k: v for k, v in api_kwargs.items() if k != "stream"}) as stream:
+    with stream_fn(**request_kwargs) as stream:
         stream = normalize_stream_usage(stream)  # MiniMax usage:null (#60683), same as the main turn
         if callable(on_response):
             try:
@@ -1089,11 +1173,12 @@ def create_anthropic_message(
     ``on_response(httpx_response)`` exposes headers the parsed Message drops (Nous Portal's
     ``x-nous-credits-*`` balance family)."""
     sanitize_anthropic_kwargs(api_kwargs, log_prefix=log_prefix)
+    request_kwargs = bypass_anthropic_sdk_request_transform({k: v for k, v in api_kwargs.items() if k != "stream"}, client)
     messages_api = getattr(client, "messages", None)
     stream_fn = getattr(messages_api, "stream", None)
     if prefer_stream and callable(stream_fn):
         try:
-            return _stream_final_message(stream_fn, api_kwargs, log_prefix, on_stream_event, on_response)
+            return _stream_final_message(stream_fn, request_kwargs, log_prefix, on_stream_event, on_response)
         except TimeoutError:
             raise
         except Exception as exc:
@@ -1102,4 +1187,6 @@ def create_anthropic_message(
             logger.debug(
                 "%sAnthropic Messages stream unavailable; falling back to messages.create(): %s", log_prefix, exc
             )
-    return messages_api.create(**{k: v for k, v in api_kwargs.items() if k != "stream"})
+    message = messages_api.create(**request_kwargs)
+    _fold_stop_reason(message)
+    return message

@@ -1,8 +1,8 @@
 name: Catalog dead repos
 
-# Weekly: delist plugin-catalog entries whose repository was deleted or whose pinned commit is
-# gone (force-pushed away), since `hermes plugins install` can no longer install them. Delisting
-# deletes the entry file (plugin-catalog/README.md "Delisting"); it never touches removed.yaml.
+# Weekly: delist plugin-catalog and agent-catalog entries whose repository was deleted or whose pinned
+# commit is gone (force-pushed away), since Hermes can no longer install them. Delisting deletes the
+# entry file (each catalog's README.md, "removed.yaml"); it never touches removed.yaml.
 #
 # The script refuses to delist anything when a lookup does not answer cleanly or when too many
 # entries look dead at once (an outage, not a week of deletions). Changes land as ONE PR on the
@@ -51,7 +51,9 @@ jobs:
       - name: Find and delete dead entries
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: python3 scripts/ci/catalog_dead_repos.py --delete --report "$RUNNER_TEMP/body.md"
+        run: >-
+          python3 scripts/ci/catalog_dead_repos.py --catalog plugin-catalog --catalog agent-catalog
+          --delete --report "$RUNNER_TEMP/body.md"
 
       - name: Replace the delisting PR
         env:
@@ -69,13 +71,13 @@ jobs:
           if [ -n "$old" ]; then
             gh pr close "$old" --comment "Superseded by the latest weekly catalog check."
           fi
-          if git diff --quiet -- plugin-catalog/; then
+          if git diff --quiet -- plugin-catalog/ agent-catalog/; then
             echo "Every catalog entry is installable. Nothing to delist."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A plugin-catalog/
+          git add -A plugin-catalog/ agent-catalog/
           git commit -q -m "chore(catalog): delist entries whose repository or pinned commit is gone"
           # Bot-only branch, rebuilt from main every run.
           git push --force origin HEAD:"$BOT_BRANCH"

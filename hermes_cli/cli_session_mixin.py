@@ -180,10 +180,12 @@ def _save_on_older_gateway(connection, session_id, fmt, filename, redact):
           else t("cli.session.save_failed", error="the gateway returned no file"))
 
 
-def _write_save(session_id, fmt, filename, render):
+def _write_save(session_id, fmt, filename, render, overwrite=False):
     """Write a ``/save`` export on this machine: ``filename`` as typed (relative to the cwd), else
-    ``sessions/saved/hermes_conversation_<ts>.<fmt>`` under this CLI's home."""
+    ``sessions/saved/hermes_conversation_<ts>.<fmt>`` under this CLI's home. An existing file is
+    kept and the export lands beside it as ``<stem>-N`` unless ``overwrite`` was given."""
     from cli import datetime
+    from hermes_cli.session_export import write_new_file
     saved_dir = get_hermes_home() / "sessions" / "saved"
     try:
         saved_dir.mkdir(parents=True, exist_ok=True)
@@ -200,10 +202,13 @@ def _write_save(session_id, fmt, filename, render):
 
     try:
         content = render()
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(content)
+        if overwrite:
+            path.write_text(content, encoding="utf-8")
+        target = path if overwrite else write_new_file(path, content)
         label = {"json": "JSON", "md": t("cli.session.format_markdown"), "html": "HTML"}[fmt]
-        print(t("cli.session.save_ok", path=path, label=label))
+        print(t("cli.session.save_ok", path=target, label=label))
+        if target != path:
+            print(f"       {t('cli.session.save_kept_existing', name=path.name)}")
         if session_id:
             print(f"       {t('cli.session.save_resume_hint', session_id=session_id)}")
     except Exception as e:  # health: allow BLE001 -- /save's user boundary (main's, moved here): any render/write failure is printed
@@ -219,13 +224,15 @@ class CLISessionMixin:
     base_url: str | None
     _provider_source: str | None
 
-    def _restore_session_cwd(self, session_meta: dict, *, quiet: bool = False) -> None:
+    def _restore_session_cwd(self, session_meta: dict, *, quiet: bool = False, mid_chat: bool = False) -> None:
         """Relaunch a resumed session in the directory it was started from.
 
         Idempotent; called from every resume path. Both ``os.chdir()`` and ``TERMINAL_CWD``
         are retargeted so the process and the terminal/code-exec tools agree (the local
         terminal backend snapshots cwd on first use, after this). No-op when no cwd was
         recorded, the directory is gone (dim warning, never a crash), or we're already there.
+        *mid_chat* (``/resume``): ``-w`` neither moves the process nor records its worktree, so "already there"
+        says nothing about where the terminal points; take the folder the gateway runs this chat in.
         """
         recorded = (session_meta or {}).get("cwd")
         if not recorded:
@@ -236,13 +243,22 @@ class CLISessionMixin:
         except OSError:
             current = None
         if current and os.path.realpath(recorded) == os.path.realpath(current):
+            if mid_chat:
+                from hermes_cli.gateway_tools_notify import gateway_store
+                from hermes_cli.terminal_env import local_backend_active, claim_session_cwd
+                store = gateway_store(self)
+                runs_in = ((store.current or {}).get("info") or {}).get("cwd") if store is not None else None
+                # A remote backend's TERMINAL_CWD is a folder on that host.
+                if runs_in and local_backend_active() and os.path.isdir(runs_in):
+                    claim_session_cwd(runs_in)
             return
         if not os.path.isdir(recorded):
             msg = t("cli.session.cwd_gone", recorded=recorded, current=current or ".")
         else:
             try:
                 os.chdir(recorded)
-                os.environ["TERMINAL_CWD"] = recorded
+                from hermes_cli.terminal_env import claim_session_cwd
+                claim_session_cwd(recorded)
                 msg = t("cli.session.cwd_restored", path=recorded)
             except OSError as e:
                 msg = t("cli.session.cwd_enter_failed", path=recorded, error=e)
@@ -720,12 +736,10 @@ class CLISessionMixin:
         redaction pass before writing.
         """
         from hermes_cli.session_export import (
-            SAVE_USAGE, load_save_snapshot, normalize_save_format, render_session_for_save)
+            SAVE_USAGE, load_save_snapshot, normalize_save_format, render_session_for_save, split_save_args)
 
-        parts = cmd.split()[1:]
-        redact = bool(parts) and parts[-1].lower() in ("redact", "--redact")
-        if redact:
-            parts = parts[:-1]
+        parts, flags = split_save_args(cmd.split()[1:])
+        redact, overwrite = "redact" in flags, "overwrite" in flags
         if not parts:
             print(SAVE_USAGE)
             return
@@ -744,7 +758,7 @@ class CLISessionMixin:
                 return
             content = _export_on_gateway(store.connection, self.session_id, fmt, filename, redact)
             if content is not None:
-                _write_save(self.session_id, fmt, filename, lambda: content)
+                _write_save(self.session_id, fmt, filename, lambda: content, overwrite)
             return
 
         # Prefer the durable DB row (metadata + tool calls); fall back to in-memory history.
@@ -772,7 +786,7 @@ class CLISessionMixin:
             from hermes_cli.session_export_md import redact_session_data
 
             session_data = redact_session_data(session_data)
-        _write_save(self.session_id, fmt, filename, lambda: render_session_for_save(session_data, fmt))
+        _write_save(self.session_id, fmt, filename, lambda: render_session_for_save(session_data, fmt), overwrite)
 
     def _publish_truncated_history(self, truncated: list, *, invalidate_prompt: bool) -> None:
         """Install a rewound history and mirror it onto the agent (flush index reset so the
@@ -964,8 +978,8 @@ class CLISessionMixin:
         # swallow exceptions but would lose every field after the failure.
         return is_session_yolo_enabled(getattr(self, "session_id", None) or "default")
 
-    def _toggle_yolo(self):
-        """Toggle per-session YOLO mode (skip dangerous-command approvals).
+    def _toggle_yolo(self, enabled=None):
+        """Toggle (or set, with *enabled*) per-session YOLO mode (skip dangerous-command approvals).
 
         Mirrors the gateway/TUI ``/yolo`` handlers. Deliberately does NOT touch
         ``HERMES_YOLO_MODE``: that env var is frozen into ``approval.gate._YOLO_MODE_FROZEN``
@@ -989,7 +1003,7 @@ class CLISessionMixin:
         db = getattr(self, "_session_db", None)  # getattr: tests call this unbound against a stand-in
         # The row is created lazily on the first turn; until then with_session_yolo records the toggle.
         persist = (lambda on: db.set_session_yolo(session_key, on)) if db and session_key != "default" else None
-        if toggle_session_yolo(session_key, persist=persist):
+        if toggle_session_yolo(session_key, enabled, persist=persist):
             state = f"{_Colors.BOLD}{_Colors.GREEN}{t('cli.shared.label_on_upper')}{_Colors.RESET}"
             _cprint(f"  {t('cli.session.yolo_on', state=state)}")
         else:
@@ -1103,7 +1117,7 @@ class CLISessionMixin:
                 from hermes_cli._subprocess_compat import windows_hide_flags
 
                 if os.name == "nt":
-                    argv = ["cmd", "/c", "cls"]  # `cls` is a cmd builtin, not an exe
+                    argv = ["cmd", "/c", "cls"]  # windows-footgun: ok — a cmd builtin; the OS searches System32 before PATH
                 else:
                     clear_bin = shutil.which("clear")
                     argv = [clear_bin] if clear_bin else []

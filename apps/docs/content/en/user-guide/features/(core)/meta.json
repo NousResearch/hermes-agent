@@ -18,6 +18,7 @@
     "../language-packs",
     "../plugins",
     "../built-in-plugins",
-    "../plugin-catalog"
+    "../plugin-catalog",
+    "../agent-catalog"
   ]
 }

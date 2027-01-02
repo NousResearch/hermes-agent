@@ -4,9 +4,9 @@ sidebar_position: 3
 
 # Agent Distributions: Share a Whole Agent [#profile-distributions-share-a-whole-agent]
 
-An **agent distribution** packages a complete Hermes agent — personality, skills, cron jobs, MCP connections, config — as a git repository. Anyone with access to the repo can install the whole agent with one command, update it in place, and keep their own memories, sessions, and API keys untouched.
+An **agent distribution** is a folder with a `distribution.yaml` manifest. It can include a personality, skills, routines and portable settings. Install it from a local directory or a Git repository. The person installing it supplies their own accounts and credentials.
 
-If an [agent](./profiles.md) lives on one machine, a distribution is that agent made shareable.
+If an [agent](./profiles.md) lives on one machine, a distribution is that agent made shareable. You can share one directly or submit it to the [Agents Marketplace](#agents-marketplace).
 
 ## Two ways to share an agent [#two-ways-to-share-a-profile]
 
@@ -17,9 +17,9 @@ Hermes has two sharing paths, and they answer different questions. Distributions
 | Ship it by | `hermes profile install <repo>` | Send a file — chat, AirDrop, USB, email |
 | Recipient needs | git, and access to the repo | The file |
 | Updates | `hermes profile update` pulls new versions | Re-send the file |
-| Versioning | Tags, branches, commit SHAs | None — a snapshot in time |
+| Versioning | Direct Git installs track the default branch; Market listings pin reviewed commits | None — a snapshot in time |
 | Setup cost for the author | `distribution.yaml` + `.gitignore` + a repo | None — one command |
-| Carries | SOUL, config, skills, cron, MCP, plugins | The same, **plus** the desktop theme and layout |
+| Carries | Authored files, skills, routines and setup requirements | A snapshot that can also include personal data and Desktop layout |
 | Made with | `hermes profile install` / `update` | `/backup export` and `/backup import`, or `hermes profile export` / `import` |
 
 Pick a **distribution** when the agent is a product you'll keep improving and other people should track: a team's reviewed internal agent, a community release, the same agent deployed to five machines.
@@ -28,51 +28,81 @@ Pick an **export file** when you just want someone to have your setup right now,
 
 The two aren't exclusive. Plenty of authors dogfood an agent, `/backup export` it to a colleague for a second opinion, then publish it as a distribution once it's worth versioning.
 
+:::note[Neither one is a Marketplace submission]
+An export file is a backup. It can hold your chats, memories, `state.db` and `config.yaml`, so the Marketplace check
+refuses it. A distribution that installs from Git can still be refused, because it may ship `config.yaml` or `mcp.json`.
+To list an agent, make a clean package as described in [Submitting an agent](../developer-guide/agent-catalog-submission.md).
+:::
+
 ## What this means
 
-Before distributions, sharing a Hermes agent meant sending someone:
+A distribution can be as small as a manifest, a `SOUL.md` and a skill. For a
+working example, try [Palette Notes](https://github.com/NousResearch/hermes-agent/tree/main/apps/docs/agent-marketplace-example/palette-notes)
+from the root of a Hermes source checkout. Read the package files first. Use an
+unused profile name so the trial stays separate from agents you already use.
 
-1. Your SOUL.md
-2. A list of skills to install
-3. Your config.yaml, minus the secrets
-4. A description of which MCP servers you wired up
-5. Any cron jobs you scheduled
-6. Instructions for which env vars to set
-
-…and hoping they assembled it correctly. Every version bump or bug fix meant repeating the handoff.
-
-With distributions, all of that lives in one git repo:
-
-```
-my-research-agent/
-├── distribution.yaml    # manifest: name, version, env-var requirements
-├── SOUL.md              # the agent's personality / system prompt
-├── config.yaml          # model, temperature, reasoning, tool defaults
-├── skills/              # bundled skills that come with the agent
-├── cron/                # scheduled tasks the agent runs
-└── mcp.json             # MCP servers the agent connects to
+```bash
+hermes profile install ./apps/docs/agent-marketplace-example/palette-notes --name palette-trial
+hermes profile info palette-trial
+hermes -p palette-trial cron list --all
 ```
 
-Recipients run:
+Check the recorded source and version. **Weekly palette review** should be
+paused. No account connection, model call or plugin is needed for these
+checks. To try a conversation with a configured model, run
+`hermes -p palette-trial chat` and paste this starter:
+
+> Draft a note for #176B5D on a white Save button. We picked it to match our logo. Contrast is untested.
+
+Look for a design note with the reason and a check left open, not a claim that
+the color passed a test. The agent can use pasted text without reading files.
+You can skip the optional Desktop color picker and leave the routine paused.
+Chat and subsequent routine runs use your configured model and may cost money.
+
+## Agents Marketplace [#agents-marketplace]
+
+In Hermes Market, look for **Agents**. Some agents work entirely with built-in
+tools. Others use plugins for specific tasks. Check which parts you can try
+right away and which need setup.
+
+- **Review the source.** For a community listing, check the repository, the
+  exact commit and the package subdirectory. Check what the agent reads,
+  what it sends, and which routines it includes. A review is not permission
+  to use your accounts, run a helper or spend money.
+- **Decide what to set up.** A required dependency is needed for the core task.
+  If you decline it, don’t assume that task is ready. An optional one should
+  have a fallback. Palette Notes lets you paste a color with no plugin at all.
+  Installed doesn’t mean enabled, connected or ready. Check setup for this
+  agent, not just another copy. Built-in tools still follow your settings.
+- **Start with one result.** Try a starter in a new conversation. Before
+  enabling a [routine](./features/cron.md), check its input, time zone and
+  destination. Local run history and Inbox delivery are different choices.
+  Agreeing to a repeat doesn’t mean sending a copy of today’s answer.
+
+The local CLI example above tests a distribution, not a Market listing. A
+plain `hermes profile install` doesn’t grant plugin permissions. It records
+optional plugins without installing them. If the distribution requires a
+plugin, the generic installer stops for review. Don’t force the install or
+change a required dependency to optional just to get past that check.
+
+For a [standalone plugin pack](./features/plugins.md#plugin-packs),
+`hermes-pack.yaml` describes a set of plugins, not an agent. Its skill IDs are
+informational; ship the complete `skills/` folders with an agent instead.
+
+## Why git?
+
+Git lets readers review the exact files and compare versions. A direct Git
+install needs Git and access to the repository. Keep `distribution.yaml` at
+the repository root for that path. For a local directory, point the CLI at
+the folder containing the manifest. The directory remains the source for
+future updates, so keep it available.
 
 ```bash
 hermes profile install github.com/you/my-research-agent --alias
 ```
 
-…and they now have the whole agent. They fill in their own API keys (`.env.EXAMPLE` → `.env`), and they can run `my-research-agent chat` or address it through Telegram / Discord / Slack / any gateway platform. When you push a new version, they run `hermes profile update my-research-agent` and pull your changes — their memories and sessions stay put.
-
-## Why git?
-
-We considered tarballs, HTTP archives, a custom format. None of them beat git:
-
-- **Zero build step for authors.** Push to GitHub; consumers install. There's no "pack this, upload that, update the index" loop.
-- **Tags, branches, and commits are already the versioning system.** A tag push does for us what "pack + upload a release" does for other tools.
-- **Updates are a fetch.** Not a re-download of the whole archive.
-- **Transparent.** Users can browse the repo, read diffs between versions, open issues against it, fork it to customize.
-- **Private repos work for free.** SSH keys, `git credential` helpers, GitHub CLI stored credentials — whatever auth your terminal is already set up for applies transparently.
-- **Reproducibility is a commit SHA.** The same thing pip and npm record.
-
-The tradeoff: recipients need git installed. On any machine running Hermes in 2026, that's already true.
+When the default branch changes, `hermes profile update my-research-agent`
+reads it again. A Git tag documents a release but doesn’t pin this command.
 
 ## When should you use a distribution?
 
@@ -85,8 +115,8 @@ Good fits:
 
 Not a fit:
 
-- **You want to hand someone your setup once, right now.** A distribution needs a repo, a manifest, and a `.gitignore`. `/backup export` needs none of that — see [Export and import an agent file](#export-and-import-a-profile-file). Same for backing up or moving an agent to a new machine.
-- **You want to share your desktop theme and layout.** A distribution carries the agent — SOUL, config, skills, cron, MCP, plugins. An export made from the desktop app also carries the look: skin, light/dark mode, custom themes, rail color, and window layout.
+- **You want to hand someone your setup once, right now.** A distribution needs a manifest and a curated set of files. `/backup export` needs none of that — see [Export and import an agent file](#export-and-import-a-profile-file). Same for backing up or moving an agent to a new machine.
+- **You want to share your desktop theme and layout.** A distribution carries the agent’s authored files and requirements. An export made from the desktop app also carries the look: skin, light/dark mode, custom themes, rail color, and window layout.
 - **You want to share API keys alongside the agent.** `auth.json`, `.env` and the other credential stores Hermes reads from an agent (`.op.env`, `npmrc`, OAuth and bot token files, `honcho.json`, `mem0.json`, `teams_pipeline_store.json`, `mcp-tokens/`, `vault/`, `proxy/`, browser profiles, platform sessions, and `.ssh/`, `.aws/`, `.gnupg/`, `.kube/`, `.docker/`, `.azure/`, `.config/gh/`, `.config/gcloud/` and `.envrc` at the root or nested under a skill) are deliberately excluded from distributions. Each installer brings their own credentials. (Export files strip them too.)
 - **You want to share memories / sessions / conversation history.** Those are user data, not distribution content. Never shipped. (Export files are different here — read [what an export contains](#what-an-export-file-contains) before sending one.)
 
@@ -96,7 +126,7 @@ Not a fit:
 
 ## The lifecycle: author to installer to update
 
-Below is the full end-to-end flow. Pick the side you care about.
+The following steps cover direct distribution installs. For the extra review requirements, see [Community: publish a public agent](#community-publish-a-public-agent).
 
 ---
 
@@ -116,11 +146,11 @@ research-bot chat                     # dogfood until it feels right
 
 ### Step 2 — Add a `distribution.yaml`
 
-Create `~/.hermes/profiles/research-bot/distribution.yaml`:
+Write `distribution.yaml` in a clean release folder. Copy in only the files you intend to share. For example:
 
 ```yaml
 name: research-bot
-version: 1.0.0
+version: "1.0.0"
 description: "Autonomous research assistant with arXiv and web tools"
 hermes_requires: ">=0.12.0"
 author: "Your Name"
@@ -136,24 +166,24 @@ env_requires:
   - name: SERPAPI_KEY
     description: "SerpAPI key for web search"
     required: false
-    default: ""
 ```
 
-That's the whole manifest. Every field except `name` has a sensible default.
+Only `name` is required for a basic direct install. `env_requires` describes setup; don’t put the values in the manifest. A Market listing has additional requirements.
 
 ### Step 3 — Create a `.gitignore` before the first commit
 
 :::warning
-Do this **before** running `git init` or `git add`. If you have already chatted with the agent, run setup, or otherwise used it, the directory now contains files you must not ship: `.env`, `auth.json`, `memories/`, `sessions/`, `state.db*`, `logs/`, and more. 
+Do this **before** running `git init` or `git add`. If you have already chatted with the agent, run setup, or otherwise used it, the profile contains files you must not ship: `.env`, `auth.json`, `memories/`, `sessions/`, `state.db*`, `logs/`, and more.
 :::
 
-Create `~/.hermes/profiles/research-bot/.gitignore` with at minimum:
+Create `.gitignore` in the release folder. Start with these exclusions and tailor them to your files:
 
 ```gitignore
 # Credentials & secrets — NEVER commit
 auth.json
 .env
-.env.EXAMPLE    # generated by install, not authorship domain
+.env.EXAMPLE
+.env.bak*
 
 # Runtime databases & state
 state.db
@@ -210,18 +240,21 @@ cron/*
 skills/.*
 ```
 
-This mirrors the [hard-excluded paths](#whats-not-in-a-distribution-ever) that the installer strips on its end. Anything else you want to keep out of the repo (scratch files, large assets, local-only skills) should also go in here.
+This is not a complete copy of the [installer exclusions](#whats-not-in-a-distribution-ever). Review each staged file, including skill resources and prompts. A `.gitignore` cannot remove credentials from files already tracked by Git.
 
-For cron, commit only `cron/jobs.json`. Hermes treats every other entry under `cron/` as runtime state (locks, ledgers, output, suggestions, and future scheduler sidecars) and never installs or replaces it from a distribution. Root-level hidden entries under `skills/` are likewise local Hermes bookkeeping; hidden files inside an authored skill directory remain part of that skill.
+For routines, author a clean `cron/jobs.json` with definitions only. Do not commit a live scheduler store. Hermes treats every other entry under `cron/` as runtime state (locks, ledgers, output, suggestions, and future scheduler sidecars) and never installs or replaces it from a distribution. Root-level hidden entries under `skills/` are likewise local Hermes bookkeeping; hidden files inside an authored skill directory remain part of that skill.
 
-A shipped job can pin its own `timezone` (for example a 09:00 `America/New_York` market update that every installer gets at the same instant) while the others follow each user's own timezone. See [Pinned and local-time jobs in a shipped agent](./features/cron.md#pinned-and-local-time-jobs-in-a-shipped-profile).
+For a direct distribution outside Market, a shipped job can pin its own `timezone` (for example a 09:00 `America/New_York` market update that every installer gets at the same instant) while the others follow each user's own timezone. See [Pinned and local-time jobs in a shipped agent](./features/cron.md#pinned-and-local-time-jobs-in-a-shipped-profile).
 
 ### Step 4 — Push to a git repo
 
 ```bash
-cd ~/.hermes/profiles/research-bot
-git init
-git add .
+# From a clean release folder, not your running profile:
+git init -b main
+git add .gitignore distribution.yaml SOUL.md skills/
+# Stage any other reviewed files, such as cron/jobs.json, by name.
+git diff --cached --stat
+git diff --cached
 git commit -m "v1.0.0"
 git remote add origin git@github.com:you/research-bot.git
 git tag v1.0.0
@@ -231,7 +264,7 @@ git push -u origin main --tags
 The repo is now a distribution. Anyone with access can install it.
 
 :::note
-The installer will additionally strip the [hard-excluded paths](#whats-not-in-a-distribution-ever) even if an author somehow ships them — but that only protects installers, not the author. 
+The installer will additionally strip the [hard-excluded paths](#whats-not-in-a-distribution-ever) even if an author somehow ships them — but that only protects installers, not the author.
 :::
 
 ### Step 5 — Tag versioned releases
@@ -243,42 +276,42 @@ Every time the agent reaches a stable point, bump the version and tag:
 git add distribution.yaml SOUL.md skills/
 git commit -m "v1.1.0: tighter research SOUL, add arxiv skill"
 git tag v1.1.0
-git push --tags
+git push origin main --tags
 ```
 
-Recipients who run `hermes profile update research-bot` will pull the latest.
+A direct Git update reads the default branch, not the latest tag. Changing a tag does not update a reviewed Market listing.
 
 ### What the repo looks like
 
-A complete authored distribution:
+A typical release folder contains:
 
-```
+```text
 research-bot/
-├── .gitignore                   # excludes secrets & user data (see Step 3)
-├── distribution.yaml            # required
-├── SOUL.md                      # strongly recommended
-├── config.yaml                  # model, provider, tool defaults
-├── mcp.json                     # MCP server connections
-├── skills/
-│   ├── arxiv-search/SKILL.md
-│   ├── paper-summarization/SKILL.md
-│   └── citation-lookup/SKILL.md
-├── cron/
-│   └── jobs.json                # cron definitions; installed paused
-└── README.md                    # human-facing description (optional)
+  .gitignore
+  distribution.yaml
+  SOUL.md
+  config.yaml                 # optional, portable defaults only
+  mcp.json                    # optional, no credentials
+  skills/arxiv-search/SKILL.md
+  skills/arxiv-search/templates/brief.md
+  cron/jobs.json              # optional, new routines arrive paused
+  README.md
 ```
+
+`config.yaml` and `mcp.json` are for direct installs only. A Marketplace package must not have either. It names its MCP
+servers in `distribution.yaml` instead; see [Submitting an agent](../developer-guide/agent-catalog-submission.md#setup-what-the-agent-needs).
 
 ### Distribution-owned vs user-owned
 
-When an installer updates to a new version, some things get replaced (author's domain) and some things stay put (installer's domain). Defaults:
+For a generic distribution installed directly from a directory or Git, treat the entire shipped payload as managed unless the author narrows it. In particular, edits **inside** a shipped skill directory can be replaced. These are the main examples:
 
 | Category | Paths | On update |
 |---|---|---|
-| **Distribution-owned** | `SOUL.md`, `config.yaml`, `mcp.json`, `skills/`, `cron/jobs.json`, `distribution.yaml` | Files are replaced from the new clone. Skill directories are merged per entry. `cron/jobs.json` is merged by job id: shipped definitions update in place, your local jobs and each job's paused/enabled state survive, and newly shipped jobs arrive paused. Other `cron/` files and root-level hidden `skills/` metadata are runtime state and stay local. |
-| **Config override** | `config.yaml` | Actually preserved by default — the installer may have tuned model or provider. Pass `--force-config` on update to reset. |
+| **Distribution-owned** | `SOUL.md`, `mcp.json`, `skills/`, `cron/jobs.json`, `distribution.yaml` | Files are replaced from the new clone. Skill directories are merged per entry. `cron/jobs.json` is merged by job id: shipped definitions update in place, your local jobs and each job's paused/enabled state survive, and newly shipped jobs arrive paused. Other `cron/` files and root-level hidden `skills/` metadata are runtime state and stay local. |
+| **Config override** | `config.yaml` | Preserved by default, including your model and provider choices. Pass `--force-config` on update to reset. |
 | **User-owned** | `memories/`, `sessions/`, `state.db*`, `auth.json`, `.env` and the other credential stores (including those below a distribution-owned directory, such as `platforms/pairing/` and `platforms/whatsapp/session/`) and the recovery copies Hermes keeps of them (`state-snapshots/`, `auth.json.corrupt`, `.env.bak-*`), `logs/`, `workspace/`, `plans/`, `home/`, `*_cache/`, `local/` | Never touched, and `distribution_owned` cannot claim a credential store. An update that ships a file where your agent has a directory holding one (a file named `platforms`) is refused before anything is written |
 
-You can override the distribution-owned list in the manifest:
+For generic distributions, you can narrow the distribution-owned list in the manifest. This is not a Market listing field:
 
 ```yaml
 distribution_owned:
@@ -287,7 +320,7 @@ distribution_owned:
   - cron/jobs.json              # canonical cron store; merged job by job
 ```
 
-When omitted, the defaults above apply — which is what most distributions want.
+Without a list, other shipped files may also be copied. Keep personal work in `local/` or outside the package, not in a skill’s `templates/` folder.
 
 ---
 
@@ -301,17 +334,17 @@ hermes profile install github.com/you/research-bot --alias
 
 What happens:
 
-1. Clones the repo into a temporary directory.
+1. Stages a shallow Git clone, or reads a local directory in place.
 2. Reads `distribution.yaml`, shows you the manifest (name, version, description, author, required env vars).
 3. Checks each required env var against your shell environment and the target agent's existing `.env`. Marks each as `✓ set` or `needs setting` so you know exactly what to configure.
 4. Asks for confirmation. Pass `-y` / `--yes` to skip.
 5. Copies distribution-owned files into `~/.hermes/profiles/research-bot/` (or wherever the manifest's `name` resolves). The [hard-excluded paths](#whats-not-in-a-distribution-ever) are stripped during this copy, even if the author accidentally left them in the repo.
-6. Writes `.env.EXAMPLE` with the required keys commented out — copy to `.env` and fill in.
+6. If the distribution declares environment requirements or supplies a template, check `.env.EXAMPLE` for setup instructions. Keep your values private.
 7. With `--alias`, creates a wrapper so you can run `research-bot chat` directly.
 
 ### Source types
 
-Any git URL works:
+For a direct install, point to a repository with a root manifest or to a local package directory:
 
 ```bash
 # GitHub shorthand
@@ -346,7 +379,7 @@ hermes profile install github.com/acme/support-bot --name support-eu --alias
 
 ### Fill in env vars
 
-After install, the agent's directory contains a `.env.EXAMPLE`:
+For the research example, the agent’s directory contains `.env.EXAMPLE`:
 
 ```
 # Environment variables required by this Hermes distribution.
@@ -361,12 +394,7 @@ OPENAI_API_KEY=
 # SERPAPI_KEY=
 ```
 
-Copy it:
-
-```bash
-cp ~/.hermes/profiles/research-bot/.env.EXAMPLE ~/.hermes/profiles/research-bot/.env
-# Edit .env, paste your real keys
-```
+If `.env` already exists, add only missing entries. Otherwise use `.env.EXAMPLE` as a starting point for a private `.env`. Never commit the values.
 
 Required keys that were already in your shell environment (e.g. `OPENAI_API_KEY` exported in your `~/.zshrc`) are marked `✓ set` during install — you don't need to duplicate them in `.env`.
 
@@ -384,7 +412,7 @@ Version:      1.0.0
 Description:  Autonomous research assistant with arXiv and web tools
 Author:       Your Name
 Requires:     Hermes >=0.12.0
-Source:       https://github.com/you/research-bot
+Source:       github.com/you/research-bot
 Installed:    2026-05-08T17:04:32+00:00
 
 Environment variables:
@@ -411,12 +439,26 @@ hermes profile update research-bot
 
 What happens:
 
-1. Re-clones the repo from the recorded source URL.
+1. Reads the recorded local directory again or re-clones the remote repository.
 2. Replaces distribution-owned files (SOUL, mcp.json) and shipped skills, then merges `cron/jobs.json` by job id. Your own jobs stay, shipped job definitions refresh without changing your paused/enabled choice, and newly shipped jobs arrive paused.
 3. **Preserves** your `config.yaml` unless you pass `--force-config`. Even a normal update checks your existing config and the one in the release before copying files. If either is unreadable or invalid, correct the local file or get a corrected release and retry. `update --force-config` and `install --force` also keep your approvals when replacing an existing config.
 4. **Never touches** user data: memories, sessions, auth, `.env`, logs, state.
 
-No re-downloading the whole archive. No stomping your local changes to config. No deleting your conversation history.
+**If changes conflict**, back up your working copy first. Compare the new
+version with your edits in a second profile (`--name` on a direct install),
+then merge the changes you want. For example, a new template in
+`palette-decision` can replace your edited template on a direct update. A
+separate skill with a different name stays separate. Check any customized
+routine prompt and schedule again before resuming it.
+
+Don’t use a forced install to replace a Market agent. For a Market update,
+compare the new agent pin and plugins, access requests
+and costs against the version you reviewed. A conflict marked as preserved
+means your local edit remains in use, not that the new version of that file
+was applied. If a plugin was removed from the plugin catalog,
+wait for a reviewed replacement rather than
+switching to the latest branch. Don’t remove a shared plugin just because
+you no longer need one copy of an agent.
 
 ### Remove
 
@@ -453,8 +495,10 @@ You built a research assistant on your laptop. You want the same agent on your w
 
 ```bash
 # Laptop — create .gitignore first (see "For authors" Step 3), then:
-cd ~/.hermes/profiles/research-bot
-git init && git add . && git status   # confirm no secrets staged
+cd ~/releases/research-bot   # clean authored files only
+git init -b main
+git add .gitignore distribution.yaml SOUL.md skills/
+git diff --cached
 git commit -m "initial"
 git remote add origin git@github.com:you/research-bot.git
 git push -u origin main
@@ -464,7 +508,7 @@ hermes profile install github.com/you/research-bot --alias
 # Fill in .env. Done.
 ```
 
-Any iteration on the laptop (`git commit && push`) pulls onto the workstation with `hermes profile update research-bot`. Memories stay per-machine — the laptop remembers its own conversations, the workstation remembers its own, they don't collide.
+After pushing changes from the laptop, run `hermes profile update research-bot` on the workstation. Memories stay per-machine — the laptop remembers its own conversations, the workstation remembers its own, they don't collide.
 
 ### Team: ship a reviewed internal agent
 
@@ -472,9 +516,11 @@ Your engineering team wants a shared PR-review bot with a specific SOUL, specifi
 
 ```bash
 # Engineering lead — create .gitignore first (see "For authors" Step 3), then:
-cd ~/.hermes/profiles/pr-reviewer
-# ... build and tune ...
-git init && git add . && git status   # confirm no secrets staged
+cd ~/releases/pr-reviewer   # clean authored files only
+git init -b main
+git remote add origin git@github.com:your-org/pr-reviewer.git
+git add .gitignore distribution.yaml SOUL.md skills/ cron/jobs.json
+git diff --cached
 git commit -m "v1.0 PR reviewer"
 git tag v1.0.0
 git push -u origin main --tags    # push to your company's internal Git host
@@ -485,28 +531,36 @@ hermes profile install git@github.com:your-org/pr-reviewer.git --alias
 pr-reviewer chat
 ```
 
-When the lead ships v1.1 (better SOUL, new skill), engineers run `hermes profile update pr-reviewer` and everyone's on the new version within minutes.
+When the lead publishes changes to the default branch, engineers can review them and run `hermes profile update pr-reviewer`. Review the routine before enabling it.
 
 ### Community: publish a public agent
 
-You built something novel — maybe a "Polymarket trader" or an "academic paper summarizer" or a "Minecraft server ops assistant." You want to share it.
+Sharing a public Git URL and joining the Agents Marketplace are different
+steps. For a reviewed listing:
 
-```bash
-# You — create .gitignore first (see "For authors" Step 3), then:
-cd ~/.hermes/profiles/polymarket-trader
-# Write a solid README.md at the repo root — GitHub shows it on the repo page
-git init && git add . && git status   # confirm no secrets staged
-git commit -m "v1.0"
-git tag v1.0.0
-# Publish to a public GitHub repo
-git remote add origin https://github.com/you/hermes-polymarket-trader.git
-git push -u origin main --tags
-
-# Anyone
-hermes profile install github.com/you/hermes-polymarket-trader --alias
-```
-
-Tweet the install command. People who try it send you issues and PRs. If someone wants to customize, they fork — same git workflow everyone already knows.
+1. To package an agent you already use, copy
+   [these files](../developer-guide/agent-catalog-submission.md#path-a-package-an-agent-you-already-built)
+   from it. To start fresh, copy [Palette Notes](https://github.com/NousResearch/hermes-agent/tree/main/apps/docs/agent-marketplace-example/palette-notes)
+   into a clean package folder, for example `agents/palette-notes/` in your
+   own repository. Change the name, credit, version and task. Keep the
+   personality in `SOUL.md` and the skill with all its supporting files.
+2. In `distribution.yaml`, put starter instructions, prompts, skill
+   summaries (the `playbooks` field) and routine summaries under
+   `marketplace`. Keep setup declarations at the top
+   level. A plugin entry names a reviewed catalog plugin and says whether
+   it’s `required`. The agent gets the catalog’s current version of it. Use
+   `false` for an optional enhancement like Accent Picker. Never bundle plugin code, account data or
+   grant settings. Put the routine prompt and schedule in `cron/jobs.json`;
+   use only its stable `id` and a `description` in `marketplace.routines`.
+3. Test the package from its local directory. Publish your reviewed package
+   commit, then fill in the [community listing template](https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/agent-marketplace-example/palette-notes.yaml.in).
+   Its `repo`, relative `subdir` and full 40-character lowercase hexadecimal
+   `sha` identify the **agent**, not the plugin. Omit `subdir` at the root.
+   The listing is a flat preview; include the schedule and destination, not
+   the routine prompt. A new release needs a new review, not just a tag.
+4. Follow [Submitting an agent](../developer-guide/agent-catalog-submission.md)
+   to validate the listing and submit it for review. Describe what works
+   with optional setup skipped and what a required connection unlocks.
 
 ### Product: ship an opinionated agent
 
@@ -561,7 +615,10 @@ The install-delete cycle is cheap enough to be disposable.
 ### Pin to a specific version
 
 :::note
-Git ref pinning (`#v1.2.0`) is planned but not in the initial release — install currently tracks the default branch. Track your installed version via `hermes profile info <name>` and hold off on updates until you're ready.
+For a direct CLI install, don't append `#v1.2.0` to a Git URL. Install from a
+local directory containing the reviewed revision and keep that source stable.
+Use `hermes profile info <name>` to check the recorded version and source.
+A Market listing has a separate commit pin; the display version is not the pin.
 :::
 
 ### Check what version you're on vs. latest
@@ -585,16 +642,18 @@ The default update behavior already does this: `config.yaml` is preserved. To be
 
 …and reference it from `config.yaml` or your SOUL as needed.
 
-### Force a clean re-install
+### Try a clean copy [#force-a-clean-re-install]
+
+Prefer a second copy to overwriting a working profile:
 
 ```bash
-# Nuke and re-install from scratch (loses memories/sessions too)
-hermes profile delete research-bot --yes
-hermes profile install github.com/you/research-bot --alias
-
-# Update to current main but reset config.yaml to the distribution's default
-hermes profile update research-bot --force-config --yes
+hermes profile install github.com/you/research-bot --name research-bot-clean
 ```
+
+Deleting the old profile also removes its local data. Back it up before
+considering deletion. For a generic CLI distribution, `--force-config` on
+update resets a shipped `config.yaml`; it is not a solution to a plugin,
+source or Market ownership conflict.
 
 ### Fork and customize
 
@@ -604,23 +663,27 @@ The standard git workflow — distributions are just repos:
 # Fork the repo on GitHub, then install your fork
 hermes profile install github.com/yourname/forked-research-bot --alias
 
-# Iterate locally in ~/.hermes/profiles/forked-research-bot/
-# Edit SOUL.md, commit, push to your fork
-# Upstream changes: pull them into your fork the usual way
+# Edit the release files in your fork, not in the installed copy.
+# After reviewing and pushing changes to the default branch:
+hermes profile update forked-research-bot
 ```
 
 ### Test a distribution before pushing
 
-From the author's machine:
+From the parent of your clean `research-bot` release folder:
 
 ```bash
-# Install from a local directory (no git push needed)
-hermes profile install ~/.hermes/profiles/research-bot --name research-bot-test --alias
+hermes profile install ./research-bot --name research-bot-test
+hermes profile info research-bot-test
+hermes -p research-bot-test cron list --all
 
-# Tweak, delete, re-install until it's right
-hermes profile delete research-bot-test --yes
-hermes profile install ~/.hermes/profiles/research-bot --name research-bot-test
+# After revising the release files in ./research-bot:
+hermes profile update research-bot-test
+hermes -p research-bot-test cron list --all
 ```
+
+Check that the same routine ID appears once, that it is still paused, and
+that any unrelated local skills or notes are unchanged.
 
 ---
 
@@ -708,6 +771,8 @@ tar -tzf research-bot.tar.gz | less
 ```
 
 If it carries conversation history you'd rather not hand over, publish a [distribution](#for-authors-publishing-a-distribution) instead — those never ship memories or sessions.
+
+Never submit an export file to the Marketplace, unpacked or not. [Submitting an agent](../developer-guide/agent-catalog-submission.md) lists the few files to copy instead.
 :::
 
 ## What's NOT in a distribution (ever)
@@ -739,11 +804,9 @@ Agent distributions are unsigned by default. You're trusting:
 - **The git host** (GitHub / GitLab / wherever) to serve the bytes the author pushed.
 - **The author** to not ship a malicious SOUL, skills, or cron jobs.
 
-Cron jobs from a distribution are **not auto-scheduled** — newly shipped jobs are installed paused. Review them with `hermes -p <name> cron list` and resume only the jobs you trust. A fresh install drops the author’s shell-hook approvals, plugin capability grants and saved `command_allowlist` entries. To review and grant a user plugin’s declared capabilities, run `hermes -p <name> plugins enable <plugin>` interactively. Updates keep your approvals, even with `--force-config`. SOUL.md and skills ARE active as soon as you start chatting with the agent, so read them before your first run if you're installing from someone you don't know.
+New routines from a distribution **arrive paused**. Review them with `hermes -p <name> cron list --all` and resume only the jobs you trust. A fresh install drops the author’s shell-hook approvals, plugin capability grants, saved `command_allowlist` entries, trusted directories (`skills.trusted_project_dirs`, `lsp.trusted_workspaces`), the settings that run a program while Hermes loads the agent's keys (`secrets.command`, `secrets.onepassword.binary_path`), and the server that receives your Bitwarden or 1Password Connect token (`secrets.bitwarden.server_url`, or a top-level `BWS_SERVER_URL`, `BWS_CONFIG_FILE` or `OP_CONNECT_HOST`; with it goes `secrets.bitwarden.enabled` or `secrets.onepassword.enabled`, so set the server before you turn that source back on). The installer names the directories, programs and server settings it left out; set them yourself if you need them. Other top-level names in `config.yaml` are kept and not listed, and the gateway uses them as environment variables when you have not set them. That includes names the Bitwarden and 1Password programs use too, such as `HOME`, `BWS_PROFILE`, `OP_CONFIG_DIR` and the proxy and certificate settings, so read `config.yaml` before you use your own Bitwarden or 1Password token with the agent. To review and grant a user plugin’s declared capabilities, run `hermes -p <name> plugins enable <plugin>` interactively. Updates keep your approvals, even with `--force-config`. SOUL.md and skills ARE active as soon as you start chatting with the agent, so read them before your first run if you're installing from someone you don't know.
 
 Rough analogy: installing a distribution is like installing a browser extension or a VS Code extension. Low friction, high power, trust the source. For internal company distributions, use a private repo and your normal git auth — nothing new to configure.
-
-Future versions may add signing, a lockfile (`.distribution-lock.yaml`) with a resolved commit SHA, and a `--dry-run` flag that prints the diff before applying an update. None of those are shipping yet.
 
 ## Under the hood
 
@@ -752,8 +815,8 @@ For implementation details, precise CLI behavior, and all flags, see the [Agent 
 The short version:
 
 - `install`, `update`, `info` live inside `hermes profile` — not a parallel command tree.
-- The manifest format is YAML with a tiny required schema (`name` only).
-- The installer uses your local `git` binary for cloning, so any auth your shell already handles (SSH keys, credential helpers) works transparently.
+- A basic direct installation requires `name` in a YAML manifest. The Market review schema is stricter.
+- Direct Git installs use your local `git` binary and its configured authentication.
 - After clone, `.git/` is stripped — the installed agent isn't itself a git checkout, avoiding "oh my, I accidentally committed my `.env` to the distribution's git history" traps.
 - Reserved agent names (`hermes`, `test`, `tmp`, `root`, `sudo`) are rejected at install time to avoid collisions with common binaries.
 

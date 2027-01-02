@@ -1,6 +1,7 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useEffect, useRef, useState } from 'react'
 
-import type { ProfileScope } from '@/api/client'
+import { $apiRequestScope, type ProfileScope } from '@/api/client'
 import { ActionStatus } from '@/components/ui/action-status'
 import { Button } from '@/components/ui/button'
 import {
@@ -16,11 +17,16 @@ import { SanitizedInput } from '@/components/ui/sanitized-input'
 import { renameProfile } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { AlertTriangle } from '@/lib/icons'
+import { migrateMarketSkips } from '@/lib/market-skip-prefs'
 import { slug } from '@/lib/sanitize'
+import { announceAgentChange } from '@/store/agent-change'
 import { migrateAgentSidebarPreferences } from '@/store/agent-sidebar-preferences'
+import { moveRecentPages, recentPagesOwner } from '@/store/browser-recents'
 import { retireLocalProfileGateways } from '@/store/gateway'
+import { readableError } from '@/store/notifications'
 import { rekeyPortalAgentProjects } from '@/store/portal-projects'
-import { migrateTilesForProfile } from '@/store/session-states'
+import { renameProfileInRailPrefs } from '@/store/profile'
+import { migrateRemoteAgentTabs, migrateTilesForProfile } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { isValidProfileName } from './create-profile-dialog'
@@ -33,36 +39,45 @@ const identity = (raw: string) => raw
 async function migrateRenamedProfileState(
   currentName: string,
   nextName: string,
-  target: { local: boolean; owner?: ProfileOwnerRoute; scope?: ProfileScope }
+  connectionId: string
 ): Promise<void> {
-  if (target.local) {
+  moveRecentPages(recentPagesOwner(currentName, connectionId), recentPagesOwner(nextName, connectionId))
+  announceAgentChange(connectionId, currentName, nextName)
+
+  if (connectionId === LOCAL_CONNECTION_ID) {
+    renameProfileInRailPrefs(currentName, nextName)
     await migrateTilesForProfile(currentName, nextName)
 
     return
   }
 
-  if (target.owner) {
-    const remoteFrom = { connectionId: target.owner.connectionId, profile: currentName }
-    migrateAgentSidebarPreferences(remoteFrom, nextName)
-    rekeyPortalAgentProjects(remoteFrom, { connectionId: target.owner.connectionId, profile: nextName })
-
-    return
-  }
-
-  const scopedConnectionId =
-    target.scope && typeof target.scope === 'object' ? target.scope.connectionId?.trim() || null : null
-
-  if (scopedConnectionId && scopedConnectionId !== 'local') {
-    rekeyPortalAgentProjects(
-      { connectionId: scopedConnectionId, profile: currentName },
-      { connectionId: scopedConnectionId, profile: nextName }
-    )
-  }
+  const from = { connectionId, profile: currentName }
+  migrateMarketSkips(currentName, nextName, connectionId)
+  migrateAgentSidebarPreferences(from, nextName)
+  rekeyPortalAgentProjects(from, { connectionId, profile: nextName })
+  migrateRemoteAgentTabs({ connectionId, from: currentName, to: nextName })
 }
 
-/** Who the rename belongs to, as for DeleteProfileDialog. `scope` is a profile on a gateway other than
- *  this window's: nothing local is retired or migrated. `owner` is an agent page's resolved route: a
- *  local owner retires and migrates like an unscoped rename, a remote one moves its sidebar state. */
+/** The machine a rename runs on: the one named, else the one this window's requests go to. */
+function renameMachine(target: ProfileOwnerRoute | ProfileScope | undefined): string {
+  const named = target && typeof target === 'object' ? target.connectionId?.trim() : ''
+
+  return named || $apiRequestScope.get().connectionId?.trim() || LOCAL_CONNECTION_ID
+}
+
+/** A refused rename in one plain sentence; the backend's own text for a taken name lists terminal commands. */
+function refusalText(error: unknown, fallback: string, nameTaken: string): string {
+  const { detail, message } = readableError(error, fallback)
+
+  if (/already exists/i.test(detail ?? message)) {
+    return nameTaken
+  }
+
+  return message === fallback && detail ? detail : message
+}
+
+/** Who the rename belongs to, as for DeleteProfileDialog: `scope` from the fleet rail, `owner` from an agent page,
+ *  neither for this window's own machine. What moves with it depends only on the machine (renameMachine). */
 type RenameProfileOwnership = { owner: ProfileOwnerRoute; scope?: never } | { owner?: never; scope?: ProfileScope }
 
 // Self-contained rename (owns the renameProfile call) so every caller just
@@ -142,18 +157,18 @@ export function RenameProfileDialog({
 
     setStatus('saving')
     setError(null)
-    const local = owner ? owner.connectionId === 'local' : scope == null
+    const target = owner ?? scope
+    // Read before the request: a machine picked meanwhile is not the one the rename went to.
+    const machine = renameMachine(target)
 
     try {
       // A retained renderer socket for the old name would treat the rename's
       // backend teardown as a transient drop and redial, resurrecting the
       // old-name backend whose ensure_hermes_home() recreates the directory
       // the rename just moved (same class as the delete path, #88638).
-      if (!isDefault && local) {
+      if (!isDefault && machine === LOCAL_CONNECTION_ID) {
         retireLocalProfileGateways(currentName)
       }
-
-      const target = owner ?? scope
 
       await (target == null ? renameProfile(currentName, trimmed) : renameProfile(currentName, trimmed, target))
 
@@ -161,7 +176,7 @@ export function RenameProfileDialog({
       // remembered ids keyed by the old name must follow, or every open
       // dials a backend that no longer exists (#111868).
       if (!isDefault) {
-        await migrateRenamedProfileState(currentName, trimmed, { local, owner, scope })
+        await migrateRenamedProfileState(currentName, trimmed, machine)
       }
 
       await onRenamed?.(trimmed)
@@ -169,7 +184,7 @@ export function RenameProfileDialog({
       closing.current = window.setTimeout(onClose, 800)
     } catch (err) {
       setStatus('idle')
-      setError(err instanceof Error ? err.message : p.failedRename)
+      setError(refusalText(err, p.failedRename, t.connectorsPage.add.nameTaken))
     }
   }
 

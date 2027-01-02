@@ -6,6 +6,7 @@ import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import {
   clearVoiceClientConfigCache,
   type DirectTtsConfig,
+  directTtsConfig,
   fetchVoiceClientConfig,
   isSttSilenceHallucination,
   streamSpeechClientDirect,
@@ -122,6 +123,22 @@ describe('transcribeAudioClientDirect', () => {
     // json is the one value every OpenAI-compatible endpoint accepts; the body parser
     // still turns a bare-string response into the transcript.
     expect(form.get('response_format')).toBe('json')
+  })
+
+  it('relays a take whose OpenAI model was shut down, then asks the gateway again', async () => {
+    const api = mockDesktopApi({ ok: true, stt: { ...directStt, provider: 'openai', model: 'whisper-1' }, tts: relay })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('{"error":{"message":"The model `whisper-1` has been deprecated"}}', { status: 404 }))
+    )
+
+    for (let take = 0; take < 2; take++) {
+      await expect(transcribeAudioClientDirect(new Blob(['x'], { type: 'audio/webm' }))).rejects.toMatchObject({
+        canRelay: true
+      })
+    }
+
+    expect(api).toHaveBeenCalledTimes(2)
   })
 
   it('unwraps Mistral Voxtral JSON instead of dumping it into the composer', async () => {
@@ -267,6 +284,23 @@ describe('transcribeAudioClientDirect', () => {
     expect((init.body as FormData).get('model')).toBe('grok-voice-transcribe-2.0')
   })
 
+  it('sends gpt-transcribe one languages[] field per configured code', async () => {
+    mockDesktopApi({
+      ok: true,
+      stt: { ...directStt, provider: 'openai', model: 'gpt-transcribe', language: 'en, ko' },
+      tts: relay
+    })
+
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"text":"ok"}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await transcribeAudioClientDirect(new Blob(['x']))
+
+    const form = fetchMock.mock.calls[0][1].body as FormData
+    expect(form.getAll('languages[]')).toEqual(['en', 'ko'])
+    expect(form.has('language')).toBe(false)
+  })
+
   it('drops format=true on the xai wire when no language is set (xAI answers HTTP 400 otherwise)', async () => {
     mockDesktopApi({
       ok: true,
@@ -315,6 +349,60 @@ describe('transcribeAudioClientDirect', () => {
     expect((init.body as FormData).get('model_id')).toBe('scribe_v2')
   })
 
+  // ElevenLabs labels noises ("[clicking]") when the field is missing, so an older gateway that says
+  // nothing about it still gets the relay's default.
+  it.each([
+    ['an older gateway', undefined, { tag_audio_events: 'false' }],
+    [
+      'a gateway with the settings',
+      { diarize: 'false', tag_audio_events: 'true' },
+      { diarize: 'false', tag_audio_events: 'true' }
+    ]
+  ])('sends elevenlabs the switches of %s', async (_name, extra_fields, sent) => {
+    mockDesktopApi({
+      ok: true,
+      stt: {
+        ...directStt,
+        extra_fields,
+        language: null,
+        model: 'scribe_v2',
+        provider: 'elevenlabs',
+        wire: 'elevenlabs-stt'
+      },
+      tts: relay
+    })
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ text: 'hi' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await transcribeAudioClientDirect(new Blob(['x']))
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    const { file: _file, ...fields } = Object.fromEntries(init.body as FormData)
+    expect(fields).toEqual({ model_id: 'scribe_v2', ...sent })
+  })
+
+  it('sends xai the configured switches, with the file as the last field', async () => {
+    mockDesktopApi({
+      ok: true,
+      stt: { ...directStt, extra_fields: { diarize: 'true' }, model: 'm', provider: 'xai', wire: 'xai-stt' },
+      tts: relay
+    })
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ text: 'hi' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await transcribeAudioClientDirect(new Blob(['x']))
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect([...(init.body as FormData).keys()]).toEqual(['model', 'language', 'diarize', 'file'])
+  })
+
+  it('keeps a configured stop phrase that reads like a silence hallucination', () => {
+    const filter = { phrases: ['bye'], repeat_regex: '^(?:bye|[.!\\s])+$' }
+
+    expect(isSttSilenceHallucination('Bye.', filter)).toBe(true)
+    expect(isSttSilenceHallucination('Bye.', { ...filter, keep: ['bye'] })).toBe(false)
+  })
+
   /** A fetch that only settles when its AbortSignal fires — a wedged STT endpoint. */
   function hangingFetch() {
     return vi.fn(
@@ -353,6 +441,127 @@ describe('transcribeAudioClientDirect', () => {
   })
 })
 
+describe('provider address', () => {
+  const directTts: DirectTtsConfig = {
+    mode: 'direct',
+    wire: 'openai-speech',
+    provider: 'openai',
+    base_url: 'https://api.openai.com/v1',
+    api_key: 'sk_tts',
+    model: 'tts-1',
+    voice: 'nova',
+    speed: null
+  }
+
+  const { host, hostname, origin, port, protocol } = window.location
+  const otherPort = Number(port || 80) + 1
+
+  beforeEach(() => clearVoiceClientConfigCache())
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ['a relative path', '/api/audio'],
+    ['a relative path with a query', 'api/audio?format='],
+    ['an absolute address', `${origin}/v1`],
+    ['an absolute address with a fragment', `${origin}/v1#`],
+    ['an address in capitals with spaces around it', `  ${origin.toUpperCase()}/v1 `],
+    ['an address with a user name', `${protocol}//me@${host}/v1`],
+    ['an address with backslashes', `${protocol}\\\\${host}\\v1`],
+    ['an address without the protocol', `//${host}/v1`],
+    ['a path behind the protocol', `${protocol}api/audio`],
+    ['a path behind the protocol and one slash', `${protocol}/api/audio`],
+    ['an address with a line break in it', `${protocol}/\n/${host}/v1`],
+    ['an empty address', ''],
+    ['a missing address', undefined],
+    ['an address of another kind', `blob:${origin}/v1`]
+  ])("uses the relay when the provider address is the app's own: %s", async (_case, base_url) => {
+    const flags = { preview: true, preview_conversation: false, streaming: true, streaming_conversation: true }
+    mockDesktopApi({
+      ok: true,
+      stt: { ...directStt, ...flags, base_url },
+      tts: { ...directTts, available: true, base_url, relay_available: true }
+    })
+    const fetchMock = vi.fn(async () => new Response('hello', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await transcribeAudioClientDirect(new Blob(['x']))).toBeNull()
+    expect(await directTtsConfig()).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    // The gateway still offers live dictation and speech; the entry keeps no key or address.
+    expect(await fetchVoiceClientConfig()).toEqual({
+      stt: { mode: 'relay', ...flags },
+      tts: { available: true, mode: 'relay' }
+    })
+  })
+
+  it.each([
+    ['can synthesize', { relay_available: true }, true],
+    ['cannot synthesize', { relay_available: false }, false],
+    ['does not say (older version)', {}, undefined]
+  ])('takes relayed speech availability from the gateway: it %s', async (_case, reported, available) => {
+    mockDesktopApi({
+      ok: true,
+      stt: { mode: 'relay' },
+      tts: { ...directTts, ...reported, available: true, base_url: '/v1' }
+    })
+
+    const tts = (await fetchVoiceClientConfig())?.tts
+
+    expect([tts?.mode, tts?.available]).toEqual(['relay', available])
+  })
+
+  it('counts http and https on the same host and port as one server on an https page', async () => {
+    const { jsdom } = globalThis as unknown as { jsdom: { reconfigure: (options: { url: string }) => void } }
+    const page = window.location.href
+    jsdom.reconfigure({ url: 'https://hermes.example.com:9120/' })
+
+    try {
+      for (const [base_url, mode] of [
+        ['http://hermes.example.com:9120/v1', 'relay'],
+        ['https://hermes.example.com:9120/v1', 'relay'],
+        ['http://127.0.0.1:8880/v1', 'direct'],
+        ['https://hermes.example.com/v1', 'direct']
+      ]) {
+        clearVoiceClientConfigCache()
+        mockDesktopApi({ ok: true, stt: { ...directStt, base_url }, tts: { ...directTts, base_url } })
+        const config = await fetchVoiceClientConfig()
+
+        expect([base_url, config?.stt.mode, config?.tts.mode]).toEqual([base_url, mode, mode])
+      }
+    } finally {
+      jsdom.reconfigure({ url: page })
+    }
+  })
+
+  it.each([
+    ['another https host', 'https://speech.example.com/v1'],
+    ['a local speech server on another port', `http://127.0.0.1:${otherPort}/v1`],
+    ["the app's host on another port", `http://${hostname}:${otherPort}/v1/`]
+  ])('calls the provider directly at %s', async (_case, base_url) => {
+    const stt = { ...directStt, base_url, streaming: true }
+    const tts = { ...directTts, available: true, base_url, relay_available: false }
+    mockDesktopApi({ ok: true, stt, tts })
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response('hello', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await fetchVoiceClientConfig()).toEqual({ stt, tts })
+    expect(await transcribeAudioClientDirect(new Blob(['x']))).toBe('hello')
+    await synthesizeSpeechClientDirect((await directTtsConfig())!, 'Hi.')
+
+    const root = base_url.replace(/\/$/, '')
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`${root}/audio/transcriptions`, `${root}/audio/speech`])
+    expect(fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization'))).toEqual([
+      'Bearer gsk_test',
+      'Bearer sk_tts'
+    ])
+  })
+})
+
 describe('synthesizeSpeechClientDirect', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -376,7 +585,10 @@ describe('synthesizeSpeechClientDirect', () => {
     ['tts.openai.pcm_sample_rate when the server says nothing', {}, 44_100, 44_100],
     ['24 kHz when nothing says otherwise', {}, null, 24_000]
   ])('a PCM stream plays at %s', async (_case, headers, configured, expected) => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([0, 0]), { headers, status: 200 })))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0, 0]), { headers, status: 200 }))
+    )
     const rates: number[] = []
     const tts = { ...openaiTts, base_url: 'http://localhost:8880/v1', pcm_sample_rate: configured }
 
@@ -531,11 +743,11 @@ describe('transcriptFromOpenAiMultipartBody', () => {
 
   it('unwraps a double-encoded JSON envelope (Bifrost gateway)', () => {
     const inner = JSON.stringify({
-      text: 'So I just tried Neufonic, and I\'m genuinely impressed.',
+      text: "So I just tried Neufonic, and I'm genuinely impressed.",
       usage: { type: 'duration', seconds: 14 }
     })
     const body = JSON.stringify({ text: inner, extra_fields: { request_type: 'transcription' } })
-    expect(transcriptFromOpenAiMultipartBody(body)).toBe('So I just tried Neufonic, and I\'m genuinely impressed.')
+    expect(transcriptFromOpenAiMultipartBody(body)).toBe("So I just tried Neufonic, and I'm genuinely impressed.")
     expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: JSON.stringify({ text: ' ' }) }))).toBe('')
   })
 })

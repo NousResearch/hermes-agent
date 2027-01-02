@@ -2,9 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesModule from '@/hermes'
-import { getSession } from '@/hermes'
+import { getProfiles, getSession } from '@/hermes'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $fleetRoster } from '@/store/fleet-roster'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import {
@@ -21,9 +20,11 @@ import { probeStoredSession } from './utils'
 
 vi.mock('@/hermes', async importActual => ({
   ...(await importActual<typeof HermesModule>()),
+  getProfiles: vi.fn(),
   getSession: vi.fn()
 }))
 
+const mockGetProfiles = vi.mocked(getProfiles)
 const mockGetSession = vi.mocked(getSession)
 const NOT_HERE = new Error('404: Session not found')
 
@@ -39,16 +40,18 @@ function twoMachines(): void {
   $activeGatewayProfile.set('default')
 }
 
-/** The other machine has answered for its list of agents, so a miss on each of them is the whole answer. */
-function studioAgentsKnown(...agents: string[]): void {
-  $fleetRoster.set({
-    agents: agents.map(profile => ({ connectionId: 'studio', profile })),
-    sources: [{ connectionId: 'studio', kind: 'remote', label: 'Studio', reachable: true }]
-  } as never)
+/** The other machine lists its own agents when asked, so a miss on each of them is the whole answer. */
+function studioLists(...agents: string[]): void {
+  mockGetProfiles.mockResolvedValue({ profiles: agents.map(name => ({ name })) } as never)
 }
 
+/** Every read of the other machine so far was one that starts nothing. */
+const startedNothing = (): boolean =>
+  [...mockGetProfiles.mock.calls, ...mockGetSession.mock.calls.filter(([, scope]) => typeof scope === 'object')].every(
+    call => (call.at(-1) as { passive?: boolean }).passive === true
+  )
+
 function clearRows(): void {
-  $fleetRoster.set(null)
   $cronSessions.set([])
   $messagingSessions.set([])
   $sessions.set([])
@@ -66,6 +69,8 @@ describe('a chat on the other machine, reopened with no owner on record', () => 
     clearRows()
     twoMachines()
     mockGetSession.mockReset()
+    mockGetProfiles.mockReset()
+    mockGetProfiles.mockRejectedValue(new Error('Passive read: no warm backend for "studio"'))
   })
 
   afterEach(() => {
@@ -75,6 +80,7 @@ describe('a chat on the other machine, reopened with no owner on record', () => 
   })
 
   it('is not called gone when only this device was asked', async () => {
+    studioLists('default')
     mockGetSession.mockImplementation(async (id, scope) => {
       if (askedMachine(scope) === 'studio') {
         return { id, profile: 'default' } as SessionInfo
@@ -88,10 +94,13 @@ describe('a chat on the other machine, reopened with no owner on record', () => 
     // Found, and owned by the machine that has it: the reopen goes there, not to this device's `default`.
     expect(probe).toMatchObject({ session: { connection_id: 'studio', profile: 'default' }, status: 'found' })
     expect($sessions.get()).toMatchObject([{ connection_id: 'studio', id: 'studio-chat' }])
+    // Looking starts nothing: no SSH dial, no sleeping Cloud machine woken.
+    expect(mockGetProfiles).toHaveBeenCalledWith({ connectionId: 'studio' }, { passive: true })
+    expect(startedNothing()).toBe(true)
   })
 
   it('is found on an agent of the other machine that this device does not have', async () => {
-    studioAgentsKnown('default', 'research')
+    studioLists('default', 'research')
     mockGetSession.mockImplementation(async (id, scope) => {
       if (askedMachine(scope) === 'studio' && (scope as { profile: string }).profile === 'research') {
         return { id } as SessionInfo
@@ -107,6 +116,7 @@ describe('a chat on the other machine, reopened with no owner on record', () => 
   })
 
   it('stays on its route and retries: no fresh draft takes its place', async () => {
+    studioLists('default')
     mockGetSession.mockImplementation(async (id, scope) => {
       if (askedMachine(scope) === 'studio') {
         return { id, profile: 'default' } as SessionInfo
@@ -123,6 +133,7 @@ describe('a chat on the other machine, reopened with no owner on record', () => 
   })
 
   it('is not called gone while the other machine cannot answer', async () => {
+    studioLists('default')
     mockGetSession.mockImplementation(async (_id, scope) => {
       throw askedMachine(scope) === 'studio' ? new Error('Could not reach the remote Hermes gateway') : NOT_HERE
     })
@@ -133,7 +144,24 @@ describe('a chat on the other machine, reopened with no owner on record', () => 
     expect(onDraft).not.toHaveBeenCalled()
   })
 
-  it('is not called gone on the word of a machine whose agents are not all known', async () => {
+  it('is not called gone on the word of one agent when another on that machine has it', async () => {
+    // The roster shows an SSH or Cloud machine it never listed as one reachable `default`.
+    studioLists('default', 'research')
+    mockGetSession.mockImplementation(async (id, scope) => {
+      if (askedMachine(scope) === 'studio' && (scope as { profile: string }).profile === 'research') {
+        return { id } as SessionInfo
+      }
+
+      throw NOT_HERE
+    })
+    const onDraft = vi.fn()
+
+    await recoverGoneResume({ isCurrent: () => true, onDraft, storedSessionId: 'studio-chat' })
+
+    expect(onDraft).not.toHaveBeenCalled()
+  })
+
+  it('is not called gone while a machine that is not running would have to be started to ask it', async () => {
     mockGetSession.mockRejectedValue(NOT_HERE)
     const onDraft = vi.fn()
 
@@ -144,7 +172,7 @@ describe('a chat on the other machine, reopened with no owner on record', () => 
   })
 
   it('is called gone once every machine says so, and the fresh draft takes its place', async () => {
-    studioAgentsKnown('default')
+    studioLists('default')
     mockGetSession.mockRejectedValue(NOT_HERE)
     const onDraft = vi.fn()
 
@@ -152,7 +180,11 @@ describe('a chat on the other machine, reopened with no owner on record', () => 
     await recoverGoneResume({ isCurrent: () => true, onDraft, storedSessionId: 'deleted-chat' })
 
     expect(onDraft).toHaveBeenCalledOnce()
-    expect(mockGetSession).toHaveBeenCalledWith('deleted-chat', { connectionId: 'studio', profile: 'default' })
+    expect(mockGetSession).toHaveBeenCalledWith(
+      'deleted-chat',
+      { connectionId: 'studio', profile: 'default' },
+      { passive: true }
+    )
   })
 
   it('does not ask a machine saved for agent tools only, which has no chats', async () => {

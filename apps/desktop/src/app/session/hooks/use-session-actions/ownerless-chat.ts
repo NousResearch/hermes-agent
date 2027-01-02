@@ -1,9 +1,8 @@
 import { isAgentToolsOnlyConnection } from '@hermes/shared'
 
 import { ambientOwnerConnectionId } from '@/api/client'
-import { getSession } from '@/hermes'
+import { getProfiles, getSession } from '@/hermes'
 import { $connectionsRegistry, sshRemoteProfile } from '@/store/connection-registry-state'
-import { $fleetRoster } from '@/store/fleet-roster'
 import { canLocateChat, type ChatHolders, gatewayRefused, locateChatRows, rememberedAgent } from '@/store/locate-chats'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import type { SessionInfo } from '@/types/hermes'
@@ -176,33 +175,32 @@ export async function findOwnerlessChat(
   }
 }
 
-/** The agents to ask on a saved machine, and whether that is all of them. Every machine has a `default`. */
-function agentsOn(connectionId: string): { agents: string[]; all: boolean } {
-  const pinned = sshRemoteProfile(connectionId)
+const UNANSWERED: StoredSessionProbe = { status: 'inconclusive', otherMachineUnanswered: true }
 
-  if (pinned) {
-    return { agents: [pinned], all: true }
-  }
+/** Looking for a chat starts nothing: a machine not dialed yet, or a sleeping Cloud one, refuses this read. */
+const WITHOUT_STARTING_IT = { passive: true }
 
-  const roster = $fleetRoster.get()
-
-  const listed = (roster?.agents ?? [])
-    .filter(agent => agent.connectionId === connectionId && agent.reachable !== false)
-    .map(agent => agent.targetProfile || agent.profile)
-
-  return {
-    agents: [...new Set(['default', ...listed])],
-    all: Boolean(roster?.sources.some(source => source.connectionId === connectionId && source.reachable))
-  }
-}
-
+/**
+ * One saved machine, asked for its own list of agents and then each of them by id. The list is the
+ * machine's, not the roster's: an SSH or Cloud machine the roster never listed shows one `default` there.
+ */
 async function askMachine(storedSessionId: string, connectionId: string): Promise<StoredSessionProbe> {
-  const { agents, all } = agentsOn(connectionId)
-  let gone = all
+  const pinned = sshRemoteProfile(connectionId)
+  let agents: string[]
+
+  try {
+    agents = pinned
+      ? [pinned]
+      : (await getProfiles({ connectionId }, WITHOUT_STARTING_IT)).profiles.map(profile => profile.name)
+  } catch {
+    return UNANSWERED
+  }
+
+  let gone = agents.length > 0
 
   for (const profile of agents) {
     try {
-      const session = await getSession(storedSessionId, { connectionId, profile })
+      const session = await getSession(storedSessionId, { connectionId, profile }, WITHOUT_STARTING_IT)
 
       // The machine and agent asked are the owner, whatever the backend stamped.
       session.connection_id = connectionId
@@ -214,14 +212,14 @@ async function askMachine(storedSessionId: string, connectionId: string): Promis
     }
   }
 
-  return gone ? { status: 'gone' } : { status: 'inconclusive', otherMachineUnanswered: true }
+  return gone ? { status: 'gone' } : UNANSWERED
 }
 
 /**
  * A chat nobody named an owner for was looked up on the machine in front only, and every saved machine
- * calls an agent `default`. Before that answer stands, each other saved machine is asked by id: a read
- * that opens and routes nothing. The chat is gone only when every machine said so, and a machine that
- * did not answer, or whose agents are not all known, proves nothing.
+ * calls an agent `default`. Before that answer stands, each other saved machine is asked by id, with
+ * reads that start and route nothing. The chat is gone only when every machine said so, and a machine
+ * that did not answer, or did not list its agents, proves nothing.
  */
 async function askOtherMachines(
   here: StoredSessionProbe,
@@ -247,9 +245,7 @@ async function askOtherMachines(
     return found
   }
 
-  return answers.every(answer => answer.status === 'gone')
-    ? here
-    : { status: 'inconclusive', otherMachineUnanswered: true }
+  return answers.every(answer => answer.status === 'gone') ? here : UNANSWERED
 }
 
 /** Native Desktop's lookup of a chat nobody named an owner for: the machine in front, then the others. */

@@ -19,14 +19,16 @@ import type {
 import { $apiRequestScope, capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
 import { locateSupportFor } from './locate-sessions'
 
-export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
+/** `passive` asks only a machine that is already answering: it starts no backend and wakes no Cloud machine. */
+export function getProfiles(scope?: ProfileScope, options: { passive?: boolean } = {}): Promise<ProfilesResponse> {
   const target = scope === undefined ? {} : capabilityScoped(scope)
   const noteLocateSupport = locateSupportFor(target.connectionId)
 
   return hermesApi<ProfilesResponse>({
     ...target,
     path: '/api/profiles',
-    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS,
+    ...(options.passive ? { passive: true } : {})
   }).then(response => {
     noteLocateSupport(response?.locate_sessions === true)
 

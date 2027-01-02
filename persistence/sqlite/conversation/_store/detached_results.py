@@ -6,6 +6,7 @@ import time
 from collections.abc import Iterator
 from typing import Any
 from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.messages import _bump_session_counters, _check_transcript_write_guards, _message_row_params
 from session_rules.turns import stamp_message_uid
 
@@ -68,8 +69,13 @@ def _precheck_lineage(holder: StoreHolder, session_id: str, match_sql: str, para
     return (None if row is None else row[0]), horizon, frozenset(walked)
 
 
-_DELEGATION_DELIVERY_MATCH = ("m.display_kind IN ('async_delegation_complete', 'hidden') AND json_extract(m.display_metadata, "
-                              "'$.delegation_id') = ? AND coalesce(json_extract(m.display_metadata, '$.delivery_notice'), '') = ?")
+# A legacy row with non-JSON metadata has no delivery markers. It must not block the whole lineage.
+_DELEGATION_DELIVERY_MATCH = (
+    "m.display_kind IN ('async_delegation_complete', 'hidden') "
+    f"AND {_sql_json_extract('m.display_metadata', '$.delegation_id')} = ? "
+    f"AND coalesce({_sql_json_extract('m.display_metadata', '$.delivery_notice')}, '') = ?"
+)
+_COMPLETION_NOTE_MATCH = f"{_sql_json_extract('m.display_metadata', '$.completion_admission')} = ?"
 
 
 def append_delegation_delivery(holder: StoreHolder, session_id: str, content: str, metadata: dict[str, Any]) -> int:
@@ -87,7 +93,7 @@ def append_completion_note(holder: StoreHolder, session_id: str, admission_id: s
     """Record an unviewed completion's note once, keyed by its admission (stored as ``completion_admission``)."""
     return _append_detached_result(holder,
         session_id, content, display_kind, {**metadata, "completion_admission": admission_id},
-        "json_extract(m.display_metadata, '$.completion_admission') = ?", (admission_id,))
+        _COMPLETION_NOTE_MATCH, (admission_id,))
 
 
 def _append_detached_result(holder: StoreHolder, session_id: str, content: str, display_kind: str, metadata: dict[str, Any],

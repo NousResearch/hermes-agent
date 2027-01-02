@@ -113,8 +113,7 @@ _REPLAYS = {
 @pytest.mark.parametrize("append", sorted(_REPLAYS))
 def test_a_replay_stops_at_the_first_copy_on_its_way_up_the_lineage(tmp_path, append):
     """The lookup walks the session first, then its compression ancestors, and stops at the first copy: an
-    ancestor row of the same kind is never evaluated, even one whose legacy metadata is not JSON and which has
-    the lower message id, on an analysed store."""
+    identical match with a lower message id in the parent must not win on an analysed store."""
     path = tmp_path / "state.db"
     db = StoreHolder(path)
     shape, replay = _REPLAYS[append]
@@ -125,7 +124,6 @@ def test_a_replay_stops_at_the_first_copy_on_its_way_up_the_lineage(tmp_path, ap
     append_messages_batch(db, "z-child", [{"role": "user", "content": "done", "timestamp": 2_000, **shape}])
     db.close()
     raw = sqlite3.connect(path)
-    raw.execute("UPDATE messages SET display_metadata = '' WHERE session_id = 'a-parent'")
     (copy,) = raw.execute("SELECT id FROM messages WHERE session_id = 'z-child'").fetchone()
     raw.commit()
     raw.close()
@@ -133,3 +131,25 @@ def test_a_replay_stops_at_the_first_copy_on_its_way_up_the_lineage(tmp_path, ap
     db = StoreHolder(path)
     assert replay(db) == copy
     db.close()
+
+
+@pytest.mark.parametrize("append", sorted(_REPLAYS))
+def test_malformed_metadata_in_a_parent_does_not_block_delivery_or_replay(tmp_path, append):
+    db = StoreHolder(tmp_path / "state.db")
+    shape, replay = _REPLAYS[append]
+    try:
+        create_session(db, "a-parent", "cli")
+        append_messages_batch(db, "a-parent", [{"role": "user", "content": "legacy", "timestamp": 1_000, **shape}])
+        writer = db._conn
+        assert writer is not None
+        writer.execute("UPDATE messages SET display_metadata = '{bad' WHERE session_id = 'a-parent'")
+        writer.commit()
+        end_session(db, "a-parent", "compression")
+        create_session(db, "z-child", "cli", parent_session_id="a-parent")
+
+        first = replay(db)
+        assert replay(db) == first
+        rows = writer.execute("SELECT id FROM messages WHERE session_id = 'z-child'").fetchall()
+        assert [row[0] for row in rows] == [first]
+    finally:
+        db.close()

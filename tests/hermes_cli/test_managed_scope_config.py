@@ -92,3 +92,20 @@ def test_managed_bare_string_model_flattens_to_default_on_load(homes):
     _write(managed / "config.yaml", "model: managed/bare\n")
     cfg = load_config()
     assert cfg_get(cfg, "model", "default") == "managed/bare"
+
+
+def test_managed_config_keys_pins_bare_model_as_default(homes):
+    """``managed_config_keys`` reports a bare ``model: <string>`` as ``model.default`` so
+    keyed refusal matches what the managed overlay actually pins at load.
+    """
+    from hermes_cli import managed_scope
+
+    home, managed = homes
+    _write(managed / "config.yaml", "model: managed/bare\n")
+    managed_scope.invalidate_managed_cache()
+
+    keys = managed_scope.managed_config_keys()
+    assert "model.default" in keys, keys
+    assert managed_scope.is_key_managed("model.default")
+    assert "model.provider" not in keys
+    assert not managed_scope.is_key_managed("model.provider")

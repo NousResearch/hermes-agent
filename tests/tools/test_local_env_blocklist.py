@@ -423,13 +423,47 @@ def test_passthrough_accepted_before_an_adapter_owns_the_name_stops_forwarding_i
         platform_registry.unregister("acme-chat", scope=scope)
 
 
+@pytest.mark.parametrize("active", [{"CONDA_PREFIX": "/unrelated/conda/envs/dev"}, {}],
+                         ids=["prefix-present", "prefix-never-set"])
+def test_conda_activation_state_is_cleared_with_or_without_a_prefix(active):
+    # The marker loop removes CONDA_PREFIX unconditionally, so the companion strip must be
+    # unconditional too: a positive CONDA_SHLVL with no CONDA_PREFIX is the invalid state
+    # conda itself reports (conda/conda#16064), whether the parent had an active env or only
+    # the half-state. The saved-prefix stack is the parent's activation history (not the
+    # crash trigger) and goes at any depth. Exact post-image: no other CONDA_* name moves,
+    # and the installation pointers the shell hook re-emits survive byte-for-byte.
+    env = {**active, "CONDA_SHLVL": "3", "CONDA_DEFAULT_ENV": "dev",
+           "CONDA_PROMPT_MODIFIER": "(dev) ",
+           "CONDA_PREFIX_1": "/unrelated/conda", "CONDA_PREFIX_2": "/opt/miniconda3",
+           "CONDA_PREFIX_10": "/opt/conda-root",
+           "CONDA_EXE": "/unrelated/conda/bin/conda",
+           "CONDA_PYTHON_EXE": "/unrelated/conda/bin/python",
+           "CONDA_ENVS_PATH": "/unrelated/conda/envs",
+           "CONDA_PREFIX_TOOL": "user-set, not a stack slot",
+           "_CE_CONDA": "", "_CE_M": "", "PATH": "/usr/bin"}
+    pp._strip_hermes_owned_pythonpath_and_runtime_markers(env)
+    assert env == {"CONDA_EXE": "/unrelated/conda/bin/conda",
+                   "CONDA_PYTHON_EXE": "/unrelated/conda/bin/python",
+                   "CONDA_ENVS_PATH": "/unrelated/conda/envs",
+                   "CONDA_PREFIX_TOOL": "user-set, not a stack slot",
+                   "_CE_CONDA": "", "_CE_M": "", "PATH": "/usr/bin"}
+
+
 @pytest.mark.parametrize("builder", ["foreground", "background", "factory", "nonterminal"])
 def test_builders_strip_runtime_markers_and_owned_paths(child_env, monkeypatch, builder):
     repo, site = Path(__file__).resolve().parents[2], _running_site()
     user_path = str(child_env / "user-lib")
-    for k, v in {"VIRTUAL_ENV": "/unrelated/venv", "CONDA_PREFIX": "/unrelated/conda",
+    # Conda activation state, including a depth-3 saved-prefix stack, must not reach the
+    # child through any builder; the installation pointers the hook re-emits must.
+    conda_removed = {"CONDA_PREFIX": "/unrelated/conda/envs/dev", "CONDA_SHLVL": "3",
+                     "CONDA_DEFAULT_ENV": "dev", "CONDA_PROMPT_MODIFIER": "(dev) ",
+                     "CONDA_PREFIX_1": "/unrelated/conda", "CONDA_PREFIX_2": "/opt/miniconda3"}
+    conda_kept = {"CONDA_EXE": "/unrelated/conda/bin/conda",
+                  "CONDA_PYTHON_EXE": "/unrelated/conda/bin/python"}
+    for k, v in {"VIRTUAL_ENV": "/unrelated/venv",
                  "PYTHONHOME": "/nonexistent/python-home",
-                 "PYTHONPATH": os.pathsep.join([str(repo), str(site), user_path])}.items():
+                 "PYTHONPATH": os.pathsep.join([str(repo), str(site), user_path]),
+                 **conda_removed, **conda_kept}.items():
         monkeypatch.setenv(k, v)
     factories = {
         "foreground": lambda: local._make_run_env({}),
@@ -438,8 +472,10 @@ def test_builders_strip_runtime_markers_and_owned_paths(child_env, monkeypatch, 
         "nonterminal": local.hermes_subprocess_env,
     }
     before = dict(os.environ)
-    actual = observe_child(factories[builder](), ["VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME", "PYTHONPATH", "HOME"])
-    assert actual == {"VIRTUAL_ENV": None, "CONDA_PREFIX": None, "PYTHONHOME": None,
+    actual = observe_child(factories[builder](),
+                           [*conda_removed, *conda_kept, "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH", "HOME"])
+    assert actual == {**dict.fromkeys(conda_removed), **conda_kept,
+                      "VIRTUAL_ENV": None, "PYTHONHOME": None,
                       "PYTHONPATH": user_path, "HOME": str(child_env)}
     assert dict(os.environ) == before
 

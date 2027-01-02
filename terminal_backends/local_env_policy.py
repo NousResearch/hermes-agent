@@ -508,6 +508,31 @@ def _is_terminal_first_party_env(name: str) -> bool:
 # _strip_hermes_owned_pythonpath() which removes only Hermes-owned entries, preserving user-set paths.
 _ACTIVE_VENV_MARKER_VARS = ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME")
 
+# Conda's "an environment is active" state is a SET of variables, not just CONDA_PREFIX:
+# CONDA_SHLVL (activation depth), CONDA_DEFAULT_ENV (active env name) and
+# CONDA_PROMPT_MODIFIER (prompt fragment) all survive a CONDA_PREFIX-only strip and leave
+# the child claiming an active env with no prefix. That half-state is the one conda itself
+# reports as invalid (conda/conda#16064: positive CONDA_SHLVL with CONDA_PREFIX unset), and
+# its shell hook trips over it on every interactive bash (conda/conda#16764:
+# _get_deactivate_scripts(None) raises TypeError where only OSError is caught -> full
+# ERROR REPORT + failed base activation). Dropping the prefix must therefore drop its
+# companions too (#125278).
+# CONDA_EXE / _CE_M / _CE_CONDA / CONDA_PYTHON_EXE are NOT companions: the hook re-emits
+# them and ``conda`` must stay runnable in children. VIRTUAL_ENV has no companion vars,
+# so conda is the only marker with this hazard.
+_CONDA_STATE_COMPANIONS = ("CONDA_SHLVL", "CONDA_DEFAULT_ENV", "CONDA_PROMPT_MODIFIER")
+
+
+def _is_saved_conda_prefix(name: str) -> bool:
+    """True for ``CONDA_PREFIX_<n>``: conda's saved stack of prefixes of the LOWER
+    activation levels (``CONDA_PREFIX_1`` is the env active before the current one,
+    ``CONDA_PREFIX_2`` the one before that, ...; conda/conda#82255). Stale state, not the
+    crash trigger above: it is the parent's activation history, which the child no longer
+    shares. Only numbered slots match; other ``CONDA_*`` names are left alone."""
+    suffix = name.removeprefix("CONDA_PREFIX_")
+    return suffix != name and suffix.isascii() and suffix.isdigit()
+
+
 # Identity a supervisor hands to the ONE process it started, which no child of that process owns.
 # HERMES_LAUNCHD_LABEL is the stderr-timestamp wrapper's re-export of its launchd job label for the
 # gateway it starts (#120087); HERMES_GATEWAY_EXTERNAL_SUPERVISOR is stamped into the gateway's own

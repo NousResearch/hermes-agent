@@ -461,6 +461,60 @@ class TestLoadIsolation:
         with pytest.raises(KeyboardInterrupt):
             PluginManager().discover_and_load()
 
+    def test_copied_thread_uses_the_child_profiles_deadline(self, hermes_home, monkeypatch):
+        """The parent returns while the other profile is registering on a copied context."""
+        import sys
+        import threading
+
+        from agent.memory_provider import spawn_context_thread
+        from hermes_cli.plugins_loader import plugin_load_parent_holds
+
+        other = hermes_home.parent / "secondary"
+        for home, name, timeout in ((hermes_home, "outer", 15), (other, "inner", 2)):
+            _write_plugin(home / "plugins", name, register_body=f"import _deadline_gate as gate; gate.{name}(ctx)")
+            (home / "config.yaml").write_text(yaml.safe_dump(
+                {"plugins": {"enabled": [name], "load_timeout_seconds": timeout}}))
+        parent = PluginManager()
+        child = PluginManager(scope_key=str(other), owner_home=other)
+        entered, returned, release, done = (threading.Event() for _ in range(4))
+        workers, locks = [], []
+
+        def outer(ctx):
+            thread = spawn_context_thread(child.discover_and_load, name="secondary-discovery")
+            workers.append(thread)
+            thread.start()
+            assert entered.wait(10)
+
+        def inner(ctx):
+            # Neither the current nor an enclosing discovery lock is safe to wait for.
+            locks.append((plugin_load_parent_holds(parent._discovery_lock),
+                          plugin_load_parent_holds(child._discovery_lock)))
+            entered.set()
+            if returned.wait(10):
+                locks.append((plugin_load_parent_holds(parent._discovery_lock),
+                              plugin_load_parent_holds(child._discovery_lock)))
+            release.wait(15)
+            ctx.register_hook("post_tool_call", lambda **kw: None)
+            done.set()
+
+        monkeypatch.setitem(sys.modules, "_deadline_gate", SimpleNamespace(outer=outer, inner=inner))
+        try:
+            parent.discover_and_load()
+            returned.set()
+            assert parent._plugins["outer"].enabled
+            workers[0].join(8)
+            assert not workers[0].is_alive(), "child discovery lost its deadline when the parent returned"
+        finally:
+            returned.set()
+            release.set()
+            if workers:
+                workers[0].join(5)
+        assert done.wait(5)
+        assert locks == [(True, True), (False, True)]
+        assert not child._plugins["inner"].enabled
+        assert "timed out after 2s" in child._plugins["inner"].error
+        assert not child._hooks.get("post_tool_call")
+
     def test_register_overrunning_load_timeout_skips_only_that_plugin(self, hermes_home, caplog):
         """A register() that never returns used to hang startup forever (#108139). Under
         ``plugins.load_timeout_seconds`` that plugin alone is recorded as failed with a named reason, its

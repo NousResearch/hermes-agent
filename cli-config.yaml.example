@@ -76,6 +76,9 @@ plugins:
   # seconds. Subdirectory installs download only that folder.
   # Raise this for large repositories or slow connections. Maximum: 3600.
   clone_timeout_seconds: 300
+  # Opt in only for independent native observers on timeout-bounded hooks.
+  # They must not mutate shared payloads or depend on callback order.
+  # parallel_hook_callbacks: false
   # Plugin updates the gateway finds (every auto_update_check_hours, default 24) are applied
   # unattended through the same scan and consent checks as `hermes plugins update`; updates that
   # need your consent are skipped and reported. To turn this off (`hermes plugins auto-update off`):

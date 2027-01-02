@@ -212,6 +212,10 @@ plugins:
   # subagent_stop are never moved onto a timeout worker.
   # Shell hooks keep their own per-entry timeout under the top-level hooks: key.
   hook_callback_timeout: 30
+  # Optional: overlap up to four independent native observers on a timeout-bounded
+  # synchronous hook. Callbacks must not change shared data or rely on execution
+  # order. Directive/control hooks, transforms, SDK subscribers and timeout=0 stay serial.
+  parallel_hook_callbacks: false
   # Optional: deadline (seconds) for one plugin's import + register() at load.
   # A plugin that overruns it is skipped with the reason "load timed out after
   # Ns" (reported like any other load failure: the startup warning and the

@@ -1615,9 +1615,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "plugins": {
         # Deadline (seconds) for one plugin Git clone, fetch or checkout (capped at 1h).
         "clone_timeout_seconds": 300,
-        # Wall-clock cap (seconds) for one in-process Python plugin hook callback; shell hooks keep
-        # their own per-entry `timeout`. 0 = no cap (sync call on agent thread). Max 600.
-        "hook_callback_timeout": 30,
+        "hook_callback_timeout": 30,  # Seconds per Python callback (0 = inline, max 600); shell hooks time out separately.
+        "parallel_hook_callbacks": False,  # Only for independent native callbacks on bounded hooks.
         # Deadline (seconds) for one plugin's import + register() at load. A plugin that overruns it is
         # skipped ("load timed out"), its stuck thread abandoned. 0 = no deadline (load inline). Max 600.
         "load_timeout_seconds": 10,

@@ -30,7 +30,13 @@ declare module '@hermes/ink' {
     /** `input` is a ctrl chord's binding name, not typed text (#115284). */
     readonly isControlChord: boolean
     readonly key: Key
-    readonly keypress: { readonly isPasted?: boolean; readonly name?: string; readonly raw?: string }
+    readonly keypress: {
+      readonly isPasted?: boolean
+      readonly name?: string
+      readonly raw?: string
+      readonly sequence?: string
+    }
+    readonly stopImmediatePropagation?: () => void
   }
 
   export type InputHandler = (input: string, key: Key, event: InputEvent) => void

@@ -18,6 +18,7 @@ export function useInputHistory(gw: Pick<GatewayClient, 'request'>) {
   const historyRef = useRef<string[]>(inputHistory.load())
   const [historyIdx, setHistoryIdx] = useState<number | null>(null)
   const historyDraftRef = useRef('')
+  const historyDraftCursorRef = useRef<number | null>(null)
 
   const pushHistory = useCallback(
     (line: string) => {
@@ -42,5 +43,5 @@ export function useInputHistory(gw: Pick<GatewayClient, 'request'>) {
     [gw]
   )
 
-  return { historyRef, historyIdx, setHistoryIdx, historyDraftRef, pushHistory }
+  return { historyRef, historyIdx, setHistoryIdx, historyDraftRef, historyDraftCursorRef, pushHistory }
 }

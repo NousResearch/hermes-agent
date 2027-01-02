@@ -9,7 +9,15 @@ import { DASHBOARD_TUI_MODE, NATIVE_MODE } from '../config/env.js'
 import { DOUBLE_ESC_MS, TYPING_IDLE_MS } from '../config/timing.js'
 import { freshCompletionRow } from '../hooks/useCompletion.js'
 import { t } from '../i18n/runtime.js'
-import { isAction, isCopyShortcut, isMac, isMacActionFallback, isVoiceToggleKey } from '../lib/platform.js'
+import {
+  isAction,
+  isCopyShortcut,
+  isMac,
+  isMacActionFallback,
+  isShiftArrowChord,
+  isVoiceToggleKey,
+  type ShiftArrowEvent
+} from '../lib/platform.js'
 import { computePrecisionWheelStep, initPrecisionWheel } from '../lib/precisionWheel.js'
 import { computeWheelStep, initWheelAccelForHost } from '../lib/wheelAccel.js'
 import { closeWidget, dispatchWidgetInput } from '../sdk/host.js'
@@ -22,7 +30,7 @@ import {
   cancelPendingRewind,
   primeBacktrack
 } from './backtrackStore.js'
-import { getInputSelection } from './inputSelectionStore.js'
+import { getInputSelection, placeInputCursor } from './inputSelectionStore.js'
 import {
   type ComposerActions,
   type ComposerState,
@@ -332,7 +340,8 @@ export function shouldFallThroughForScroll(
     wheelDown: boolean
     wheelUp: boolean
   },
-  questionPager = false
+  questionPager = false,
+  event?: ShiftArrowEvent
 ): boolean {
   if (key.wheelUp || key.wheelDown) {
     return true
@@ -343,7 +352,7 @@ export function shouldFallThroughForScroll(
     return !(questionPager && key.meta)
   }
 
-  if (key.shift && (key.upArrow || key.downArrow)) {
+  if (isShiftArrowChord(key, event)) {
     return true
   }
 
@@ -624,6 +633,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     cancelPendingRewind(actions.sys)
     cActions.setQueueEdit(index)
     cActions.setHistoryIdx(null)
+    cRefs.historyDraftCursorRef.current = null
     cActions.setInput(cActions.queueDraft(index))
 
     return true
@@ -635,11 +645,15 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
     if (dir < 0) {
       if (!h.length) {
-        return
+        return false
       }
 
       if (cur === null) {
         cRefs.historyDraftRef.current = cState.input
+        const live = getInputSelection()
+        const liveCursor = live?.value === cState.input ? (live.editCursor ?? live.cursor) : cState.input.length
+
+        cRefs.historyDraftCursorRef.current = clamp(liveCursor, 0, cState.input.length)
       }
 
       const index = cur === null ? h.length - 1 : Math.max(0, cur - 1)
@@ -648,22 +662,33 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       cActions.setQueueEdit(null)
       cActions.setInput(h[index] ?? '')
 
-      return
+      return true
     }
 
     if (cur === null) {
-      return
+      return false
     }
 
     const next = cur + 1
 
     if (next >= h.length) {
+      const draft = cRefs.historyDraftRef.current
+      const savedCursor = cRefs.historyDraftCursorRef.current
+
+      cRefs.historyDraftCursorRef.current = null
       cActions.setHistoryIdx(null)
-      cActions.setInput(cRefs.historyDraftRef.current)
+
+      if (savedCursor !== null) {
+        placeInputCursor(draft, clamp(savedCursor, 0, draft.length))
+      }
+
+      cActions.setInput(draft)
     } else {
       cActions.setHistoryIdx(next)
       cActions.setInput(h[next] ?? '')
     }
+
+    return true
   }
 
   // CLI parity: Ctrl+B toggles a VAD-bounded push-to-talk capture
@@ -737,12 +762,13 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     overlay.subscription
 
   useInput((ch, key, event) => {
+    const shiftArrow = isShiftArrowChord(key, event)
     const navigateCompletions =
       (key.upArrow || key.downArrow) && cState.completions.length && cState.input && cState.historyIdx === null
 
     // A local key can precede TextInput's batched onChange. Cancel a delayed
     // Enter now, before a paste or restore can send through that window.
-    if (!key.return && cRefs.inputGeneration && (navigateCompletions || !shouldFallThroughForScroll(key))) {
+    if (!key.return && cRefs.inputGeneration && (navigateCompletions || !shouldFallThroughForScroll(key, false, event))) {
       cRefs.inputGeneration.current++
     }
 
@@ -789,7 +815,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       // answering felt like the prompt had locked the entire UI.  Explicitly
       // skip the prompt-overlay early-return for scroll keys so they fall
       // through to the wheel / PageUp / Shift+arrow handlers below.
-      const fallThroughForScroll = promptOverlay && shouldFallThroughForScroll(key, $clarifyPages.get() > 1)
+      const fallThroughForScroll = promptOverlay && shouldFallThroughForScroll(key, $clarifyPages.get() > 1, event)
 
       // Default-mode backtrack browses the real transcript: ↑↓/jk scroll it a row.
       const browseRow = $overlayState.get().rewind && !NATIVE_MODE ? browseScrollRow(ch, key) : 0
@@ -868,12 +894,8 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       return rows ? scrollTranscript(dir * rows * wheelStep) : undefined
     }
 
-    if (key.shift && key.upArrow) {
-      return scrollTranscript(-1)
-    }
-
-    if (key.shift && key.downArrow) {
-      return scrollTranscript(1)
+    if (shiftArrow) {
+      return scrollTranscript(key.upArrow ? -1 : 1)
     }
 
     if (key.pageUp || key.pageDown) {
@@ -906,13 +928,19 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
     if (key.upArrow && !cState.inputBuf.length) {
       const inputSel = getInputSelection()
-      const cursor = inputSel && inputSel.start === inputSel.end ? inputSel.start : null
+      const hasSelection = Boolean(inputSel && inputSel.start !== inputSel.end)
+      const cursor = inputSel && !hasSelection ? inputSel.start : null
 
-      const noLineAbove =
-        !cState.input || (cursor !== null && cState.input.lastIndexOf('\n', Math.max(0, cursor - 1)) < 0)
+      const noLineAbove = hasSelection
+        ? false
+        : inputSel?.canMoveVisualRow
+          ? !inputSel.canMoveVisualRow(-1)
+          : !cState.input || (cursor !== null && cState.input.lastIndexOf('\n', Math.max(0, cursor - 1)) < 0)
 
       if (noLineAbove) {
-        cycleQueue(1) || cycleHistory(-1)
+        if (cycleQueue(1) || cycleHistory(-1)) {
+          event.stopImmediatePropagation?.()
+        }
 
         return
       }
@@ -920,11 +948,18 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
     if (key.downArrow && !cState.inputBuf.length) {
       const inputSel = getInputSelection()
-      const cursor = inputSel && inputSel.start === inputSel.end ? inputSel.start : null
-      const noLineBelow = !cState.input || (cursor !== null && cState.input.indexOf('\n', cursor) < 0)
+      const hasSelection = Boolean(inputSel && inputSel.start !== inputSel.end)
+      const cursor = inputSel && !hasSelection ? inputSel.start : null
+      const noLineBelow = hasSelection
+        ? false
+        : inputSel?.canMoveVisualRow
+          ? !inputSel.canMoveVisualRow(1)
+          : !cState.input || (cursor !== null && cState.input.indexOf('\n', cursor) < 0)
 
-      if (noLineBelow || cState.historyIdx !== null) {
-        cycleQueue(-1) || cycleHistory(1)
+      if (noLineBelow) {
+        if (cycleQueue(-1) || cycleHistory(1)) {
+          event.stopImmediatePropagation?.()
+        }
 
         return
       }

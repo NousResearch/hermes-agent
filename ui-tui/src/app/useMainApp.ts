@@ -1534,6 +1534,7 @@ export function useMainApp(gw: GatewayClient) {
 
         if (shouldDetachEditedHistoryInput(composerState.historyIdx, composerRefs.historyRef.current, value)) {
           composerRefs.historyDraftRef.current = value
+          composerRefs.historyDraftCursorRef.current = null
           composerActions.setHistoryIdx(null)
         }
 

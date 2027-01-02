@@ -287,7 +287,8 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     takeQ
   } = useQueue(gw)
 
-  const { historyRef, historyIdx, setHistoryIdx, historyDraftRef, pushHistory } = useInputHistory(gw)
+  const { historyRef, historyIdx, setHistoryIdx, historyDraftRef, historyDraftCursorRef, pushHistory } =
+    useInputHistory(gw)
   const { completions, compFor, compIdx, setCompIdx, compReplace } = useCompletion(input, isBlocked, gw)
 
   const clearIn = useCallback(() => {
@@ -300,7 +301,17 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     setQueueEdit(null)
     setHistoryIdx(null)
     historyDraftRef.current = ''
-  }, [historyDraftRef, setComposerTokens, setHistoryIdx, setInput, setInputBuf, setPasteSpan, setQueueEdit])
+    historyDraftCursorRef.current = null
+  }, [
+    historyDraftCursorRef,
+    historyDraftRef,
+    setComposerTokens,
+    setHistoryIdx,
+    setInput,
+    setInputBuf,
+    setPasteSpan,
+    setQueueEdit
+  ])
 
   /**
    * Fold the expanded paste back into a chip; its payload is the text as
@@ -1198,6 +1209,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     () => ({
       inputGeneration,
       deferRestoreSubmit,
+      historyDraftCursorRef,
       historyDraftRef,
       historyRef,
       queueEditRef,
@@ -1205,7 +1217,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       submitRef,
       tokensRef
     }),
-    [historyDraftRef, historyRef, queueEditRef, queueRef, submitRef]
+    [historyDraftCursorRef, historyDraftRef, historyRef, queueEditRef, queueRef, submitRef]
   )
 
   const state = useMemo(

@@ -49,5 +49,39 @@ describe('shouldPassThroughToGlobalHandler', () => {
     expect(shouldPassThroughToGlobalHandler('', key({ tab: true }))).toBe(true)
     expect(shouldPassThroughToGlobalHandler('', key({ pageUp: true }))).toBe(true)
     expect(shouldPassThroughToGlobalHandler('', key({ pageDown: true }))).toBe(true)
+    expect(shouldPassThroughToGlobalHandler('', key({ shift: true, upArrow: true }))).toBe(true)
+    expect(
+      shouldPassThroughToGlobalHandler('', key({ upArrow: true }), undefined, {
+        keypress: { raw: '\x1b[1;2A' }
+      })
+    ).toBe(true)
+    expect(
+      shouldPassThroughToGlobalHandler('', key({ downArrow: true }), undefined, {
+        keypress: { raw: '\x1b[1;2B' }
+      })
+    ).toBe(true)
+  })
+
+  it('does not treat plain or non-Shift modified arrows as Shift+Arrow pass-through', () => {
+    expect(
+      shouldPassThroughToGlobalHandler('', key({ upArrow: true }), undefined, {
+        keypress: { raw: '\x1b[A' }
+      })
+    ).toBe(false)
+    expect(
+      shouldPassThroughToGlobalHandler('', key({ downArrow: true }), undefined, {
+        keypress: { raw: '\x1b[B' }
+      })
+    ).toBe(false)
+    expect(
+      shouldPassThroughToGlobalHandler('', key({ upArrow: true }), undefined, {
+        keypress: { raw: '\x1b[1;3A' }
+      })
+    ).toBe(false)
+    expect(
+      shouldPassThroughToGlobalHandler('', key({ upArrow: true }), undefined, {
+        keypress: { raw: '\x1b[1;5A' }
+      })
+    ).toBe(false)
   })
 })

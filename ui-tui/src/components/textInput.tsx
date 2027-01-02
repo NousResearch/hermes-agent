@@ -1,8 +1,14 @@
 import type { InputEvent, Key } from '@hermes/ink'
 import * as Ink from '@hermes/ink'
+import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react'
 
-import { setInputSelection, takeInputCursor } from '../app/inputSelectionStore.js'
+import {
+  $cursorPlacementSeq,
+  setInputSelection,
+  takeInputCursor,
+  takeMatchingInputCursor
+} from '../app/inputSelectionStore.js'
 import { highlightMask, highlightsStable } from '../domain/composerHighlights.js'
 import { readClipboardText, writeClipboardText } from '../lib/clipboard.js'
 import { cursorLayout, offsetFromPosition } from '../lib/inputMetrics.js'
@@ -11,8 +17,10 @@ import {
   isActionMod,
   isMac,
   isMacActionFallback,
+  isShiftArrowChord,
   isVoiceToggleKey,
-  type ParsedVoiceRecordKey
+  type ParsedVoiceRecordKey,
+  type ShiftArrowEvent
 } from '../lib/platform.js'
 import { isTermuxTuiMode } from '../lib/termux.js'
 
@@ -406,7 +414,57 @@ export function lineNav(s: string, p: number, dir: -1 | 1): null | number {
   return snapPos(s, Math.min(nextBreak + 1 + col, lineEnd))
 }
 
-export { offsetFromPosition }
+/**
+ * Move cursor one visual row up or down, taking into account both hard newlines
+ * and soft-wrap boundaries at the given column width. Uses cursorLayout()
+ * to find the cursor's current visual row/col, then offsetFromPosition()
+ * to land on the same column in the adjacent row.
+ *
+ * Returns null when the cursor is already on the first visual row (up) or
+ * last visual row (down). Callers use that to fall through to history navigation.
+ */
+export function visualRowNav(s: string, p: number, dir: -1 | 1, cols: number): null | number {
+  const w = Number.isFinite(cols) ? Math.max(1, Math.floor(cols)) : 1
+  const pos = snapPos(s, p)
+  const { line: curRow, column: curCol } = cursorLayout(s, pos, w)
+  const { line: lastRow } = cursorLayout(s, s.length, w)
+  const targetRow = curRow + dir
+
+  if (targetRow < 0 || targetRow > lastRow) {
+    return null
+  }
+
+  let next = snapPos(s, offsetFromPosition(s, targetRow, curCol, w))
+
+  // offsetFromPosition returns target.end on column overshoot, which at a
+  // soft-wrap boundary equals the next row's start and is assigned to that
+  // following row by cursorLayout. Step back by grapheme to land on targetRow.
+  while (next > 0 && cursorLayout(s, next, w).line > targetRow) {
+    const prev = prevPos(s, next)
+
+    if (prev === next) {
+      break
+    }
+
+    next = prev
+  }
+
+  return cursorLayout(s, next, w).line === targetRow ? next : null
+}
+
+/**
+ * Whether a successful visual-row Up/Down move should stop the event from
+ * reaching useInputHandlers (history cycling). Plain arrows: yes.
+ * Shift+Up/Down: no — those chords scroll the transcript.
+ */
+export function shouldStopVisualRowNavPropagation(
+  key: Pick<Key, 'downArrow' | 'shift' | 'upArrow'>,
+  event?: ShiftArrowEvent
+): boolean {
+  return (key.upArrow || key.downArrow) && !isShiftArrowChord(key, event)
+}
+
+export { isShiftArrowChord, offsetFromPosition }
 
 const ASCII_PRINTABLE_RE = /^[\x20-\x7e]+$/
 
@@ -837,6 +895,9 @@ export function TextInput({
   const noteCursorAdvance = useCursorAdvance()
 
   const curRef = useRef(cur)
+  // Last non-Up-climb edit/navigation cursor for this input instance so
+  // climbing Up through visual rows toward history preserves the edit position.
+  const editCursorRef = useRef(cur)
   const selRef = useRef<null | { end: number; start: number }>(null)
   const vRef = useRef(value)
   const liveValueTarget = useRef(liveValueRef)
@@ -871,9 +932,14 @@ export function TextInput({
   const cbChange = useRef(onChange)
   const cbSubmit = useRef(onSubmit)
   const cbPaste = useRef(onPaste)
+  const columnsRef = useRef(columns)
+  const ignoreVerticalArrowsRef = useRef(ignoreVerticalArrows)
   cbChange.current = onChange
   cbSubmit.current = onSubmit
   cbPaste.current = onPaste
+  columnsRef.current = columns
+  ignoreVerticalArrowsRef.current = ignoreVerticalArrows
+  const placementSeq = useStore($cursorPlacementSeq)
 
   const raw = self.current ? vRef.current : value
   const display = mask ? raw.replace(/[^\n]/g, mask[0] ?? '*') : raw
@@ -1002,10 +1068,11 @@ export function TextInput({
     }
 
     pendingParentValue.current = null
-    const at = takeInputCursor(value) ?? value.length
+    const at = snapPos(value, takeInputCursor(value) ?? value.length)
     setCur(at)
     setSel(null)
     curRef.current = at
+    editCursorRef.current = at
     selRef.current = null
     vRef.current = value
     syncLiveValue(liveValueTarget, value)
@@ -1013,6 +1080,27 @@ export function TextInput({
     undo.current = []
     redo.current = []
   }, [value, submitSeq])
+
+  // Same-value cursor placements (e.g. returning from history when the draft
+  // equals the recalled entry) do not trigger the value-sync effect above.
+  useEffect(() => {
+    if (!focus || value !== vRef.current) {
+      return
+    }
+
+    const placed = takeMatchingInputCursor(value)
+
+    if (placed === undefined) {
+      return
+    }
+
+    const at = snapPos(value, placed)
+    setCur(at)
+    setSel(null)
+    curRef.current = at
+    editCursorRef.current = at
+    selRef.current = null
+  }, [focus, placementSeq, value])
 
   // Declared after the value sync so it runs once the parent's answer to a submit is applied.
   useEffect(() => {
@@ -1047,11 +1135,15 @@ export function TextInput({
     }
 
     setInputSelection({
+      canMoveVisualRow: (dir: -1 | 1) =>
+        !ignoreVerticalArrowsRef.current &&
+        visualRowNav(vRef.current, curRef.current, dir, columnsRef.current) !== null,
       clear: dropSel,
       collapseToEnd: () => {
         dropSel()
         setCur(vRef.current.length)
         curRef.current = vRef.current.length
+        editCursorRef.current = vRef.current.length
       },
       copy: () => {
         const range = selRange()
@@ -1087,6 +1179,9 @@ export function TextInput({
         })
       },
       cursor: curRef.current,
+      get editCursor() {
+        return editCursorRef.current
+      },
       end: selected?.end ?? curRef.current,
       start: selected?.start ?? curRef.current,
       value: vRef.current
@@ -1213,6 +1308,7 @@ export function TextInput({
     }
 
     curRef.current = c
+    editCursorRef.current = c
     vRef.current = next
     syncLiveValue(liveValueTarget, next)
     lineWidthRef.current =
@@ -1347,9 +1443,10 @@ export function TextInput({
     setSel(next)
     setCur(end)
     curRef.current = end
+    editCursorRef.current = end
   }
 
-  const moveCursor = (next: number, extend = false) => {
+  const moveCursor = (next: number, extend = false, recordEditCursor = true) => {
     const c = snapPos(vRef.current, next)
     const anchor = selRef.current?.start ?? curRef.current
 
@@ -1363,6 +1460,10 @@ export function TextInput({
 
     setCur(c)
     curRef.current = c
+
+    if (recordEditCursor) {
+      editCursorRef.current = c
+    }
   }
 
   const selRange = () => {
@@ -1401,6 +1502,7 @@ export function TextInput({
     setSel(null)
     setCur(c)
     curRef.current = c
+    editCursorRef.current = c
   }
 
   const dragMouseSelection = (next: number) => {
@@ -1414,6 +1516,7 @@ export function TextInput({
     setSel(range.start === range.end ? null : range)
     setCur(c)
     curRef.current = c
+    editCursorRef.current = c
   }
 
   const endMouseSelection = () => {
@@ -1455,7 +1558,7 @@ export function TextInput({
   }
 
   bindGhostApi(ghostApiRef, {
-    cbChange, columns, curRef, emittedValueRef, focus, lineWidthRef, liveValueTarget,
+    cbChange, columns, curRef, editCursorRef, emittedValueRef, focus, lineWidthRef, liveValueTarget,
     mask, parentChangeTimer, pendingParentValue, postSubmitKeys, selRef, self, setCur, setSel, vRef
   })
 
@@ -1480,7 +1583,7 @@ export function TextInput({
       // actually get voice toggled instead of a paste (Copilot round-7
       // follow-up on #19835). The pass-through predicate is a no-op for
       // ordinary typing and plain paste when voice is unbound to 'v'.
-      if (event.keypress.name === 'f7' || shouldPassThroughToGlobalHandler(inp, k, voiceRecordKey)) {
+      if (event.keypress.name === 'f7' || shouldPassThroughToGlobalHandler(inp, k, voiceRecordKey, event)) {
         flushKeyBurst()
 
         return
@@ -1524,12 +1627,19 @@ export function TextInput({
       }
 
       if ((k.upArrow || k.downArrow) && !ignoreVerticalArrows) {
+        // Shift+Up/Down scrolls the transcript in useInputHandlers — leave those alone.
+        if (isShiftArrowChord(k, event)) {
+          return
+        }
+
         flushKeyBurst()
 
-        const next = lineNav(vRef.current, curRef.current, k.upArrow ? -1 : 1)
+        const next = visualRowNav(vRef.current, curRef.current, k.upArrow ? -1 : 1, columns)
 
-        if (next !== null) {
-          moveCursor(next, k.shift)
+        if (next !== null && shouldStopVisualRowNavPropagation(k, event)) {
+          event.stopImmediatePropagation?.()
+          // Climbing Up toward history must not overwrite the remembered edit cursor.
+          moveCursor(next, false, !k.upArrow)
 
           return
         }
@@ -1829,6 +1939,7 @@ export function TextInput({
         const next = offsetAt(e)
         setCur(next)
         curRef.current = next
+        editCursorRef.current = next
       }}
       onMouseDown={(e: MouseEventLite) => {
         if (!focus) {
@@ -1973,7 +2084,8 @@ export function decideRightClickAction(
 export const shouldPassThroughToGlobalHandler = (
   input: string,
   key: Key,
-  voiceRecordKey: ParsedVoiceRecordKey = DEFAULT_VOICE_RECORD_KEY
+  voiceRecordKey: ParsedVoiceRecordKey = DEFAULT_VOICE_RECORD_KEY,
+  event?: ShiftArrowEvent
 ): boolean =>
   (key.ctrl && input === 'c') ||
   (key.ctrl && input === 'x') ||
@@ -1984,6 +2096,7 @@ export const shouldPassThroughToGlobalHandler = (
   key.pageUp ||
   key.pageDown ||
   key.escape ||
+  isShiftArrowChord(key, event) ||
   isVoiceToggleKey(key, input, voiceRecordKey)
 
 export interface TextInputMouseApi {

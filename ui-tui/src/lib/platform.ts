@@ -36,6 +36,40 @@ export const isMacActionFallback = (
 export const isAction = (key: { ctrl: boolean; meta: boolean; super?: boolean }, ch: string, target: string): boolean =>
   isActionMod(key) && ch.toLowerCase() === target
 
+export interface ShiftArrowEvent {
+  keypress?: { raw?: string; sequence?: string }
+}
+
+const ESC = '\x1b'
+const SHIFT_ARROW_CSI_RE = new RegExp(`^${ESC}\\[(?:(?:1;2(?::\\d+)?|2)[AB]|\\d+;2(?::\\d+)?u)$`)
+
+/**
+ * Detect Shift+Up/Down even when a terminal reports the CSI sequence but leaves
+ * `key.shift` false (some macOS / SSH setups). Matches `;2A/B` style modifiers
+ * and kitty CSI-u shift encodings in the raw keypress while rejecting plain
+ * arrows and other modifiers (e.g. `;3` Alt, `;5` Ctrl).
+ */
+export function isShiftArrowChord(
+  key: { downArrow: boolean; shift: boolean; upArrow: boolean },
+  event?: ShiftArrowEvent
+): boolean {
+  if (!(key.upArrow || key.downArrow)) {
+    return false
+  }
+
+  if (key.shift) {
+    return true
+  }
+
+  const raw = event?.keypress?.raw
+  const sequence = event?.keypress?.sequence
+
+  return (
+    (typeof raw === 'string' && SHIFT_ARROW_CSI_RE.test(raw)) ||
+    (typeof sequence === 'string' && SHIFT_ARROW_CSI_RE.test(sequence))
+  )
+}
+
 export const isRemoteShell = (env: NodeJS.ProcessEnv = process.env): boolean =>
   Boolean(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY)
 

@@ -1,0 +1,17 @@
+name: funasr-local
+repo: https://github.com/modelscope/FunASR
+sha: 13aee7228e1a244141705aabc647920fc8872819
+subdir: integrations/hermes/funasr-local
+description: "Transcribe voice messages and recorded dictation with a local FunASR server. Default model is SenseVoiceSmall with Cantonese support. Reads the selected recording, checks server health and posts audio, model, format and optional language only to 127.0.0.1 on the configured port. No speech key or telemetry. The separately started server can download model weights."
+maintainer: zhifu-gao
+tier: community
+version: "1.0.0"
+category: voice
+requires_hermes: ">=1.1.2"
+docs_url: https://github.com/modelscope/FunASR/tree/13aee7228e1a244141705aabc647920fc8872819/integrations/hermes/funasr-local
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

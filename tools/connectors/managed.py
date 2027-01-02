@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, List, Literal, Optional, Tuple
 
 if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
@@ -23,9 +23,10 @@ logger = logging.getLogger(__name__)
 # inside it and still flips the card within a second of the user finishing at the vendor.
 WATCH_TICK_SECONDS = 1.0
 
-# A read never outlives the operation, never asks for less than one second, and never holds the
-# loop for more than ten: Continue must be able to return the tool while a gateway hangs.
-_MIN_READ_SECONDS = 1.0
+# A read never outlives the operation and never holds the loop for more than ten seconds:
+# Continue must be able to return the tool while a gateway hangs. The timeout is the operation's
+# own remaining deadline; flooring it to a minimum would hand every remaining live target a
+# fresh read past deadline_at.
 _MAX_READ_SECONDS = 10.0
 
 # Actions after which a connector's next call may run as another account than its last one did.
@@ -96,10 +97,13 @@ def _note_connected(operation: ConnectionOperation, noted: set[str]) -> None:
         note_app_connected()
 
 
-def _status_by_slug(client: Any) -> dict[str, dict[str, Any]]:
+def _status_by_slug(client: Any, operation: ConnectionOperation) -> dict[str, dict[str, Any]]:
     """The toolkit list, by slug. Only the reconnect repair check reads it: it answers "is this app
-    already connected" before any account exists for the watcher to read."""
-    return {str(i.get("connector", "")).lower(): i for i in client.list_connectors() if isinstance(i, dict)}
+    already connected" before any account exists for the watcher to read. The read is bounded by
+    the operation's remaining deadline (capped) and never retried, like the account reads."""
+    timeout = min(_MAX_READ_SECONDS, operation.remaining_seconds())
+    return {str(i.get("connector", "")).lower(): i
+            for i in client.list_connectors(timeout=timeout, retries=0) if isinstance(i, dict)}
 
 
 def mint(client: Any, operation: ConnectionOperation, names: list[str], *, reinitiate: bool, actor: Actor,
@@ -216,7 +220,12 @@ def _observe(client: Any, operation: ConnectionOperation) -> None:
         # A settled op is frozen; a row that is not live waits for the user or is done.
         if operation.settled or not _live(target):
             continue
-        timeout = min(_MAX_READ_SECONDS, max(_MIN_READ_SECONDS, operation.remaining_seconds()))
+        remaining = operation.remaining_seconds()
+        if remaining <= 0:
+            # The clock settles the row on the next pass; a read started now cannot fit inside
+            # the deadline anyway.
+            return
+        timeout = min(_MAX_READ_SECONDS, remaining)
         try:
             row = _status_for(client, target, timeout=timeout)
         except RateLimited as exc:
@@ -273,7 +282,15 @@ def _prepare(client: Any, action: str, force: bool) -> Callable[[ConnectionOpera
             mint(client, operation, names, reinitiate=True, actor=Actor.backend_watcher, connection_id=account)
             _mark_unknown(client, operation)
             return
-        status = named or _status_by_slug(client)
+        if named is not None:
+            status = named
+        elif operation.remaining_seconds() <= 0:
+            # prepare ran after the deadline (the clock settles the row on the next pass); a
+            # repair check started now cannot fit inside it anyway, so every target goes to
+            # repair without the list read.
+            status: dict[str, dict[str, Any]] = {}
+        else:
+            status = _status_by_slug(client, operation)
         repair = []
         for name in names:
             target = operation.target(name)
@@ -342,7 +359,9 @@ def _no_card_result(client: Any, action: str, targets: list[HostedTarget], force
 
 
 def _status_result(client: Any, connectors: list[str]) -> str:
-    items = client.list_connectors()
+    # No operation here, so no deadline to consult: cap the read at the same bound the watcher
+    # uses and never retry it, so a stalled gateway cannot hold the call open.
+    items = client.list_connectors(timeout=_MAX_READ_SECONDS, retries=0)
     from hermes_cli.free_tier_offer import note_connected_apps_seen
 
     note_connected_apps_seen(items)

@@ -28,7 +28,7 @@ class ListFake:
     def __init__(self, connected):
         self.connected = set(connected)
 
-    def list_connectors(self, *, timeout=None):
+    def list_connectors(self, *, timeout=None, retries=None):
         return [{"connector": s, "connected": s in self.connected} for s in ("gmail", "linear", "slack")]
 
 

@@ -36,7 +36,7 @@ def test_first_hosted_action_creates_one_connectors_only_guest(nas, monkeypatch)
         def __init__(self, **_):
             pass
 
-        def list_connectors(self, *, timeout=None):
+        def list_connectors(self, *, timeout=None, retries=None):
             bearers.append(read_nous_access_token())
             return [{"connector": "gmail", "enabled": True, "connected": False}]
 

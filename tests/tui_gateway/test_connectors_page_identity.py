@@ -73,7 +73,7 @@ def gateway(monkeypatch):
         def __init__(self, **_):
             pass
 
-        def list_connectors(self, *, timeout=None):
+        def list_connectors(self, *, timeout=None, retries=None):
             lists.append(1)
             return [{"connector": "notion", "enabled": True, "connected": lists.connected}]
 

@@ -30,6 +30,9 @@ def deliver_kept_startup_notices(agent) -> None:
         (getattr(agent, "platform", None) or "cli") == "cli" or bool(getattr(agent, "notice_callback", None)))
     # Decided here, not at init: a gateway hygiene agent gets its platform and a background-review fork
     # its _persist_disabled after construction, so at init they look like the user's chat agent.
+    # A callback proves that a turn is watched, not that its audience owns the home.
+    local = getattr(agent, "platform", None) in ("cli", "desktop", "tui")
+    watched = watched and getattr(agent, "_may_claim_home_notices", local) is True
     warn_dependency_blocked_plugins(say=(lambda message: agent._emit_startup_warning(message)) if watched else None)
     if not watched:
         return

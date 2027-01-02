@@ -220,8 +220,8 @@ def _get_mcp_servers(config: Optional[dict] = None) -> dict[str, dict]:
         if not ok:
             logger.warning(
                 "Skipping malformed mcp_servers entry %r: %s. "
-                "Fix or remove this entry in ~/.hermes/config.yaml.",
-                name, reason,
+                "Fix or remove this entry in %s/config.yaml.",
+                name, reason, display_hermes_home(),
             )
             continue
         validated[name] = cfg
@@ -1083,9 +1083,15 @@ def cmd_mcp_add(args):
 
 
 def cmd_mcp_remove(args):
-    """Remove an MCP server from config."""
+    """Remove an MCP server from config.
+
+    Lookup uses the raw config map, not the validated view, so a rejected
+    entry can still be deleted (#33119).
+    """
     name = args.name
-    if _lookup_server(name, _get_mcp_servers()) is None:
+    raw = load_config().get("mcp_servers") or {}
+    if not isinstance(raw, dict) or name not in raw:
+        _lookup_server(name, _get_mcp_servers())
         return
     if not _confirm(f"Remove server '{name}'?", default=True):
         _info("Cancelled.")

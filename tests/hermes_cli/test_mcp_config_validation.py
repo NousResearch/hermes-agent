@@ -152,3 +152,56 @@ class TestMcpConfigValidation:
 
         ok, reason = _validate_mcp_entry("bad_empty", {"timeout": 5})
         assert ok is False and "command" in reason and "url" in reason
+
+    def test_numeric_command_and_blank_url_are_rejected(self):
+        from tools.mcp.transport import _validate_mcp_entry
+
+        ok, reason = _validate_mcp_entry("num", {"command": 1})
+        assert ok is False and "command" in reason
+
+        ok, reason = _validate_mcp_entry("blank", {"command": "ok", "url": "  "})
+        assert ok is False and "url" in reason
+
+    def test_remove_deletes_a_rejected_entry(self, monkeypatch, tmp_path):
+        import hermes_cli.mcp_config as mcp
+        config = {"mcp_servers": {"broken": "oops", "good": {"command": "echo"}}}
+        saved = {}
+
+        monkeypatch.setattr(mcp, "load_config", lambda: config)
+        monkeypatch.setattr(mcp, "save_config", lambda cfg: saved.update(cfg))
+        monkeypatch.setattr(mcp, "_confirm", lambda *a, **k: True)
+
+        class Args:
+            name = "broken"
+            as_json = True
+            yes = True
+
+        mcp.cmd_mcp_remove(Args())
+        assert "broken" not in saved["mcp_servers"]
+        assert "good" in saved["mcp_servers"]
+
+    def test_rejected_native_name_blocks_same_named_plugin(self, monkeypatch):
+        from tools.mcp import transport as mcp_mod
+        import hermes_cli.config as cfg_mod
+
+        monkeypatch.setattr(cfg_mod, "load_config", lambda: {"mcp_servers": {"ghost": "oops"}})
+
+        class Manager:
+            def get_portable_mcp_servers(self):
+                return {"ghost": {"command": "echo"}}
+
+        monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
+        monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: Manager())
+        result = mcp_mod._load_mcp_config()
+        assert "ghost" not in result
+
+    def test_warning_uses_display_home_not_literal(self, caplog, monkeypatch):
+        from hermes_cli.mcp_config import _get_mcp_servers
+        import hermes_cli.mcp_config as mcp
+
+        monkeypatch.setattr(mcp, "display_hermes_home", lambda: "/tmp/custom-home")
+        with caplog.at_level("WARNING", logger="hermes_cli.mcp_config"):
+            _get_mcp_servers({"mcp_servers": {"broken": "oops"}})
+        joined = " ".join(rec.getMessage() for rec in caplog.records)
+        assert "/tmp/custom-home/config.yaml" in joined
+        assert "~/.hermes/config.yaml" not in joined

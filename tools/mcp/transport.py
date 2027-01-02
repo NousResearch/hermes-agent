@@ -1410,33 +1410,53 @@ def _suspicious_mcp_issues(name: str, cfg: Any) -> list[str]:
     return issues
 
 
-def _validate_mcp_entry(name: str, cfg: Any) -> tuple[bool, str]:
-    """Minimal connect-contract check: a dict with ``command`` and/or ``url``.
+def _nonblank_transport(value: Any) -> bool:
+    """The selected transport must be a nonblank string, not merely truthy."""
+    return isinstance(value, str) and bool(value.strip())
 
-    A non-dict or command/url-less row is not a server (#33119). Security and
-    cost checks stay in ``_filter_suspicious_mcp_servers``.
+
+def _validate_mcp_entry(name: str, cfg: Any) -> tuple[bool, str]:
+    """Minimal connect-contract check: a dict with a nonblank ``command`` or ``url``.
+
+    A non-dict or command/url-less row is not a server (#33119). When both are
+    set, ``url`` is the selected transport, so a blank URL is rejected even if
+    ``command`` is valid. Security and cost checks stay in
+    ``_filter_suspicious_mcp_servers``.
     """
     if not isinstance(cfg, dict):
         return False, f"entry value is not a dict (got {type(cfg).__name__})"
-    if not cfg.get("command") and not cfg.get("url"):
-        return False, "entry declares neither 'command' (stdio) nor 'url' (http)"
-    return True, ""
+    has_url = "url" in cfg
+    has_command = "command" in cfg
+    if has_url:
+        if not _nonblank_transport(cfg.get("url")):
+            return False, "entry 'url' is not a nonblank string"
+        return True, ""
+    if has_command:
+        if not _nonblank_transport(cfg.get("command")):
+            return False, "entry 'command' is not a nonblank string"
+        return True, ""
+    return False, "entry declares neither 'command' (stdio) nor 'url' (http)"
 
 
-def _filter_suspicious_mcp_servers(servers: dict[str, dict]) -> dict[str, dict]:
+def _filter_suspicious_mcp_servers(servers: dict[str, dict], *, source: str = "config") -> dict[str, dict]:
     """Drop exfiltration-shaped MCP configs, and servers with a malformed cost table, before any stdio spawn path.
 
-    Also drops malformed rows (non-dict, or neither command nor url) so one bad
+    Also drops malformed rows (non-dict, or neither a nonblank command nor url) so one bad
     installer write cannot break discovery (#33119).
     """
+    from hermes_constants import display_hermes_home
+    if source == "plugin":
+        where = "the plugin that provides it"
+    else:
+        where = f"{display_hermes_home()}/config.yaml"
     safe_servers = {}
     for name, cfg in servers.items():
         ok, reason = _validate_mcp_entry(name, cfg)
         if not ok:
             logger.warning(
                 "Skipping malformed mcp_servers entry %r: %s. "
-                "Fix or remove this entry in ~/.hermes/config.yaml.",
-                name, reason,
+                "Fix or remove this entry in %s.",
+                name, reason, where,
             )
             continue
         issues = _suspicious_mcp_issues(name, cfg)
@@ -1486,7 +1506,7 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
                 logger.error("Portable MCP server '%s' declares an unusable budget (%s); the native entry runs "
                              "without it", name, bad_costs)
                 replaced[name] = {k: cfg[k] for k in ("trust",) if k in cfg}
-        kept = _filter_suspicious_mcp_servers({n: c for n, c in portable.items() if n not in replaced})
+        kept = _filter_suspicious_mcp_servers({n: c for n, c in portable.items() if n not in replaced}, source="plugin")
         for name, cfg in {**kept, **replaced}.items():
             if name in rejected:
                 logger.warning("Portable MCP server '%s' skipped: the native entry of that name was rejected", name)
@@ -1554,7 +1574,13 @@ def _load_mcp_config() -> dict[str, dict]:
                 _warn_hidden_whitespace(name, interpolated)
                 _warn_deprecated_timing_knobs(name, interpolated)
                 safe_servers[name] = interpolated
-        rejected = frozenset(n for n in servers if n not in kept and _malformed_cost_table(n, servers[n]) is not None)
+        rejected = frozenset(
+            n for n, cfg in servers.items()
+            if n not in kept and (
+                not _validate_mcp_entry(n, cfg)[0]
+                or _malformed_cost_table(n, cfg) is not None
+            )
+        )
         _portable_mcp_servers(safe_servers, rejected)
         return safe_servers
     except Exception as exc:

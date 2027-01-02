@@ -280,6 +280,59 @@ def test_download_resolves_paths_in_the_originating_profile_session(
         assert response.status_code == 404, response.text
 
 
+@pytest.mark.parametrize(("route", "suffix"), [
+    ("media", "png"), ("files/read", "pdf"), ("files/download", "pdf"), ("files/stream", "mp4"),
+])
+def test_attachment_reads_accept_an_already_quoted_path(forced_files_client, monkeypatch, route, suffix):
+    """A URL path passed as a query item is still quoted after HTTP decoding (#103425)."""
+    from urllib.parse import quote
+
+    client, root = forced_files_client
+    monkeypatch.setattr(_rt_files, "get_hermes_home", lambda: root)
+    name = f"résumé #1.{suffix}"
+    target = _seed_file(client, root, name=f"images/{name}")
+    literal = target.with_name(quote(name))
+
+    def read():
+        response = client.get(f"/api/{route}", params={"path": str(literal)})
+        assert response.status_code == 200, response.text
+        if route in {"media", "files/read"}:
+            return base64.b64decode(response.json()["data_url"].split(",", 1)[1])
+        return response.content
+
+    assert read() == b"hello"
+    literal.write_bytes(b"literal")
+    assert read() == b"literal"
+
+
+def test_quoted_attachment_keeps_path_boundaries(forced_files_client):
+    client, root = forced_files_client
+    _seed_file(client, root, name="out/first take.pdf")
+    for name in ("out%2Ffirst%20take.pdf", "out/%2E/first%20take.pdf", "out/first%2520take.pdf"):
+        response = client.get("/api/files/download", params={"path": str(root / name)})
+        assert response.status_code == 404, name
+
+    outside = root.parent / "other file.pdf"
+    outside.write_bytes(b"outside")
+    params = {"path": str(outside.with_name("other%20file.pdf"))}
+    assert client.get("/api/files/download", params=params).status_code == 403
+
+
+def test_quoted_stream_ticket_keeps_the_original_query_and_target(forced_files_client, monkeypatch):
+    client, root = forced_files_client
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+    video = _seed_file(client, root, name="out/first take.mp4")
+    quoted = video.with_name("first%20take.mp4")
+    response = client.post("/api/files/ticket", json={"route": "stream", "path": str(quoted)})
+    assert response.status_code == 200, response.text
+    del client.headers[web_server._SESSION_HEADER_NAME]
+    params = {"path": str(quoted), "ticket": response.json()["ticket"]}
+    quoted.write_bytes(b"other")
+    partial = client.get("/api/files/stream", params=params, headers={"Range": "bytes=1-3"})
+    assert (partial.status_code, partial.content) == (206, b"ell")
+    assert client.get("/api/files/stream", params={**params, "path": str(video)}).status_code == 401
+
+
 def test_stream_requires_header_auth_and_supports_ranges(forced_files_client):
     client, root = forced_files_client
     file_path = _seed_file(client, root, name="out/demo.mp4")
@@ -388,6 +441,9 @@ def test_stream_file_uri_uses_host_resolution_without_bypassing_policy(
     if not locked:
         monkeypatch.delenv("HERMES_DASHBOARD_FILES_ROOT")
 
+    # A file: URL has already been decoded. Its literal %20 must not turn into a space.
+    literal = artifact.with_name("a%20b.mp4")
+    assert client.get("/api/files/stream", params={"path": literal.as_uri()}).status_code == 404
     params = {"path": artifact.as_uri()}
     response = client.get("/api/files/stream", params=params, headers={"Range": "bytes=1-3"})
     assert response.status_code == 206, response.text

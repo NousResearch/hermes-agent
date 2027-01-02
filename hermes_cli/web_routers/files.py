@@ -47,7 +47,8 @@ from hermes_cli.web_routers.chat_image_decode import (
 )
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
-    SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
+    SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _attachment_query_path, _attachment_read_path,
+    _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
     _resolve_managed_path, _session_workspace, save_in_place,
 )
@@ -609,25 +610,26 @@ def _read_base64_file(path: Path) -> str:
 
 @router.get("/api/media")
 async def get_media(path: str):
-    """Return a gateway-local image as a base64 data URL for remote clients
-    that can't read this machine's disk. Auth-gated; restricted to the image
-    allowlist, a size cap AND the resolved (symlink-safe) media roots."""
+    """Read a bounded image under the resolved media roots for an authenticated remote client."""
+    return await asyncio.to_thread(_media_data_url, path)
+
+
+def _media_data_url(path: str) -> dict[str, str]:
     try:
-        target = Path(path).expanduser().resolve()
+        target = Path(_attachment_read_path(path)).expanduser().resolve()
     except (OSError, RuntimeError):
         raise HTTPException(status_code=400, detail="Invalid path")
 
     if target.suffix.lower() not in _MEDIA_CONTENT_TYPES:
         raise HTTPException(status_code=415, detail="Unsupported media type")
-    roots = _media_serve_roots()
-    if not any(target == root or root in target.parents for root in roots):
+    if not any(target == root or root in target.parents for root in _media_serve_roots()):
         raise HTTPException(status_code=403, detail="Path outside media roots")
     if not target.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     if target.stat().st_size > _MEDIA_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
 
-    encoded = await asyncio.to_thread(_read_base64_file, target)
+    encoded = _read_base64_file(target)
     return {"data_url": f"data:{_MEDIA_CONTENT_TYPES[target.suffix.lower()]};base64,{encoded}"}
 
 
@@ -901,7 +903,7 @@ def read_managed_file(request: Request, path: str, profile: Optional[str] = None
     the profile that owns it (#85238); a session-scoped read is
     /api/fs/read-data-url."""
     policy, target, display_path, max_bytes, mime_type = _managed_readable_file(
-        request, path, profile_home=_fs_profile_home(profile),
+        request, _attachment_read_path(path), profile_home=_fs_profile_home(profile),
     )
     size = _managed_file_size(target, max_bytes)
     with _io_errors("File is not readable", "Could not read file"):
@@ -1017,6 +1019,12 @@ def _pin_ticket_file(authority: file_tickets.FileAuthority, checked):
         raise HTTPException(status_code=403, detail="File is not readable") from exc
 
 
+async def _local_stream_path(path: str, profile: str | None, session_id: str | None, session: dict | None) -> str:
+    if session_id is not None or path.lower().startswith("file:"):
+        return str(await _fs_download_path(path, profile, session_id, session=session))
+    return await _attachment_query_path(path)
+
+
 @router.post("/api/files/ticket", dependencies=[Depends(route_on("browser_files"))])
 async def issue_file_ticket(payload: FileTicketRequest, request: Request):
     """Ticket a browser download/media URL instead of putting the session token in it."""
@@ -1053,10 +1061,8 @@ async def issue_file_ticket(payload: FileTicketRequest, request: Request):
         else:
             # An SSH profile's clip is captured on its SSH machine; a host-staged file on this host.
             authority = await _remote_file_authority(payload.path, payload.profile, owner, _remote_stream_target)
-            path = payload.path
-            if authority is None and (payload.session_id is not None or path.lower().startswith("file:")):
-                path = str(await _fs_download_path(path, payload.profile, payload.session_id, session=session))
             if authority is None:
+                path = await _local_stream_path(payload.path, payload.profile, payload.session_id, session)
                 authority = await asyncio.to_thread(capture)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="File ticket profile is unavailable") from exc
@@ -1087,13 +1093,10 @@ async def download_managed_file(
     is_media_subresource = fetch_destination in {"audio", "video"}
     profile_home, workspace_key, workspace_cwd = await _managed_read_scope(profile, session_id)
     return await _managed_file_response(
-        request,
-        path,
+        request, await _attachment_query_path(path),
         content_disposition_type="inline" if is_media_subresource else "attachment",
         media_only=is_media_subresource,
-        profile_home=profile_home,
-        workspace_key=workspace_key,
-        workspace_cwd=workspace_cwd,
+        profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
     )
 
 
@@ -1121,8 +1124,7 @@ async def stream_managed_file(
         if backend is not None:
             target, size = await asyncio.to_thread(_remote_stream_target, backend, path)
             return remote_media_response(request, backend, target, size, _fs_mime_type(Path(target)))
-        if session_id is not None or path.lower().startswith("file:"):
-            path = str(await _fs_download_path(path, profile, session_id, session=session))
+        path = await _local_stream_path(path, profile, session_id, session)
     profile_home, workspace_key, workspace_cwd = await _managed_read_scope(profile, session_id, session)
     return await _managed_file_response(
         request, path, content_disposition_type="inline", media_only=True,

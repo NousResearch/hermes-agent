@@ -385,16 +385,25 @@ def _no_profile_error(name: str) -> str:
 
 
 def _profile_configure(args):
-    """Replace a profile's persona through an explicit CLI authorization surface."""
+    """Replace a profile's SOUL.md from a file, atomically.
+
+    The target is resolved by name like ``show``: ``default`` is the base home, never the
+    named profile this process happens to run in. Same OS-user trust envelope as
+    ``create``/``delete``; refuses when user config is ignored, like the gateway editor.
+    """
+    from hermes_cli.profiles import get_profile_dir, normalize_profile_name, profile_exists
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
     from utils import atomic_write_text
 
-    name = args.profile_name
     try:
-        target = _describe_target_dir(name)
-    except Exception as exc:
+        name = normalize_profile_name(args.profile_name)
+    except ValueError as exc:
         _die(f"Error: {exc}")
-    if not target.is_dir():
-        _die(f"Error: profile '{name}' does not exist")
+    if user_config_ignored():
+        _die(f"Error: {ConfigIgnoredError()}")
+    if not profile_exists(name):
+        _die(_no_profile_error(name))
+    target = get_profile_dir(name)
     source = Path(args.soul_file).expanduser()
     try:
         content = source.read_text(encoding="utf-8-sig")

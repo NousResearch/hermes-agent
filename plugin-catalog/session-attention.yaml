@@ -1,0 +1,39 @@
+name: session-attention
+repo: https://github.com/rafalborecki/hermes-session-attention
+sha: 8d6e3fdf895f41fe63ddd3eb68bfefefa9badbf5
+subdir: ''
+description: Native attention views with quiet-result suppression, live-work Running
+  and summaries by itDesk - AI dla biznesu (wdrazamyai.com).
+maintainer: rafalborecki
+tier: community
+category: desktop
+title: Session Attention
+version: 0.3.3
+requires_hermes: '>=1.1.3'
+readme: true
+platforms:
+- linux
+onboarding: false
+default: false
+screenshots:
+- https://raw.githubusercontent.com/rafalborecki/hermes-session-attention/8d6e3fdf895f41fe63ddd3eb68bfefefa9badbf5/docs/preview.png
+known_issues:
+- Linux/WSL backend and Windows Desktop UI tested; native Windows Python backend and
+  macOS not claimed.
+- Windows Desktop and WSL/remote backend are separate deployment targets with independent
+  enablement.
+- English/Polish UI; other interface languages fall back to English.
+- On-demand summaries use the owning profile's configured model; normal model usage
+  charges may apply.
+- Generic releases contain no write enrollment; explicitly approve full owner routes
+  locally.
+- Native-click recheck was unavailable before interaction; current controls covered
+  by React/browser tests.
+- Running work roster needs the public subagent.roster RPC; unavailable/unsupported
+  reads qualify counts and retain stale evidence.
+capabilities:
+  provides_tools: []
+  provides_hooks:
+  - on_session_end
+  provides_middleware: []
+  requires_env: []

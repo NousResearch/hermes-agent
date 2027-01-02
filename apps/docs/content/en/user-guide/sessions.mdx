@@ -1008,6 +1008,8 @@ The tool infers what you want from which arguments you set. There's no `mode` pa
 session_search(query="auth refactor", limit=3)
 ```
 
+For past Kanban card work, use `session_search(query="auth refactor", kanban_only=True)` to search worker transcripts in place of ordinary conversations. This requires a query without a session ID. Default discovery and browsing still omit Kanban workers.
+
 Runs FTS5, dedupes hits by session lineage, and returns the top N sessions. Discovery uses adaptive detail by default: the highest-ranked result includes its full context window and bookends, while lower-ranked results stay compact. Pass `detail="full"` to fully hydrate every result.
 
 Each result carries:

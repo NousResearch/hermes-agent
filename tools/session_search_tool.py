@@ -522,7 +522,8 @@ def _in_scope(persistence, scope: Optional[SenderScope], session_id: Optional[st
 
 def _title_match_result(persistence, query: str, current_lineage_root: Optional[str],
                         scope: Optional[SenderScope] = None, excluded_roots: Collection[str] = (),
-                        after_ts: Optional[int] = None, before_ts: Optional[int] = None) -> Optional[dict[str, Any]]:
+                        after_ts: Optional[int] = None, before_ts: Optional[int] = None,
+                        kanban_only: bool = False) -> Optional[dict[str, Any]]:
     """Discovery-shaped result when the query matches a session title, else None. FTS rows are excluded and
     time-bounded elsewhere; a title match bypasses that query, so both filters apply here, before hydration."""
     title_query = query.strip().strip("`'\"")  # models often quote a remembered title
@@ -544,7 +545,10 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
     # Title-hit metadata also comes from the matched session, not the lineage root (#103184).
     session_meta = _quiet(lambda: persistence.sessions.get(session_id) or persistence.sessions.get(lineage_root), None,
                           "get_session failed for title match %s", session_id)
-    if session_meta is not None and session_meta.source in _HIDDEN_SESSION_SOURCES:
+    if kanban_only:
+        if session_meta is None or session_meta.source != "kanban":
+            return None
+    elif session_meta is not None and session_meta.source in _HIDDEN_SESSION_SOURCES:
         return None
     def transcript(**page):
         return _quiet(lambda: persistence.messages.read_transcript(session_id, TranscriptRead(**page)), (),
@@ -726,14 +730,17 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
               detail: str, current_session_id: str | None = None, link_profile: str | None = None,
               after_ts: Optional[int] = None, before_ts: Optional[int] = None,
               exclude_session_ids: Optional[list[str]] = None, relaxed_from: Optional[str] = None,
-              scope: Optional[SenderScope] = None) -> str:
+              scope: Optional[SenderScope] = None, kanban_only: bool = False) -> str:
     """Discover sessions, retaining the original query on a single any-term retry."""
     current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
     excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
-    title_result = _title_match_result(persistence, query, current_lineage_root, scope, excluded_roots, after_ts, before_ts)
+    title_result = _title_match_result(persistence, query, current_lineage_root, scope, excluded_roots,
+                                       after_ts, before_ts, kanban_only=kanban_only)
+    # Restrict before the bounded scan: high-volume chats can otherwise exhaust all candidate slots.
+    sources = {"source_filter": ["kanban"]} if kanban_only else {"exclude_sources": list(_HIDDEN_SESSION_SOURCES)}
     raw_results, err = _loud(lambda: _search_rows(
         persistence, query, role_filter, _DISCOVER_SCAN_LIMIT, sort, after_ts, before_ts,
-        exclude_sources=list(_HIDDEN_SESSION_SOURCES), sender_scope=scope), "FTS5 search failed: %s", "Search failed")
+        sender_scope=scope, **sources), "FTS5 search failed: %s", "Search failed")
     if err:
         return err
     # Demote cron rows below interactive ones BEFORE dedup so a high-volume cron corpus
@@ -798,7 +805,8 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         retry = _question_retry(query, role_filter) or (query if raw_results else None)
         if retry and (any_term := _quiet(lambda: persistence.search.any_term_query(retry), None, "any-term rewrite failed")):
             return _discover(persistence, any_term, role_filter, limit, sort, detail, current_session_id,
-                             link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query, scope=scope)
+                             link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query, scope=scope,
+                             kanban_only=kanban_only)
     if not raw_results and not title_result:  # See #19434.
         return _discover_payload(persistence, query, detail, [], message=(
             "No matching sessions found. FTS5 ANDs all terms by default — "
@@ -1173,11 +1181,13 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
 
 def _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
               around_message_id, window, sort, profile, detail,
-              after=None, before=None, exclude_session_ids=None, scope=None) -> str:
+              after=None, before=None, exclude_session_ids=None, scope=None, kanban_only=False) -> str:
     """Mode dispatch (see module docstring); scroll wins when an anchor is set, and a
     query with a session_id searches inside that session instead of reading it whole."""
     sid = session_id.strip() if isinstance(session_id, str) else ""
     has_query = isinstance(query, str) and bool(query.strip())
+    if kanban_only and (sid or not has_query):
+        return tool_error("kanban_only requires a discovery query without session_id.", success=False)
     if sid and around_message_id is not None:
         return _scroll(persistence, sid, around_message_id, window, current_session_id, scope)
     if sid and not has_query:
@@ -1200,14 +1210,14 @@ def _dispatch(query, role_filter, limit, persistence, current_session_id, sessio
     return _discover(
         persistence=persistence, query=query.strip(), limit=limit, sort=sort_norm, role_filter=roles, detail=detail,
         current_session_id=current_session_id, link_profile=profile, after_ts=after_ts, before_ts=before_ts,
-        exclude_session_ids=_normalize_exclude_session_ids(exclude_session_ids), scope=scope)
+        exclude_session_ids=_normalize_exclude_session_ids(exclude_session_ids), scope=scope, kanban_only=kanban_only)
 
 
 def session_search(query: str = "", role_filter: str | None = None, limit: int | None = None, db=None,
                    current_session_id: str | None = None, session_id: str | None = None, around_message_id: int | None = None,
                    window: int = 5, sort: str | None = None, profile: str | None = None, detail: str = "adaptive",
                    after: str | None = None, before: str | None = None, exclude_session_ids: Optional[list[str]] = None,
-                   persistence=None) -> str:
+                   persistence=None, kanban_only: bool = False) -> str:
     """Run session search through the ``persistence`` handle, or a reader over ``db``'s file without one, closing
     stores opened here. Positional order is frozen for old callers; new parameters are appended after ``detail``."""
     from hermes_constants import get_hermes_home
@@ -1263,7 +1273,8 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
                 return tool_error(format_session_db_unavailable(), success=False)
         return _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
                          around_message_id, window, sort, profile, detail,
-                         after=after, before=before, exclude_session_ids=exclude_session_ids, scope=scope)
+                         after=after, before=before, exclude_session_ids=exclude_session_ids, scope=scope,
+                         kanban_only=kanban_only is True)
     finally:
         _quiet(handles.close, None, "Failed to close the session_search store")
 
@@ -1356,6 +1367,10 @@ SESSION_SEARCH_SCHEMA = {
                     "when the user names a time frame."
                 ),
             },
+            "kanban_only": {
+                "type": "boolean",
+                "description": "Discovery only. Search Kanban worker transcripts instead of chats for past card work.",
+            },
             "exclude_session_ids": {
                 "type": "array",
                 "items": {"type": "string"},
@@ -1427,6 +1442,6 @@ registry.register(
         query=args.get("query") or "", limit=args.get("limit"), window=args.get("window", 5),
         detail=args.get("detail", "adaptive"), db=kw.get("db"), current_session_id=kw.get("current_session_id"),
         **{k: args.get(k) for k in ("role_filter", "session_id", "around_message_id", "sort", "profile",
-                                    "after", "before", "exclude_session_ids")}),
+                                    "after", "before", "exclude_session_ids", "kanban_only")}),
     check_fn=check_session_search_requirements,
     emoji="🔍")

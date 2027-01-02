@@ -870,6 +870,7 @@ def _model_flow_anthropic(config, current_model=""):
 
     if has_creds:
         if existing_key:
+            from agent.redact import mask_secret
             from hermes_cli.env_loader import format_secret_source_suffix
             from hermes_cli.auth import PROVIDER_REGISTRY
 
@@ -880,7 +881,7 @@ def _model_flow_anthropic(config, current_model=""):
                     source_suffix = format_secret_source_suffix(var)
                     if source_suffix:
                         break
-            print(f"  Anthropic credentials: {existing_key[:12]}... ✓{source_suffix}")
+            print(f"  Anthropic credentials: {mask_secret(existing_key)} ✓{source_suffix}")
         elif cc_available:
             print("  Claude Code credentials: ✓ (auto-detected)")
         print()

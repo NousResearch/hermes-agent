@@ -298,8 +298,8 @@ def _prompt_schema_fields(name: str, schema: list, provider_config: dict, env_wr
         elif is_secret:
             existing = os.environ.get(env_var, "") if env_var else ""
             if existing:
-                masked = f"...{existing[-4:]}" if len(existing) > 4 else "set"
-                val = _prompt(f"{desc} (current: {masked}, blank to keep)", secret=True)
+                from agent.redact import mask_secret
+                val = _prompt(f"{desc} (current: {mask_secret(existing, head=0, placeholder='set')}, blank to keep)", secret=True)
             else:
                 if url:
                     print(f"  Get yours at {url}")

@@ -1008,7 +1008,8 @@ def _prompt_secret(
     whether whitespace is trimmed (and whitespace-only counts as skipped)."""
     existing = get_env_value(key) if reconfigure else ""
     if existing:
-        _print_info(f"  {key}: configured ({existing[:8]}...)")
+        from agent.redact import mask_secret
+        _print_info(f"  {key}: configured ({mask_secret(existing)})")
     if url:
         _print_info(f"  {url_label}: {url}")
     if reconfigure:

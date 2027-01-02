@@ -7,6 +7,8 @@ import threading
 
 import pytest
 
+from agent.redact import mask_secret
+
 _OPENAI = "tok-TEST-openai-env"
 _OPENROUTER = "sk-or-TEST-openrouter-env"
 
@@ -116,4 +118,4 @@ def test_mirror_status_is_neutral_until_resolution(monkeypatch, capsys, via_env)
     cli._show_status()
     cli.show_config()
     after = capsys.readouterr().out
-    assert "[green bold]●" in after and f"{_OPENROUTER[:8]}...{_OPENROUTER[-4:]}" in after
+    assert "[green bold]●" in after and mask_secret(_OPENROUTER) in after

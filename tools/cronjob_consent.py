@@ -431,6 +431,13 @@ def proactive_enabled() -> bool:
 
 # ---- asking -------------------------------------------------------------------------------------
 
+# Model-facing rule after a card that did not approve (declined, timed out, dismissed, nobody could
+# answer): the model must not re-ask on its own, but a later explicit request from the user is a new
+# request (#178680). It names the tool because ``cronjob_turn_proposals`` also puts it in turn-end notes.
+CARD_RETRY_RULE = ("Do not retry it on your own; if the user asks for it, that is a new request, "
+                   "so call cronjob_manage again.")
+
+
 def _skip_reason(pattern_key: str) -> Optional[str]:
     return schedule_card.schedule_card_skip_reason(session_key=gate.get_current_session_key(), live=True, pattern_key=pattern_key)
 
@@ -442,8 +449,7 @@ def _refuse_unwatched(action: str, name: str) -> None:
     if approval_context.is_unwatched_local_turn():
         logger.info("cronjob %s %r declined: nobody is in this chat to answer its card", action, name)
         raise _declined("Nobody is in this chat to approve a job right now (this message did not come from the "
-                        "user); nothing was saved. Do not retry it: say what you would schedule, and the user "
-                        "can ask for it.")
+                        "user); nothing was saved. Say what you would schedule. " + CARD_RETRY_RULE)
 
 
 def ask_card(*, action: str, name: str, description: str, display_target: str, kind: str = "schedule",
@@ -462,21 +468,21 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
         return result
     message = {
         "denied": "The user declined this on the schedule card; nothing was saved. Tell them in one line "
-                  "what you wanted to schedule, and do not retry it.",
-        "timeout": "The user did not answer the schedule card in time; nothing was saved. Do not retry it.",
+                  "what you wanted to schedule. " + CARD_RETRY_RULE,
+        "timeout": "The user did not answer the schedule card in time; nothing was saved. " + CARD_RETRY_RULE,
         # Withdrawn before anyone answered (nobody in the chat could): not the user's refusal.
         "cancelled": "Nobody could answer the schedule card (nobody is in this chat to approve it right now); nothing "
-                     "was saved. Do not retry it: say what you would schedule, and the user can ask for it.",
-    }.get(result.get("outcome"), "The schedule card was not approved; nothing was saved. Do not retry it.")
+                     "was saved. Say what you would schedule. " + CARD_RETRY_RULE,
+    }.get(result.get("outcome"), "The schedule card was not approved; nothing was saved. " + CARD_RETRY_RULE)
     outcome = str(result.get("outcome") or "")
     if outcome == "cancelled" and schedule_card.DISMISSED_BY_INPUT in str(result.get("message") or ""):
         outcome = "dismissed"
         message = ("The user sent a new message instead of answering the schedule card, so it was dismissed and "
-                   "nothing was saved. Do not retry it; offer it again only if they ask.")
+                   "nothing was saved. " + CARD_RETRY_RULE)
     elif outcome == "cancelled" and schedule_card.INPUT_CAME_FIRST in str(result.get("message") or ""):
         # Not "dismissed": nobody saw it, so an offer is not counted or remembered as turned down.
         message = ("The user's next message was already waiting when the schedule card opened, so it was withdrawn "
-                   "and nothing was saved. Do not retry it; offer it again only if they ask.")
+                   "and nothing was saved. " + CARD_RETRY_RULE)
     deny_reason = result.get("deny_reason")
     if deny_reason:  # ``/deny <reason>``: the user's own words, so the model can adapt instead of guessing
         message += f' Reason given by the user: "{deny_reason}".'

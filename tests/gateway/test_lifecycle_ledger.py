@@ -353,3 +353,46 @@ def test_record_startup_ignores_a_watchdog_reason_without_an_exited_phase(tmp_pa
     record_startup(home=tmp_path)
     assert "prior_exit_reason" not in _read_sentinel(tmp_path)
     assert _exit_diag_records(tmp_path) == []
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("case", ["match", "other_pid", "reused_pid", "before_heartbeat", "timeout", "invalid"])
+def test_windows_application_error_at_startup(tmp_path, monkeypatch, caplog, case):
+    import subprocess
+    from gateway.shutdown_watchdog import get_loop_heartbeat_path
+    from hermes_platform.resolver.windows_system import system_tool
+
+    birth = 1704067200  # 2024-01-01 UTC
+    _write_sentinel(tmp_path, {"phase": "running", "pid": _DEAD_PID,
+                               "create_time": birth, "start_time": birth + 1})
+    heartbeat = get_loop_heartbeat_path(tmp_path)
+    heartbeat.parent.mkdir(parents=True, exist_ok=True)
+    heartbeat.write_text(json.dumps({"pid": _DEAD_PID, "updated_at": "2024-01-01T00:00:10+00:00"}))
+    pid = _DEAD_PID + (case == "other_pid")
+    created = birth - 60 if case == "reused_pid" else birth
+    second = "05" if case == "before_heartbeat" else "12"
+    xml = f'''<Events><Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+        <System><Execution ProcessID="{_DEAD_PID}"/>
+        <TimeCreated SystemTime="2024-01-01T00:00:{second}.1234567Z"/></System>
+        <EventData><Data Name="ProcessId">{pid:#x}</Data>
+        <Data Name="ProcessCreationTime">{(created + 11644473600) * 10000000:#x}</Data>
+        <Data Name="ExceptionCode">c0000005</Data></EventData></Event></Events>'''
+
+    def query(cmd, **kwargs):
+        assert cmd[0] == system_tool("wevtutil.exe")
+        assert '/q:*[System[Provider[@Name="Application Error"] and (EventID=1000)]]' in cmd
+        assert "/c:16" in cmd
+        assert kwargs.get("timeout") == 1
+        if case == "timeout":
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return subprocess.CompletedProcess(cmd, 0, b"bad" if case == "invalid" else xml.encode("utf-16"))
+
+    monkeypatch.setattr(subprocess, "run", query)
+    evidence = record_startup(tmp_path)
+    assert _read_sentinel(tmp_path)["pid"] == os.getpid()
+    diag = _exit_diag_records(tmp_path)[-1]
+    if case == "match":
+        assert evidence["windows_exception_code"] == diag["windows_exception_code"] == "0xC0000005"
+        assert "native crash" in caplog.text and "taskkill" not in caplog.text
+    else:
+        assert "windows_exception_code" not in diag
+        assert "taskkill" in caplog.text

@@ -376,6 +376,52 @@ def _state_db_journal_mode(path: Path) -> Optional[str]:
         return None
 
 
+_WINDOWS = os.name == "nt"
+
+
+def _windows_crash_code(sentinel: dict[str, Any], evidence: dict[str, Any]) -> Optional[str]:
+    """Match Application Error 1000 by process birth and PID, not the event writer's PID."""
+    import subprocess
+    from xml.etree import ElementTree
+    from hermes_platform.resolver.windows_system import system_tool
+
+    try:
+        birth = float(sentinel["create_time"])
+        since = float(sentinel["start_time"])
+        if heartbeat := evidence.get("last_heartbeat_at"):
+            since = max(since, datetime.fromisoformat(heartbeat).timestamp())
+        now = time.time()
+        if not 0 < birth <= since <= now:
+            return None
+        tool = system_tool("wevtutil.exe")
+        result = subprocess.run(
+            [tool, "qe", "Application",
+             '/q:*[System[Provider[@Name="Application Error"] and (EventID=1000)]]',
+             "/c:16", "/rd:true", "/f:xml", "/uni:true", "/e:Events"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        events = ElementTree.fromstring(result.stdout)  # noqa: S314 - local wevtutil-generated XML
+    except (KeyError, TypeError, ValueError, OverflowError, OSError, subprocess.SubprocessError, ElementTree.ParseError):
+        return None  # Missing identity, unavailable log or timeout: keep the generic verdict.
+
+    for event in events:
+        fields = {d.get("Name"): d.text for d in event.findall("{*}EventData/{*}Data")}
+        stamp = event.find("{*}System/{*}TimeCreated")
+        try:
+            if stamp is None or int(fields["ProcessId"], 0) != sentinel["pid"]:
+                continue
+            # Windows FILETIME counts 100 ns ticks since 1601; psutil uses Unix seconds.
+            created = int(fields["ProcessCreationTime"], 0) / 10_000_000 - 11644473600
+            when = datetime.fromisoformat(stamp.attrib["SystemTime"])
+            code = int(fields["ExceptionCode"], 16)
+            if abs(created - birth) < 0.001 and since <= when.timestamp() <= now and 0 < code <= 0xFFFFFFFF:
+                return f"0x{code:08X}"
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            continue
+    return None
+
+
 def _report_unclean_exit(evidence: dict[str, Any], home: Optional[Path], *, defer_integrity_check: bool = False) -> None:
     """Persist the exit-diag record and log at WARNING.
 
@@ -395,6 +441,14 @@ def _report_unclean_exit(evidence: dict[str, Any], home: Optional[Path], *, defe
                 verdict,
             )
     _append_exit_diag({"ts": _now_iso(), "tag": "gateway.previous_unclean_exit", "pid": os.getpid(), **evidence}, home)
+    if code := evidence.get("windows_exception_code"):
+        logger.warning(
+            "Previous gateway life (pid=%s, started_at=%s) exited UNCLEANLY: native crash "
+            "(Windows Application Error 1000, exception %s). last_heartbeat_at=%s last_mem=%s",
+            evidence.get("prior_pid"), evidence.get("prior_started_at"), code,
+            evidence.get("last_heartbeat_at"), evidence.get("last_heartbeat_mem"),
+        )
+        return
     logger.warning(
         "Previous gateway life (pid=%s, started_at=%s) exited UNCLEANLY (no exit path ran — SIGKILL / OOM / "
         "VM death, or a process kill issued by the agent or one of its descendants, e.g. a pkill/taskkill of "
@@ -444,6 +498,8 @@ def record_startup(home: Optional[Path] = None, *, defer_integrity_check: bool =
         sentinel = _read_json(get_lifecycle_sentinel_path(home)) or {}  # one read for both verdicts
         evidence = _unclean_exit_evidence(sentinel, home)
         if evidence is not None:
+            if _WINDOWS and (code := _windows_crash_code(sentinel, evidence)):
+                evidence["windows_exception_code"] = code
             _report_unclean_exit(evidence, home, defer_integrity_check=defer_integrity_check)
         else:
             watchdog_exit = _report_watchdog_exit(sentinel, home)

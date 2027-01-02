@@ -1,0 +1,39 @@
+name: hermes-cortex
+title: Hermes Cortex
+repo: https://github.com/Skedar/hermes-cortex
+sha: 5bdd78fee1f1bd8550abd051b0f06390bf63cd58
+subdir: hermes_plugin/hermes_cortex
+version: "0.2.0"
+description: >-
+  Shared bidirectional memory between Hermes Agent and external AI tools (Google Antigravity,
+  Claude Code, Codex, OpenCode, Cursor, Pi, or any MCP client). Captures writes from any Hermes
+  memory backend (built-in memory, Honcho, Hindsight) plus compactions and Kanban deliverables into
+  a Git-versioned Markdown vault with SQLite FTS5 indexing, exposes native in-process cortex_* tools,
+  and adds a Cortex page and REST API directly inside the Hermes Webapp and Desktop app. Disclosure:
+  stores memories in Markdown files and a SQLite database under $HERMES_HOME/cortex (running local
+  git commits when enabled), scrubs common secret patterns before saving, and optionally sends text
+  to a user-configured local embeddings endpoint (CORTEX_TEI_URL); no telemetry, no third-party
+  cloud calls, and no self-updater.
+maintainer: Skedar
+tier: community
+category: memory
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/Skedar/hermes-cortex#readme
+image: https://raw.githubusercontent.com/Skedar/hermes-cortex/5bdd78fee1f1bd8550abd051b0f06390bf63cd58/assets/marketplace-banner.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - cortex_search
+    - cortex_recent
+    - cortex_save
+    - cortex_handoff
+    - cortex_get
+    - cortex_stats
+  provides_hooks:
+    - post_tool_call
+    - post_compaction
+    - kanban_task_completed
+    - on_session_finalize
+  provides_middleware: []
+  requires_env: []

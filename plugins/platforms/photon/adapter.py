@@ -1508,7 +1508,8 @@ class PhotonAdapter(BasePlatformAdapter):
         return await self._sidecar_send(chat_id, self.format_message(content))
 
     async def send_clarify(self, chat_id: str, question: str, choices: Optional[list], clarify_id: str,
-                           session_key: str, metadata: Optional[dict[str, Any]] = None) -> SendResult:
+                           session_key: str, metadata: Optional[dict[str, Any]] = None,
+                           fixed_choices: bool = False) -> SendResult:
         """Multiple-choice renders as a native poll; the vote comes back as a `poll_option`
         event that _dispatch_inbound turns into plain text, so the clarify is flipped into
         text-capture mode like the base fallback."""

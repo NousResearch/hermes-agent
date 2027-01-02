@@ -2672,11 +2672,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
 
     async def send_clarify(
         self, chat_id: str, question: str, choices: Optional[list], clarify_id: str,
-        session_key: str, metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        session_key: str, metadata: Optional[dict[str, Any]] = None,
+        fixed_choices: bool = False) -> SendResult:
         """Clarify prompt; button-capable adapters SHOULD override. Multiple choice (``choices``):
         one button per choice plus "Other"; callbacks MUST resolve via
         ``approval.clarify_gateway.resolve_gateway_clarify(clarify_id, response)``, "Other" calls
-        ``mark_awaiting_text(clarify_id)``. Open-ended: send the question as text (the gateway
+        ``mark_awaiting_text(clarify_id)``. ``fixed_choices`` (an MCP elicitation's enum/boolean
+        field) marks the choices exhaustive: a button adapter labels the buttons with the choices
+        and offers no free-text "Other". Open-ended: send the question as text (the gateway
         text-intercept resolves the next message). Default: numbered list +
         ``mark_awaiting_text``. Adapters whose prompt is a persistent card MAY define
         ``async retire_clarify_card(clarify_id, notice)``; the gateway calls it when the clarify

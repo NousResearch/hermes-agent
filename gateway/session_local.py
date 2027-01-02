@@ -109,7 +109,8 @@ class LocalSessionAdapter(BasePlatformAdapter):
         # selects that rendering path without a plaintext fallback or a second waiter.
         return SendResult(success=True, message_id=uuid.uuid4().hex)
 
-    async def send_clarify(self, chat_id, question, choices, clarify_id, session_key, metadata=None):
+    async def send_clarify(self, chat_id, question, choices, clarify_id, session_key, metadata=None,
+                           fixed_choices=False):
         error = self._unanswerable_clarify(chat_id)
         if error is not None:
             # Acknowledging this question would park the turn on an answer nobody can submit.

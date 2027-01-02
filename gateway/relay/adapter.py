@@ -1918,6 +1918,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         clarify_id: str,
         session_key: str,
         metadata: Optional[dict[str, Any]] = None,
+        fixed_choices: bool = False,
     ) -> SendResult:
         """Native-button clarify over the relay. A press resolves with the CHOICE TEXT
         (never the option id); "Other" flips to text-capture. Option ids are

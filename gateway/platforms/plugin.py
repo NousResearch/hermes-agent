@@ -372,7 +372,8 @@ class CardAdapter(PluginAdapter):
         return await self._deliver(prompt.chat_id, prompt.text, None, prompt.metadata, card)
 
     async def send_clarify(self, chat_id: str, question: str, choices: list[str] | None, clarify_id: str,
-                           session_key: str, metadata: dict[str, object] | None = None) -> SendResult:
+                           session_key: str, metadata: dict[str, object] | None = None,
+                           fixed_choices: bool = False) -> SendResult:
         """Send a clarify question as a card, or as text when it has no choices."""
         if not choices:
             return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)

@@ -1252,7 +1252,7 @@ class GoogleChatAdapter(GoogleChatInboundMixin, BasePlatformAdapter):
 
     async def send_clarify(
         self, chat_id: str, question: str, choices: Optional[list], clarify_id: str, session_key: str,
-        metadata: Optional[dict[str, Any]] = None,
+        metadata: Optional[dict[str, Any]] = None, fixed_choices: bool = False,
     ) -> SendResult:
         if not choices:
             return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)

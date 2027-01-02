@@ -217,6 +217,7 @@ from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_pro
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
 from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
 from plugins.platforms.telegram.telegram_clarify_multi import handle_multi_token, multi_prompt_extras, resolve_clarify_choice
+from plugins.platforms.telegram.telegram_question_html import question_text_html
 from plugins.platforms.telegram.telegram_topic_transfer import TopicTransferFn, apply_root_dm_topic_transfer
 from gateway.approval_actor import picker_refusal, update_prompt_refusal
 from gateway.telegram_identity import message_chat
@@ -238,6 +239,10 @@ from plugins.platforms.telegram.telegram_topic_routing import TelegramTopicRouti
 from plugins.platforms.telegram.telegram_chat_migration import edit_refusal, sent_message_id
 from plugins.platforms.telegram.telegram_vault_code import TelegramVaultCodeMixin
 from utils import env_float, env_int
+
+# Telegram hard-truncates inline-button labels; a fixed-choice button (an MCP elicitation's
+# enum/boolean field) shows the choice's first line up to this many characters.
+_CLARIFY_BUTTON_LABEL_CHARS = 32
 
 # Max seconds a send/edit may sleep inline on a flood-control RetryAfter; longer penalties fail
 # closed with ``flood_control:{wait}`` so the caller's retry machinery owns the wait.
@@ -3908,21 +3913,30 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     async def send_clarify(
         self, chat_id: str, question: str, choices: Optional[list], clarify_id: str, session_key: str,
-        metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        metadata: Optional[dict[str, Any]] = None, fixed_choices: bool = False) -> SendResult:
         """Render a clarify prompt: numbered buttons per choice plus "✏️ Other (type answer)" (flips to
-        text-capture mode); without choices, plain question and the gateway text-intercept captures."""
+        text-capture mode); without choices, plain question and the gateway text-intercept captures.
+        A fixed-choice ask (an MCP elicitation's enum/boolean field) renders the field's markdown,
+        labels its buttons with the choices, and offers no "Other": the schema rejects anything else.
+        """
         def build():
-            text = f"❓ {_html.escape(question)}"
+            text = f"❓ {question_text_html(question)}"
             keyboard = None
             if choices:
-                # Full option text in the body (mobile truncates button labels); buttons keep numeric labels.
+                # Full option text in the body (mobile truncates button labels); a fixed-choice ask
+                # labels its buttons with the choice (the body numbering stays for typed replies),
+                # a plain clarify keeps the numeric labels and the type-an-answer escape hatch.
                 text += "\n\n" + "\n".join(f"{i + 1}. {_html.escape(str(c))}" for i, c in enumerate(choices))
                 if multi := multi_prompt_extras(self, clarify_id, len(choices)):  # toggles + Send (#154195)
                     text, keyboard = text + multi[0], multi[1]
                 else:
-                    # Telegram caps callback_data at 64 bytes; keep "cl:<id>:<idx>" short.
-                    rows = [[InlineKeyboardButton(str(idx + 1), callback_data=f"cl:{clarify_id}:{idx}")] for idx in range(len(choices))]
-                    rows.append([InlineKeyboardButton(t("platform.telegram.prompt.other"), callback_data=f"cl:{clarify_id}:other")])
+                    # Telegram caps callback_data at 64 bytes; keep "cl:<id>:<idx>" short. A button
+                    # label is plain text (no parse mode), so a truncated choice label needs no escaping.
+                    rows = [[InlineKeyboardButton(
+                        str(c)[:_CLARIFY_BUTTON_LABEL_CHARS] if fixed_choices else str(idx + 1),
+                        callback_data=f"cl:{clarify_id}:{idx}")] for idx, c in enumerate(choices)]
+                    if not fixed_choices:
+                        rows.append([InlineKeyboardButton(t("platform.telegram.prompt.other"), callback_data=f"cl:{clarify_id}:other")])
                     keyboard = InlineKeyboardMarkup(rows)
             return text, keyboard, lambda msg: self._clarify_state.__setitem__(clarify_id, ClarifyPrompt.from_sent(session_key, msg))
         return await self._send_prompt(

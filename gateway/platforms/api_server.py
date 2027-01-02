@@ -3936,7 +3936,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     async def send_clarify(self, chat_id: str, question: str, choices: Optional[list],
                            clarify_id: str, session_key: str,
-                           metadata: Optional[dict[str, Any]] = None) -> SendResult:
+                           metadata: Optional[dict[str, Any]] = None,
+                           fixed_choices: bool = False) -> SendResult:
         from gateway.platforms.api_server_authority_runs import send_clarify
         return await send_clarify(self, chat_id=chat_id, clarify_id=clarify_id)
 

@@ -1,6 +1,6 @@
-"""Runtime owner for per-session Swarm Mode state, persistence, and coordinator prompt contract.
+"""Runtime owner for per-session Swarm Mode persistence and turn binding.
 
-All state transitions live in ``session_rules/swarm_mode.py``; this module owns persistence in
+Pure state rules live in ``session_rules/swarm_mode.py``; this module owns persistence in
 ``sessions.model_config["swarm_mode"]`` and binding/unbinding the frozen per-turn snapshot on an
 agent without altering the session's ``enabled_toolsets`` / ``disabled_toolsets`` ceiling.
 """
@@ -8,6 +8,7 @@ agent without altering the session's ``enabled_toolsets`` / ``disabled_toolsets`
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from agent.delegation_context import is_delegated_child_context
@@ -23,6 +24,10 @@ from session_rules.swarm_mode import (
     apply_status_update,
     begin_turn,
     complete_turn,
+    decide_tool_call,
+    mark_work_reviewed,
+    record_worker_progress,
+    set_budget,
     toggle_swarm,
 )
 
@@ -36,7 +41,7 @@ SWARM_COORDINATOR_BRIEF = (
     "`delegate_task` (giving each worker a self-contained goal, context, and verification step).\n"
     "- Stay free: launch independent work without blocking or polling; results arrive as wake turns.\n"
     "- On user turns, always reply directly to the user (acknowledge in one line when launching work).\n"
-    "- On worker completion wakes, wait until related workers finish before reporting one combined "
+    "- On worker completion wakes, group related workers by topic before reporting one combined "
     "outcome; if nothing needs to be reported yet, respond with `NO_REPLY`."
 )
 
@@ -79,18 +84,11 @@ def _save_state(db: Any, session_id: str | None, state: SwarmState, *, persisten
     try:
         store = _store_interface(db, persistence)
         if store is not None:
-            if hasattr(store.sessions, "patch_model_config_at_tip"):
-                store.sessions.patch_model_config_at_tip(session_id, patch)
-            else:
-                store.sessions.patch_model_config(session_id, patch)
+            writer = getattr(store.sessions, "patch_model_config_at_tip", store.sessions.patch_model_config)
+            writer(session_id, patch)
             return True
-        if db is not None:
-            if hasattr(db, "patch_model_config_at_tip"):
-                db.patch_model_config_at_tip(session_id, patch)
-            elif hasattr(db, "patch_session_model_config"):
-                db.patch_session_model_config(session_id, patch)
-            else:
-                return False
+        if db is not None and hasattr(db, "patch_session_model_config"):
+            db.patch_session_model_config(session_id, patch)
             return True
     except Exception:
         logger.debug("swarm_mode: failed to persist state for %s", session_id, exc_info=True)
@@ -122,6 +120,71 @@ def toggle_session(
     return result
 
 
+def set_session_budget(
+    db: Any,
+    session_id: str | None,
+    budget_usd: float | None,
+    *,
+    persistence: Any = None,
+) -> SwarmState:
+    """Persist an optional per-session swarm spend ceiling."""
+    current = load_state(db, session_id, persistence=persistence)
+    updated = set_budget(current, budget_usd)
+    if updated != current:
+        _save_state(db, session_id, updated, persistence=persistence)
+    return updated
+
+
+def record_session_worker_progress(
+    db: Any,
+    session_id: str | None,
+    *,
+    task_id: str,
+    topic: str | None = None,
+    completed: bool = False,
+    steps: int = 0,
+    cost_usd: float = 0.0,
+    tokens: int = 0,
+    persistence: Any = None,
+) -> SwarmState:
+    """Persist progress/completion and cost facts for one delegated worker."""
+    current = load_state(db, session_id, persistence=persistence)
+    updated = record_worker_progress(
+        current,
+        task_id=task_id,
+        topic=topic,
+        completed=completed,
+        steps=steps,
+        cost_usd=cost_usd,
+        tokens=tokens,
+    )
+    if updated != current:
+        _save_state(db, session_id, updated, persistence=persistence)
+    return updated
+
+
+def mark_session_work_reviewed(
+    db: Any,
+    session_id: str | None,
+    *,
+    task_id: str | None = None,
+    topic: str | None = None,
+    now: float | None = None,
+    persistence: Any = None,
+) -> SwarmState:
+    """Mark matching unreviewed deliverables as reviewed."""
+    current = load_state(db, session_id, persistence=persistence)
+    updated = mark_work_reviewed(
+        current,
+        read_at=time.time() if now is None else now,
+        task_id=task_id,
+        topic=topic,
+    )
+    if updated != current:
+        _save_state(db, session_id, updated, persistence=persistence)
+    return updated
+
+
 def set_pending_turn_kind(agent: Any, turn_kind: SwarmTurnKind) -> None:
     """Mark the turn kind for the next ``bind_turn_swarm_state`` call on *agent*."""
     if agent is not None:
@@ -148,18 +211,17 @@ def bind_turn_swarm_state(agent: Any, *, turn_kind: SwarmTurnKind | None = None)
         agent._swarm_turn_snapshot = None
         return None
 
-    pending_kind = getattr(agent, "_swarm_pending_turn_kind", "user")
+    pending = getattr(agent, "_swarm_pending_turn_kind", "user")
     agent._swarm_pending_turn_kind = "user"
-    resolved_kind: SwarmTurnKind = (
+    resolved: SwarmTurnKind = (
         turn_kind
         if turn_kind in ("user", "worker_wake", "nudge")
-        else (pending_kind if pending_kind in ("user", "worker_wake", "nudge") else "user")
+        else (pending if pending in ("user", "worker_wake", "nudge") else "user")
     )
-
     db, persistence, session_id = _agent_persistence(agent)
     live = load_state(db, session_id, persistence=persistence)
     compaction_gen = getattr(getattr(agent, "context_compressor", None), "compression_count", 0) or 0
-    next_state, snapshot = begin_turn(live, turn_kind=resolved_kind, compaction_gen=compaction_gen)
+    next_state, snapshot = begin_turn(live, turn_kind=resolved, compaction_gen=compaction_gen)
     if next_state != live:
         _save_state(db, session_id, next_state, persistence=persistence)
     agent._swarm_turn_snapshot = snapshot
@@ -172,6 +234,12 @@ def swarm_system_prompt_addition(agent: Any) -> str:
     return SWARM_COORDINATOR_BRIEF if snap is not None and snap.is_swarm else ""
 
 
+def swarm_tool_block_reason(agent: Any, tool_name: str) -> str | None:
+    """Return the coordinator refusal reason if *tool_name* is blocked on this swarm turn, else None."""
+    decision = decide_tool_call(active_turn_snapshot(agent), tool_name)
+    return None if decision.allowed else decision.reason
+
+
 def update_session_status(agent: Any, text: str) -> SwarmStatusWriteResult:
     """Write sidebar status after re-checking live session state at the effect boundary."""
     snapshot = active_turn_snapshot(agent)
@@ -181,46 +249,6 @@ def update_session_status(agent: Any, text: str) -> SwarmStatusWriteResult:
     if result.accepted and result.state != live:
         _save_state(db, session_id, result.state, persistence=persistence)
     return result
-
-
-def swarm_tool_block_reason(agent: Any, tool_name: str) -> str | None:
-    """Return the coordinator refusal reason if *tool_name* is blocked on this swarm turn, else None."""
-    from session_rules.swarm_mode import decide_tool_call
-
-    decision = decide_tool_call(active_turn_snapshot(agent), tool_name)
-    return None if decision.allowed else decision.reason
-
-
-def handle_swarm_command(
-    db: Any,
-    session_id: str | None,
-    arg: str,
-    *,
-    persistence: Any = None,
-) -> str:
-    """Single owner for ``/swarm [on|off|status]`` user-facing command output."""
-    if not session_id:
-        return "Swarm mode requires an active session."
-    sub = (arg or "").strip().lower()
-    if sub in ("", "status"):
-        state = load_state(db, session_id, persistence=persistence)
-        status_line = f" (status: {state.sidebar_status})" if state.sidebar_status else ""
-        return f"Swarm mode is {'ON' if state.role == 'swarm' else 'OFF'}{status_line}."
-    if sub in ("on", "enable", "true"):
-        res = toggle_session(db, session_id, True, persistence=persistence)
-        return (
-            "Swarm mode enabled for this session (takes effect on the next turn; workers keep full tools)."
-            if res.changed
-            else "Swarm mode is already ON for this session."
-        )
-    if sub in ("off", "disable", "false"):
-        res = toggle_session(db, session_id, False, persistence=persistence)
-        return (
-            "Swarm mode disabled for this session (takes effect on the next turn; running workers continue)."
-            if res.changed
-            else "Swarm mode is already OFF for this session."
-        )
-    return "Usage: /swarm [on|off|status]"
 
 
 def finish_turn_swarm_state(

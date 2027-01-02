@@ -96,7 +96,7 @@ def _added(agent: Any) -> tuple[dict[str, Any], ...]:
 def request_tools(agent: Any, own: Any) -> Any:
     """The tools this turn's requests send: ``own`` (the session's) plus any surface addition,
     filtered through the active swarm turn snapshot without mutating the session ceiling."""
-    from agent.swarm_mode import active_turn_snapshot
+    from agent.swarm import active_turn_snapshot
     from session_rules.swarm_mode import filter_coordinator_tool_defs
 
     if not (added := _added(agent)):
@@ -110,7 +110,7 @@ def request_tools(agent: Any, own: Any) -> Any:
 def request_tool_names(agent: Any, own: Any) -> Any:
     """Names the model may call directly this turn: ``own`` plus any surface addition,
     filtered through the active swarm turn snapshot without mutating ``agent.valid_tool_names``."""
-    from agent.swarm_mode import active_turn_snapshot
+    from agent.swarm import active_turn_snapshot
     from session_rules.swarm_mode import filter_coordinator_tool_names
 
     names = {*(own or ()), *map(_name, added)} if (added := _added(agent)) else own

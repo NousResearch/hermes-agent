@@ -984,7 +984,7 @@ def _invoke_agent(
     # ("Paris.\n\nNO"), so a marker is never shown or spoken (the client keeps streamed text
     # when message.complete is "").
     from gateway.response_filters import SilenceMarkerStreamHold
-    from agent.swarm_mode import SWARM_NUDGE_PROMPT, set_pending_turn_kind
+    from agent.swarm import SWARM_NUDGE_PROMPT, set_pending_turn_kind
     if display_kind == "async_delegation_complete":
         set_pending_turn_kind(agent, "worker_wake")
     elif isinstance(text, str) and text == SWARM_NUDGE_PROMPT:
@@ -1524,7 +1524,7 @@ def _run_prompt_submit(
                 from tui_gateway.free_tier_task_done import note_task_done
                 note_task_done(session, st.result, st.agent, display_kind)
             _emit("message.complete", sid, payload)
-            from agent.swarm_mode import SWARM_NUDGE_PROMPT, finish_turn_swarm_state
+            from agent.swarm import SWARM_NUDGE_PROMPT, finish_turn_swarm_state
             from gateway.response_filters import is_intentional_silence_response
             swarm_outcome = finish_turn_swarm_state(
                 st.agent,

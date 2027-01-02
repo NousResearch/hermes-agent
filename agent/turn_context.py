@@ -1711,7 +1711,7 @@ def build_turn_context(
     active_system_prompt = agent._cached_system_prompt
     # `/delegation <backend> --now`: after the pin restore, so a fresh agent rebuilds too.
     from agent.delegation_backends import apply_requested_tool_rebuild
-    from agent.swarm_mode import bind_turn_swarm_state
+    from agent.swarm import bind_turn_swarm_state
 
     apply_requested_tool_rebuild(agent)
     bind_turn_swarm_state(agent)
@@ -1815,7 +1815,7 @@ def build_turn_context(
 
 def effective_system_prompt(agent: Any, active_system_prompt: Any) -> str:
     """The system text used both for prepared-pass admission and for dispatch."""
-    from agent.swarm_mode import swarm_system_prompt_addition
+    from agent.swarm import swarm_system_prompt_addition
 
     effective_system = active_system_prompt or ""
     if swarm_addition := swarm_system_prompt_addition(agent):

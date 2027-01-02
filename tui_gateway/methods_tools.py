@@ -1002,7 +1002,7 @@ def _cmd_skills(rid, params, session, name, arg):
 
 def _cmd_swarm(rid, params, session, name, arg):
     """/swarm [on|off|status] — toggle per-session Swarm Mode without starting a turn."""
-    from agent.swarm_mode import handle_swarm_command
+    from agent.swarm import handle_swarm_command
     sid = (session or {}).get("session_key") or getattr((session or {}).get("agent"), "session_id", None)
     with _session_db(session) as db, _persistence_for(db) as persistence:  # ty: ignore[unresolved-reference]
         return _exec_out(rid, handle_swarm_command(db, sid, arg, persistence=persistence))

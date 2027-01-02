@@ -1175,7 +1175,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
 
     def _handle_swarm_command(self, cmd: str):
         """Handle /swarm [on|off|status] — toggle per-session Swarm Mode via the shared owner."""
-        from agent.swarm_mode import handle_swarm_command
+        from agent.swarm import handle_swarm_command
         db = getattr(self, "_session_db", None) or getattr(getattr(self, "agent", None), "_session_db", None)
         persistence = getattr(getattr(self, "agent", None), "persistence", None)
         sid = getattr(getattr(self, "agent", None), "session_id", None) or getattr(self, "session_id", None)

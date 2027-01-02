@@ -33,6 +33,7 @@ TARGETS = {
 # and code moved in from elsewhere keeps the cap it had.
 STRICT_TARGETS: dict[str, dict[str, int]] = {
     "agent/compaction": {"CC": 10, "FUNC_LINES": 80, "NESTING": 4, "FILE_LINES": 500},
+    "agent/swarm": {"CC": 10, "FUNC_LINES": 80, "NESTING": 4, "FILE_LINES": 500},
 }
 
 METRIC_FIX = {

@@ -53,7 +53,7 @@ def home(tmp_path, monkeypatch):
 
 
 def _stub_refresh(monkeypatch, minted: str, minted_rt: str, posted: list) -> None:
-    def fake(access_token, refresh_token):
+    def fake(access_token, refresh_token, **_):
         posted.append(refresh_token)
         return {"access_token": minted, "refresh_token": minted_rt, "last_refresh": _iso(time.time())}
 
@@ -104,3 +104,44 @@ def test_same_account_alias_adopts_only_a_newer_singleton(home, monkeypatch):
                  {"access_token": alias_at, "refresh_token": "rt-alias", "last_refresh": _iso(now - 60)})
     synced = load_pool("openai-codex")._sync_entry_from_auth_store(alias)
     assert (synced.access_token, synced.refresh_token) == (fresh_at, "rt-fresh")
+
+
+def test_alias_rotation_moves_the_singleton_that_held_the_spent_token(home, monkeypatch):
+    """A same-account row adopts the singleton's pair and rotates it. The singleton must follow,
+    or its next reader sends the spent single-use refresh token again (``refresh_token_reused``)."""
+    now = time.time()
+    shared_at = _jwt("acct-A", "user-A", now - 10)
+    old_at = _jwt("acct-A", "user-A", now - 86400)
+    _write_store(home, {"access_token": shared_at, "refresh_token": "rt-shared"}, _iso(now - 3600),
+                 {"access_token": old_at, "refresh_token": "rt-old", "last_refresh": _iso(now - 86400)})
+    posted: list = []
+    new_at = _jwt("acct-A", "user-A", now + 8 * 3600)
+    _stub_refresh(monkeypatch, new_at, "rt-next", posted)
+
+    pool = load_pool("openai-codex")
+    pool._refresh_entry(next(e for e in pool.entries() if e.id == "manual"), force=False)
+    resolved = auth_mod.resolve_codex_runtime_credentials()  # the singleton's reader
+
+    assert posted == ["rt-shared"]
+    assert resolved["api_key"] == new_at
+    on_disk = json.loads((home / "auth.json").read_text(encoding="utf-8"))
+    assert on_disk["providers"]["openai-codex"]["tokens"] == {"access_token": new_at, "refresh_token": "rt-next"}
+
+
+def test_second_login_of_the_same_account_leaves_the_singleton_alone(home, monkeypatch):
+    """Two device-code logins of one account are two grants: rotating one must not replace the other."""
+    now = time.time()
+    a_at = _jwt("acct-A", "user-A", now + 8 * 3600)
+    b_at = _jwt("acct-A", "user-A", now + 60)
+    _write_store(home, {"access_token": a_at, "refresh_token": "rt-first"}, _iso(now - 7200),
+                 {"access_token": b_at, "refresh_token": "rt-second", "last_refresh": _iso(now - 3600)})
+    posted: list = []
+    _stub_refresh(monkeypatch, _jwt("acct-A", "user-A", now + 9 * 3600), "rt-second-2", posted)
+
+    pool = load_pool("openai-codex")
+    manual = next(e for e in pool.entries() if e.id == "manual")
+    pool._refresh_entry(manual, force=True)
+
+    assert posted == ["rt-second"]
+    on_disk = json.loads((home / "auth.json").read_text(encoding="utf-8"))
+    assert on_disk["providers"]["openai-codex"]["tokens"] == {"access_token": a_at, "refresh_token": "rt-first"}

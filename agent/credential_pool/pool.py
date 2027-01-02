@@ -726,7 +726,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         Re-reads the exact persisted row while the shared cross-process auth-store lock is held: direct
         integrations load a fresh ``CredentialPool`` per request, so in-memory locks cannot protect a single-use
         refresh token across pool instances or processes. For Codex ``manual:device_code`` rows this is the only
-        channel, since they never write back to the singleton (#39236, #139727).
+        channel unless they spent the singleton's own token (#39236, #139727).
 
         Anthropic borrowed rows (``claude_code``) are excluded: their secrets are stripped before reaching auth.json,
         so re-reading would adopt empty tokens and blank a usable credential; a token-less row is refused likewise.
@@ -818,7 +818,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 )
                 should_adopt = True
             if should_adopt and singleton_predates_entry(state, entry):
-                # #106705: manual:* entries never write back to the singleton (#39236), so after a pool-side rotation
+                # #106705: a manual:* row with its own grant never writes back (#39236), so after a pool-side rotation
                 # the singleton sits one chain behind. Adopting it would replay the consumed refresh token.
                 # ``last_refresh`` is stamped on every successful rotation on both sides; when either side lacks a
                 # parseable stamp this falls through to the historical adopt-on-difference above (#70111).
@@ -900,9 +900,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
         ``spent`` (the refresh token this rotation consumed) makes it a compare-and-swap: a singleton holding any other
         refresh token that is not provably older was rotated past ours by a peer while the store locks were dropped.
-        Only singleton-seeded entries sync back; ``manual:*`` entries are independent credentials.
+        Singleton-seeded entries sync back. ``manual:*`` entries are independent credentials, except a Codex
+        ``manual:device_code`` row that spent the singleton's own refresh token: it adopted that grant, so the
+        singleton must follow or its next reader replays the spent token.
         """
-        if entry.source != "device_code" or self.provider not in ("nous", *_TOKENS_SINGLETON_PROVIDERS):
+        alias = self.provider == "openai-codex" and entry.source == "manual:device_code" and bool(spent)
+        if (entry.source != "device_code" and not alias) or self.provider not in ("nous", *_TOKENS_SINGLETON_PROVIDERS):
             return True
         try:
             with _auth_store_lock():
@@ -911,6 +914,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 if not isinstance(state, dict):
                     return True
                 stored = str(((state.get("tokens") or {}).get("refresh_token")) or "")
+                if alias and stored != spent:
+                    return True
                 if spent is not None and stored not in ("", spent, entry.refresh_token) and not (
                         singleton_predates_entry(state, entry)):
                     return False

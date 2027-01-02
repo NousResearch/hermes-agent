@@ -8,6 +8,8 @@
         "items": {
           "type": "string"
         },
+        "maxItems": 10,
+        "minItems": 1,
         "type": "array"
       }
     },

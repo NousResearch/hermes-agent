@@ -1133,6 +1133,7 @@ def _dispatch_pinned(task_id: Optional[str], session_cache_key: str, bot_desktop
     Named sessions records live under their own key (``bu-named-<session>``), which ``owner_task_id`` cannot
     map to the task, so that key is pinned as well."""
     pin_keys = tuple(dict.fromkeys((task_id or "default", session_cache_key)))
+    session_lifecycle.record_named_session_task(session_cache_key, task_id or "default")
     with contextlib.ExitStack() as pin:
         for pin_key in pin_keys:
             pin.enter_context(session_lifecycle.pin_session_activity(pin_key))

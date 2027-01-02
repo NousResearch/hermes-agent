@@ -123,12 +123,28 @@ def update_session_activity(cache_key: str) -> None:
         bs._session_owner_homes.setdefault(cache_key, str(get_hermes_home()))
 
 
+def record_named_session_task(cache_key: str, task_id: str) -> None:
+    """Remember that ``task_id`` drove the named session ``cache_key``, so a prompt of that task holds it too.
+    Only a tracked session is recorded: an untracked route has no teardown to drop the entry."""
+    bs = _bs()
+    with bs._cleanup_lock:
+        if bs.owner_task_id(cache_key) != task_id and cache_key in bs._session_last_activity:
+            bs._named_session_tasks.setdefault(cache_key, set()).add(task_id)
+
+
+def _activity_holders(cache_key: str) -> set[str]:
+    """The pins that hold ``cache_key``: its own, its owner task's, and those of the tasks that drove it by name.
+    Hold ``_cleanup_lock``."""
+    bs = _bs()
+    return {cache_key, bs.owner_task_id(cache_key), *bs._named_session_tasks.get(cache_key, ())}
+
+
 @contextlib.contextmanager
 def pin_session_activity(cache_key: str):
     """Hold ``cache_key`` (and every session record it owns: ``<task>@<home>`` / ``<task>::local`` /
-    ``<task>::rp``) out of the idle reaper while a prompt blocks on the user (ref-counted, so nested pins
-    release only on the last exit). The clock restarts on exit: genuine idle expiry resumes from when the
-    prompt finished, never from when it began."""
+    ``<task>::rp``, and the named sessions it drove) out of the idle reaper while a prompt blocks on the
+    user (ref-counted, so nested pins release only on the last exit). The clock restarts on exit: genuine
+    idle expiry resumes from when the prompt finished, never from when it began."""
     bs = _bs()
     with bs._cleanup_lock:
         bs._pinned_activity_tasks[cache_key] = bs._pinned_activity_tasks.get(cache_key, 0) + 1
@@ -142,7 +158,7 @@ def pin_session_activity(cache_key: str):
             # activity, and planting a record here would make the janitor treat it as a live session.
             now = time.time()
             for tracked_key in list(bs._session_last_activity):
-                if tracked_key == cache_key or bs.owner_task_id(tracked_key) == cache_key:
+                if cache_key in _activity_holders(tracked_key):
                     bs._session_last_activity[tracked_key] = now
             remaining = bs._pinned_activity_tasks.get(cache_key, 0) - 1
             if remaining > 0:
@@ -182,6 +198,7 @@ def _forget_session_tracking(cache_key: str, *, activity: bool = True, session: 
         if activity:
             bs._session_last_activity.pop(cache_key, None)
         bs._session_owner_homes.pop(cache_key, None)
+        bs._named_session_tasks.pop(cache_key, None)
         bs._cleanup_failures.pop(cache_key, None)
 
 
@@ -714,6 +731,7 @@ def emergency_cleanup_all_sessions() -> None:
         bs._session_owner_homes.clear()
         bs._cleanup_failures.clear()
         bs._pinned_activity_tasks.clear()
+        bs._named_session_tasks.clear()
     with _tab_state_lock:
         _shared_tab_activity.clear()
         _session_targets.clear()
@@ -804,7 +822,7 @@ def cleanup_inactive_sessions() -> None:
         pinned = bs._pinned_activity_tasks
         # A pinned task also protects the records it owns: the prompt waits on the task, not on one key.
         idle = [(key, int(now - last)) for key, last in bs._session_last_activity.items()
-                if key not in pinned and bs.owner_task_id(key) not in pinned
+                if pinned.keys().isdisjoint(_activity_holders(key))
                 and now - last > bs.BROWSER_SESSION_INACTIVITY_TIMEOUT]
     for key, elapsed in idle:
         with _session_owner_scope(key):

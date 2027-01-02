@@ -184,3 +184,60 @@ def test_populated_platforms_produce_no_empty_list_warning():
     cfg = {"cli": ["hermes-cli"], "telegram": ["hermes-telegram"]}
     warnings = validate_platform_toolsets(cfg, _is_valid)
     assert warnings == []
+
+
+def test_saved_toolset_resolver_accepts_plugin_custom_toolset_on_first_check(monkeypatch):
+    """Plugin custom toolsets registered via ``create_custom_toolset()`` during discovery
+    are placed in ``TOOLSETS`` (excluded from ``get_plugin_toolsets()``). The first lookup
+    in ``saved_toolset_resolver()`` must re-check ``validate_toolset()`` after discovery (#173587)."""
+    import hermes_cli.plugins as plugins_mod
+    import tools.toolsets as toolsets_mod
+    from hermes_cli.toolset_validation import saved_toolset_resolver
+
+    custom_name = "demo-custom-173587"
+    toolsets_mod.TOOLSETS.pop(custom_name, None)
+    discovered = False
+
+    def _fake_plugin_toolset_keys():
+        nonlocal discovered
+        if not discovered:
+            discovered = True
+            toolsets_mod.create_custom_toolset(
+                custom_name,
+                "Custom toolset registered by plugin during discovery",
+                tools=["terminal", "read_file"],
+                includes=[],
+            )
+        return set()  # mirrors get_plugin_toolsets() excluding TOOLSETS entries
+
+    monkeypatch.setattr(plugins_mod, "get_plugin_toolset_keys_nowait", _fake_plugin_toolset_keys)
+    monkeypatch.setattr(plugins_mod, "get_portable_mcp_server_names_nowait", set)
+
+    try:
+        cfg = {"platform_toolsets": {"cli": [custom_name]}}
+        warnings = validate_platform_toolsets(cfg["platform_toolsets"], saved_toolset_resolver(cfg))
+        assert warnings == []
+        assert discovered is True
+        assert toolsets_mod.validate_toolset(custom_name) is True
+
+        # Genuinely unknown toolsets must still warn even after discovery ran.
+        bad_cfg = {"platform_toolsets": {"cli": ["definitely-not-a-toolset"]}}
+        bad_warnings = validate_platform_toolsets(bad_cfg["platform_toolsets"], saved_toolset_resolver(bad_cfg))
+        assert any("unknown toolset 'definitely-not-a-toolset'" in w for w in bad_warnings)
+    finally:
+        toolsets_mod.TOOLSETS.pop(custom_name, None)
+
+
+def test_saved_toolset_resolver_fast_path_skips_plugin_discovery(monkeypatch):
+    """Built-in toolsets resolve without triggering plugin discovery."""
+    import hermes_cli.plugins as plugins_mod
+    from hermes_cli.toolset_validation import saved_toolset_resolver
+
+    def _boom():
+        raise AssertionError("plugin discovery must not run for already-known toolsets")
+
+    monkeypatch.setattr(plugins_mod, "get_plugin_toolset_keys_nowait", _boom)
+    monkeypatch.setattr(plugins_mod, "get_portable_mcp_server_names_nowait", _boom)
+
+    cfg = {"platform_toolsets": {"cli": ["hermes-cli"]}}
+    assert validate_platform_toolsets(cfg["platform_toolsets"], saved_toolset_resolver(cfg)) == []

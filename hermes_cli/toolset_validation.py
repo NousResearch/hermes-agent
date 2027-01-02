@@ -112,9 +112,17 @@ def saved_toolset_resolver(config: dict) -> Callable[[str], bool]:
         from tools.toolsets import _plugin_platform_bundle
         return name.startswith("hermes-") and bool(_plugin_platform_bundle(name))
 
-    return lambda name: (validate_toolset(name) or name in known
-                         or name in platform_bundles() or name in plugin_names()
-                         or registered_platform_bundle(name))
+    def _resolve(name: str) -> bool:
+        if validate_toolset(name) or name in known or name in platform_bundles():
+            return True
+        # ``plugin_names()`` may trigger plugin discovery, which can register custom toolsets
+        # directly into ``tools.toolsets.TOOLSETS`` via ``create_custom_toolset()`` (excluded from
+        # ``get_plugin_toolsets()``). Re-check ``validate_toolset`` afterwards (#173587).
+        if name in plugin_names() or validate_toolset(name):
+            return True
+        return registered_platform_bundle(name)
+
+    return _resolve
 
 
 def validate_platform_toolsets(

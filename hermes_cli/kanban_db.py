@@ -4044,6 +4044,7 @@ from hermes_cli.kanban_db_workspace import (
 )
 from hermes_cli.kanban_db_claim_gate import ready_to_claim
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
+from hermes_cli.kanban_db_self_claim import pool_view
 from hermes_cli.kanban_worker_log import read_worker_log
 from hermes_cli.kanban_db_dispatch import (
     DEFAULT_FAILURE_LIMIT,

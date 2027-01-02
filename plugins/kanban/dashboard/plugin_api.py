@@ -35,7 +35,6 @@ from hermes_cli.web_read_coalescing import coalesced_read
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_db_dispatch as kbd
-from hermes_cli import kanban_db_self_claim
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_diagnostics as kd
 from hermes_cli.kanban_db import KANBAN_ATTACHMENT_MAX_BYTES, _collision_free_path, _safe_attachment_name
@@ -427,7 +426,7 @@ def get_board(
         return {
             "columns": [{"name": name, "tasks": columns[name]} for name in columns], "tenants": tenants,
             "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time()),
-            "pool": kanban_db_self_claim.pool_view(board, tasks),
+            "pool": kanban_db.pool_view(board, tasks),
             **({"cards": "compact"} if compact else {})}
 
 
@@ -526,7 +525,7 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
         # otherwise sit idle (no gateway / dispatch_in_gateway=false); triage/todo are expected
         # to wait, and an unassigned task only runs from the board's agent pool. Probe the request's active home: the
         # dashboard backend may run under a different HERMES_HOME than the board's profile.
-        if task and task.status == "ready" and (task.assignee or kanban_db_self_claim.read_pool(board)):
+        if task and task.status == "ready" and (task.assignee or kanban_db.pool_view(board, [])):
             try:
                 from hermes_cli.kanban import _check_dispatcher_presence
                 from hermes_constants import get_hermes_home

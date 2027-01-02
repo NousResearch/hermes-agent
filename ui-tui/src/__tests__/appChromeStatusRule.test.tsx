@@ -464,6 +464,30 @@ describe('StatusRule perf read-outs (cache hit / latency / tps)', () => {
     expect(rendered).not.toContain('t/s')
   })
 
+  it('renders the opt-in session_usage breakdown only when selected', () => {
+    const usage = {
+      cache_read: 400_000,
+      cache_write: 0,
+      calls: 13,
+      context_max: 200_000,
+      context_percent: 25,
+      context_used: 50_000,
+      input: 109_000,
+      output: 6_000,
+      prompt: 509_000,
+      total: 515_000
+    }
+    const shown = StatusRule({
+      ...baseProps,
+      cols: 160,
+      statusBarFields: new Set(['model', 'session_usage']),
+      usage
+    })
+
+    expect(textContent(shown)).toContain('📊 13r · I 109k · O 6k · C 400k · T 515k')
+    expect(textContent(StatusRule({ ...baseProps, cols: 160, usage }))).not.toContain('📊')
+  })
+
   it('hides the session title badge when the fields filter omits title', () => {
     const element = StatusRule({
       ...baseProps,

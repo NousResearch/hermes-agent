@@ -2,12 +2,15 @@
 minimal. Config: ``display.runtime_footer: {enabled: bool, fields: [model, context_pct, cwd]}``
 (order shown; drop any to hide), per-platform override ``display.platforms.<p>.runtime_footer``,
 toggled by ``/footer on|off``. Fields: ``model`` (vendor prefix dropped), ``context_pct`` (last-call
-occupancy), ``latency`` (turn wall-clock, opt-in — NOT in the default set so an unset ``fields``
-renders exactly as before), ``served_model`` (opt-in, ``alias → served``: the deployment a routing
-proxy reported via ``x-litellm-model-id`` / ``x-litellm-model-api-base``, or Hermes' own fallback
-route; skipped when the served model is the requested one), ``cwd`` (home-relative). ``gateway/run.py`` appends the footer to the
-final response only (never to tool-progress or streaming partials); when streaming already
-delivered the text, it goes out as a trailing message via ``send_trailing_footer()``.
+occupancy), ``context_usage`` (last-call context tokens + percent, opt-in), ``session_tokens``
+(cumulative persisted session usage across the compression lineage, opt-in), ``latency`` (turn
+wall-clock, opt-in — NOT in the default set so an unset ``fields`` renders exactly as before),
+``served_model`` (opt-in, ``alias → served``: the deployment a routing proxy reported via
+``x-litellm-model-id`` / ``x-litellm-model-api-base``, or Hermes' own fallback route; skipped when
+the served model is the requested one), ``cwd`` (home-relative). ``gateway/run_turn_persistence.py``
+appends the footer to the final response only (never to tool-progress or streaming partials); when
+streaming already delivered the text, it goes out as a trailing message via
+``send_trailing_footer()``.
 
 Photo replies (#74547): where the footer would be a message of its own (the trailing send after a
 streamed reply, or a reply whose only text is the footer) it rides the last photo's caption instead,
@@ -20,7 +23,7 @@ from __future__ import annotations
 import dataclasses
 import os
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 from urllib.parse import quote
 
 _DEFAULT_FIELDS: tuple[str, ...] = ("model", "context_pct", "cwd")
@@ -82,16 +85,73 @@ def _format_latency(seconds: float) -> str:
     return f"{m}m{sec:02d}s"
 
 
+def _format_token_count(value: Any) -> str:
+    """Format token counts with compact units (``18.9K``, ``2.9M``)."""
+    try:
+        number = max(0, int(value or 0))
+    except (TypeError, ValueError):
+        number = 0
+    if number >= 1_000_000:
+        return f"{number / 1_000_000:.1f}M"
+    if number >= 1_000:
+        return f"{number / 1_000:.1f}K"
+    return str(number)
+
+
+def format_session_token_usage(usage: Mapping[str, Any] | None) -> str:
+    """Render cumulative token usage for one persisted session, or "" when it carries no usable
+    counters. ``input_tokens`` excludes cache tokens in Hermes' canonical accounting, so the
+    displayed ``In`` value includes read/write cache tokens while also showing the cache amount
+    separately. The heading is the language-neutral ``📊`` indicator shared with the CLI bar."""
+    if not isinstance(usage, Mapping):
+        return ""
+    try:
+        input_tokens = max(0, int(usage.get("input_tokens") or 0))
+        output_tokens = max(0, int(usage.get("output_tokens") or 0))
+        cache_tokens = max(0, int(usage.get("cache_read_tokens") or 0)) + max(
+            0, int(usage.get("cache_write_tokens") or 0))
+        request_count = max(0, int(usage.get("api_calls") or 0))
+        total_tokens = max(0, int(usage.get("total_tokens") or 0)) or input_tokens + cache_tokens + output_tokens
+    except (TypeError, ValueError):
+        return ""
+    if not (request_count or input_tokens or output_tokens or cache_tokens or total_tokens):
+        return ""
+
+    parts: list[str] = []
+    if request_count:
+        parts.append(f"{request_count} req")
+    input_label = f"In: {_format_token_count(input_tokens + cache_tokens)}"
+    if cache_tokens:
+        input_label += f" (cache: {_format_token_count(cache_tokens)})"
+    parts.append(input_label)
+    parts.append(f"Out: {_format_token_count(output_tokens)}")
+    parts.append(f"Total: {_format_token_count(total_tokens)}")
+    return "📊 " + _SEP.join(parts)
+
+
+def footer_field_enabled(user_config: dict[str, Any] | None, platform_key: str | None, field: str) -> bool:
+    """Whether *field* is selected by the effective (resolved) footer configuration for *platform_key*."""
+    cfg = resolve_footer_config(user_config, platform_key)
+    return bool(cfg.get("enabled")) and field in (cfg.get("fields") or _DEFAULT_FIELDS)
+
+
 def format_runtime_footer(*, model: Optional[str], context_tokens: int,
                           context_length: Optional[int], cwd: Optional[str] = None,
                           turn_seconds: Optional[float] = None,
                           requested_model: Optional[str] = None, served_model: Optional[str] = None,
+                          session_usage: Mapping[str, Any] | None = None,
                           fields: Iterable[str] = _DEFAULT_FIELDS) -> str:
     """Render the footer line, or "" if no fields have data. Fields whose data is missing (and
     unknown field names) are skipped silently — a partial footer beats ``?%`` or empty slots."""
     def context_pct() -> str:
         if context_length and context_length > 0 and context_tokens >= 0:
             return f"{max(0, min(100, round((context_tokens / context_length) * 100)))}%"
+        return ""
+
+    def context_usage() -> str:
+        if context_length and context_length > 0 and context_tokens >= 0:
+            pct = max(0, min(100, round((context_tokens / context_length) * 100)))
+            return f"{_format_token_count(context_tokens)} ({pct}%)"
         return ""
 
     def served() -> str:
@@ -105,6 +165,9 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
         "model": lambda: _model_short(model),
         "served_model": served,
         "context_pct": context_pct,
+        "context_usage": context_usage,
+        # Skipped unless the caller resolved the persisted session lineage with counters.
+        "session_tokens": lambda: format_session_token_usage(session_usage),
         # Skipped when the caller did not measure (None) or the value is negative.
         "latency": lambda: _format_latency(turn_seconds) if turn_seconds is not None and turn_seconds >= 0 else "",
         "cwd": lambda: _home_relative_cwd(cwd or _env_cwd()),
@@ -115,17 +178,20 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
 def build_footer_line(*, user_config: dict[str, Any] | None, platform_key: str | None,
                       model: Optional[str], context_tokens: int, context_length: Optional[int],
                       cwd: Optional[str] = None, turn_seconds: Optional[float] = None,
-                      requested_model: Optional[str] = None, served_model: Optional[str] = None) -> str:
-    """Entry point for gateway/run.py: footer text, or "" when disabled / no data. Callers append it
-    to the final response themselves, preserving a single blank line of separation.
+                      requested_model: Optional[str] = None, served_model: Optional[str] = None,
+                      session_usage: Mapping[str, Any] | None = None) -> str:
+    """Entry point for gateway/run_turn_persistence.py: footer text, or "" when disabled / no data.
+    Callers append it to the final response themselves, preserving a single blank line of separation.
     ``turn_seconds`` is the caller-measured (``time.monotonic()``) run duration; ``None`` skips the
-    ``latency`` field."""
+    ``latency`` field. ``session_usage`` is the persisted cumulative usage mapping used by the
+    ``session_tokens`` field; ``None`` skips it."""
     cfg = resolve_footer_config(user_config, platform_key)
     if not cfg.get("enabled"):
         return ""
     return format_runtime_footer(model=model, context_tokens=context_tokens,
                                  context_length=context_length, cwd=cwd, turn_seconds=turn_seconds,
                                  requested_model=requested_model, served_model=served_model,
+                                 session_usage=session_usage,
                                  fields=cfg.get("fields") or _DEFAULT_FIELDS)
 
 

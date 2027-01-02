@@ -302,14 +302,47 @@ class GatewayTurnPersistenceMixin:
         display_reasoning = escape_code_fences_for_display(display_reasoning)
         return t("gateway.reasoning.block", reasoning=display_reasoning, response="").rstrip()
 
-    def _hmwa_runtime_footer_line(self, agent_result, source, _turn_seconds):
-        """Runtime-metadata footer for the FINAL message of the turn; off by default
-        (display.runtime_footer.enabled=false). Never on a finite (`-z`, `chat -q`) turn: its reply is
-        the printed answer itself."""
-        from gateway.run import _load_gateway_config, _platform_config_key, _terminal_scope_cwd
+    def _hmwa_runtime_footer_allowed(self, source) -> bool:
+        """Whether this turn may carry a runtime footer at all: never on a finite (`-z`, `chat -q`)
+        turn or for a bot peer (its reply is the model's words only)."""
         from gateway.session_finite import finite_turn_required
         # A bot peer gets the model's words only: a streamed reply sends the footer as its own message.
-        if finite_turn_required() is True or not automatic_notices_allowed(source):
+        return not (finite_turn_required() is True or not automatic_notices_allowed(source))
+
+    def _hmwa_runtime_footer_wants_session_usage(self, source) -> bool:
+        """Whether the resolved footer config for *source* enables the opt-in ``session_tokens`` field."""
+        if not self._hmwa_runtime_footer_allowed(source):
+            return False
+        from gateway.run import _load_gateway_config, _platform_config_key
+        from gateway.runtime_footer import footer_field_enabled
+        return footer_field_enabled(
+            _load_gateway_config(), _platform_config_key(source.platform), "session_tokens")
+
+    async def _hmwa_session_usage(self, session_id):
+        """Cumulative persisted counters for the opt-in ``session_tokens`` footer field.
+
+        Resolves the scoped persistence handle for the active profile and reads the session's
+        compression lineage on the store executor (never the raw legacy ``SessionDB`` wrapper).
+        Display-only: a missing store or storage failure returns None so the field is skipped."""
+        if not session_id:
+            return None
+        store = self.persistence
+        if store is None:
+            return None
+        from gateway.session_usage import stored_session_usage
+        from persistence.core.errors import STORE_FAILURES
+        try:
+            return await store.aio.call(stored_session_usage, store, session_id)
+        except STORE_FAILURES as _usage_err:
+            logger.debug("runtime_footer session usage lookup failed: %s", _usage_err)
+            return None
+
+    def _hmwa_runtime_footer_line(self, agent_result, source, _turn_seconds, session_usage=None):
+        """Runtime-metadata footer for the FINAL message of the turn; off by default
+        (display.runtime_footer.enabled=false). Never on a finite (`-z`, `chat -q`) turn: its reply is
+        the printed answer itself. ``session_usage`` feeds the opt-in ``session_tokens`` field."""
+        from gateway.run import _load_gateway_config, _platform_config_key, _terminal_scope_cwd
+        if not self._hmwa_runtime_footer_allowed(source):
             return ""
         try:
             from gateway.runtime_footer import build_footer_line as _bfl
@@ -321,6 +354,7 @@ class GatewayTurnPersistenceMixin:
                 cwd=_terminal_scope_cwd(""), turn_seconds=_turn_seconds,
                 requested_model=agent_result.get("requested_model"),
                 served_model=agent_result.get("served_model"),
+                session_usage=session_usage,
             )
         except Exception as _footer_err:
             logger.debug("runtime_footer build failed: %s", _footer_err)
@@ -333,7 +367,10 @@ class GatewayTurnPersistenceMixin:
         A local viewer draws the chat again from the stored rows, so its footer is display metadata on the
         reply's own row (the model never reads it) and shows only when that row took it: live and reopened
         then agree. A turn that stored no finished reply (failed, stopped) has none."""
-        footer = self._hmwa_runtime_footer_line(agent_result, source, turn_seconds)
+        session_usage = None
+        if self._hmwa_runtime_footer_wants_session_usage(source):
+            session_usage = await self._hmwa_session_usage(session_id)
+        footer = self._hmwa_runtime_footer_line(agent_result, source, turn_seconds, session_usage)
         if not footer or not response or silent:
             return footer, response
         if source.platform == Platform.LOCAL:

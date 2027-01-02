@@ -283,3 +283,76 @@ def test_a_local_reply_shows_the_footer_its_stored_row_keeps(tmp_path, monkeypat
     assert row["content"] == "answer" and metadata["runtime_footer"] == "m · 5%"
     assert complete["runtime_footer"] == "m · 5%"
     assert complete["text"] == "answer\n\nm · 5%"  # an app that predates the field reads it here
+
+
+# ---------------------------------------------------------------------------
+# context_usage / session_tokens — opt-in token counters
+# ---------------------------------------------------------------------------
+
+def test_format_footer_context_usage_tokens_and_percent():
+    out = format_runtime_footer(
+        model="m", context_tokens=18_900, context_length=200_000, cwd="",
+        fields=("context_usage",),
+    )
+    assert out == "18.9K (9%)"
+
+
+def test_format_footer_context_usage_skips_missing_window():
+    assert format_runtime_footer(
+        model="m", context_tokens=18_900, context_length=None, cwd="",
+        fields=("context_usage",),
+    ) == ""
+
+
+def test_format_session_token_usage_canonical_buckets():
+    from gateway.runtime_footer import format_session_token_usage
+
+    usage = {
+        "input_tokens": 290_000,
+        "cache_read_tokens": 2_600_000,
+        "cache_write_tokens": 0,
+        "output_tokens": 9_800,
+        "api_calls": 27,
+        "total_tokens": 2_900_000,
+    }
+    rendered = format_session_token_usage(usage)
+    assert rendered == "📊 27 req · In: 2.9M (cache: 2.6M) · Out: 9.8K · Total: 2.9M"
+    assert "Sesión" not in rendered
+
+
+@pytest.mark.parametrize("usage", [None, {}, {"input_tokens": 0, "output_tokens": 0, "api_calls": 0}])
+def test_format_session_token_usage_skips_empty(usage):
+    from gateway.runtime_footer import format_session_token_usage
+
+    assert format_session_token_usage(usage) == ""
+
+
+def test_default_footer_never_renders_token_counters():
+    """The new fields are opt-in: an unset fields list renders exactly the default set."""
+    out = format_runtime_footer(
+        model="m", context_tokens=100, context_length=1000, cwd="/x",
+        session_usage={"input_tokens": 10, "output_tokens": 5, "api_calls": 1},
+    )
+    assert out == "m · 10% · /x"
+
+
+def test_build_footer_line_threads_session_usage_when_selected():
+    out = build_footer_line(
+        user_config={"display": {"runtime_footer": {"enabled": True, "fields": ["model", "session_tokens"]}}},
+        platform_key="telegram", model="gpt-5.4", context_tokens=0, context_length=None, cwd="/x",
+        session_usage={"input_tokens": 1500, "output_tokens": 40, "api_calls": 3, "total_tokens": 1540},
+    )
+    assert out == "gpt-5.4 · 📊 3 req · In: 1.5K · Out: 40 · Total: 1.5K"
+
+
+def test_footer_field_enabled_resolves_platform_override():
+    from gateway.runtime_footer import footer_field_enabled
+
+    user = {"display": {
+        "runtime_footer": {"enabled": False},
+        "platforms": {"telegram": {"runtime_footer": {"enabled": True, "fields": ["model", "session_tokens"]}}},
+    }}
+    assert footer_field_enabled(user, "telegram", "session_tokens") is True
+    assert footer_field_enabled(user, "discord", "session_tokens") is False
+    assert footer_field_enabled({"display": {"runtime_footer": {"enabled": True}}}, "discord",
+                                "session_tokens") is False  # opt-in field not selected

@@ -300,6 +300,10 @@ def tui_usage(stats: dict) -> dict:
              "reasoning": stats.get("reasoning_tokens") or 0, "prompt": stats.get("prompt_tokens") or 0,
              "completion": stats.get("completion_tokens") or 0, "total": stats.get("total_tokens") or 0,
              "calls": stats.get("api_calls") or 0}
+    if isinstance(stats.get("cache_read_tokens"), int):
+        usage["cache_read"] = stats["cache_read_tokens"]
+    if isinstance(stats.get("cache_write_tokens"), int):
+        usage["cache_write"] = stats["cache_write_tokens"]
     used, maximum = stats.get("last_prompt_tokens") or 0, stats.get("context_length") or 0
     if used and maximum:
         # The same ``ContextSnapshot.usage_fields`` every meter shows: current occupancy, clamped.
@@ -451,13 +455,71 @@ def publish_compacted_context(runner, session_key, compacted_id, compacting_agen
 _STORED_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
 
 
+def _stored_row_counters(row: dict) -> tuple[dict[str, int], int, str]:
+    """One stored row's token counters, call count and model, tolerating a missing field."""
+    counts = {key: max(0, int(row.get(key) or 0)) for key in _STORED_COUNTERS}
+    return counts, max(0, int(row.get("api_call_count") or 0)), str(row.get("model") or "")
+
+
+def _cumulative_usage(counts: dict[str, int], api_calls: int, model: str = "") -> dict:
+    """The canonical cumulative usage shape (``CanonicalUsage``): input excludes cache, the prompt
+    adds cache reads/writes back, and the total is prompt + output."""
+    prompt = counts["input_tokens"] + counts["cache_read_tokens"] + counts["cache_write_tokens"]
+    return {**counts, "prompt_tokens": prompt, "completion_tokens": counts["output_tokens"],
+            "total_tokens": prompt + counts["output_tokens"], "api_calls": int(api_calls), "model": model or ""}
+
+
 def _stored_stats(row: dict) -> dict:
     """A session row's cumulative counters in ``usage_stats``' shape. The row's ``input_tokens`` excludes cache
     reads and writes, so the prompt total adds them back for the cache hit rate."""
-    counts = {key: int(row.get(key) or 0) for key in _STORED_COUNTERS}
-    return {**counts, "prompt_tokens": counts["input_tokens"] + counts["cache_read_tokens"] + counts["cache_write_tokens"],
-            "completion_tokens": counts["output_tokens"], "total_tokens": counts["input_tokens"] + counts["output_tokens"],
-            "api_calls": int(row.get("api_call_count") or 0), "model": row.get("model") or ""}
+    counts, api_calls, model = _stored_row_counters(row)
+    return _cumulative_usage(counts, api_calls, model)
+
+
+def _continuation_path(store, start, tip):
+    """Ids from *start* to *tip* when *tip* reaches *start* through compression continuations only, else None."""
+    path, current = [tip], tip
+    while current != start and len(path) <= 200:
+        row = store.sessions.get(current)
+        if not row or not store.lineage.is_compression_child(row):
+            return None
+        current = row.parent_session_id
+        path.append(current)
+    return path[::-1] if current == start else None
+
+
+def _compression_ancestors(store, session_id):
+    """Root-first ids of the sessions *session_id* continues by compression, excluding itself."""
+    ancestors, current = [], store.sessions.get(session_id)
+    while current and store.lineage.is_compression_child(current) and len(ancestors) < 200:
+        parent = current.parent_session_id
+        if parent in ancestors or parent == session_id:
+            break
+        ancestors.append(parent)
+        current = store.sessions.get(parent)
+    return ancestors[::-1]
+
+
+def stored_session_usage(store, session_id, *, tip=None, model=None) -> dict:
+    """Cumulative stored usage for *session_id*'s compression lineage, in ``usage_stats``' shape.
+
+    *store* is the sync persistence handle (run off the event loop). The rows summed are
+    *session_id*'s compression ancestors plus the verified continuation path to *tip* when the
+    turn ended on a child compression created (worker settlement); stale siblings and branches
+    never count. Missing rows contribute zero; an unknown session yields a zeroed mapping."""
+    path = _continuation_path(store, session_id, tip) if tip and tip != session_id else None
+    ids = list(dict.fromkeys([*_compression_ancestors(store, session_id), *(path or [session_id])]))
+    rows = [row for sid in ids if (row := store.sessions.get(sid)) is not None]
+    counts = {key: 0 for key in _STORED_COUNTERS}
+    api_calls, last_model = 0, ""
+    for row in rows:
+        row_counts, calls, row_model = _stored_row_counters(row.as_session_row())
+        for key in _STORED_COUNTERS:
+            counts[key] += row_counts[key]
+        api_calls += calls
+        if row_model:
+            last_model = row_model
+    return _cumulative_usage(counts, api_calls, str(model or "") or last_model)
 
 
 def snapshot_usage(authority, ref, agent) -> dict | None:

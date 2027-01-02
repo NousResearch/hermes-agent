@@ -744,6 +744,44 @@ export function StatusRule({
   const tpsText = typeof usage.avg_tps === 'number' ? `↑ ${Math.round(usage.avg_tps)} t/s` : ''
   const showTps = segs.tps && ok('tps') && !!tpsText && fits(SEP + stringWidth(tpsText))
 
+  // Detailed 📊 session-usage breakdown — opt-in only via display.status_bar.fields
+  // (`session_usage`), mirroring the classic CLI bar's disjoint I + C + O = T buckets.
+  // The canonical Usage carries cache_read/cache_write; older payloads only carry prompt
+  // (= input + cache), so fall back to deriving the cache share from prompt - input.
+  const sessionUsageText = (() => {
+    if (statusBarFields === null || !statusBarFields.has('session_usage')) {
+      return ''
+    }
+
+    const calls = typeof usage.calls === 'number' ? usage.calls : 0
+    const output =
+      (typeof usage.output === 'number' && usage.output) ||
+      (typeof usage.completion === 'number' ? usage.completion : 0)
+    const rawInput = typeof usage.input === 'number' ? usage.input : 0
+    const prompt = typeof usage.prompt === 'number' ? usage.prompt : 0
+    const hasCacheCounters = typeof usage.cache_read === 'number' || typeof usage.cache_write === 'number'
+    const cache = hasCacheCounters
+      ? Math.max(0, usage.cache_read ?? 0) + Math.max(0, usage.cache_write ?? 0)
+      : Math.max(0, prompt - rawInput)
+    const input = hasCacheCounters ? (prompt > 0 ? Math.max(0, prompt - cache) : rawInput) : rawInput
+    const total = (typeof usage.total === 'number' && usage.total) || input + cache + output
+
+    if (!(calls || input || output || cache || total)) {
+      return ''
+    }
+
+    const pieces: string[] = []
+
+    if (calls) pieces.push(`${calls}r`)
+    if (input) pieces.push(`I ${compactNumber(input)}`)
+    if (output) pieces.push(`O ${compactNumber(output)}`)
+    if (cache) pieces.push(`C ${compactNumber(cache)}`)
+    if (total) pieces.push(`T ${compactNumber(total)}`)
+
+    return pieces.length ? `📊 ${pieces.join(' · ')}` : ''
+  })()
+  const showSessionUsage = !!sessionUsageText && fits(SEP + stringWidth(sessionUsageText))
+
   const showVoice = segs.voice && ok('voice') && !!voiceLabel && fits(SEP + stringWidth(voiceLabel))
   const showSessionCount = !!sessionCountText && fits(SEP + stringWidth(sessionCountText))
   const showBg = segs.bg && ok('bg_tasks') && bgCount > 0 && fits(SEP + stringWidth(T.status.bgTasks(bgCount)))
@@ -894,6 +932,12 @@ export function StatusRule({
           <Text color={t.color.muted} wrap="truncate-end">
             {' │ '}
             {tpsText}
+          </Text>
+        ) : null}
+        {showSessionUsage ? (
+          <Text color={t.color.muted} wrap="truncate-end">
+            {' │ '}
+            {sessionUsageText}
           </Text>
         ) : null}
         {showVoice ? (

@@ -654,26 +654,17 @@ def _with_stop_cause(accepted, worker):
 
 
 def _settled_session_usage(authority, session_id, accepted, execution_id=None):
-    """A managed turn's ``message.complete.usage``: the worker exits with its turn, so the session-cumulative counters come from the rows its usage writes committed. A worker that compresses mid-turn ends on a child of this reservation's session; the owner's execution row records that tip (compression moves it in the same transaction), so the path from the tip back to the reservation plus the reservation's own compression ancestors is summed, and stale siblings or the conversation a branch came from never count."""
+    """A managed turn's ``message.complete.usage``: the worker exits with its turn, so the session-cumulative counters come from the rows its usage writes committed. A worker that compresses mid-turn ends on a child of this reservation's session; the owner's execution row records that tip (compression moves it in the same transaction), so the shared accounting helper sums the path from the tip back to the reservation plus the reservation's own compression ancestors, and stale siblings or the conversation a branch came from never count."""
     from gateway.session_persistence import authority_persistence
+    from gateway.session_usage import stored_session_usage
     from persistence.core.errors import STORE_FAILURES
     store = authority_persistence(authority)
     try:
         tip = store.worker_executions.execution_session(execution_id=execution_id) if execution_id else None
-        path = _continuation_path(store, session_id, tip) if tip and tip != session_id else None
-        ids = list(dict.fromkeys([*_compression_ancestors(store, session_id), *(path or [session_id])]))
-        rows = [store.sessions.get(sid) for sid in ids]
+        usage = stored_session_usage(store, session_id, tip=tip, model=accepted.get('model'))
     except STORE_FAILURES:  # usage is display-only; settlement never waits on it
         return {}
-    counts = {key: sum(int(getattr(row, key, None) or 0) for row in rows) for key in (
-        'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens')}
-    prompt = counts['input_tokens'] + counts['cache_read_tokens'] + counts['cache_write_tokens']
-    return {'session_usage': {**counts, 'prompt_tokens': prompt, 'completion_tokens': counts['output_tokens'],
-                              'total_tokens': prompt + counts['output_tokens'],
-                              'api_calls': sum(int(getattr(row, 'api_call_count', None) or 0) for row in rows),
-                              'model': str(accepted.get('model') or getattr(rows[-1], 'model', None) or '')}}
-
-
+    return {'session_usage': usage}
 
 
 def _hold_cache_miss(authority, scope, carried):
@@ -690,30 +681,6 @@ def _hold_cache_miss(authority, scope, carried):
         tip = authority_persistence(authority).worker_executions.execution_session(execution_id=scope['execution_id'])
     hold_state(authority.profile_id, (scope['session_id'], tip), carried)
     return held_payload(authority.profile_id, tip or scope['session_id'])
-
-
-def _continuation_path(store, start, tip):
-    """Ids from *start* to *tip* when *tip* reaches *start* through compression continuations only, else None."""
-    path, current = [tip], tip
-    while current != start and len(path) <= 200:
-        row = store.sessions.get(current)
-        if not row or not store.lineage.is_compression_child(row):
-            return None
-        current = row.parent_session_id
-        path.append(current)
-    return path[::-1] if current == start else None
-
-
-def _compression_ancestors(store, session_id):
-    """Root-first ids of the sessions *session_id* continues by compression, excluding itself."""
-    ancestors, current = [], store.sessions.get(session_id)
-    while current and store.lineage.is_compression_child(current) and len(ancestors) < 200:
-        parent = current.parent_session_id
-        if parent in ancestors or parent == session_id:
-            break
-        ancestors.append(parent)
-        current = store.sessions.get(parent)
-    return ancestors[::-1]
 
 
 def _mark_spawning(authority, ref, row):

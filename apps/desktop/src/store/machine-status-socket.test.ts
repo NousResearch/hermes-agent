@@ -185,6 +185,18 @@ it('a pruned socket to a stopped gateway keeps the machine down until the roster
   pruneSecondaryGateways(new Set())
   expect(boxState()).toBe('closed')
 
+  // Cancel a slow redial before it opens. The roster still says reachable, but the last socket dropped.
+  boxUp = true
+  openDelayMs = 5_000
+  const redial = openGatewayForAgent('box', 'default').catch(() => undefined)
+  await vi.advanceTimersByTimeAsync(50)
+  expect(boxState()).toBe('connecting')
+  boxUp = false
+  closeSecondaryGateways()
+  await vi.advanceTimersByTimeAsync(5_100)
+  await redial
+  expect(boxState()).toBe('closed')
+
   // A roster that deferred box did not ask it, so it says nothing newer than box's own socket.
   boxDeferred = true
   await askRoster()

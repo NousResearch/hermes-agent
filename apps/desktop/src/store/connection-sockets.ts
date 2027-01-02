@@ -47,12 +47,7 @@ const SOCKET_STATE: Partial<Record<ConnectionState, ConnectionSocketState>> = {
 const RANK: Record<ConnectionSocketState, number> = { closed: 0, connecting: 1, open: 2 }
 
 function publish(): void {
-  // `settled` only ever holds connections with no live socket (a report clears it).
   const next = socketRecord()
-
-  for (const [connectionId, { state }] of settled) {
-    next[connectionId] = state
-  }
 
   for (const { connectionId, state } of live.values()) {
     const seen = next[connectionId]
@@ -60,6 +55,11 @@ function publish(): void {
     if (!seen || RANK[state] > RANK[seen]) {
       next[connectionId] = state
     }
+  }
+
+  // A pending dial takes precedence over a retired socket, even when that socket was open.
+  for (const [connectionId, { state }] of settled) {
+    next[connectionId] ??= state
   }
 
   const current = $connectionSockets.get()
@@ -88,12 +88,17 @@ export function reportConnectionSocket(socket: object, connectionId: null | stri
   }
 
   live.set(socket, { connectionId, state: mapped })
-  settled.delete(connectionId)
+
+  // A cancelled dial tells us nothing new. Keep the last result until the dial settles or the roster answers.
+  if (mapped !== 'connecting') {
+    settled.delete(connectionId)
+  }
+
   publish()
 }
 
 /** Pooled socket *socket* was torn down. Its connection's last settled state stands until the
- *  roster answers again; a dial still in flight says nothing, so it leaves none. */
+ *  roster answers again; cancelling a pending dial leaves the previous result intact. */
 export function retireConnectionSocket(socket: object): void {
   const entry = live.get(socket)
 

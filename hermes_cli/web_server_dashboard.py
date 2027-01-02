@@ -827,15 +827,44 @@ def _strip_dashboard_manifest(p: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in p.items() if not k.startswith("_")}
 
 
-_PLUGINS_HUB_CACHE_TTL_SECONDS = 5.0
+_PLUGINS_HUB_CACHE_TTL_SECONDS = 60.0
 _plugins_hub_cache: dict[str, dict[str, Any]] = {}
 _plugins_hub_cache_expires_at: dict[str, float] = {}
+_plugins_hub_cache_generation = 0
+_plugins_hub_probe_revision = 0
+
+
+class _PluginsHubInflight:
+    """Single-flight state for one in-progress ``_merged_plugins_hub`` rebuild."""
+
+    __slots__ = ("error", "event", "generation", "payload", "probe_revision")
+
+    def __init__(self, generation: int, probe_revision: int) -> None:
+        self.event = threading.Event()
+        self.generation = generation
+        self.probe_revision = probe_revision
+        self.payload: Optional[dict[str, Any]] = None
+        self.error: Optional[BaseException] = None
+
+
+_plugins_hub_inflight: dict[str, _PluginsHubInflight] = {}
 _plugins_hub_cache_lock = threading.Lock()
 
 
 def _invalidate_plugins_hub_cache() -> None:
+    global _plugins_hub_cache_generation
     with _plugins_hub_cache_lock:
+        _plugins_hub_cache_generation += 1
         _plugins_hub_cache.clear()
+        _plugins_hub_cache_expires_at.clear()
+        _plugins_hub_inflight.clear()
+
+
+def _mark_plugins_hub_cache_stale() -> None:
+    """Expire cached TTLs while keeping warm payloads for stale-while-revalidate."""
+    global _plugins_hub_probe_revision
+    with _plugins_hub_cache_lock:
+        _plugins_hub_probe_revision += 1
         _plugins_hub_cache_expires_at.clear()
 
 
@@ -858,15 +887,18 @@ def _schedule_check_fn_probe(fn) -> Optional[threading.Thread]:
         _plugins_hub_probe_inflight.add(fn)
 
     def _probe():
+        auth_failed = False
         try:
             from tools.registry import _check_fn_cached
 
-            _check_fn_cached(fn)
+            auth_failed = _check_fn_cached(fn) is False
         except Exception:
-            pass
+            _log.debug("plugins/hub check_fn probe failed", exc_info=True)
         finally:
             with _plugins_hub_probe_lock:
                 _plugins_hub_probe_inflight.discard(fn)
+            if auth_failed:
+                _mark_plugins_hub_cache_stale()
 
     thread = threading.Thread(target=_probe, name="plugins-hub-checkfn-probe", daemon=True)
     thread.start()
@@ -906,26 +938,11 @@ def _plugin_runtime_status(aliases: set, enabled_set: set, disabled_set: set) ->
     return "disabled" if aliases & disabled_set else "enabled" if aliases & enabled_set else "inactive"
 
 
-def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
-    """Agent discovery + dashboard manifests + provider picker metadata.
-
-    IMPORTANT: powers a dashboard request path, so it must stay read-only and cheap — never
-    execute tool ``check_fn`` probes here (imports, auth/network checks would starve the root
-    event loop). Only cached availability is consumed and the payload is memoized briefly to
-    collapse the dashboard's bursty duplicate fetches.
-    """
+def _build_plugins_hub_payload() -> dict[str, Any]:
+    """Build the merged plugins-hub response for the current profile scope."""
     from hermes_cli.web_server_memory import _discover_memory_provider_statuses, _normalize_memory_provider_name
     from hermes_cli.web_server import _get_dashboard_plugins
     from hermes_cli.config import get_hermes_home, load_config
-    from hermes_constants import hermes_home_key
-
-    cache_key = hermes_home_key(get_hermes_home())
-    now = time.monotonic()
-    if not force_refresh:
-        with _plugins_hub_cache_lock:
-            cached = _plugins_hub_cache.get(cache_key)
-            if cached is not None and now < _plugins_hub_cache_expires_at.get(cache_key, 0.0):
-                return cached
 
     started_at = time.monotonic()
     from hermes_cli.plugins_cmd import (
@@ -1000,7 +1017,8 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     memory_providers = _discover_memory_provider_statuses()
     try:
         context_engines = [{"name": n, "description": desc} for n, desc in _discover_context_engines()]
-    except Exception:
+    except Exception:  # health: allow BLE001 -- optional context-engine discovery must not fail plugins/hub
+        _log.debug("plugins/hub context-engine discovery failed", exc_info=True)
         context_engines = []
 
     payload = {
@@ -1018,10 +1036,115 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
         _log.info(
             "plugins/hub rebuilt in %.3fs (plugins=%d memory_options=%d)", duration, len(rows), len(memory_providers)
         )
-    with _plugins_hub_cache_lock:
-        _plugins_hub_cache[cache_key] = payload
-        _plugins_hub_cache_expires_at[cache_key] = time.monotonic() + _PLUGINS_HUB_CACHE_TTL_SECONDS
     return payload
+
+
+def _finish_plugins_hub_rebuild(cache_key: str, inflight: _PluginsHubInflight) -> dict[str, Any]:
+    """Run one plugins-hub rebuild, publish to cache if not invalidated, and wake waiters."""
+    try:
+        payload = _build_plugins_hub_payload()
+    except BaseException as exc:
+        inflight.error = exc
+        with _plugins_hub_cache_lock:
+            if _plugins_hub_inflight.get(cache_key) is inflight:
+                del _plugins_hub_inflight[cache_key]
+        inflight.event.set()
+        raise
+    inflight.payload = payload
+    with _plugins_hub_cache_lock:
+        if _plugins_hub_inflight.get(cache_key) is inflight:
+            del _plugins_hub_inflight[cache_key]
+        if _plugins_hub_cache_generation == inflight.generation:
+            _plugins_hub_cache[cache_key] = payload
+            # If a cold check_fn probe settled mid-build, keep the warm payload for
+            # instant SWR while marking it stale so the next read picks up the verdict.
+            _plugins_hub_cache_expires_at[cache_key] = (
+                time.monotonic() + _PLUGINS_HUB_CACHE_TTL_SECONDS
+                if _plugins_hub_probe_revision == inflight.probe_revision
+                else 0.0
+            )
+    inflight.event.set()
+    return payload
+
+
+def _start_plugins_hub_background_refresh(cache_key: str, inflight: _PluginsHubInflight) -> Optional[threading.Thread]:
+    """Refresh an expired plugins-hub entry off the request path under the caller's profile scope."""
+    from agent.memory_provider import spawn_context_thread
+
+    def _refresh() -> None:
+        try:
+            _finish_plugins_hub_rebuild(cache_key, inflight)
+        except Exception:  # health: allow BLE001 -- background SWR refresh logs and preserves warm cache
+            _log.debug("plugins/hub background refresh failed", exc_info=True)
+
+    thread = spawn_context_thread(_refresh, name="plugins-hub-swr", daemon=True)
+    try:
+        thread.start()
+    except RuntimeError as exc:
+        inflight.error = exc
+        with _plugins_hub_cache_lock:
+            if _plugins_hub_inflight.get(cache_key) is inflight:
+                del _plugins_hub_inflight[cache_key]
+        inflight.event.set()
+        _log.debug("plugins/hub background refresh could not start", exc_info=True)
+        return None
+    return thread
+
+
+def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
+    """Agent discovery + dashboard manifests + provider picker metadata.
+
+    IMPORTANT: powers a dashboard request path, so it must stay read-only and cheap — never
+    execute tool ``check_fn`` probes here (imports, auth/network checks would starve the root
+    event loop). Only cached availability is consumed; payloads use a TTL cache with
+    stale-while-revalidate and per-profile single-flight coalescing so slow rebuilds do not
+    stampede or stall retrying clients (#174580).
+    """
+    from hermes_cli.config import get_hermes_home
+    from hermes_constants import hermes_home_key
+
+    cache_key = hermes_home_key(get_hermes_home())
+    now = time.monotonic()
+    stale_payload: Optional[dict[str, Any]] = None
+    bg_inflight: Optional[_PluginsHubInflight] = None
+    wait_inflight: Optional[_PluginsHubInflight] = None
+    own_inflight: Optional[_PluginsHubInflight] = None
+
+    with _plugins_hub_cache_lock:
+        if not force_refresh:
+            cached = _plugins_hub_cache.get(cache_key)
+            if cached is not None:
+                if now < _plugins_hub_cache_expires_at.get(cache_key, 0.0):
+                    return cached
+                stale_payload = cached
+                if cache_key not in _plugins_hub_inflight:
+                    bg_inflight = _PluginsHubInflight(_plugins_hub_cache_generation, _plugins_hub_probe_revision)
+                    _plugins_hub_inflight[cache_key] = bg_inflight
+            else:
+                existing = _plugins_hub_inflight.get(cache_key)
+                if existing is not None and existing.generation == _plugins_hub_cache_generation:
+                    wait_inflight = existing
+                else:
+                    own_inflight = _PluginsHubInflight(_plugins_hub_cache_generation, _plugins_hub_probe_revision)
+                    _plugins_hub_inflight[cache_key] = own_inflight
+        else:
+            own_inflight = _PluginsHubInflight(_plugins_hub_cache_generation, _plugins_hub_probe_revision)
+            _plugins_hub_inflight[cache_key] = own_inflight
+
+    if stale_payload is not None:
+        if bg_inflight is not None:
+            _start_plugins_hub_background_refresh(cache_key, bg_inflight)
+        return stale_payload
+
+    if wait_inflight is not None:
+        wait_inflight.event.wait()
+        if wait_inflight.error is not None:
+            raise wait_inflight.error
+        assert wait_inflight.payload is not None
+        return wait_inflight.payload
+
+    assert own_inflight is not None
+    return _finish_plugins_hub_rebuild(cache_key, own_inflight)
 
 
 def _plugin_api_mount_skip_reason(plugin: dict[str, Any], enabled_set: set, disabled_set: set) -> Optional[str]:

@@ -127,6 +127,7 @@ async def get_dashboard_plugins(profile: Optional[str] = None):
 async def rescan_dashboard_plugins(profile: Optional[str] = None):
     """Force re-scan of the selected profile's dashboard plugins (its own cache, PLG-3)."""
     plugins = await config_scoped_to_thread(profile, lambda: _get_dashboard_plugins(force_rescan=True))
+    _invalidate_plugins_hub_cache()
     return {"ok": True, "count": len(plugins)}
 
 

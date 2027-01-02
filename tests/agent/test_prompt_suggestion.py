@@ -48,6 +48,23 @@ def test_a_finished_local_turn_leaves_a_capture_and_the_prediction_extends_its_p
     assert len(side_msgs) == len(parent_msgs) + 2
 
 
+@pytest.mark.parametrize("mode", ["predictive", "next_step", "unknown"])
+def test_only_next_step_changes_the_prediction_instruction(provider, mode):
+    from hermes_cli.config import get_config_path
+
+    get_config_path().write_text(f"display:\n  prompt_suggestion_mode: {mode}\n", encoding="utf-8")
+    parent = _local_parent()
+    _run_parent_turn(parent, provider)
+    provider.replies.append(_response("check retry coverage", usage=_usage()))
+    assert predict(take_capture(parent)) == "check retry coverage"
+    instruction = _canon(provider.requests[-1]["messages"])[-1]["content"]
+    if mode == "next_step":
+        assert instruction != PROMPT
+        assert "NONE" in instruction
+    else:
+        assert instruction == PROMPT
+
+
 def test_the_prediction_is_billed_as_its_own_task(provider, monkeypatch):
     billed = []
     original = background_review.release_cache_parity_fork

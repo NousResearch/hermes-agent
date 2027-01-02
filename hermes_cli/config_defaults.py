@@ -801,8 +801,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "resume_last_session": True,
         # One-time TUI hint ("subagents working · /agents to watch live") on first delegation.
         "tui_agents_nudge": True,
-        "bell_on_complete": False, "prompt_suggestions": True,  # next-prompt ghost text, one cached request
-        "bell_on_prompt": False,   # bell when a blocking prompt opens (clarify/approval/sudo)
+        "bell_on_complete": False, "bell_on_prompt": False,  # completion or blocking prompt (clarify/approval/sudo)
+        "prompt_suggestions": True, "prompt_suggestion_mode": "predictive",  # predictive | next_step
         "program_status": True, "program_resume": True,  # OSC 7501 status & OSC 7577 resume reports
         # Stream reasoning live before the response; otherwise thinking models show a bare spinner.
         "show_reasoning": True,

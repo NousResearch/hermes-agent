@@ -144,7 +144,7 @@ def strip_images_to_count_limit(
     only while its images are still the first ones of this request: an undo, an edit, a compaction or
     another session starts fresh, or an image that fits would be dropped.
     """
-    from agent.image_eviction_policy import outbound_image_retire_count  # health: allow PLC0415 -- classifier imports this module
+    from agent.image_eviction_policy import outbound_image_retire_count, tool_rounds  # health: allow PLC0415 -- classifier imports this module
 
     latest_user = _latest_user_index(api_messages)
     images = [(i, keys) for i, m in enumerate(api_messages) if (keys := _row_images(m))]
@@ -162,7 +162,10 @@ def strip_images_to_count_limit(
             held = set(boundary.retired.intersection(carriers))
     # Only images still in the request count: a dropped screenshot already made room for the upload before it.
     live = [pos for pos in carriers if pos not in held]
-    count = outbound_image_retire_count([len(rows[pos]) for pos in reversed(live)], reserved, limit=limit, floor=0)
+    count = outbound_image_retire_count(
+        [len(rows[pos]) for pos in reversed(live)], reserved, limit=limit, floor=0,
+        carrier_rounds_newest_first=tool_rounds(api_messages, [images[pos][0] for pos in reversed(live)]),
+    )
     retired = held.union(live[:count])
     if boundary is not None:
         boundary.rows, boundary.retired = rows, frozenset(retired)

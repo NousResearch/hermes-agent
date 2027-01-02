@@ -34,9 +34,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agent.image_eviction_policy import (
-    images_all_within_many_image_limit,
-    latched_retire_count,
-    outbound_image_retire_count,
+    images_all_within_many_image_limit, latched_retire_count,
+    outbound_image_retire_count, tool_rounds,
 )
 from session_rules.turns import _IMAGE_PART_TYPES, drop_stale_api_content
 
@@ -201,6 +200,7 @@ def evict_stale_outbound_tool_images(
         len(reserved),
         carrier_bytes_newest_first=[sum(map(len, sources)) for _, sources in carriers],
         reserved_bytes=sum(map(len, reserved)),
+        carrier_rounds_newest_first=tool_rounds(api_messages, [i for i, _ in carriers]),
         many_image_safe=images_all_within_many_image_limit([*reserved, *(x for _, ss in carriers for x in ss)]),
     )
     retire = latched_retire_count(retire, [api_messages[i].get("tool_call_id") for i, _ in carriers], retired_ids)

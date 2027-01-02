@@ -543,7 +543,9 @@ Screenshots are expensive. Hermes applies three client-side optimizations:
   every image to that stricter per-side cap. A 24 MB image-data budget
   applies either way. Below the limit nothing is rewritten, so the
   prompt-cache prefix survives; at it, one slower turn per batch instead of
-  one per screenshot. Images you attach yourself count against the limit
+  one per screenshot. Screenshots the model has not seen yet are kept: when
+  several arrive at once, the oldest of them go only if the batch
+  exceeds the limit by itself. Images you attach yourself count against the limit
   but are never removed; when they alone exceed it, screenshots are still
   retired in whole batches, never one per new image. A retired screenshot
   stays retired for the rest of the session, even when a later request

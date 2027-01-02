@@ -482,10 +482,10 @@ class TestAnthropicAdapterMultimodal:
         """Sibling tool_results in one user message are oldest-first; eviction must not
         retire the newest of them (#103217)."""
         from agent.anthropic_message_convert import _evict_old_screenshots
-        from agent.image_eviction_policy import IMAGE_EVICTION_BATCH, OUTBOUND_IMAGE_LIMIT
+        from agent.image_eviction_policy import OUTBOUND_IMAGE_LIMIT
 
         img = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A"}}
-        n = OUTBOUND_IMAGE_LIMIT + 1
+        n = OUTBOUND_IMAGE_LIMIT + 2
         result = [{
             "role": "user",
             "content": [
@@ -498,7 +498,7 @@ class TestAnthropicAdapterMultimodal:
             b["tool_use_id"] for b in result[0]["content"]
             if any(x.get("type") == "image" for x in b["content"])
         ]
-        assert survivors == [f"t{i}" for i in range(IMAGE_EVICTION_BATCH, n)]
+        assert survivors == [f"t{i}" for i in range(2, n)]  # none was seen yet: only the two that cannot fit go
 
     def test_floor_yields_when_one_carrier_breaches_the_block_limit(self):
         """The keep floor shelters only breaches eviction cannot fix.

@@ -8,6 +8,7 @@ files via ``env.execute()``.
 
 import base64
 import functools
+import itertools
 import json
 import logging
 import secrets
@@ -15,6 +16,7 @@ import shlex
 import socket
 import threading
 import time
+from collections.abc import Iterator
 
 from agent.redaction.cut import CONTEXT_CHARS, hidden_head, hidden_strings
 from agent.session_worktrees import note_nested_tool_call
@@ -39,11 +41,27 @@ _ERROR_CHARS = 300
 _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat", "persist_on_release"}
 
 
-def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **identity) -> str:
-    """Run one tool call a sandbox script made, then record it like the same call made directly."""
+def inner_call_ids(owner_tool_call_id: str | None) -> Iterator[str | None]:
+    """``<owner>#1``, ``<owner>#2``, ... for the calls one cell dispatches, so an observer can pair each
+    with its own result; ``None`` when the owning ``execute_code`` call has no id. A refused request
+    never reaches the dispatcher, so it takes no number."""
+    if not owner_tool_call_id:
+        return itertools.repeat(None)
+    return map(lambda n: f"{owner_tool_call_id}#{n}", itertools.count(1))
+
+
+def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, *, tool_call_id: str | None = None,
+                          **identity) -> str:
+    """Run one tool call a sandbox script made, then record it like the same call made directly.
+
+    The agent loop runs every registry tool inside ``suppress_post_tool_call_hook()`` because it emits
+    ``execute_code``'s own post event, and that ContextVar is copied to the thread serving the script. A
+    script's call is a call of its own, so its post event is switched back on here."""
     # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
     from tools import calls as tool_calls
 
+    if tool_call_id is not None:
+        identity["tool_call_id"] = tool_call_id
     # ``device`` sends a call to another machine (the user's computer, a saved SSH machine). The
     # model picks that in a tool call of its own; a script's calls stay on the agent's own backend,
     # where the script runs next to whatever else can read its RPC token, and the stubs never send
@@ -57,18 +75,21 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
                             "calls there always use the agent's own terminal backend. Call the tool directly to "
                             "use another device.")
         # Plugins that watch tool calls saw this attempt while it was still dispatched; they still do.
-        tool_calls.notify_refused_call(tool_name, tool_args, result, CallIds(task_id=task_id, **identity))
+        with tool_calls.suppress_post_tool_call_hook(False):
+            tool_calls.notify_refused_call(tool_name, tool_args, result, CallIds(task_id=task_id, **identity))
         return result
-    with programmatic_file_read():
+    with programmatic_file_read(), tool_calls.suppress_post_tool_call_hook(False):
         result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
     note_nested_tool_call(tool_name, tool_args, task_id, result)
     return result
 
 
-def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None):
+def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None, owner_tool_call_id=None):
+    call_ids = inner_call_ids(owner_tool_call_id)  # one dispatcher per cell, so numbering starts over with it
+
     def dispatch(tool_name, tool_args):
-        return dispatch_sandbox_call(tool_name, tool_args, task_id, session_id=session_id,
-                                     turn_id=turn_id, conversation_id=conversation_id)
+        return dispatch_sandbox_call(tool_name, tool_args, task_id, session_id=session_id, turn_id=turn_id,
+                                     conversation_id=conversation_id, tool_call_id=next(call_ids))
     return dispatch
 
 
@@ -309,12 +330,13 @@ def _send_reply(env, path: str, tool_result: str) -> str:
 
 def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_call_counter: list,
                    max_tool_calls: int, allowed_tools: frozenset, stop_event: threading.Event,
-                   rpc_token: str, session_id=None, turn_id=None, conversation_id=None):
+                   rpc_token: str, session_id=None, turn_id=None, conversation_id=None,
+                   owner_tool_call_id=None):
     """Poll the remote filesystem for request files and answer them. Background thread; each
     ``env.execute()`` is an independent process, so this is safe alongside the script-execution
     thread. Malformed or unauthorized requests are removed without a response. A stop of the script reaches
     the dispatched calls only: an interrupted bridge command would lose a reply or leave its request to run again."""
-    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id)
+    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id, owner_tool_call_id)
     run = functools.partial(outside_script_stop, env.execute)
     poll_interval = 0.1
     quoted_rpc_dir = shlex.quote(rpc_dir)

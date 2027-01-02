@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         ResumeTransport,
         RouteRequest,
         RouteResponse,
+        ToolsetTransport,
         TypingTransport,
         VoiceTransport,
         WebhookRequest,
@@ -68,6 +69,7 @@ _GATEWAY_ADAPTER_EXPORTS = frozenset({
     "ResumeTransport",
     "RouteRequest",
     "RouteResponse",
+    "ToolsetTransport",
     "TypingTransport",
     "VoiceTransport",
     "WebhookRequest",
@@ -129,6 +131,7 @@ __all__ = [
     "RouteRequest",
     "RouteResponse",
     "SendPolicy",
+    "ToolsetTransport",
     "TypingTransport",
     "VoiceTransport",
     "WebhookRequest",
@@ -370,7 +373,9 @@ class Platform:
     ignores case when it looks up an ID in those lists, and `access_policy_wildcard` lets the entry
     `*` match every ID.
     `streaming_voice` plays spoken replies while they are generated; `create` must then
-    return a `VoiceTransport`.
+    return a `VoiceTransport`. `limits_chats` lets the transport name each chat's toolsets;
+    `create` must then return a `ToolsetTransport`, and the platform gives a chat whose answer
+    cannot be reached no tools rather than the platform's own.
 
     `standalone_send` delivers one message without a connected transport, for example from a
     scheduled job in another process; `send_policy` widens when it is used. `parse_target` turns
@@ -411,6 +416,7 @@ class Platform:
     access_policy_case_insensitive: bool = False
     access_policy_wildcard: bool = False
     streaming_voice: bool = False
+    limits_chats: bool = False
     configured: (
         Callable[[], bool]
         | Callable[[Services], bool]

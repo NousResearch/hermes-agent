@@ -137,7 +137,9 @@ class GatewayBackgroundMixin:
             # A chat started with --ignore-rules keeps saved memory out of its /bg runs too.
             hide_memory = bool(policy and policy.ignore_rules)
             platform_key = _platform_config_key(source.platform)
-            enabled_toolsets, disabled_toolsets = self._resolve_turn_toolsets(user_config, source, platform_key)
+            # Off the loop: a hosted plugin answers for its chat over a pipe and may need the loop to do so.
+            enabled_toolsets, disabled_toolsets = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                lambda: self._resolve_turn_toolsets(user_config, source, platform_key))
             pr = self._provider_routing
             max_iterations = _current_max_iterations()
             reasoning_config = self._resolve_session_reasoning_config(source=source, model=model)

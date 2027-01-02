@@ -7,13 +7,17 @@ from pathlib import Path
 import pytest
 
 from approval import clarify_gateway
-from gateway.config import PlatformConfig
+from gateway.config import Platform, PlatformConfig
 from gateway.platform_registry import (
     AdapterFactory, ApprovalCard, Attachment, ChatInfo, ClarifyCard, Dispatch, Inbound, Media,
     Outbound, PlatformEntry, Receipt, ReportFailure, platform_registry,
 )
+from gateway.platform_adapter import PolicyEnv
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.run import GatewayRunner
+from gateway.session import SessionSource
+from gateway.session_identity import replace_source
 
 
 class Channel:
@@ -143,3 +147,92 @@ async def test_clarification_keeps_multiselect_and_rejects_expired_prompts(chann
         clarify_gateway.clear_session("sk")
     assert not (await adapter.send_clarify("room", "Which?", choices, "q", "sk")).success
     assert len(transport.messages) == 1
+
+
+class LimitedChannel(Channel):
+    def toolsets_for_chat(self, chat_id: str, chat_type: str) -> list[str] | None:
+        return ["web"] if chat_id == "guests" else None
+
+
+def test_a_chat_limit_holds_wherever_its_conversation_continues() -> None:
+    name = "limited-channel"
+    factory = AdapterFactory(name, lambda config: LimitedChannel(), limits_chats=True)
+    entry = PlatformEntry(name, "Limited", factory, lambda: True, source="plugin")
+    previous = platform_registry.snapshot_registration(name)
+    platform_registry.register(entry)
+    try:
+        config = PlatformConfig(enabled=True)
+        adapter = platform_registry.create_adapter(name, config)
+        assert adapter is not None
+        runner = object.__new__(GatewayRunner)
+        # The apps' own adapter answers a conversation that its chat moved past, and knows no limit.
+        apps = AdapterFactory("local", lambda config: Channel())(config)
+        runner.adapters = {Platform(name): adapter, Platform.LOCAL: apps}
+        saved = {"platform_toolsets": {name: ["web", "file"]}}
+
+        def resolve(chat_id: str, **changes: str) -> list[str]:
+            source = replace_source(adapter.build_source(chat_id=chat_id, chat_type="group"), **changes)
+            return runner._resolve_enabled_toolsets_for_source(saved, source, name)
+
+        detached = {"detached_route": "agent:main:detached:s1"}
+        assert resolve("guests") == resolve("guests", **detached) == ["web"]
+        assert resolve("staff") == resolve("staff", **detached) == ["file", "web"]
+        # A retryable fatal error pops the adapter. A platform known to limit chats gives the
+        # turn no tools instead of the platform's own.
+        source = replace_source(adapter.build_source(chat_id="staff", chat_type="group"))
+        source._transport_adapter_ref = None
+        runner.adapters = {}
+        assert runner._resolve_enabled_toolsets_for_source(saved, source, name) == []
+    finally:
+        platform_registry.restore_registration(name, (entry, None), previous)
+
+
+def _resolve_on(name: str, saved: dict) -> list[str]:
+    """What a turn on ``name``'s chat resolves to with no adapter connected: the declaration on the
+    registration, not a successful build, is what closes the turn's tools."""
+    runner = object.__new__(GatewayRunner)
+    runner._delivery_adapter_for = lambda source: None
+    source = SessionSource(platform=Platform(name), chat_id="staff", chat_type="group", user_id="ann")
+    return runner._resolve_enabled_toolsets_for_source(saved, source, name)
+
+
+def test_a_platform_that_failed_to_build_still_limits_its_chats() -> None:
+    """A creation failure leaves nothing to discover a limit from; the declaration still closes."""
+    name = "failing-channel"
+
+    def _no_credentials(config):
+        raise RuntimeError("no token")
+
+    factory = AdapterFactory(name, _no_credentials, limits_chats=True)
+    entry = PlatformEntry(name, "Failing", factory, lambda: True, source="plugin")
+    previous = platform_registry.snapshot_registration(name)
+    platform_registry.register(entry)
+    try:
+        assert platform_registry.create_adapter(name, PlatformConfig(enabled=True)) is None
+        assert _resolve_on(name, {"platform_toolsets": {name: ["web", "file"]}}) == []
+    finally:
+        platform_registry.restore_registration(name, (entry, None), previous)
+
+
+def test_a_profile_without_its_own_registration_inherits_the_limit() -> None:
+    """One profile's plugin limits the platform and another profile has no entry of its own: the
+    any-scope lookup finds the declaration and the second profile's turns fail closed."""
+    name = "cross-profile-channel"
+    factory = AdapterFactory(name, lambda config: LimitedChannel(), limits_chats=True)
+    entry = PlatformEntry(name, "CrossProfile", factory, lambda: True, source="plugin")
+    previous = platform_registry.snapshot_registration(name, scope="other-profile")
+    platform_registry.register(entry, scope="other-profile")
+    try:
+        assert platform_registry.loaded_entry_any_scope(name) is entry
+        assert not platform_registry.is_registered(name)  # the current profile has no entry of its own
+        Platform._add_pseudo_member(name)  # cached once any profile's turn created it
+        assert _resolve_on(name, {"platform_toolsets": {name: ["web", "file"]}}) == []
+    finally:
+        platform_registry.restore_registration(name, (entry, None), previous, scope="other-profile")
+
+
+def test_the_base_positional_factory_call_still_resolves_its_fields() -> None:
+    """``limits_chats`` sits at the end of ``AdapterFactory``: a caller valid on the base, passing
+    ``PolicyEnv()`` positionally, keeps its fields where they were."""
+    factory = AdapterFactory("positional-parity", lambda config: Channel(), False, False, False, PolicyEnv())
+    assert factory.limits_chats is False and isinstance(factory.policy_env, PolicyEnv)

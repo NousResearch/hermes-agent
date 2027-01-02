@@ -2,6 +2,22 @@
 one storage interface handle per profile home and closes it. An authority's handle for the API and webhook doors:
 :func:`authority_store`."""
 import contextlib
+import time
+
+from session_rules.activity import session_is_active
+
+
+def turn_clock(session, last_active):
+    """``turn_started_at`` for a client: when the turn now running on ``session`` started, null while none runs.
+    The store keeps it for every turn of the profile, whoever runs it. A process killed mid-turn leaves it behind,
+    so a session that is no longer active reports none."""
+    return {"turn_started_at": session.turn_started_at if session_is_active(session.ended_at, last_active, time.time()) else None}
+
+
+async def read_turn_clock(store, session):
+    """:func:`turn_clock` for a single record, whose recency is a second read: made only while a clock is set."""
+    timed = session.turn_started_at is not None
+    return turn_clock(session, await store.aio.sessions.last_active(session.session_id) if timed else None)
 
 
 def selected_session_db(adapter, home):

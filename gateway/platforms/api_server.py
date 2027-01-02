@@ -113,7 +113,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.display_config import resolve_display_setting
 from gateway.platforms import (
     api_server_room_dispatch as _room_dispatch, api_server_room_grants as _room_grants, api_server_runs as _api_runs)
-from gateway.platforms import api_server_drain as _api_drain, docker_media_paths as _docker_media
+from gateway.platforms import api_server_drain as _api_drain, api_server_store as _api_store, docker_media_paths as _docker_media
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
 from gateway.platforms.api_server_bot_chat import reset_local_title_owner
@@ -139,15 +139,15 @@ from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, 
 logger = logging.getLogger(__name__)
 
 
-def _session_row(session, entry=None) -> dict[str, Any]:
-    """The session row fields the adapter reads, from a session record and, for a listing row, its entry."""
+def _session_row(session, entry=None, clock: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """The session row fields the adapter reads, from a session record and, for a listing row, its entry; ``clock``: ``turn_clock``."""
     row = {key: getattr(session, key) for key in (
         "source", "user_id", "model", "title", "started_at", "ended_at", "end_reason", "message_count",
         "tool_call_count", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
         "reasoning_tokens", "estimated_cost_usd", "actual_cost_usd", "api_call_count", "parent_session_id", "pinned",
-        "archived", "hidden", "last_read_at", "system_prompt")} | {"id": session.session_id, "model_config": dict(session.model_config)}
+        "archived", "hidden", "last_read_at", "system_prompt")} | {"id": session.session_id, "model_config": dict(session.model_config)} | (clock or {})
     if entry is not None:
-        row.update(last_active=entry.last_active, preview=entry.preview, unread=entry.unread)  # unread: watermark vs activity
+        row.update(last_active=entry.last_active, preview=entry.preview, unread=entry.unread, **_api_store.turn_clock(session, entry.last_active))  # unread: watermark vs activity
         row.update({"_lineage_root_id": entry.lineage_root_id} if entry.lineage_root_id is not None else {})
     return row
 
@@ -2364,7 +2364,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "message_count", "tool_call_count", "input_tokens", "output_tokens",
             "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd",
             "actual_cost_usd", "api_call_count", "parent_session_id", "last_active", "preview",
-            "_lineage_root_id", "pinned", "archived", "hidden", "unread", "last_read_at")
+            "_lineage_root_id", "pinned", "archived", "hidden", "unread", "last_read_at", "turn_started_at")
         payload = {key: session.get(key) for key in safe_keys if key in session}
         # SQLite stores the flags as 0/1. ``unread`` is listing-only; ``last_read_at``: NULL = read, 0 = marked unread.
         payload.update(
@@ -2409,14 +2409,14 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return {}, _error_response("Request body must be a JSON object", 400)
         return body, None
 
-    async def _get_existing_session_or_404(self, session_id: str) -> tuple[Optional[dict[str, Any]], Optional[web.Response]]:
+    async def _get_existing_session_or_404(self, session_id: str, *, timed: bool = False) -> tuple[Optional[dict[str, Any]], Optional[web.Response]]:
         store = self._store_beside(await self._ensure_store_async())
         if store is None:
             return None, self._session_db_unavailable()
         session = await store.aio.sessions.get(session_id)
         if session is None:
             return None, _error_response(f"Session not found: {session_id}", 404, code="session_not_found")
-        return _session_row(session), None
+        return _session_row(session, clock=await _api_store.read_turn_clock(store, session) if timed else None), None
 
     async def _conversation_history_for_session(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:
         store = self._store_beside(await self._ensure_store_async())
@@ -2546,7 +2546,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @_require_auth
     async def _handle_get_session(self, request: web.Request) -> web.Response:
         """GET /api/sessions/{session_id}."""
-        session, err = await self._get_existing_session_or_404(request.match_info["session_id"])
+        session, err = await self._get_existing_session_or_404(request.match_info["session_id"], timed=True)
         if err:
             return err
         return web.json_response({"object": "hermes.session", "session": self._session_response(session)})

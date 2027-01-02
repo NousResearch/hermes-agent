@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import NoReturn, Optional
 
 from hermes_cli._subprocess_compat import NO_LAZY_FETCH_ENV, noninteractive_git_env, windows_hide_flags
+from hermes_cli.git_credentials import is_rate_limited, retry_git_with_credentials
 from hermes_cli.update_cmd_common import _record_stop
 
 logger = logging.getLogger("hermes_cli.update_cmd")  # log-record parity with the origin module
@@ -56,6 +57,21 @@ def _git_run(git_cmd, args, cwd=None, *, check=False, env=None):
         creationflags=windows_hide_flags(),
         env=env,
     )
+
+
+def _git_fetch(git_cmd, args, remote: str, cwd=None):
+    """The fetch ``git_cmd + args`` from ``remote`` via ``_git_run(network=True)``. GitHub
+    rate-limits anonymous git by IP (HTTP 429) and git only offers a stored credential after a
+    401, so a throttled fetch is retried with the user's own GitHub credential (#105857),
+    through the same runner."""
+    from hermes_cli.update_cmd import _git_run, _no_prompt_git_kwargs
+    result = _git_run(git_cmd, args, cwd=cwd, network=True)
+    if result.returncode == 0 or not is_rate_limited(result.stderr):
+        return result
+    url = _git_run(git_cmd, ["remote", "get-url", remote], cwd=cwd).stdout.strip()
+    return retry_git_with_credentials(
+        git_cmd + args, url, result, env=_no_prompt_git_kwargs()["env"], retry_on_rate_limit=True,
+        run=lambda _argv, env, **_kw: _git_run(git_cmd, args, cwd=cwd, network=True, env=env))
 
 
 def _git_stdout(git_cmd, args, cwd, **kw) -> Optional[str]:
@@ -774,9 +790,8 @@ def _sync_with_upstream_if_needed(git_cmd: list[str], cwd: Path, *, assume_yes: 
     ):
         return False
     print("\n→ Fetching upstream...")
-    try:
-        run_git(git_cmd, ["fetch", "upstream", tracking_refspec("upstream", "main"), "--quiet"], cwd=cwd, capture_output=True, check=True, **_no_prompt_git_kwargs())
-    except subprocess.CalledProcessError:
+    fetch_args = ["fetch", "upstream", tracking_refspec("upstream", "main"), "--quiet"]
+    if _git_fetch(git_cmd, fetch_args, "upstream", cwd=cwd).returncode != 0:
         print("  ✗ Failed to fetch upstream. Skipping upstream sync.")
         return False
     # One commit for the whole sync (m2): the short `upstream/main` also names a local branch of
@@ -944,7 +959,7 @@ _NO_ANSWER_TEXT = (
 # answered with HTTP 401 ("could not read Username") is GitHub during an outage (or a renamed/private
 # repo), not a user credentials problem.
 _FETCH_FAILURE_RULES = (
-    (lambda s: _has_http_code(s, "429") or "rate limit" in s.lower(),
+    (is_rate_limited,
      "✗ GitHub is rate limiting requests or having an outage (HTTP 429) — try again in 5 minutes."),
     (lambda s: "timed out after" in s,  # _git_run's own NETWORK_GIT_TIMEOUT_SECONDS text
      "✗ GitHub did not answer in time — a stalled connection or an outage."),
@@ -989,7 +1004,7 @@ def github_unreachable(failure) -> bool:
     while failure is not None and id(failure) not in seen:
         seen.add(id(failure))
         if isinstance(failure, str):
-            if _has_http_code(failure, "429") or "rate limit" in failure.lower():
+            if is_rate_limited(failure):
                 return False
             # An anonymous fetch answered with a login prompt is GitHub during an outage (rules above).
             return (_has_http_code(failure, "500", "502", "503", "504") or "could not read Username" in failure
@@ -1021,10 +1036,16 @@ def _print_fetch_failure(stderr: str, *, git_cmd=None, root: Optional[Path] = No
     print(_damaged_checkout_message(Path(root)) if damaged else _classify_fetch_failure(stderr))
     if stderr:
         lines = stderr.splitlines()
-        for line in lines[:15]:
+        shown, omitted = lines[:15], lines[15:]
+        for line in shown:
             print(f"  {line}")
-        if len(lines) > 15:
-            print(f"  ... ({len(lines) - 15} more lines omitted)")
+        if omitted:
+            extra_hints = [line for line in omitted if line.startswith("hint:")]
+            hidden = len(omitted) - len(extra_hints)
+            if hidden:
+                print(f"  ... ({hidden} more lines omitted)")
+            for line in extra_hints:
+                print(f"  {line}")
     if updating and not damaged and github_unreachable(stderr):
         print(f"✗ {GITHUB_UNREACHABLE_NOTICE} No update was applied.")
 

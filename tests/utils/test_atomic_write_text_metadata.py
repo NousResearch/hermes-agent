@@ -85,6 +85,8 @@ class TestPreserveMode:
 
         chown_calls: list[tuple[Path, int, int]] = []
         monkeypatch.setattr("utils.files.preserve_file_owner", lambda _p: (123, 456))
+        # Exercise the path fallback even when the test runner can really chown.
+        monkeypatch.delattr("utils.files.os.fchown")
         monkeypatch.setattr(
             "utils.files.os.chown",
             lambda path, uid, gid: chown_calls.append((Path(path), uid, gid)),
@@ -104,9 +106,8 @@ class TestPreserveMode:
 
         chown_calls: list[tuple] = []
         monkeypatch.setattr("utils.files.preserve_file_owner", lambda _p: (123, 456))
-        monkeypatch.setattr(
-            "utils.files.os.chown", lambda *a: chown_calls.append(a)
-        )
+        monkeypatch.setattr("utils.files.os.fchown", lambda *a: chown_calls.append(a))
+        monkeypatch.setattr("utils.files.os.chown", lambda *a: chown_calls.append(a))
 
         atomic_write_text(target, "new\n")
 

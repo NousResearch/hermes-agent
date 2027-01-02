@@ -144,11 +144,16 @@ def _restore_file_metadata(path: Path, owner: tuple[int, int] | None, mode: int 
     creates 0o600 files; without re-applying *mode* the target would inherit that and break
     volume mounts relying on broader permissions.
     """
-    if owner is not None and hasattr(os, "chown"):
-        with suppress(OSError):
-            os.chown(path, owner[0], owner[1])
+    if owner is not None:
+        if not hasattr(os, "chown"):
+            return
+        try:
+            os.chown(path, *owner)
+        except (OSError, NotImplementedError):
+            # Do not grant the old group's permissions to the writer's group.
+            return
     if mode is not None:
-        with suppress(OSError):
+        with suppress(OSError, NotImplementedError):
             os.chmod(path, mode)
 
 
@@ -441,20 +446,19 @@ def rmtree_readonly(path: str | Path, *, ignore_errors: bool = False) -> None:
 
 def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mode: int | None = None,
                   preserve_owner: bool = True, binary: bool = False, fsync_dir: bool = False,
-                  before_replace=None, fsync: bool = True) -> None:
-    """Temp file + fsync + :func:`atomic_replace`, then re-apply owner/mode.
+                  before_replace=None, fsync: bool = True, newline: str | None = None) -> None:
+    """Temp file + fsync + :func:`atomic_replace`, with best-effort owner and mode preservation.
 
-    *write(f)* emits the payload into the open handle (text, or bytes when *binary*). The temp file
-    is created by ``mkstemp`` — ``O_CREAT|O_EXCL`` at 0600 regardless of umask — so a secret is
-    never readable at process umask, not even between create and chmod. *mode* is fchmod'd onto
-    the temp fd BEFORE the replace so the target never transits through mkstemp's 0600 (fchmod is
-    Unix-only; the post-replace chmod is the sole path on Windows). With no *mode* a NEW target
-    gets what ``open(path, "w")`` would have given it (process umask) — the callers this replaced
-    wrote at umask, and silently tightening every fresh cache/state file to 0600 breaks shared
-    volume mounts; an existing target with no *mode* keeps mkstemp's bits, as before. *fsync_dir*
-    also fsyncs the resolved target's parent so the rename itself is durable. The temp file is
-    removed on any failure — ``BaseException`` on purpose, so KeyboardInterrupt / SystemExit still
-    clean up.
+    *write(f)* emits the payload into the open handle (text, or bytes when *binary*). Keep the
+    writer's private ``mkstemp`` permissions until the complete payload is flushed. Apply owner
+    and *mode* to the descriptor before publication where supported; otherwise finish restoring
+    the metadata on the resolved destination after replacement.
+    With no *mode* a NEW target gets what ``open(path, "w")`` would have given it (process umask) —
+    the callers this replaced wrote at umask, and silently tightening every fresh cache/state file
+    to 0600 breaks shared volume mounts; an existing target with no *mode* keeps mkstemp's bits, as
+    before. *fsync_dir* also fsyncs the resolved target's parent so the rename itself is durable.
+    The temp file is removed on any failure — ``BaseException`` on purpose, so KeyboardInterrupt /
+    SystemExit still clean up.
     """
     # A profile delete leaves a tombstone beside its removed home.  Background
     # writers may retain that home in a context variable, so a plain mkdir here
@@ -464,20 +468,32 @@ def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mo
     mkdir_under_hermes_home(path.parent)
     if mode is None and not path.exists():
         mode = default_new_file_mode()
-    original_owner = preserve_file_owner(path) if preserve_owner else None
+    owner = preserve_file_owner(path) if preserve_owner else None
     fd, tmp_path = mkstemp_beside(path, prefix=prefix, suffix=".tmp")
     try:
-        with os.fdopen(fd, "wb" if binary else "w", encoding=None if binary else encoding) as f:
-            if mode is not None and hasattr(os, "fchmod"):
-                os.fchmod(f.fileno(), mode)
+        with os.fdopen(fd, "wb" if binary else "w", encoding=None if binary else encoding, newline=newline) as f:
             write(f)
             f.flush()
+            if owner is not None:
+                staged = os.fstat(fd)
+                if owner == (staged.st_uid, staged.st_gid):
+                    owner = None  # even a no-op chown can be denied on shared mounts
+                elif hasattr(os, "fchown"):
+                    with suppress(OSError, NotImplementedError):
+                        os.fchown(fd, *owner)
+                        owner = None
+            # A chown can clear set-id bits. If it must wait, keep the temp private
+            # rather than granting group access under the wrong gid.
+            if owner is None and mode is not None and hasattr(os, "fchmod"):
+                with suppress(OSError, NotImplementedError):
+                    os.fchmod(fd, mode)
+                    mode = None
             if fsync:
                 os.fsync(f.fileno())
         if before_replace is not None:
             before_replace()
         replaced = Path(atomic_replace(tmp_path, path))  # symlink-preserving actual destination
-        _restore_file_metadata(replaced, original_owner, mode)
+        _restore_file_metadata(replaced, owner, mode)
         if fsync_dir:
             fsync_directory(replaced.parent)
     except BaseException:
@@ -494,21 +510,27 @@ def _mode_for_write(path: Path, create_mode: int | None, preserve: bool = True) 
 
 def atomic_write_text(path: str | Path, content: str, *, encoding: str = "utf-8", tmp_prefix: str = ".tmp_",
                       preserve_mode: bool = False, create_mode: int | None = None, mode: int | None = None,
-                      fsync_dir: bool = False, before_replace=None, fsync: bool = True) -> None:
+                      fsync_dir: bool = False, before_replace=None, fsync: bool = True,
+                      preserve_owner: bool | None = None, newline: str | None = None) -> None:
     """Write *content* to *path* via temp file + fsync + atomic rename.
 
+    *newline* has the same meaning as in ``open()``; ``""`` preserves existing line endings.
     The target is never left partially written on crash/interrupt. Shared by every destructive
     file rewrite (memory store, skill manager, agent importer, ...). *mode* forces the final
     permission bits (secret files: ``0o600``) regardless of what exists; *create_mode* applies only
-    when the target is new and *preserve_mode* carries an existing file's bits and owner across.
+    when the target is new and *preserve_mode* carries an existing file's bits across.  By default
+    *preserve_owner* follows *preserve_mode*; callers that keep mode fixed (e.g. a secret file
+    always rewritten to 0600) can pass ``preserve_owner=True`` to keep an existing owner anyway.
     *before_replace()* runs once the new file is ready; raising from it leaves the target alone.
     ``fsync=False`` keeps the rename atomic for readers but not the bytes across a power loss: only for a file
     whose loss costs nothing.
     """
     path = Path(path)
-    _atomic_write(path, lambda f: f.write(content), prefix=tmp_prefix, encoding=encoding,
+    if preserve_owner is None:
+        preserve_owner = preserve_mode
+    _atomic_write(path, lambda f: f.write(content), prefix=tmp_prefix, encoding=encoding, newline=newline,
                   mode=mode if mode is not None else _mode_for_write(path, create_mode, preserve=preserve_mode),
-                  preserve_owner=preserve_mode, fsync_dir=fsync_dir, before_replace=before_replace, fsync=fsync)
+                  preserve_owner=preserve_owner, fsync_dir=fsync_dir, before_replace=before_replace, fsync=fsync)
 
 
 def atomic_write_bytes(path: str | Path, content: bytes, *, tmp_prefix: str = ".tmp_",

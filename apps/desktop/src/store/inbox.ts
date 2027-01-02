@@ -68,7 +68,39 @@ export interface InboxRow extends InboxItem {
   key: string
 }
 
+/** One thing the user has to decide (`WaitingItem`, tui_gateway/contracts/canonical.py). */
+interface WaitingItem {
+  id: string
+  kind: 'approval' | 'card' | 'lost_turn' | 'question'
+  session_id: string
+  asker: string
+  /** Unix seconds. */
+  since: number
+  text: string
+  detail: string
+  choices: string[]
+  multi_select: boolean
+  /** What it holds up; `nothing` when its chat went on with other work. */
+  blocks: 'chat' | 'nothing' | 'queue' | 'task' | 'turn'
+  /** How many messages or cards wait behind it. */
+  held: number
+}
+
+interface InboxAnswerResult {
+  status: 'already_answered' | 'answered' | 'dismissed' | 'gone' | 'invalid'
+  answer?: null | string
+}
+
+/** That, and whose agent asks. */
+export interface WaitingRow extends WaitingItem {
+  connectionId: null | string
+  profile: string
+  key: string
+}
+
 interface InboxListResponse {
+  /** What needs the user's answer. Older gateways never send it. */
+  waiting?: WaitingItem[]
   /** Set by a gateway that leaves out the runs the user archived. */
   archive?: boolean
   items: InboxItem[]
@@ -97,6 +129,8 @@ const BACKSTOP_POLL_MS = 60_000
 
 export const $inboxItems = atom<InboxRow[]>([])
 export const $inboxUnreadCount = atom(0)
+/** What needs the user's answer: the oldest that holds work up first, what holds nothing up last. */
+export const $inboxWaiting = atom<WaitingRow[]>([])
 /** False until a backend answers `inbox.list`; false again once every visible
  *  agent answers -32601 (older backend). Hides the sidebar entry rather than
  *  showing a dead page. */
@@ -116,6 +150,7 @@ export const $inboxUnsupported = atom(false)
 
 interface OwnerPage {
   items: InboxRow[]
+  waiting: WaitingRow[]
   unreadCount: number
   settled: Set<string>
   pendingWrites: Map<string, { unread: boolean }>
@@ -255,6 +290,14 @@ function publish(): void {
       $inboxItems.set(items)
     }
 
+    const waiting = [...pages.values()]
+      .flatMap(page => page.waiting)
+      .sort((a, b) => Number(a.blocks === 'nothing') - Number(b.blocks === 'nothing') || a.since - b.since)
+
+    if (!sameList($inboxWaiting.get(), waiting)) {
+      $inboxWaiting.set(waiting)
+    }
+
     $inboxUnreadCount.set(lists.reduce((sum, page) => sum + page.unreadCount, 0))
     // An agent still loading or failing transiently says nothing about support.
     if (loaded || allUnsupported) {
@@ -386,6 +429,25 @@ function announce(fresh: InboxRow[]): void {
   })
 }
 
+/** The listed rows, each one as it was when nothing in it changed. */
+function keepRows(
+  before: undefined | WaitingRow[],
+  items: undefined | WaitingItem[],
+  toRow: (item: WaitingItem) => WaitingRow
+): WaitingRow[] {
+  const known = new Map(before?.map(row => [row.key, row]))
+
+  return (items ?? []).map(item => {
+    const next = toRow(item)
+    const old = known.get(next.key)
+
+    // `choices` is a new array in every answer.
+    return old && sameShallow({ ...old, choices: next.choices }, next) && sameList(old.choices, next.choices)
+      ? old
+      : next
+  })
+}
+
 function commit(
   connectionId: null | string,
   profile: string,
@@ -435,7 +497,13 @@ function commit(
     pendingWrites,
     removals,
     settled,
-    unreadCount: Math.max(0, unreadCount)
+    unreadCount: Math.max(0, unreadCount),
+    waiting: keepRows(previous?.waiting, response.waiting, item => ({
+      ...item,
+      connectionId,
+      key: JSON.stringify([connectionId, profile, item.id]),
+      profile
+    }))
   })
 
   return fresh
@@ -640,6 +708,17 @@ export async function markInboxItemRead(item: InboxRow, read = true): Promise<vo
   }
 }
 
+/** Answer one waiting item through its own gateway (`dismiss` drops a kept question), then list again. */
+export async function answerWaiting(
+  { connectionId, id, profile }: WaitingRow,
+  reply: { answer: string } | { dismiss: true }
+): Promise<InboxAnswerResult> {
+  const result = await requestGatewayForAgent<InboxAnswerResult>(connectionId, profile, 'inbox.answer', { id, ...reply })
+  await refreshInbox(new Set([profile]))
+
+  return result
+}
+
 const MAX_CONCURRENT_READS = 6
 
 /** True while `markAllInboxRead` is saving. */
@@ -725,8 +804,7 @@ function noticeMayAffectInbox(notice: SessionsChangeNotice, connectionId: null |
   }
 
   const inboxIds = new Set(
-    $inboxItems
-      .get()
+    [...$inboxItems.get(), ...$inboxWaiting.get()]
       .filter(entry => entry.connectionId === connectionId && entry.profile === profile)
       .map(entry => entry.session_id)
   )

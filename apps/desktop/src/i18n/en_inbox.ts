@@ -26,5 +26,36 @@ export const enInbox: InboxCopy = {
   markAllReadFailed: 'Could not mark all results as read',
   newResultsTitle: (count: number) => `${count} new scheduled job results`,
   newResultsBody: 'Open the Inbox to read them.',
-  resultGone: 'This result is no longer in the Inbox.'
+  resultGone: 'This result is no longer in the Inbox.',
+  waiting: {
+    title: 'Waiting for you',
+    count: (count: number) => `${count} waiting for you`,
+    kinds: {
+      approval: 'Approval',
+      card: 'Blocked card',
+      lost_turn: 'Interrupted turn',
+      question: 'Question'
+    },
+    blocks: {
+      chat: () => 'This chat waits for your answer',
+      nothing: () => 'The chat went on with other work',
+      queue: (held: number) => `This chat is stopped. Messages waiting behind it: ${held}`,
+      task: (held: number) => `The card is stopped. Cards waiting behind it: ${held}`,
+      turn: () => 'The running turn waits for your answer'
+    },
+    choices: {
+      once: 'Allow once',
+      session: 'Allow for this chat',
+      always: 'Always allow',
+      deny: 'Deny',
+      discard: 'Let go of it'
+    },
+    untitled: 'Untitled chat',
+    answerLabel: 'Your answer',
+    openChat: 'Open chat',
+    dismiss: 'Drop question',
+    alreadyAnswered: (answer: string) => `Already answered: ${answer}`,
+    gone: 'This no longer waits for you: it was answered, it expired or its chat is gone.',
+    answerFailed: 'Could not send the answer'
+  }
 }

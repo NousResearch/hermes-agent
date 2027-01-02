@@ -145,6 +145,19 @@ class CLICommandsSessionToolsMixin:
         from agent.estop import pause_command
         _cp(f"  {pause_command(_command_arg(cmd))}")
 
+    def _handle_inbox_command(self, cmd: str):
+        """Handle /inbox without a gateway session; with one, the gateway's own handler answers."""
+        from types import SimpleNamespace
+
+        from hermes_cli.subcommands.inbox import cmd_inbox
+        verb, *rest = (cmd.split(None, 3)[1:] or [None])
+        if verb is None:
+            cmd_inbox(SimpleNamespace(inbox_action=None, json=False))
+        elif (verb == "dismiss" and len(rest) == 1) or (verb == "answer" and len(rest) == 2):
+            cmd_inbox(SimpleNamespace(inbox_action=verb, id=rest[0], text=rest[1:]))
+        else:
+            print("  " + t("gateway.inbox.how", command="/inbox"))
+
     def _handle_agents_command(self):
         """Handle /agents — show background processes and agent status. On the gateway both run there:
         the session's ``process.list`` and its usage's running-subagent count (no per-delegation rows)."""

@@ -783,7 +783,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             mem_notif = "on" if mem_notif else "off"
         agent.memory_notifications = str(mem_notif).lower() if mem_notif else "on"
         from gateway.needs_you.questions import keep_unanswered
-        agent.clarify_callback = lambda asked: keep_unanswered(self, asked, self._clarify_callback_sync(asked))
+        agent.clarify_callback = lambda asked: keep_unanswered(self, asked, self._clarify_callback_sync)
         from gateway.run_turn_runner_clarify_delivery import clarify_context_sink
         # A finite (`chat -q`) viewer answers clarify headless and prints only the final reply.
         agent.clarify_context_callback = (

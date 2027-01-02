@@ -18,6 +18,8 @@ from persistence.core.errors import AuthorityRefusal
 
 _LIST_CAP = 15
 _TEXT_CAP = 300
+_CAPABILITIES = frozenset({'session:operator', 'session:read', 'session:submit', 'session:respond', 'session:approve',
+                           'session:control'})
 
 
 class _NotYours(Exception):
@@ -107,8 +109,8 @@ async def reply(runner, event) -> str:
     item_id, _, answer = rest.strip().partition(' ')
     if verb not in ('answer', 'dismiss') or not item_id or (verb == 'answer' and not answer.strip()):
         return t('gateway.inbox.how', command='/inbox')
-    actor = SessionActor(host_owner_subject(), authority.profile_id, frozenset(
-        {'session:read', 'session:submit', 'session:respond', 'session:approve', 'session:control'}), 'inbox-command')
+    # What this caller may reach is decided by ``check``, per item, before anything is done.
+    actor = SessionActor(host_owner_subject(), authority.profile_id, _CAPABILITIES, 'inbox-command')
     check = _refusal_rule(source, own, everything)
     try:
         result = (await answers.answer(authority, actor, item_id, answer, refusal=check) if verb == 'answer'

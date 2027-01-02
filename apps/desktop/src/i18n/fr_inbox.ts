@@ -26,5 +26,36 @@ export const frInbox: InboxCopy = {
   markAllReadFailed: 'Impossible de marquer tous les résultats comme lus',
   newResultsTitle: (count: number) => `${count} nouveaux résultats de tâches planifiées`,
   newResultsBody: 'Ouvrez la boîte de réception pour les lire.',
-  resultGone: "Ce résultat n'est plus dans la boîte de réception."
+  resultGone: "Ce résultat n'est plus dans la boîte de réception.",
+  waiting: {
+    title: 'En attente de vous',
+    count: (count: number) => `${count} en attente de vous`,
+    kinds: {
+      approval: 'Approbation',
+      card: 'Carte bloquée',
+      lost_turn: 'Tour interrompu',
+      question: 'Question'
+    },
+    blocks: {
+      chat: () => 'Cette discussion attend votre réponse',
+      nothing: () => 'La discussion a continué sur autre chose',
+      queue: (held: number) => `Cette discussion est arrêtée. Messages en attente : ${held}`,
+      task: (held: number) => `La carte est arrêtée. Cartes en attente : ${held}`,
+      turn: () => 'Le tour en cours attend votre réponse'
+    },
+    choices: {
+      once: 'Autoriser une fois',
+      session: 'Autoriser pour cette discussion',
+      always: 'Toujours autoriser',
+      deny: 'Refuser',
+      discard: 'Abandonner'
+    },
+    untitled: 'Discussion sans titre',
+    answerLabel: 'Votre réponse',
+    openChat: 'Ouvrir la discussion',
+    dismiss: 'Écarter la question',
+    alreadyAnswered: (answer: string) => `Déjà répondu : ${answer}`,
+    gone: 'Ceci ne vous attend plus : répondu, expiré ou discussion supprimée.',
+    answerFailed: 'Impossible d’envoyer la réponse'
+  }
 }

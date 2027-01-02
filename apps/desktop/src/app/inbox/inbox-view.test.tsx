@@ -9,6 +9,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { beginCronJobsRequest, commitCronJobsRequest, setCronJobs } from '@/store/cron'
 import * as Gateway from '@/store/gateway'
 import { $inboxItems, _resetInboxForTests, markInboxItemRead, refreshInbox } from '@/store/inbox'
+import { clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles, $showAllProfiles } from '@/store/profile'
 import {
   $connection,
@@ -843,4 +844,63 @@ it('archives a result as the sidebar does, on its own agent, even one the idle s
     setSessionTileDelegate(null as never)
     forgetDigest()
   }
+})
+
+const WAITING = {
+  asker: 'Deploy chat',
+  blocks: 'chat',
+  choices: ['Staging', 'Production'],
+  detail: '',
+  held: 0,
+  id: 'q1',
+  kind: 'question',
+  multi_select: false,
+  session_id: 'chat-1',
+  since: 1_800_000_000,
+  text: 'Deploy where?'
+}
+
+it('lists what waits for an answer, sends the pick to its gateway and shows the answer that stands', async () => {
+  let waiting = [WAITING]
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_connection, _profile, method) => {
+    if (method === 'inbox.answer') {
+      waiting = []
+
+      return { answer: 'Staging', status: 'already_answered' }
+    }
+
+    return { items: [], unread_count: 0, waiting }
+  })
+  clearNotifications()
+  await renderInbox(true)
+  render(<ErrorToasts />, { wrapper: MemoryRouter })
+
+  const list = screen.getByRole('region', { name: 'Waiting for you' })
+  expect(list.textContent).toContain('Deploy where?')
+  expect(list.textContent).toContain('This chat waits for your answer')
+  expect(screen.getByLabelText('1 waiting for you')).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Production' }))
+  await act(async () => {})
+
+  expect(Gateway.requestGatewayForAgent).toHaveBeenCalledWith(null, expect.any(String), 'inbox.answer', {
+    answer: '2',
+    id: 'q1'
+  })
+  expect(screen.queryByRole('region', { name: 'Waiting for you' })).toBeNull()
+  expect(await screen.findByText('Already answered: Staging')).toBeTruthy()
+})
+
+it('offers an approval only its own choices', async () => {
+  vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue({
+    items: [],
+    unread_count: 0,
+    waiting: [{ ...WAITING, blocks: 'turn', choices: ['once', 'deny'], kind: 'approval', text: 'rm -rf build' }]
+  })
+  await renderInbox(true)
+
+  const list = screen.getByRole('region', { name: 'Waiting for you' })
+  const buttons = [...list.querySelectorAll('button')].map(button => button.textContent)
+  expect(buttons).toEqual(['Allow once', 'Deny', 'Open chat'])
+  expect(list.querySelector('input')).toBeNull()
 })

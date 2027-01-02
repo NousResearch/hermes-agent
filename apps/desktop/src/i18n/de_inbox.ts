@@ -26,5 +26,36 @@ export const deInbox: InboxCopy = {
   markAllReadFailed: 'Es konnten nicht alle Ergebnisse als gelesen markiert werden',
   newResultsTitle: (count: number) => `${count} neue Ergebnisse geplanter Jobs`,
   newResultsBody: 'Öffne den Posteingang, um sie zu lesen.',
-  resultGone: 'Dieses Ergebnis ist nicht mehr im Posteingang.'
+  resultGone: 'Dieses Ergebnis ist nicht mehr im Posteingang.',
+  waiting: {
+    title: 'Wartet auf dich',
+    count: (count: number) => `${count} warten auf dich`,
+    kinds: {
+      approval: 'Freigabe',
+      card: 'Blockierte Karte',
+      lost_turn: 'Unterbrochener Durchlauf',
+      question: 'Frage'
+    },
+    blocks: {
+      chat: () => 'Dieser Chat wartet auf deine Antwort',
+      nothing: () => 'Der Chat arbeitet an etwas anderem weiter',
+      queue: (held: number) => `Dieser Chat steht still. Wartende Nachrichten: ${held}`,
+      task: (held: number) => `Die Karte steht still. Wartende Karten: ${held}`,
+      turn: () => 'Der laufende Durchlauf wartet auf deine Antwort'
+    },
+    choices: {
+      once: 'Einmal erlauben',
+      session: 'Für diesen Chat erlauben',
+      always: 'Immer erlauben',
+      deny: 'Ablehnen',
+      discard: 'Loslassen'
+    },
+    untitled: 'Chat ohne Titel',
+    answerLabel: 'Deine Antwort',
+    openChat: 'Chat öffnen',
+    dismiss: 'Frage verwerfen',
+    alreadyAnswered: (answer: string) => `Bereits beantwortet: ${answer}`,
+    gone: 'Das wartet nicht mehr auf dich: beantwortet, abgelaufen oder der Chat ist weg.',
+    answerFailed: 'Antwort konnte nicht gesendet werden'
+  }
 }

@@ -55,6 +55,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `agent.budget_warning_ratio` | unset |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.build_wait_timeout` | `600` |  |  | [Advanced settings](./advanced-settings.md) |
 | `agent.clarify_timeout` | `90` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `agent.clarify_waits` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.codex_request_compression` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.codex_websocket` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.coding_context` | `"auto"` |  |  | [Gateway local sessions](../developer-guide/gateway-local-sessions.md) |

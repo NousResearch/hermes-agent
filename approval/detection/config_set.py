@@ -27,8 +27,9 @@ _HERMES_PROGRAM = (
 )
 
 # `hermes inbox answer`: answers approvals and questions in the user's name.
+# `env` options first: `env -u HERMES_TURN_LINEAGE` would hide from the command that an agent runs it.
 _HERMES_INBOX_ANSWER = (
-    _HERMES_PROGRAM + r'[ \t]+inbox(?>(?:[ \t]+' + _HERMES_PROFILE_OPTION + r')*)[ \t]+(?:answer|dismiss)\b'
+    r'(?>(?:env[ \t]+(?>(?:(?:-u[ \t]*|--unset[= \t])[^\s]++[ \t]+|-[^\s]*+[ \t]+)*))?)' + _HERMES_PROGRAM + r'[ \t]+inbox(?>(?:[ \t]+' + _HERMES_PROFILE_OPTION + r')*)[ \t]+(?:answer|dismiss)\b'
 )
 
 # `hermes config set|unset <key>` — the invocations that rewrite the agent's own approval

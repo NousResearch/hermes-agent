@@ -74,12 +74,12 @@ def question_id(session_id, text) -> str:
     return hashlib.sha256(f'{session_id}:{text}'.encode()).hexdigest()[:8]
 
 
-def add(store, session_id, questions, *, authority=None) -> list[dict]:
+def add(store, session_id, questions, *, asked_at, authority=None) -> list[dict]:
     """Keep *questions* (the clarify tool's normalized entries) of *session_id* waiting."""
     seqs = [row.seq for row in store.admissions.list(session_id=session_id, pending_only=False)]
     new = [{'id': question_id(session_id, q['question']), 'request_id': REQUEST_PREFIX + uuid.uuid4().hex,
             'session_id': session_id, 'question': q['question'], 'choices': list(q.get('choices') or ()), 'multi_select': bool(q.get('multi_select')),
-            'asked_at': time.time(), 'after_seq': max(seqs, default=0), 'authority': authority,
+            'asked_at': asked_at, 'after_seq': max(seqs, default=0), 'authority': authority,
             'state': WAITING, 'answer': None} for q in questions]
     _update(store.state_meta, lambda held: held.extend(new))
     return new
@@ -134,11 +134,13 @@ def waiting(store) -> list[dict]:
     return [r for r in records(store) if r['state'] == WAITING and not closed_by_chat(store, r)[0]]
 
 
-def keep_unanswered(turn, questions, reply: dict) -> dict:
-    """The clarify callback's *reply*, with the questions nobody answered kept waiting when the profile
-    asks for it. Runs on the agent thread, after the wait ended. A headless run (``chat -q``) has nobody to
+def keep_unanswered(turn, questions, ask) -> dict:
+    """The reply of the clarify callback *ask*, with the questions nobody answered kept waiting when the profile
+    asks for it. Runs on the agent thread. A headless run (``chat -q``) has nobody to
     come back to it, so its questions end as before."""
     from gateway.session_finite import finite_turn_required
+    asked_at = time.time()
+    reply = ask(questions)
     owner = turn._approval_owner
     if reply.get('outcome') not in _UNANSWERED or owner is None or finite_turn_required() is True or not enabled():
         return reply
@@ -146,7 +148,8 @@ def keep_unanswered(turn, questions, reply: dict) -> dict:
     authority, session_id, _generation = owner
     unanswered = [q for q in questions if q['qid'] not in (reply.get('answers') or {})]
     try:
-        add(authority_persistence(authority), session_id, unanswered, authority=prompt_authority())
+        add(authority_persistence(authority), session_id, unanswered, asked_at=asked_at,
+            authority=prompt_authority())
     except Exception:  # health: allow BLE001 -- the agent then hears what it hears today
         logger.warning('question of session %s could not be kept waiting', session_id, exc_info=True)
         return reply

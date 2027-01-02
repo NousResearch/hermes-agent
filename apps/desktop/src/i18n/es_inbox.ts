@@ -26,5 +26,36 @@ export const esInbox: InboxCopy = {
   markAllReadFailed: 'No se pudieron marcar todos los resultados como leídos',
   newResultsTitle: (count: number) => `${count} resultados nuevos de tareas programadas`,
   newResultsBody: 'Abre la bandeja de entrada para leerlos.',
-  resultGone: 'Este resultado ya no está en la bandeja de entrada.'
+  resultGone: 'Este resultado ya no está en la bandeja de entrada.',
+  waiting: {
+    title: 'Esperan tu respuesta',
+    count: (count: number) => `${count} esperan tu respuesta`,
+    kinds: {
+      approval: 'Aprobación',
+      card: 'Tarjeta bloqueada',
+      lost_turn: 'Turno interrumpido',
+      question: 'Pregunta'
+    },
+    blocks: {
+      chat: () => 'Este chat espera tu respuesta',
+      nothing: () => 'El chat siguió con otro trabajo',
+      queue: (held: number) => `Este chat está detenido. Mensajes en espera: ${held}`,
+      task: (held: number) => `La tarjeta está detenida. Tarjetas en espera: ${held}`,
+      turn: () => 'El turno en curso espera tu respuesta'
+    },
+    choices: {
+      once: 'Permitir una vez',
+      session: 'Permitir en este chat',
+      always: 'Permitir siempre',
+      deny: 'Denegar',
+      discard: 'Soltar'
+    },
+    untitled: 'Chat sin título',
+    answerLabel: 'Tu respuesta',
+    openChat: 'Abrir chat',
+    dismiss: 'Descartar pregunta',
+    alreadyAnswered: (answer: string) => `Ya respondida: ${answer}`,
+    gone: 'Ya no espera tu respuesta: se respondió, caducó o el chat ya no existe.',
+    answerFailed: 'No se pudo enviar la respuesta'
+  }
 }

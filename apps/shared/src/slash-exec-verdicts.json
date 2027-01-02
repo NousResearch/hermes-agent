@@ -36,6 +36,7 @@
   "/help": true,
   "/history": false,
   "/image": false,
+  "/inbox": true,
   "/init": true,
   "/insights": true,
   "/journey": false,

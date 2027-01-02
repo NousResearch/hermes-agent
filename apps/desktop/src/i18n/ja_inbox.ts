@@ -25,5 +25,36 @@ export const jaInbox: InboxCopy = {
   markAllReadFailed: 'すべての結果を既読にすることはできませんでした',
   newResultsTitle: (count: number) => `スケジュール済みジョブの新しい結果が ${count} 件あります`,
   newResultsBody: '受信トレイを開いて確認してください。',
-  resultGone: 'この結果は受信トレイにもうありません。'
+  resultGone: 'この結果は受信トレイにもうありません。',
+  waiting: {
+    title: '回答待ち',
+    count: (count: number) => `回答待ち ${count} 件`,
+    kinds: {
+      approval: '承認',
+      card: 'ブロック中のカード',
+      lost_turn: '中断したターン',
+      question: '質問'
+    },
+    blocks: {
+      chat: () => 'このチャットは回答を待っています',
+      nothing: () => 'チャットは別の作業を続けています',
+      queue: (held: number) => `このチャットは停止中です。待機中のメッセージ: ${held}`,
+      task: (held: number) => `カードは停止中です。待機中のカード: ${held}`,
+      turn: () => '実行中のターンが回答を待っています'
+    },
+    choices: {
+      once: '一度だけ許可',
+      session: 'このチャットで許可',
+      always: '常に許可',
+      deny: '拒否',
+      discard: '手放す'
+    },
+    untitled: '無題のチャット',
+    answerLabel: '回答',
+    openChat: 'チャットを開く',
+    dismiss: '質問を取り下げる',
+    alreadyAnswered: (answer: string) => `回答済みです: ${answer}`,
+    gone: 'もう回答待ちではありません。回答済み、期限切れ、またはチャットがありません。',
+    answerFailed: '回答を送信できませんでした'
+  }
 }

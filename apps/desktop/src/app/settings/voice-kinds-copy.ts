@@ -34,6 +34,8 @@ type VoiceKindsCopy = typeof en
 
 const copy = {
   en,
+  // `it` rides on the English copy until the dedicated pass translates the redesign modules.
+  it: en,
   fr: {
     autoOrder: 'Auto essaie GPT-Live, Grok Voice puis Gemini Live. Sinon, Voice Chat transcrit vos paroles et lit les réponses. Les voix en direct confient les tâches à Hermes.',
     billingOrder: 'Par défaut, si votre compte ne peut pas prendre l’appel, Hermes essaie votre clé API puis vos crédits Nous (GPT-Live uniquement).',

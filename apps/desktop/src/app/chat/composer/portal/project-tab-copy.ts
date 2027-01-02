@@ -16,7 +16,7 @@ export interface ProjectTabCopy {
   failed: string
 }
 
-const COPY: Record<BundledLocale, ProjectTabCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, ProjectTabCopy> = {
   en: {
     choose: 'Choose a project',
     trigger: n => `Project for this chat: ${n}`,
@@ -135,6 +135,9 @@ const COPY: Record<BundledLocale, ProjectTabCopy> = {
     failed: 'تعذّر تغيير المشروع'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, ProjectTabCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const projectTabCopy = redesignCopy('projectTab', COPY)
 

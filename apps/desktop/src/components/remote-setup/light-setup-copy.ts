@@ -23,7 +23,7 @@ interface Copy {
   refreshList: string
 }
 
-const copy: Record<BundledLocale, Copy> = {
+const copyBase: Record<Exclude<BundledLocale, 'it'>, Copy> = {
   en: {
     welcome: 'Welcome to Hermes Agent',
     intro: 'Create a Nous account or sign in to an existing one.',
@@ -214,5 +214,7 @@ const copy: Record<BundledLocale, Copy> = {
     refreshList: 'تحديث قائمة الوكلاء'
   }
 }
+
+const copy: Record<BundledLocale, Copy> = { ...copyBase, it: copyBase.en }
 
 export const lightSetupCopy = redesignCopy('lightSetup', copy)

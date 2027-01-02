@@ -185,7 +185,8 @@ const ar: LibrarySelectionCopy = {
   zipEmpty: 'تعذّرت قراءة أي من العناصر المحددة'
 }
 
-const COPY: Record<BundledLocale, LibrarySelectionCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, LibrarySelectionCopy> = { en, it: en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const librarySelectionCopy = redesignCopy('librarySelection', COPY)
 

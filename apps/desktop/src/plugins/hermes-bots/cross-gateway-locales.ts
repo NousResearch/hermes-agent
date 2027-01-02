@@ -258,5 +258,37 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
     memberSaveFailed: (connection, bot) => `Miembros no guardados: ${connection} no aceptó el cambio de ${bot}. No se cambió nada; inténtalo de nuevo cuando esté disponible.`,
     memberRollbackFailed: (connection, bot) =>
       `Miembros no guardados, y el cambio ya hecho para ${bot} en ${connection} no se pudo deshacer: puede que ${connection} todavía lo tenga. El chat de grupo muestra lo último que informó ${connection}; vuelve a conectarlo y revisa los miembros.`
+  },
+  it: {
+    seatAsk: name => `Su quale macchina si trova ${name}?`,
+    seatHint: (name, machines) =>
+      `Il messaggio non è ancora stato inviato. Hermes non riesce a capire se questa è ancora la macchina su cui si trovava ${name}. Connesse ora: ${machines}.`,
+    seatChoose: 'Scegli la macchina',
+    seatSkip: name => `Invia senza ${name}`,
+    seatConfirm: 'Non è certo. Spunta la casella se la macchina è quella giusta.',
+    runsOn: (owner, local = false) => local
+      ? `Funziona su questo dispositivo. Risponde solo finché questo computer è acceso; puoi chiudere questa finestra.`
+      : `Funziona su ${owner}, anche quando questa finestra è chiusa.`,
+    textOnlyPeers: 'Ai bot sugli altri computer viene inviato solo testo.',
+    pickBots: max => `Scegli da 2 a ${max} bot.`,
+    gatewayMembership: 'I membri vengono salvati insieme a questa chat di gruppo sul computer che la gestisce.',
+    checkingPeers: 'Verifica che ogni computer di questa chat di gruppo sia pronto…',
+    peerCheckFailed: (connection, local = false) =>
+      `Impossibile raggiungere ${local ? 'questo dispositivo' : connection}. Verifica che sia acceso e che Hermes sia in esecuzione lì, poi riprova.`,
+    peerSignInNeeded: place => `Accesso a ${place} non effettuato. Accedi di nuovo da Macchine nelle Impostazioni, poi riprova.`,
+    ownerUpdateRequired: place =>
+      `Hermes su ${place} è troppo vecchio per eseguire le chat di gruppo. Aggiorna Hermes lì, poi riprova.`,
+    ownerCannotSeatPeers: place =>
+      `Hermes su ${place} non può ancora ospitare bot da altri computer. Aggiorna Hermes lì ed esegui il suo gateway (hermes gateway run), poi riprova.`,
+    peerRouteMissing: 'Il computer di un bot selezionato non è connesso. Riconnettilo, poi riprova.',
+    peerGatewayChanged: place =>
+      `${place} esegue ora un’installazione di Hermes diversa da quella da cui proviene questo bot. Riconnettilo, poi riprova.`,
+    groupsOffline: (connection, bot) => `${connection} è offline — riconnettiti per modificare i gruppi di ${bot}.`,
+    memberOffline: (connection, bot) => `${connection} è offline — riconnettiti per rimuovere ${bot}.`,
+    memberSaveFailed: (connection, bot) =>
+      `Membri non salvati: ${connection} non ha accettato la modifica per ${bot}. Nulla è stato cambiato; riprova quando è di nuovo raggiungibile.`,
+    memberRollbackFailed: (connection, bot) =>
+      `Membri non salvati, e la modifica già apportata a ${bot} su ${connection} non ha potuto essere annullata: ${connection} potrebbe averla ancora. La chat di gruppo mostra ciò che ${connection} ha riportato per ultimo; riconnettila e controlla i membri.`
   }
+
 } satisfies Record<string, CrossGatewayGroupMessages>

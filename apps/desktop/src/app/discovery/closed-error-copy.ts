@@ -8,7 +8,7 @@ interface ClosedErrorCopy {
   happened: (count: number) => string
 }
 
-const copy: Record<BundledLocale, ClosedErrorCopy> = {
+const copyBase: Record<Exclude<BundledLocale, 'it'>, ClosedErrorCopy> = {
   en: {
     title: 'Errors and warnings',
     happened: count => `Happened ${count} times`
@@ -46,5 +46,8 @@ const copy: Record<BundledLocale, ClosedErrorCopy> = {
     happened: count => `عدد مرات الحدوث: ${count}`
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const copy: Record<BundledLocale, ClosedErrorCopy> = { ...copyBase, it: copyBase.en }
 
 export const closedErrorCopy = redesignCopy('closedErrors', copy)

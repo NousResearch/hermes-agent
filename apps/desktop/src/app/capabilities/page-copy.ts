@@ -4,8 +4,8 @@ import { redesignCopy } from '@/i18n/redesign-copy'
 /** The redesigned Capabilities heading's description (Figma 919:9095). */
 // What the page is, then the hand-off to one agent's switches: the sentence is split around the
 // inline "Agent settings" link, so each locale supplies what surrounds it.
-const DESCRIPTION: Record<
-  BundledLocale,
+const DESCRIPTION_BASE: Record<
+  Exclude<BundledLocale, 'it'>,
   readonly [what: string, before: string, after: string, agents: (target: string) => string, thisDevice: string]
 > = {
   en: [
@@ -74,6 +74,12 @@ const DESCRIPTION: Record<
     target => `أضف وكلاء مستقلين إلى ${target}. لكل وكيل محادثاته وأدواته وتعليماته الخاصة.`,
     'هذا الجهاز'
   ]
+}
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const DESCRIPTION: Record<BundledLocale, (typeof DESCRIPTION_BASE)['en']> = {
+  ...DESCRIPTION_BASE,
+  it: DESCRIPTION_BASE.en
 }
 
 export interface CapabilitiesPageCopy {

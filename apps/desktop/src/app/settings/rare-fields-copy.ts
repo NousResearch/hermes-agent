@@ -7,7 +7,7 @@ interface RareFieldsCopy {
   show: string
 }
 
-const COPY: Record<BundledLocale, RareFieldsCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, RareFieldsCopy> = {
   en: {
     show: 'Show',
     notShown: count =>
@@ -42,5 +42,8 @@ const COPY: Record<BundledLocale, RareFieldsCopy> = {
   },
   ar: { show: 'إظهار', notShown: count => `عدد الإعدادات الأقل استخدامًا غير المعروضة: ${count}.` }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, RareFieldsCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const rareFieldsCopy = redesignCopy('rareFields', COPY)

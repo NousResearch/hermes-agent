@@ -57,7 +57,7 @@ import type { VersionHistoryTranslations } from './types_version_history'
 
 /** The locales whose catalogs the app bundles: English in the boot graph, the
  *  rest code-split behind `loadBundledCatalog` (`./catalog`). */
-export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
+export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es' | 'it'
 
 /** Any language id the app can render: a bundled locale, or one a plugin /
  *  the backend registered at runtime (`registerAppLocale`). Lowercase

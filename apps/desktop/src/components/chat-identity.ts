@@ -5,7 +5,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { useChatHeaderIdentity } from '@/components/chat-header-identity-slot'
 import { chatAgentCount, resolveChatAgent } from '@/lib/chat-agent-identity'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
-import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
+import { newSessionTitle, sessionTitle } from '@/lib/chat-runtime'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $botMeta } from '@/plugins/hermes-bots/data'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -31,7 +31,7 @@ export function useChatIdentity({ sessionId, title }: { sessionId?: string; titl
   const resolvedId = sessionId || storedId || runtimeId || ''
   const row = resolvedId ? sessions.find(session => sessionMatchesStoredId(session, resolvedId)) : undefined
   const scopedTitle = botChatScopes[resolvedId]?.workspaceTabTitle
-  const resolvedTitle = title || (row ? sessionTitle(row) : scopedTitle || NEW_SESSION_TITLE)
+  const resolvedTitle = title || (row ? sessionTitle(row) : scopedTitle || newSessionTitle())
   const contributed = useChatHeaderIdentity({ sessionId: resolvedId, title: resolvedTitle })
 
   const core = useMemo<ChatHeaderIdentity | null>(() => {

@@ -80,6 +80,8 @@ const en = {
 
 const COPY: Record<BundledLocale, typeof en> = {
   en,
+  // `it` rides on the English copy until the dedicated pass translates the redesign modules.
+  it: en,
   fr: {
     skills: 'Compétences incluses',
     agent: 'Cet agent uniquement',

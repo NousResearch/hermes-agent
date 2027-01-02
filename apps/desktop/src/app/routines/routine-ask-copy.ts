@@ -20,7 +20,7 @@ export interface RoutineAskCopy {
   openRoutine: string
 }
 
-const copy: Record<BundledLocale, RoutineAskCopy> = {
+const copyBase: Record<Exclude<BundledLocale, 'it'>, RoutineAskCopy> = {
   en: {
     label: 'Describe a routine',
     placeholder: 'Describe what should happen and when',
@@ -157,6 +157,9 @@ const copy: Record<BundledLocale, RoutineAskCopy> = {
     openRoutine: 'فتح المهمة الروتينية'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const copy: Record<BundledLocale, RoutineAskCopy> = { ...copyBase, it: copyBase.en }
 
 export const routineAskCopy = redesignCopy('routineAsk', copy)
 

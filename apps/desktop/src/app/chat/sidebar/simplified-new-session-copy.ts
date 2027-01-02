@@ -2,7 +2,7 @@ import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
-const copy = {
+const copyBase = {
   en: {
     newSessionIn: 'New chat in',
     blank: 'Start blank chat',
@@ -48,6 +48,12 @@ const copy = {
     blank: 'بدء محادثة فارغة',
     blankHint: 'يستخدم الوكيل الافتراضي على هذا الجهاز.'
   }
+} satisfies Record<Exclude<BundledLocale, 'it'>, { newSessionIn: string; blank: string; blankHint: string }>
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const copy = {
+  ...copyBase,
+  it: copyBase.en
 } satisfies Record<BundledLocale, { newSessionIn: string; blank: string; blankHint: string }>
 
 export const newSessionCopy = redesignCopy('newSession', copy)

@@ -9,7 +9,7 @@ interface Copy {
   unavailable: string
 }
 
-const copy: Record<BundledLocale, Copy> = {
+const copyBase: Record<Exclude<BundledLocale, 'it'>, Copy> = {
   en: {
     description:
       'Download ripgrep from GitHub to search files with rg. All agents with terminal permission on this computer can use it. Installation grants no device access.',
@@ -83,5 +83,7 @@ const copy: Record<BundledLocale, Copy> = {
     unavailable: 'غير متاح لهذا الكمبيوتر.'
   }
 }
+
+const copy: Record<BundledLocale, Copy> = { ...copyBase, it: copyBase.en }
 
 export const lightRipgrepCopy = redesignCopy('lightRipgrep', copy)

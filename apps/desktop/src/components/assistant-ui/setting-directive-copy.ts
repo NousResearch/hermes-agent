@@ -1,7 +1,7 @@
 import type { BundledLocale } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 
-const copy = {
+const copyBase = {
   en: {
     chooseModel: 'Choose a model for this chat',
     locked: 'Set by your administrator, so it can’t be changed here.',
@@ -74,6 +74,9 @@ const copy = {
     onlyThisChat: 'تتغير هذه المحادثة فقط.',
     openInSettings: 'فتح في الإعدادات'
   }
-} satisfies Record<BundledLocale, Record<string, string>>
+} satisfies Record<Exclude<BundledLocale, 'it'>, Record<string, string>>
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const copy = { ...copyBase, it: copyBase.en } satisfies Record<BundledLocale, Record<string, string>>
 
 export const settingDirectiveCopy = redesignCopy('settingDirective', copy)

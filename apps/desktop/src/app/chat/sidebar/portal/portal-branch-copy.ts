@@ -16,7 +16,7 @@ export interface PortalBranchCopy {
   untitledChat: string
 }
 
-const COPY: Record<BundledLocale, PortalBranchCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, PortalBranchCopy> = {
   en: {
     moreBranches: count => (count === 1 ? '1 more branch' : `${count} more branches`),
     branchOf: parentTitle => `branch of ${parentTitle}`,
@@ -91,6 +91,9 @@ const COPY: Record<BundledLocale, PortalBranchCopy> = {
     untitledChat: 'Chat sin título'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, PortalBranchCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const portalBranchCopyFor = redesignCopy('portalBranch', COPY)
 

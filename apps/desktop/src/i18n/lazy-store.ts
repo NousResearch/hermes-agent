@@ -117,7 +117,7 @@ export function createLazyLocaleStore<T>(options: {
         return Promise.resolve(undefined)
       }
 
-      // English is always in `loaded`, so only the other eight reach an import.
+      // English is always in `loaded`, so only the other nine reach an import.
       const key = locale as Exclude<BundledLocale, 'en'>
 
       const landing = attempt(key).then(

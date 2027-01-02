@@ -21,13 +21,14 @@ describe('desktop i18n languages', () => {
   it('falls back to English for empty or unsupported values', () => {
     expect(normalizeLocale(null)).toBe(DEFAULT_LOCALE)
     expect(normalizeLocale('')).toBe(DEFAULT_LOCALE)
-    expect(normalizeLocale('it')).toBe(DEFAULT_LOCALE)
+    expect(normalizeLocale('xx')).toBe(DEFAULT_LOCALE)
   })
 
   it('distinguishes exact locale ids from supported config aliases', () => {
     expect(isSupportedLocaleValue('zh-CN')).toBe(true)
     expect(isSupportedLocaleValue('zh-TW')).toBe(true)
-    expect(isSupportedLocaleValue('it')).toBe(false)
+    expect(isSupportedLocaleValue('it')).toBe(true)
+    expect(isSupportedLocaleValue('xx')).toBe(false)
     expect(isLocale('zh-CN')).toBe(false)
     expect(isLocale('zh')).toBe(true)
   })

@@ -17,7 +17,7 @@
  * metadata (endonym, English name, direction) is composed with the bundled
  * table in `./languages`.
  *
- * English and its redesign overlay are in the boot bundle; the other eight
+ * English and its redesign overlay are in the boot bundle; the other nine
  * locales are code-split. Resolving one whose chunk has not landed answers
  * with English for this tick and starts the import; `ensureBundledCopy` bumps
  * the version once it arrives, so subscribers repaint in the target locale.

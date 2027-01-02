@@ -113,7 +113,8 @@ const ar: LibraryHistoryCopy = {
   retry: 'إعادة المحاولة'
 }
 
-const COPY: Record<BundledLocale, LibraryHistoryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, LibraryHistoryCopy> = { en, it: en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const libraryHistoryCopy = redesignCopy('libraryHistory', COPY)
 

@@ -113,6 +113,8 @@ export type MarketCopy = typeof en
 
 const COPY: Record<BundledLocale, MarketCopy> = {
   en,
+  // `it` rides on the English copy until the dedicated pass translates the redesign modules.
+  it: en,
   fr: {
     all: 'Tous les agents',
     results: 'Résultats de recherche',

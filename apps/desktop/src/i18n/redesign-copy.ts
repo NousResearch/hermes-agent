@@ -14,6 +14,7 @@
 import { type FlatMessages, formatPositional, isRecord, unflattenMessages } from '@hermes/shared/i18n'
 
 import { isBundledLocale } from './catalog'
+import { itRedesignCopy } from './it_redesign_copy'
 import { $appLocaleVersion, registeredTranslations } from './registry'
 import type { BundledLocale } from './types'
 
@@ -26,6 +27,40 @@ export interface RedesignCopy<T> {
   readonly english: T
   /** This module's segment under `redesign.` in a pack. */
   readonly namespace: string
+}
+
+/** A bundled locale's own wording for one module, as dotted keys over its English copy: text (where
+ *  English has a function, a positional `{0}` template, as in a pack) or a function of the same
+ *  arguments, for plurals and branches a template cannot carry. */
+export type BundledCopyLayer = Readonly<Record<string, string | ((...args: never[]) => string)>>
+
+/** Bundled locales whose dictionaries are the English copy, with their wording kept by namespace. */
+const BUNDLED_LAYERS: Partial<Record<BundledLocale, Readonly<Record<string, BundledCopyLayer>>>> = { it: itRedesignCopy }
+
+function applyBundled<T>(base: T, layer: BundledCopyLayer, path: string): T {
+  const at = (key: number | string) => (path ? `${path}.${key}` : String(key))
+
+  if (typeof base === 'function' || typeof base === 'string') {
+    const value = layer[path]
+
+    if (typeof value === 'function') {
+      return value as T
+    }
+
+    if (typeof value !== 'string') {
+      return base
+    }
+
+    return (typeof base === 'function' ? (...args: unknown[]) => formatPositional(value, args) : value) as T
+  }
+
+  if (Array.isArray(base)) {
+    return base.map((value, index) => applyBundled(value, layer, at(index))) as T
+  }
+
+  return isRecord(base)
+    ? (Object.fromEntries(Object.entries(base).map(([key, value]) => [key, applyBundled(value, layer, at(key))])) as T)
+    : base
 }
 
 function mergeCopy<T>(base: T, layer: unknown): T {
@@ -97,7 +132,9 @@ export function redesignCopy<D extends Record<BundledLocale, unknown>>(
       return cached.value
     }
 
-    const base = dictionaries[isBundledLocale(locale) ? locale : 'en']
+    const bundled = isBundledLocale(locale) ? dictionaries[locale] : dictionaries.en
+    const own = isBundledLocale(locale) ? BUNDLED_LAYERS[locale]?.[namespace] : undefined
+    const base = own ? applyBundled(bundled, own, '') : bundled
     // No pack for this language leaves the bundled dictionary itself, same object as before.
     const value = packLayers(locale, namespace, dictionaries.en).reduce<D[BundledLocale]>(
       (merged, layer) => mergeCopy(merged, layer),

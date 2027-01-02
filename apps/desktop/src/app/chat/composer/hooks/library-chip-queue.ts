@@ -31,6 +31,11 @@ const COPY: Record<BundledLocale, LibraryQueueCopy> = {
     body: names =>
       `${names} viene de la Biblioteca y se comprueba justo antes de enviarse, así que no puede esperar en la cola. Tu borrador se conserva: envíalo cuando el chat esté libre.`
   },
+  it: {
+    title: 'Non messo in coda',
+    body: names =>
+      `${names}: i file della Libreria vengono controllati subito prima dell’invio, quindi non possono restare in coda. La bozza è conservata: inviala quando la chat è libera.`
+  },
   ja: {
     title: 'キューに追加されませんでした',
     body: names =>

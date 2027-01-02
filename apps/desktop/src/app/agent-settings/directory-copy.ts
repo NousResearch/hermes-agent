@@ -19,7 +19,7 @@ interface AgentDirectoryCopy {
   }
 }
 
-const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, AgentDirectoryCopy> = {
   en: {
     providersMeta: 'Each agent has its own keys and custom endpoints. Choose the agent in Settings.',
     addSection: 'Add section',
@@ -153,6 +153,9 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, AgentDirectoryCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const agentDirectoryCopy = redesignCopy('agentDirectory', COPY)
 

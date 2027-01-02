@@ -13,7 +13,7 @@ export interface AppearanceThemeCopy {
   sidebarViews: Record<PortalSidebarStyle, Row>
 }
 
-const COPY: Record<BundledLocale, AppearanceThemeCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, AppearanceThemeCopy> = {
   en: {
     colorMode: ['Color mode', 'Use light or dark colors, or follow your system setting.'],
     accent: ['Accent', 'Set the color for highlights and selected controls.'],
@@ -105,5 +105,8 @@ const COPY: Record<BundledLocale, AppearanceThemeCopy> = {
     }
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, AppearanceThemeCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const appearanceThemeCopy = redesignCopy('appearanceTheme', COPY)

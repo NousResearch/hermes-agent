@@ -15,7 +15,7 @@ export interface AgentSettingsLayoutCopy {
   rows: Record<string, Row>
 }
 
-const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, AgentSettingsLayoutCopy> = {
   en: {
     groups: {
       responses: 'Responses',
@@ -374,6 +374,9 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
     }
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const agentSettingsLayoutCopy = redesignCopy('agentSettingsLayout', COPY)
 

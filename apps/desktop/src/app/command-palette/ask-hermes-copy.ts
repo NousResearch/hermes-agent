@@ -15,7 +15,7 @@ export interface AskHermesCopy {
   notOpened: string
 }
 
-const copy: Record<BundledLocale, AskHermesCopy> = {
+const copyBase: Record<Exclude<BundledLocale, 'it'>, AskHermesCopy> = {
   en: {
     row: text => `Ask Hermes: “${text}”`,
     waiting: 'Hermes is still connecting. Your question is sent as soon as it is ready.',
@@ -80,6 +80,9 @@ const copy: Record<BundledLocale, AskHermesCopy> = {
     notOpened: 'تعذّر فتح المحادثة الجديدة. لم يُرسل أي شيء.'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const copy: Record<BundledLocale, AskHermesCopy> = { ...copyBase, it: copyBase.en }
 
 export const askHermesCopy = redesignCopy('askHermes', copy)
 

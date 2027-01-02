@@ -11,7 +11,7 @@ interface StatusBarCopy {
   reorderInstructions: string
 }
 
-const copy = {
+const copyBase = {
   en: {
     collapse: 'Collapse status bar',
     open: 'Open status bar',
@@ -73,7 +73,10 @@ const copy = {
     reorderInstructions:
       'لنقل هذا العنصر، اضغط على مسافة أو Enter. استخدم مفاتيح الأسهم لنقله، ومسافة أو Enter لإفلاته، أو Escape للإلغاء.'
   }
-} satisfies Record<BundledLocale, StatusBarCopy>
+} satisfies Record<Exclude<BundledLocale, 'it'>, StatusBarCopy>
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const copy = { ...copyBase, it: copyBase.en } satisfies Record<BundledLocale, StatusBarCopy>
 
 export const portalStatusBarCopy = redesignCopy('portalStatusBar', copy)
 

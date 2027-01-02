@@ -13,7 +13,7 @@ interface Copy {
   removeFailed: string
 }
 
-const copy: Record<BundledLocale, Copy> = {
+const copyBase: Record<Exclude<BundledLocale, 'it'>, Copy> = {
   en: {
     title: 'Commands and computer use',
     commands: 'Commands',
@@ -123,5 +123,7 @@ const copy: Record<BundledLocale, Copy> = {
     removeFailed: 'تعذّرت إزالة هذه الأدوات. ربما لا يزال أحد الوكلاء يستخدمها.'
   }
 }
+
+const copy: Record<BundledLocale, Copy> = { ...copyBase, it: copyBase.en }
 
 export const lightToolsCopy = redesignCopy('lightTools', copy)

@@ -25,6 +25,7 @@ from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_err
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import delete_spans, listed_media_tags, media_link_spans, pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.platforms.base_voice_replies import VoiceReplies
 from gateway.restart_phrases import RESTART_PHRASES
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -1715,8 +1716,7 @@ def _lazy_attr(obj: Any, name: str, factory: Callable[[], Any]) -> Any:
 _strip_media_directives = _strip_media_tag_directives
 
 
-
-class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
+class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, VoiceReplies, ABC):
     """Base class for platform adapters: connect/auth, receive, send, handle media."""
 
     # Paths removed after delivery. Deferred transports must retain their own copy.
@@ -1910,11 +1910,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, ABC):
     fatal_error_message = property(lambda self: self._fatal_error_message)
     fatal_error_code = property(lambda self: self._fatal_error_code)
     fatal_error_retryable = property(lambda self: self._fatal_error_retryable)
-
-    def _should_auto_tts_for_chat(self, chat_id: str) -> bool:
-        """Explicit /voice on|tts wins over off, then fall back to voice.auto_tts (#16007)."""
-        return chat_id in self._auto_tts_enabled_chats or (
-            chat_id not in self._auto_tts_disabled_chats and bool(self._auto_tts_default))
 
     def set_fatal_error_handler(self, handler: "Callable[[BasePlatformAdapter], Awaitable[None] | None]") -> None:
         self._fatal_error_handler = handler

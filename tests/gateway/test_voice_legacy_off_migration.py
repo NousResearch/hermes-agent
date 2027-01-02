@@ -19,7 +19,7 @@ from tests.gateway.test_voice_command import _make_event, _make_runner
 def _restart(tmp_path, *, profile=None):
     runner = _make_runner(tmp_path)
     runner._voice_mode = runner._load_voice_modes()
-    adapter = SimpleNamespace(platform=Platform.TELEGRAM, _auto_tts_default=False, _owner_profile=profile,
+    adapter = SimpleNamespace(platform=Platform.TELEGRAM, supports_voice_replies=True, _auto_tts_default=False, _owner_profile=profile,
                               _auto_tts_enabled_chats=set(), _auto_tts_disabled_chats=set())
     with patch("hermes_cli.config.load_config", return_value={"voice": {"auto_tts": True}}):
         runner._sync_voice_mode_state_to_adapter(adapter)
@@ -63,7 +63,7 @@ def test_a_legacy_off_holds_for_every_chat_id_shape(tmp_path, platform, chat_id)
     (tmp_path / "gateway_voice_mode.json").write_text(json.dumps({chat_id: "off"}))
     runner = _make_runner(tmp_path)
     runner._voice_mode = runner._load_voice_modes()
-    adapter = SimpleNamespace(platform=platform, _auto_tts_default=False, _owner_profile=None,
+    adapter = SimpleNamespace(platform=platform, supports_voice_replies=True, _auto_tts_default=False, _owner_profile=None,
                               _auto_tts_enabled_chats=set(), _auto_tts_disabled_chats=set())
     with patch("hermes_cli.config.load_config", return_value={"voice": {"auto_tts": True}}):
         runner._sync_voice_mode_state_to_adapter(adapter)

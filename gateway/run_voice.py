@@ -182,13 +182,14 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             auto_tts_default = False
             auto_tts_mode = "all"
         if hasattr(adapter, "_auto_tts_default"):
-            # A2A never inherits the global speak default. The flag is written by
-            # Desktop "Read replies aloud" / voice.auto_tts and is meant for human
-            # chat surfaces; an agent peer's replies must stay text (its adapter has
-            # no native send_voice, so auto-TTS would synthesize an MP3 and then
-            # fail delivery) — /voice scoped modes never applied to A2A anyway.
-            if platform.value == "a2a":
+            # voice.auto_tts (Desktop "Read replies aloud") is meant for human chat surfaces. An
+            # adapter that cannot deliver audio never inherits it (A2A: an agent peer with no native
+            # send_voice, #90103); a voice-first adapter speaks by default. ``is`` comparisons:
+            # MagicMock test doubles auto-create truthy attributes.
+            if getattr(adapter, "supports_voice_replies", True) is False:
                 adapter._auto_tts_default = False
+            elif getattr(adapter, "speaks_replies_by_default", False) is True:
+                adapter._auto_tts_default = True
             else:
                 adapter._auto_tts_default = auto_tts_default
         if hasattr(adapter, "_auto_tts_mode"):
@@ -561,13 +562,6 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
     def _reply_will_be_spoken(self, source: SessionSource, message_type: object) -> bool:
         """Whether this chat's reply goes out as audio (mode gate of ``_should_send_voice_reply``;
         also read at turn start so the model is told its reply will be heard)."""
-        # A2A is agent-to-agent text. The adapter has no native send_voice, so
-        # global voice.auto_tts (Desktop "Read replies aloud") would synthesize
-        # an MP3 and then fail delivery with "Couldn't deliver the audio
-        # attachment." — the peer sees the failure instead of the text reply the
-        # agent already produced (#90103). Keep /voice scoped to human platforms.
-        if getattr(source.platform, "value", None) == "a2a":
-            return False
         # A local session's speech plays in its own client: LocalSessionAdapter has no audio delivery,
         # so an owner-side synthesis would be a paid provider call nobody hears.
         if source.platform == Platform.LOCAL:
@@ -582,6 +576,11 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         is_voice_input = str(getattr(message_type, "value", message_type) or "").lower() == "voice"
         # The runner's authz mixin provides it (every GatewayRunner composes both mixins).
         adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]
+        # An adapter that cannot deliver audio keeps replies text even under /voice or voice.auto_tts:
+        # A2A's synthesized MP3 failed delivery and the peer saw "Couldn't deliver the audio
+        # attachment." instead of the text reply the agent already produced (#90103).
+        if getattr(adapter, "supports_voice_replies", True) is False:
+            return False
         adapter_auto_tts = False
         adapter_auto_tts_mode = "all"
         with suppress(Exception):  # adapters without the probe read as False

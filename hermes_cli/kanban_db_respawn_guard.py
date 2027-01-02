@@ -13,16 +13,23 @@ the old fixed cooldown:
 
 * the provider's own reset instant, when the failed run recorded one, is honoured;
 * otherwise the hold doubles per consecutive quota-wall run up to a ceiling.
+
+The ready-lane ``active_pr`` hold looks up each linked GitHub PR as the
+assignee profile, caches that answer per profile, and spends a bounded
+amount of time on lookups in one dispatch pass. A merged or closed PR
+releases the hold; an unknown state keeps it.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import math
 import re
 import sqlite3
+import subprocess
 import time
 from typing import Any
 from typing import Iterator
@@ -100,6 +107,37 @@ _RESPAWN_GUARD_PR_URL_RE = re.compile(
     r"https?://github\.com/[^/\s]+/[^/\s]+/pull/\d+",
     re.IGNORECASE,
 )
+
+# Owner/repo/number of a PR URL, for the state lookup. Same shape as
+# ``_RESPAWN_GUARD_PR_URL_RE`` but with the parts captured.
+_RESPAWN_GUARD_PR_PARTS_RE = re.compile(
+    r"https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)",
+    re.IGNORECASE,
+)
+
+# ``gh pr view`` budget. A dispatcher tick must never hang on GitHub: each
+# lookup is a short probe, and the pass as a whole is capped so one slow
+# GitHub cannot delay the rest of the ready lane. Anything slower, or left
+# unverified when the pass budget is gone, is "unknown" (fail closed).
+_RESPAWN_GUARD_PR_LOOKUP_TIMEOUT = 5  # seconds, one PR
+_RESPAWN_GUARD_PR_PASS_BUDGET = 5  # seconds, all lookups in one dispatch pass
+
+# How long a PR's state is trusted. One minute keeps a merge that lands mid-tick
+# from pinning the card until the 24h comment window elapses, while a busy board
+# still issues at most one ``gh`` call per profile and PR per minute.
+_RESPAWN_GUARD_PR_STATE_TTL = 60  # seconds
+
+# (profile scope, owner, repo, number) -> (monotonic stamp, state or None).
+# Process-local: a dispatcher restart just re-probes. ``None`` means the lookup
+# failed and is cached too, so an unauthenticated/missing ``gh`` is not retried
+# on every tick. The profile scope keeps one agent's answer from deciding
+# another agent's guard.
+_respawn_guard_pr_state_cache: dict[tuple[str, str, str, int], tuple[float, Optional[str]]] = {}
+
+# Monotonic deadline for the current dispatch pass's PR lookups, or None when
+# no pass is open. A direct ``check_respawn_guard`` call outside a pass uses
+# the per-lookup timeout and does not leave a deadline behind.
+_pr_lookup_pass_deadline: Optional[float] = None
 
 
 def _iso_utc(epoch: float) -> str:
@@ -492,6 +530,165 @@ def rate_limit_hold(
     return "rate_limit_cooldown" if (now - ended_at) < hold else None
 
 
+def begin_respawn_guard_pr_lookup_pass(budget: Optional[float] = None) -> None:
+    """Open a fresh PR-lookup time budget for one dispatch pass."""
+    global _pr_lookup_pass_deadline
+    seconds = _RESPAWN_GUARD_PR_PASS_BUDGET if budget is None else float(budget)
+    _pr_lookup_pass_deadline = time.monotonic() + max(0.0, seconds)
+
+
+def end_respawn_guard_pr_lookup_pass() -> None:
+    """Close the current pass so a later direct guard check is not bound by it."""
+    global _pr_lookup_pass_deadline
+    _pr_lookup_pass_deadline = None
+
+
+@contextlib.contextmanager
+def respawn_guard_pr_lookup_pass(budget: Optional[float] = None) -> Iterator[None]:
+    """Hold one PR-lookup budget for the duration of a dispatch pass."""
+    begin_respawn_guard_pr_lookup_pass(budget)
+    try:
+        yield
+    finally:
+        end_respawn_guard_pr_lookup_pass()
+
+
+def _pr_lookup_timeout() -> Optional[float]:
+    """Seconds left for the next lookup, or None when this pass is out of budget.
+
+    Outside a dispatch pass the caller gets the per-lookup timeout. The pass
+    budget is opened and closed by the dispatcher, so a direct guard check
+    cannot leave an expired deadline that would pin later cards.
+    """
+    if _pr_lookup_pass_deadline is None:
+        return float(_RESPAWN_GUARD_PR_LOOKUP_TIMEOUT)
+    remaining = _pr_lookup_pass_deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    return min(float(_RESPAWN_GUARD_PR_LOOKUP_TIMEOUT), remaining)
+
+
+def _pr_lookup_profile(assignee: Optional[str]) -> Optional[tuple[Optional[str], str]]:
+    """``(profile_home, cache_scope)`` for the card's GitHub login, or None.
+
+    Assigned cards use the same profile resolution as PR acceptance. An
+    assignee whose profile cannot be resolved is unknown — never a silent
+    fall-through to the ambient login. Unassigned cards keep the ambient
+    login, matching acceptance.
+    """
+    if not assignee:
+        return None, "ambient"
+    from hermes_cli.kanban_pr_acceptance import _GateAuthError, _assignee_profile_home
+    try:
+        home = _assignee_profile_home(assignee)
+    except _GateAuthError:
+        return None
+    if not home:
+        return None, "ambient"
+    return home, home
+
+
+def _lookup_pr_state(
+    owner: str, repo: str, number: int, *,
+    profile_home: Optional[str] = None,
+    timeout: Optional[float] = None,
+) -> Optional[str]:
+    """Ask ``gh`` whether one GitHub PR is ``OPEN``, ``MERGED`` or ``CLOSED``.
+
+    Returns ``None`` when the state cannot be established (``gh`` missing, not
+    authenticated, repo not visible, timeout, malformed output). Callers treat
+    ``None`` as still-active: losing the lookup must not open the duplicate-PR
+    door, so the guard stays closed exactly as it did before the lookup existed.
+    ``profile_home`` selects that profile's GitHub credentials via the same
+    ``_gh_env`` helper PR acceptance uses.
+    """
+    from hermes_cli.kanban_pr_acceptance import _gh_env
+
+    limit = _RESPAWN_GUARD_PR_LOOKUP_TIMEOUT if timeout is None else timeout
+    if limit <= 0:
+        return None
+    try:
+        proc = subprocess.run(
+            ["gh", "pr", "view", str(number), "--repo", f"{owner}/{repo}",
+             "--json", "state,mergedAt"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,  # never let an auth prompt eat the dispatcher's stdin
+            text=True, encoding="utf-8", errors="replace",
+            timeout=limit,
+            check=False,
+            env=_gh_env(profile_home),
+        )
+    except (OSError, subprocess.SubprocessError, TimeoutError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout or "")
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("mergedAt"):
+        # AUTHORITATIVE: a merged PR reports state MERGED, but mergedAt is the
+        # proof and survives any future state spelling.
+        return "MERGED"
+    state = data.get("state")
+    if isinstance(state, str) and state.upper() in ("OPEN", "MERGED", "CLOSED"):
+        return state.upper()
+    return None
+
+
+def _pr_state(owner: str, repo: str, number: int, *, assignee: Optional[str]) -> Optional[str]:
+    """``_lookup_pr_state`` with a per-profile cache (failures included).
+
+    A pass that has spent its lookup budget returns unknown without caching,
+    so the next tick can try again. An unresolved assignee is unknown and is
+    not cached under another profile's key.
+    """
+    resolved = _pr_lookup_profile(assignee)
+    if resolved is None:
+        return None
+    profile_home, scope = resolved
+    key = (scope, owner.lower(), repo.lower(), int(number))
+    now = time.monotonic()
+    cached = _respawn_guard_pr_state_cache.get(key)
+    if cached is not None and (now - cached[0]) < _RESPAWN_GUARD_PR_STATE_TTL:
+        return cached[1]
+    timeout = _pr_lookup_timeout()
+    if timeout is None:
+        return None
+    state = _lookup_pr_state(
+        owner, repo, number, profile_home=profile_home, timeout=timeout,
+    )
+    if len(_respawn_guard_pr_state_cache) >= 1024:
+        _respawn_guard_pr_state_cache.clear()
+    _respawn_guard_pr_state_cache[key] = (time.monotonic(), state)
+    return state
+
+
+def _comment_pr_is_active(body: str, *, assignee: Optional[str]) -> bool:
+    """True when ``body`` carries a PR URL that still blocks a re-spawn.
+
+    A merged or closed PR no longer represents duplicate work. Only an OPEN
+    PR, or a PR whose state could not be read, counts as active. Comments
+    without a PR URL are unaffected.
+    """
+    text = body or ""
+    if not _RESPAWN_GUARD_PR_URL_RE.search(text):
+        return False
+    saw_url = False
+    for match in _RESPAWN_GUARD_PR_PARTS_RE.finditer(text):
+        saw_url = True
+        if _pr_state(match.group(1), match.group(2), int(match.group(3)), assignee=assignee) not in (
+            "MERGED", "CLOSED",
+        ):
+            return True
+    # The broad pattern matched but the parsing pattern did not: never lift a
+    # guard on a comment we could not interpret.
+    return not saw_url
+
+
 def check_respawn_guard(
     conn: sqlite3.Connection, task_id: str, *, lane: str = "ready",
     board: Optional[str] = None,
@@ -512,14 +709,15 @@ def check_respawn_guard(
     stamp is the operator's "retry"; the breaker still trips eventually), then
     for the ready lane only ``"recent_success"`` (completed run within the window, unless
     a re-queue event arrived after it — a deliberate re-run) and ``"active_pr"``
-    (PR URL in a recent comment; re-spawning risks a duplicate PR — unless a
-    handoff event followed the comment: the named profile must work on that
-    PR). The review lane skips the last two: they are the *inputs* to a review
+    (an OPEN-or-unverifiable PR URL in a recent comment; re-spawning risks a
+    duplicate PR — unless a handoff event followed the comment: the named
+    profile must work on that PR). A merged or closed PR releases the hold.
+    The review lane skips the last two: they are the *inputs* to a review
     handoff. Stale / dead claim locks are NOT a guard reason — the reclaim
     passes own those.
     """
     row = conn.execute(
-        "SELECT last_failure_error FROM tasks WHERE id = ?",
+        "SELECT last_failure_error, assignee FROM tasks WHERE id = ?",
         (task_id,),
     ).fetchone()
     if row is None:
@@ -589,14 +787,20 @@ def check_respawn_guard(
         return "recent_success"
 
     # 4. GitHub PR URL in a recent comment — prior worker already opened a PR.
-    #    Exception: a handoff AFTER the newest PR comment (operator reassign,
-    #    reviewer changes_requested, review reopen) names the profile that must
-    #    now work on THAT PR — a closer or the implementer finishing it, not a
-    #    duplicate implementation (#111910). A crash/reclaim is not a handoff,
-    #    so the worker that opened the PR is still not re-spawned against it.
+    #    Only an OPEN PR is duplicate work: a merged/closed PR is finished, and
+    #    holding the card for it strands the parent/child drain. The lookup
+    #    runs as the assignee's own GitHub login and shares one time budget
+    #    across the dispatch pass; an unknown answer keeps the hold.
+    #    Exception: a handoff AFTER the newest active PR comment (operator
+    #    reassign, reviewer changes_requested, review reopen) names the profile
+    #    that must now work on THAT PR — a closer or the implementer finishing
+    #    it, not a duplicate implementation (#111910). A crash/reclaim is not a
+    #    handoff, so the worker that opened the PR is still not re-spawned
+    #    against it.
+    assignee = row["assignee"]
     pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
                                           cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
-                if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
+                if _comment_pr_is_active(_kb._lossy_text(c["body"]) or "", assignee=assignee)]
     if pr_times:
         # Strictly after: a same-second tie stays guarded (fail closed).
         if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(

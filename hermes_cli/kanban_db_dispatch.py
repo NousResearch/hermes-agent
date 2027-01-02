@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, TYPE_CHECKING
 
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
-from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_log
+from hermes_cli.kanban_worker_log import _positive_int, open_task_worker_log as _open_worker_log
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Task
@@ -2166,81 +2166,74 @@ def _dispatch_once_locked(
     if not may_spawn:
         return result
 
-    ready_rows = _lane_rows(conn, "ready")
-    # Review rows are enumerated up front so the budget split can see whether
-    # review work exists at all.
-    review_rows = _lane_rows(conn, "review") if review_dispatch_enabled() else []
-    # Per-profile cap. Deferred tasks go to skipped_per_profile_capped, not
-    # skipped_unassigned — "busy, retry later" differs from "needs routing".
-    # Resolved BEFORE the review reservation so the reservation can see which
-    # review rows the lane loop would refuse this tick.
-    per_profile_cap = max_in_progress_per_profile if (
-        # Per-profile concurrency cap (#21582): when set, track how many workers each assignee already has
-        # in flight, and refuse to spawn when this would push that assignee past the cap. Prevents fan-out
-        # workloads from melting a single profile's local model / API quota / browser pool while leaving
-        # other profiles idle.
-        isinstance(max_in_progress_per_profile, int)
-        and max_in_progress_per_profile > 0
-    ) else None
-    per_profile_running: dict[str, int] = {}
-    if per_profile_cap is not None:
-        for prow in conn.execute(
-            "SELECT assignee, COUNT(*) AS n FROM tasks "
-            "WHERE status = 'running' AND assignee IS NOT NULL "
-            "GROUP BY assignee"
-        ):
-            per_profile_running[prow["assignee"]] = int(prow["n"])
-    lane_kwargs: dict[str, Any] = dict(
-        dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
-        failure_limit=failure_limit, spawn_fn=spawn_fn,
-        per_profile_cap=per_profile_cap, per_profile_running=per_profile_running, preview_dirs=set(),
-    )
-    default_assignee = _resolve_default_assignee(default_assignee)
-    spawned = 0
-    # One startable review goes first, and so does any whose directory a ready card is after: a
-    # sustained ready backlog would otherwise take the whole budget, or that directory, every tick.
-    ready_dirs = {_kbw.stored_dir(conn, row["id"]) for row in ready_rows} - {None} if review_rows else set()
-    tried: set[str] = set()
-    for row in _spawnable_reviews(conn, review_rows, board=board, per_profile_cap=per_profile_cap,
-                                  per_profile_running=per_profile_running):
-        if spawn_budget is not None and spawned >= spawn_budget:
-            break
-        if not tried or _kbw.stored_dir(conn, row["id"]) in ready_dirs:
-            tried.add(row["id"])
-            spawned += _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs)
-    for row in ready_rows:
-        if spawn_budget is not None and spawned >= spawn_budget:
-            break
-        row_assignee = row["assignee"]
-        if not row_assignee:
-            row_assignee = _kbda.fill_default_assignee(conn, row["id"], default_assignee, result, dry_run=dry_run)
+    with respawn_guard_pr_lookup_pass():
+        ready_rows = _lane_rows(conn, "ready")
+        # Review rows are enumerated up front so the budget split can see whether
+        # review work exists at all.
+        review_rows = _lane_rows(conn, "review") if review_dispatch_enabled() else []
+        # Per-profile cap. Deferred tasks go to skipped_per_profile_capped, not
+        # skipped_unassigned — "busy, retry later" differs from "needs routing".
+        # Resolved BEFORE the review reservation so the reservation can see which
+        # review rows the lane loop would refuse this tick.
+        per_profile_cap = max_in_progress_per_profile if (
+            # Per-profile concurrency cap (#21582): when set, track how many workers each assignee already has
+            # in flight, and refuse to spawn when this would push that assignee past the cap. Prevents fan-out
+            # workloads from melting a single profile's local model / API quota / browser pool while leaving
+            # other profiles idle.
+            isinstance(max_in_progress_per_profile, int)
+            and max_in_progress_per_profile > 0
+        ) else None
+        per_profile_running: dict[str, int] = {}
+        if per_profile_cap is not None:
+            for prow in conn.execute(
+                "SELECT assignee, COUNT(*) AS n FROM tasks "
+                "WHERE status = 'running' AND assignee IS NOT NULL "
+                "GROUP BY assignee"
+            ):
+                per_profile_running[prow["assignee"]] = int(prow["n"])
+        lane_kwargs: dict[str, Any] = dict(
+            dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
+            failure_limit=failure_limit, spawn_fn=spawn_fn,
+            per_profile_cap=per_profile_cap, per_profile_running=per_profile_running, preview_dirs=set(),
+        )
+        default_assignee = _resolve_default_assignee(default_assignee)
+        spawned = 0
+        # One startable review goes first, and so does any whose directory a ready card is after: a
+        # sustained ready backlog would otherwise take the whole budget, or that directory, every tick.
+        ready_dirs = {_kbw.stored_dir(conn, row["id"]) for row in ready_rows} - {None} if review_rows else set()
+        tried: set[str] = set()
+        for row in _spawnable_reviews(conn, review_rows, board=board, per_profile_cap=per_profile_cap,
+                                      per_profile_running=per_profile_running):
+            if spawn_budget is not None and spawned >= spawn_budget:
+                break
+            if not tried or _kbw.stored_dir(conn, row["id"]) in ready_dirs:
+                tried.add(row["id"])
+                spawned += _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs)
+        for row in ready_rows:
+            if spawn_budget is not None and spawned >= spawn_budget:
+                break
+            row_assignee = row["assignee"]
             if not row_assignee:
+                row_assignee = _kbda.fill_default_assignee(conn, row["id"], default_assignee, result, dry_run=dry_run)
+                if not row_assignee:
+                    continue
+            if _dispatch_lane_task(conn, row, row_assignee, result, lane="ready", **lane_kwargs):
+                spawned += 1
+
+        # A review agent (sdlc-review) approves (→ done) or requests changes
+        # (→ ready/todo). Review spawns share max_spawn with ready tasks. The loop
+        # checks the same shared ``spawn_budget``: the reviews above already count.
+        for row in review_rows:
+            if spawn_budget is not None and spawned >= spawn_budget:
+                break
+            if row["id"] in tried:
                 continue
-        if _dispatch_lane_task(conn, row, row_assignee, result, lane="ready", **lane_kwargs):
-            spawned += 1
-
-    # A review agent (sdlc-review) approves (→ done) or requests changes
-    # (→ ready/todo). Review spawns share max_spawn with ready tasks. The loop
-    # checks the same shared ``spawn_budget``: the reviews above already count.
-    for row in review_rows:
-        if spawn_budget is not None and spawned >= spawn_budget:
-            break
-        if row["id"] in tried:
-            continue
-        if not row["assignee"]:
-            result.skipped_unassigned.append(row["id"])
-            continue
-        if _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs):
-            spawned += 1
-    return result
-
-
-def _positive_int(value: Any, default: int, *, minimum: int = 1) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return default
-    return parsed if parsed >= minimum else default
+            if not row["assignee"]:
+                result.skipped_unassigned.append(row["id"])
+                continue
+            if _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs):
+                spawned += 1
+        return result
 
 
 def _module_hermes_argv() -> list[str]:
@@ -2705,4 +2698,6 @@ from hermes_cli import kanban_db_workspace as _kbw
 # Sibling import is last too: ``kanban_db_respawn_guard`` defers its own
 # ``_kb`` import, so this binds even while ``kanban_db`` is mid-import, and it
 # keeps ``kanban_db_dispatch.check_respawn_guard`` patchable for tests.
-from hermes_cli.kanban_db_respawn_guard import _record_rate_limit_reset, check_respawn_guard
+from hermes_cli.kanban_db_respawn_guard import (
+    _record_rate_limit_reset, check_respawn_guard, respawn_guard_pr_lookup_pass,
+)

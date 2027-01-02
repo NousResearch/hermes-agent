@@ -154,6 +154,9 @@ zero outside a kanban task (footprint ladder rung 3).
   key alone.
 - **Dispatcher:** loop (default 60s) that reclaims stale claims, promotes ready tasks, atomically
   claims, and spawns `hermes_cli.kanban_worker_client`, which submits the task to the assignee's gateway.
+  The ready-lane `active_pr` hold lives in `hermes_cli/kanban_db_respawn_guard.py`: a comment PR URL
+  is checked with the assignee profile's own `gh` login, cached per profile, and bounded by a
+  per-pass lookup budget. Merged or closed releases the hold; an unknown state keeps it.
   Runs **inside the gateway** (`kanban.dispatch_in_gateway: true`); the standalone systemd unit is
   deprecated. Manual entry points pass `kanban_db_dispatch.resolve_dispatch_caps()`: `dispatch_once`
   reads a missing cap as uncapped, and `max_spawn: 0` is a pause.

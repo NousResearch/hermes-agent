@@ -6,7 +6,7 @@ import contextlib
 import os
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 DEFAULT_LOG_ROTATE_BYTES = 2 * 1024 * 1024   # 2 MiB
 DEFAULT_LOG_BACKUP_COUNT = 1
@@ -15,6 +15,14 @@ DEFAULT_LOG_BACKUP_COUNT = 1
 # consumed once by ``_spawn_one`` so the respawn guard reads only the current attempt's slice.
 _SPAWN_LOG_OFFSETS_LOCK = threading.Lock()
 _SPAWN_LOG_OFFSETS: dict[tuple[str, str], int] = {}
+
+
+def _positive_int(value: Any, default: int, *, minimum: int = 1) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= minimum else default
 
 
 def worker_log_rotation_config(kanban_cfg: Optional[dict] = None) -> tuple[int, int]:
@@ -30,7 +38,6 @@ def worker_log_rotation_config(kanban_cfg: Optional[dict] = None) -> tuple[int, 
         except Exception:
             kanban_cfg = {}
     kanban_cfg = kanban_cfg or {}
-    from hermes_cli.kanban_db_dispatch import _positive_int
     max_bytes = _positive_int(kanban_cfg.get("worker_log_rotate_bytes"), DEFAULT_LOG_ROTATE_BYTES, minimum=1)
     backup_count = _positive_int(kanban_cfg.get("worker_log_backup_count"), DEFAULT_LOG_BACKUP_COUNT, minimum=0)
     return max_bytes, backup_count
@@ -51,7 +58,6 @@ def rotate_worker_log(
     try:
         if not log_path.exists() or log_path.stat().st_size <= max_bytes:
             return
-        from hermes_cli.kanban_db_dispatch import _positive_int
         backup_count = _positive_int(backup_count, DEFAULT_LOG_BACKUP_COUNT, minimum=0)
         if backup_count == 0:
             log_path.unlink()

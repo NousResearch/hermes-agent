@@ -11,6 +11,7 @@ These tests cover the two review models that must coexist:
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import time
 from pathlib import Path
 
@@ -19,6 +20,7 @@ import pytest
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_respawn_guard as guard
 from hermes_cli import kanban_diagnostics as kd
 
 
@@ -29,6 +31,18 @@ def conn(tmp_path: Path):
         yield db
     finally:
         db.close()
+
+
+@pytest.fixture(autouse=True)
+def _pin_pr_state_open(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Time-window tests around a PR comment must not shell out to ``gh``:
+    pin the lookup to OPEN, which is the state they were written against."""
+    guard._respawn_guard_pr_state_cache.clear()
+    guard.end_respawn_guard_pr_lookup_pass()
+    monkeypatch.setattr(guard, "_lookup_pr_state", lambda *args, **kwargs: "OPEN")
+    yield
+    guard._respawn_guard_pr_state_cache.clear()
+    guard.end_respawn_guard_pr_lookup_pass()
 
 
 def _event(events, kind: str):

@@ -207,3 +207,99 @@ def test_profiles_without_model_listing_never_hit_the_network():
         for profile in flagged:
             assert profile.fetch_models(api_key="k", base_url=profile.base_url) is None, profile.name
     opener.assert_not_called()
+
+
+class _EncodingHandler(BaseHTTPRequestHandler):
+    """Serves raw bytes with a configurable Content-Encoding header and records Accept-Encoding."""
+
+    raw_body = b""
+    content_encoding: str | None = None
+    seen_accept_encoding: str | None = None
+
+    def do_GET(self):
+        type(self).seen_accept_encoding = self.headers.get("Accept-Encoding")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        if type(self).content_encoding is not None:
+            self.send_header("Content-Encoding", type(self).content_encoding)
+        self.end_headers()
+        self.wfile.write(type(self).raw_body)
+
+    def log_message(self, format, *args):
+        pass
+
+
+def _fetch_over_loopback(
+    profile: ProviderProfile, raw: bytes, encoding: str | None
+) -> tuple[list[str] | None, str | None]:
+    _EncodingHandler.raw_body = raw
+    _EncodingHandler.content_encoding = encoding
+    _EncodingHandler.seen_accept_encoding = None
+    server = HTTPServer(("127.0.0.1", 0), _EncodingHandler)
+    port = server.server_address[1]
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        out = profile.fetch_models(api_key="sk-kimi-test", base_url=f"http://127.0.0.1:{port}/v1")
+        return out, _EncodingHandler.seen_accept_encoding
+    finally:
+        server.shutdown()
+
+
+class TestFetchModelsContentEncoding:
+    """urllib catalog probes must decode compressed bodies when profiles send Accept-Encoding."""
+
+    def test_kimi_profile_gzip_reply_decodes_over_loopback(self):
+        import gzip
+
+        profile = ProviderProfile(
+            name="kimi-like",
+            base_url="https://api.kimi.com/coding",
+            default_headers={"Accept-Encoding": "gzip"},
+        )
+        raw = gzip.compress(
+            json.dumps({"data": [{"id": "live-only-model"}, {"id": "k3.2-flash"}]}).encode("utf-8")
+        )
+        out, sent_ae = _fetch_over_loopback(profile, raw, "gzip")
+        assert "gzip" in (sent_ae or "").lower()
+        assert out == ["live-only-model", "k3.2-flash"]
+
+    def test_kimi_coding_profile_gzip_reply_decodes_over_loopback(self):
+        import gzip
+
+        from providers import get_provider_profile
+
+        profile = get_provider_profile("kimi-coding")
+        raw = gzip.compress(json.dumps({"data": [{"id": "k3.2-flash"}]}).encode("utf-8"))
+        out, sent_ae = _fetch_over_loopback(profile, raw, "gzip")
+        assert "gzip" in (sent_ae or "").lower()
+        assert out == ["k3.2-flash"]
+
+    def test_deflate_reply_decodes(self):
+        import zlib
+
+        profile = ProviderProfile(
+            name="deflate-test",
+            base_url="https://example.invalid/v1",
+            default_headers={"Accept-Encoding": "gzip, deflate"},
+        )
+        raw = zlib.compress(json.dumps({"data": [{"id": "deflate-model"}]}).encode("utf-8"))
+        out, _ = _fetch_over_loopback(profile, raw, "deflate")
+        assert out == ["deflate-model"]
+
+    def test_gzip_magic_decodes_even_without_content_encoding_header(self):
+        import gzip
+
+        profile = ProviderProfile(name="magic-test", base_url="https://example.invalid/v1")
+        raw = gzip.compress(json.dumps({"data": [{"id": "magic-model"}]}).encode("utf-8"))
+        out, _ = _fetch_over_loopback(profile, raw, None)
+        assert out == ["magic-model"]
+
+    def test_plain_json_mislabelled_gzip_still_parses(self):
+        profile = ProviderProfile(name="mislabel-test", base_url="https://example.invalid/v1")
+        out, _ = _fetch_over_loopback(profile, b'{"data":[{"id":"plain-model"}]}', "gzip")
+        assert out == ["plain-model"]
+
+    def test_malformed_gzip_returns_none(self):
+        profile = ProviderProfile(name="corrupt-test", base_url="https://example.invalid/v1")
+        out, _ = _fetch_over_loopback(profile, b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03corrupt", "gzip")
+        assert out is None

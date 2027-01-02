@@ -705,12 +705,12 @@ def _via_adapter_route(p, pc, cid, chunk, media, tid, fd, **facts):
     return _send_via_adapter(p, pc, cid, chunk, thread_id=tid, media_files=media, force_document=fd, **facts)
 
 
-# Native-media chunked routes for built-in platforms; media rides on the final chunk, non-final
+# Native-media chunked routes; media rides on the final chunk, non-final
 # chunks get the sentinel. platform -> (media required, sentinel, sender(platform, pconfig,
 # chat_id, chunk, media, thread_id, force_document, **notify, job_id and session_id)). Matrix: ALL sends
 # use the native adapter (E2EE text). Slack text: live adapter (multi-workspace, ignored_channels gates) else the plugin's
 # standalone sender. A plugin whose media needs the running gateway declares
-# ``StandaloneSendPolicy.media_via_adapter`` (WeCom). Names resolve at call time so tests can
+# ``StandaloneSendPolicy.media_via_adapter`` (WeCom, Google Chat). Names resolve at call time so tests can
 # monkeypatch the senders.
 _CHUNKED_ROUTES = {
     "matrix": (False, [], lambda p, pc, cid, chunk, media, tid, fd, **_facts: _send_matrix_via_adapter(

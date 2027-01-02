@@ -30,6 +30,7 @@ from agent.secret_scope import is_multiplex_active
 from gateway.platforms._shared import (
     get_scoped_secret as _get_scoped_secret, seed_extra_from_env as _seed_extra_from_env, send_error
 )
+from gateway.platforms.send_targets import StandaloneSendPolicy
 
 from .attachment_notes import undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
@@ -985,12 +986,12 @@ class GoogleChatAdapter(GoogleChatInboundMixin, BasePlatformAdapter):
             text = (event.text or "").strip()
             # The intercept skips the runner's allowlist, so it serves only a sender that check
             # accepts; anyone else goes to handle_message and gets the runner's deny/pairing path.
-            # The sender email (user_id_alt) is the per-user OAuth token key.
+            # The sender email (user_id) is the per-user OAuth token key.
             if text.startswith("/setup-files") and event.source is not None and self._is_sender_authorized(
                 event.source.user_id, event.source.chat_type, event.source.chat_id,
             ) is True and await self._handle_setup_files_command(
                 chat_id=event.source.chat_id, thread_id=event.source.thread_id, raw_text=text,
-                sender_email=event.source.user_id_alt or None,
+                sender_email=_sender_token_key(msg) or None,
             ):
                 return
             await self.handle_message(event)
@@ -1888,7 +1889,12 @@ async def _standalone_send(
 ) -> dict[str, Any]:
     """POST one Chat message via REST without the SDK (``send_message_tool`` when the
     gateway runner is not in-process, e.g. ``hermes cron``). Needs SA credentials and a
-    validated space name; ``media_files`` / ``force_document`` are signature parity only."""
+    validated space name. Attachments ride the live adapter only: a standalone send that
+    carries ``media_files`` fails closed instead of silently dropping them."""
+    if media_files:
+        return _standalone_error(
+            "native attachments require the live gateway adapter; the standalone sender is text only. "
+            "Start the gateway with Google Chat connected, or resend without MEDIA")
     if not chat_id:
         return _standalone_error("chat_id (space resource) is required")
     if not _GCHAT_CHAT_ID_RE.match(chat_id):
@@ -1960,6 +1966,9 @@ def register(ctx) -> None:
         env_enablement_fn=_env_enablement,
         cron_deliver_env_var="GOOGLE_CHAT_HOME_CHANNEL",
         standalone_sender_fn=_standalone_send,
+        # Native attachments need the bot's live gateway adapter (media.upload rejects the SA);
+        # text-only sends still fall back to the standalone sender when the gateway is absent.
+        standalone_send=StandaloneSendPolicy(label="Google Chat", media_via_adapter=True),
         allowed_users_env="GOOGLE_CHAT_ALLOWED_USERS",
         allow_all_env="GOOGLE_CHAT_ALLOW_ALL_USERS",
         # Chat caps text at 4096; margin for typing-marker patches and edit overhead.

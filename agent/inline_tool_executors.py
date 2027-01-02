@@ -545,8 +545,7 @@ def _context_engine_executor(name: str) -> InlineToolExecutor:
 
 def _memory_provider_executor(name: str) -> InlineToolExecutor:
     # Memory-provider tools (hindsight_retain, honcho_search, ...) are not in the registry.
-    return lambda agent, args, ctx: agent._memory_manager.handle_tool_call(
-        name, args, caller_gsk=(getattr(agent, "_gateway_session_key", "") or ""))
+    return lambda agent, args, ctx: dispatch_memory_provider_tool(agent, name, args)
 
 
 _ROUTE_EXECUTORS: dict[ToolRoute, Callable[[str], InlineToolExecutor]] = {
@@ -564,14 +563,43 @@ def resolve_tool_executor(agent: Any, function_name: str) -> tuple[ToolRoute, Op
     return route, (make(function_name) if make is not None else None)
 
 
-def is_memory_provider_tool(agent, function_name: str) -> bool:
-    """Claim fact: the agent's memory provider serves ``function_name`` (read by :func:`tool_route`).
-    Only names in the agent's published claim set count; an agent without one claims nothing."""
+def _agent_owns_memory_provider_tool(agent: Any, function_name: str) -> bool:
     memory_manager = getattr(agent, "_memory_manager", None)
     claimed = getattr(agent, "_memory_provider_tool_names", None)
     if not memory_manager or not isinstance(claimed, (set, frozenset)):
         return False
-    return function_name in claimed and memory_manager.has_tool(function_name)
+    has_tool = getattr(memory_manager, "has_tool", None)
+    return callable(has_tool) and function_name in claimed and has_tool(function_name) is True
+
+
+def _borrowed_memory_provider_handler(agent: Any, function_name: str) -> Optional[Callable[[dict[str, Any]], Any]]:
+    handlers = getattr(agent, "_borrowed_memory_provider_tools", None)
+    if not isinstance(handlers, dict):
+        return None
+    handler = handlers.get(function_name)
+    return handler if callable(handler) else None
+
+
+def is_memory_provider_tool(agent, function_name: str) -> bool:
+    """Claim fact: the agent's memory provider (or a fork's borrowed handler) serves ``function_name``
+    (read by :func:`tool_route`). Only names in the agent's published claim set or its borrowed
+    handler table count; an agent with neither claims nothing."""
+    return _agent_owns_memory_provider_tool(agent, function_name) or (
+        _borrowed_memory_provider_handler(agent, function_name) is not None
+    )
+
+
+def dispatch_memory_provider_tool(agent, function_name: str, args: dict[str, Any]) -> Any:
+    """Dispatch a memory-provider tool call via the agent's manager or a fork's borrowed handler."""
+    if _agent_owns_memory_provider_tool(agent, function_name):
+        return agent._memory_manager.handle_tool_call(
+            function_name,
+            args,
+            caller_gsk=(getattr(agent, "_gateway_session_key", "") or ""),
+        )
+    if (handler := _borrowed_memory_provider_handler(agent, function_name)) is not None:
+        return handler(args)
+    raise RuntimeError(f"No memory provider handles tool '{function_name}'")
 
 
 def is_context_engine_tool(agent, function_name: str) -> bool:

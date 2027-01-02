@@ -2,6 +2,7 @@
   "title": "mcp",
   "pages": [
     "mcp-fastmcp",
+    "mcp-jmunch",
     "mcp-mcp-oauth-remote-gateway",
     "mcp-mcporter"
   ]

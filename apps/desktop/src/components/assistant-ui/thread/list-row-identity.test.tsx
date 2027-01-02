@@ -57,13 +57,21 @@ function storedTurns(pageOffset: number, turns = 4): ThreadMessage[] {
   }).flat()
 }
 
-function Harness({ isRunning = false, messages }: { isRunning?: boolean; messages: ThreadMessage[] }) {
+function Harness({
+  isRunning = false,
+  messages,
+  sessionKey = 's1'
+}: {
+  isRunning?: boolean
+  messages: ThreadMessage[]
+  sessionKey?: string
+}) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning, messages, onNew: async () => {} })
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <TranscriptWindowProvider value={{ olderAvailable: false, expandWindow: () => {} }}>
-        <Thread sessionId="s1" sessionKey="s1" />
+        <Thread sessionId="s1" sessionKey={sessionKey} />
       </TranscriptWindowProvider>
     </AssistantRuntimeProvider>
   )
@@ -422,6 +430,47 @@ describe('transcript row identity', () => {
     expect(reasoningShown(second.container)).toBe(false)
     second.unmount()
     $activeSessionId.set(null)
+  })
+
+  it('rebuilds every row when one mounted Thread switches sessionKey to a session with the same row numbers', async () => {
+    // Row ids are per profile database: both sessions can hold rows 13/14. A
+    // fresh ledger that still derives the same `row:13` fallback key hands the
+    // previous session's row to React as the same element.
+    const settle = async () =>
+      act(async () => {
+        await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+      })
+
+    const sessionTurn = (suffix: string): ThreadMessage[] => [
+      {
+        id: `1796608018.44-0-user-${suffix}`,
+        role: 'user',
+        content: [{ type: 'text', text: `prompt ${suffix}` }],
+        attachments: [],
+        createdAt,
+        metadata: { custom: { rowId: 13 } }
+      } as ThreadMessage,
+      {
+        id: `1796608030.58-1-assistant-${suffix}`,
+        role: 'assistant',
+        content: [{ type: 'text', text: `reply ${suffix}`, sourceRowId: 14 }],
+        status: { type: 'complete', reason: 'stop' },
+        createdAt,
+        metadata: assistantMeta({ rowId: 14 })
+      } as unknown as ThreadMessage
+    ]
+
+    const { container, rerender } = render(<Harness messages={sessionTurn('a')} sessionKey="session-a" />)
+    await settle()
+    const before = turnRows(container)
+    expect(before.length).toBeGreaterThan(0)
+
+    rerender(<Harness messages={sessionTurn('b')} sessionKey="session-b" />)
+    await settle()
+    const after = turnRows(container)
+
+    expect(after).toHaveLength(before.length)
+    expect(after.map((row, index) => row === before[index])).toEqual(before.map(() => false))
   })
 
   it('keeps a "Worked for" fold the reader opened open when the newest page re-reads the turn', async () => {

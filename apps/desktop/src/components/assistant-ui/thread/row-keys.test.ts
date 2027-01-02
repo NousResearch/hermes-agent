@@ -69,4 +69,14 @@ describe('TranscriptRowKeys', () => {
       expect(new Set(keys).size).toBe(keys.length)
     }
   })
+
+  it('scopes fallback row keys by the ledger scope', () => {
+    const a = new TranscriptRowKeys('session-a')
+    const b = new TranscriptRowKeys('session-b')
+
+    const [aKey] = a.resolve(page(['id-a', [13]]))
+    const [bKey] = b.resolve(page(['id-b', [13]]))
+
+    expect(aKey).not.toBe(bKey)
+  })
 })

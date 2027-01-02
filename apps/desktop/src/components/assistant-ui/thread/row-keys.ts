@@ -56,6 +56,21 @@ export class TranscriptRowKeys {
   private byRow = new Map<number, string>()
   private rowsById = new Map<string, readonly number[]>()
 
+  /**
+   * Session scope mixed into every fallback key. A fresh ledger per session
+   * still derives the same key for the same durable row number otherwise, and
+   * React then reuses one session's row for another's.
+   */
+  constructor(private readonly scope = '') {}
+
+  private rowKey(row: number): string {
+    return this.scope ? `row:${this.scope}:${row}` : `row:${row}`
+  }
+
+  private idKey(id: string): string {
+    return this.scope ? `${this.scope}:${id}` : id
+  }
+
   /** Keys for `transcriptIdentitySignature(messages)`, indexed like `messages`. Idempotent per input. */
   resolve(signature: string): string[] {
     const byId = new Map<string, string>()
@@ -100,14 +115,14 @@ export class TranscriptRowKeys {
       previousRows !== undefined &&
       (previousRows.length === 0 || rows.length === 0 || previousRows.some(row => rows.includes(row)))
 
-    const preferred = byRow ?? (idAgrees ? this.byId.get(id) : undefined) ?? (rows.length ? `row:${rows[0]}` : id)
+    const preferred = byRow ?? (idAgrees ? this.byId.get(id) : undefined) ?? (rows.length ? this.rowKey(rows[0]) : this.idKey(id))
 
     // Two messages can share a durable row (hydration renders one stored row in
     // parts); the later one keeps its own id. That id can be taken too (an
     // earlier message carried it in through a shared row), and React drops one
     // of two siblings with the same key from its bookkeeping while its DOM
     // stays painted, so the key is never one this list already handed out.
-    return unusedKey(preferred && !used.has(preferred) ? preferred : id, used)
+    return unusedKey(preferred && !used.has(preferred) ? preferred : this.idKey(id), used)
   }
 
   /** The key `resolve` gave a message id, or the id itself when it has not seen it. */

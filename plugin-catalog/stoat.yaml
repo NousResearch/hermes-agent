@@ -1,0 +1,17 @@
+name: stoat
+title: Stoat
+repo: https://github.com/newer97/hermes-stoat
+sha: 15e36adafe75e62d86cf4c20888c0b62db8840f9
+description: "Stoat (formerly Revolt) for Hermes Agent, on stoat.chat or a self-hosted server. Answers @mentions in channels and direct messages; a mention that replies to another message brings that message and its files along, and a video becomes still frames plus its sound. Disclosure — talks only to the Stoat server you configure and the WebSocket and file addresses that server names, using the bot's token. When an allowed user mentions the bot, the message they replied to and up to 15 earlier channel messages, written by anyone in the channel, go to your model provider as context (STOAT_HISTORY=0 turns the earlier messages off). Attachments up to 100 MB are downloaded into Hermes' media cache, and videos go through the local ffmpeg and ffprobe. No telemetry and no self-update."
+maintainer: newer97
+tier: community
+category: platform
+requires_hermes: ">=1.1.3"
+version: "1.0.0"
+docs_url: https://github.com/newer97/hermes-stoat#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - STOAT_BOT_TOKEN

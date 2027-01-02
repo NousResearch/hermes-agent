@@ -13,9 +13,23 @@ import contextlib
 import sqlite3
 from typing import Iterator
 
-from sqlite_support import add_column_if_missing, open_db
+from sqlite_support import (
+    add_column_if_missing,
+    get_user_version,
+    initialize_if_outdated,
+    open_db,
+    set_user_version,
+)
 
-__all__ = ["add_column_if_missing", "open_db", "transaction", "write_txn"]
+__all__ = [
+    "add_column_if_missing",
+    "get_user_version",
+    "initialize_if_outdated",
+    "open_db",
+    "set_user_version",
+    "transaction",
+    "write_txn",
+]
 
 
 @contextlib.contextmanager

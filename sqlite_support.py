@@ -857,13 +857,83 @@ def open_db(
     return conn
 
 
+def get_user_version(conn: sqlite3.Connection) -> int:
+    """The file's ``PRAGMA user_version`` — 0 on a database no migration has stamped."""
+    row = conn.execute("PRAGMA user_version").fetchone()
+    try:
+        return int(row[0])
+    except (TypeError, ValueError):
+        return 0
+
+
+def set_user_version(conn: sqlite3.Connection, version: int) -> None:
+    conn.execute(f"PRAGMA user_version = {int(version)}")
+    conn.commit()
+
+
+def initialize_if_outdated(conn: sqlite3.Connection, *, version: int,
+                           migrate: Callable[[sqlite3.Connection], None]) -> bool:
+    """Run ``migrate`` only when the on-disk schema is behind ``version``; True when it ran.
+
+    ``user_version`` is a cheap read that needs no write lock, and it also re-runs the migration
+    for a database restored from an older backup — which a "first connection only" flag in this
+    process would not. The stale path is serialized: after the fast read says the file is behind,
+    the connection takes the write lock (``BEGIN IMMEDIATE``) and reads the version again, so two
+    first openers cannot both run the DDL.
+
+    What #155907 measured is the cost of the repeated schema statements, not the failure rate:
+    replaying the per-connection DDL sequence before an UPDATE took 3.24 s against 2.66 s for the
+    UPDATE alone (15 workers, one copy of the file), and all 15 completed in both runs. Slow
+    storage commits were identified there as another cause of ``database is locked`` on this
+    file. So the guarantee this gate is responsible for is that it removes the repeated schema
+    statements (nine schema-lock acquisitions per connection on cron/executions.db); it makes no
+    claim about the reported 7.1% of failed runs.
+    """
+    if get_user_version(conn) >= version:
+        return False
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if get_user_version(conn) >= version:
+            conn.commit()
+            return False
+        migrate(conn)
+        set_user_version(conn, version)
+        return True
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _column_names(conn: sqlite3.Connection, table: str) -> list[str]:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    names = []
+    for row in rows:
+        try:
+            names.append(str(row["name"]))       # sqlite3.Row
+        except (TypeError, IndexError):
+            names.append(str(row[1]))            # plain tuple
+    return names
+
+
 def add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> bool:
     """``ALTER TABLE <table> ADD COLUMN <ddl>``, idempotent across races: True when this call added
-    it, False on the ``duplicate column name`` a concurrent migrator caused.
+    it, False when the column was already there or a concurrent migrator won the race.
 
     ``column`` is the human-readable name for the call site; ``ddl`` carries the actual definition. See
     #21708.
+
+    The ``PRAGMA table_info`` check runs first on purpose: an unconditional ``ALTER`` takes the
+    schema write lock even when SQLite is about to reject it with ``duplicate column name``, so
+    every call on an up-to-date table was a lock acquisition guaranteed to accomplish nothing
+    (#155907).
     """
+    try:
+        if column.lower() in (name.lower() for name in _column_names(conn, table)):
+            return False
+    except sqlite3.OperationalError:
+        pass  # no such table: let the ALTER below report it
     try:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
         return True

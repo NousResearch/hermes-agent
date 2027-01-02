@@ -40,7 +40,8 @@ def local_tls(tmp_path, monkeypatch):
         protocol_version = "HTTP/1.1"
 
         def do_GET(self):
-            body = b'{"data":[{"id":"test-model","context_length":2048}]}'
+            body = (b'{"data":[{"id":"test-model","context_length":2048,'
+                    b'"model_name":"test-model","model_info":{"supports_vision":true}}]}')
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -90,6 +91,16 @@ def test_provider_ca_reaches_the_real_probe_transport(local_tls, monkeypatch, pr
     settings["ssl_ca_cert"] = certifi.where()
     settings["ssl_verify"] = False
     assert discover() == ["test-model"]
+
+
+def test_litellm_vision_probe_uses_the_tls_settings_of_the_configured_url(local_tls, monkeypatch):
+    """The entry is keyed by its ``/v1`` URL; the probe requests the server root."""
+    from agent.model_metadata_litellm import query_litellm_supports_vision
+
+    url, bundle = local_tls
+    settings = {"name": "loopback", "base_url": f"{url}/v1", "ssl_ca_cert": str(bundle)}
+    monkeypatch.setattr("hermes_cli.config.get_compatible_custom_providers", lambda config=None: [settings])
+    assert query_litellm_supports_vision("test-model", f"{url}/v1", "sk-test-not-real") is True
 
 
 @pytest.mark.parametrize("variable", ["HERMES_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR"])

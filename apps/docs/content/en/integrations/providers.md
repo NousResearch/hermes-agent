@@ -1476,6 +1476,8 @@ model:
 
 The same key is honored on per-named-provider models (`providers.<name>.models.<id>.supports_vision`) and accepts standard YAML booleans (`true/false/yes/no/on/off/1/0`).
 
+A custom endpoint that is a **LiteLLM proxy** needs no override: when models.dev does not know the model name (an operator alias such as `team-vision`), Hermes reads the proxy's `/model/info` route with your key and uses the `supports_vision` LiteLLM reports for that alias. An alias LiteLLM reports nothing for stays unknown, so images are pre-described as before; an explicit `supports_vision` in your config always wins.
+
 **Reasoning levels a custom model accepts.** Some chat templates accept only part of the effort ladder: a llama.cpp Qwen template, for example, takes `low`, `high` and `xhigh` and answers HTTP 400 to `medium`, which is Hermes' default for custom endpoints. Declare the levels the model accepts and Hermes sends only those:
 
 ```yaml

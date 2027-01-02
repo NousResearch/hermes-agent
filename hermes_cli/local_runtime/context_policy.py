@@ -316,7 +316,7 @@ def spill_overrides(profile: ModelProfile, spill_bytes: int | None = None) -> li
 
 def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attention: bool = True,
                 mtp_capable: bool = False, mtp_draft_depth: int = 3, uma: bool = False,
-                prefill: bool = False) -> list[str]:
+                prefill: bool = False, fit_target_mb: int | None = None) -> list[str]:
     """Per-model launch flags from a window decision. Explicit -c puts fit into
     spill-weights-and-hold-ctx; q8 KV cache wherever flash attention exists; -ot placement on
     spilled configs — DISCRETE cards only. Without ``prefill`` the engine keeps its own batch
@@ -331,7 +331,11 @@ def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attent
         # q8_0 blocks are 32 elements and cannot serve head dims that 32 does not divide.
         kv_type = "q8_0" if profile.kv_q8_ok else "f16"
         args += ["-ctk", kv_type, "-ctv", kv_type, "-fa", "on"]
-    if decision.spilled and not uma:
+    if fit_target_mb is not None and not uma:
+        # Explicit VRAM ceiling: let llama.cpp fit pick the layer split under the ceiling. Any
+        # -ot / --n-cpu-moe override disables fit ("tensor_buft_overrides already set").
+        args += ["--fit", "on", "--fit-target", str(fit_target_mb)]
+    elif decision.spilled and not uma:
         args += spill_overrides(profile, decision.spill_bytes)
     return args
 

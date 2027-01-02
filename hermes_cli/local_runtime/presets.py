@@ -22,6 +22,7 @@ _FLAG_TO_KEY = {
     "-c": "ctx-size", "-b": "batch-size", "-ub": "ubatch-size",
     "-ctk": "cache-type-k", "-ctv": "cache-type-v", "-fa": "flash-attn",
     "-ot": "override-tensor", "--spec-type": "spec-type", "--spec-draft-n-max": "spec-draft-n-max",
+    "--fit": "fit", "--fit-target": "fit-target",
 }
 
 
@@ -241,9 +242,19 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
     if dflash is not None:
         plan, decision = dflash, dflash.decision
     # Router discovery is preset-only: refused files must never autoload with stock fit.
+    from hermes_cli.local_runtime.limits import vram_cap_bytes
+
+    fit_target_mb = None
+    vram_cap = vram_cap_bytes()
+    if 0 < vram_cap < budget.total_device_bytes and not budget.uma:
+        # llama.cpp fit keeps ``fit_target`` MiB free on every device, so device total minus
+        # fit_target is the ceiling the user asked for (local_runtime.vram_gb). Sent for every
+        # preset, not only spilled ones, so a resident-priced model still stays under the ceiling
+        # when other programs hold GPU memory.
+        fit_target_mb = (budget.total_device_bytes - vram_cap) // (1 << 20)
     keys = _args_to_keys(launch_args(
         profile, decision, mtp_capable=is_mtp and dflash is None, uma=budget.uma,
-        prefill=plan.prefill,
+        prefill=plan.prefill, fit_target_mb=fit_target_mb,
         mtp_draft_depth=entry.mtp_draft_depth if entry is not None else 3))
     keys["model"] = str(gguf)
     from hermes_cli.local_runtime.hardware import prompt_cache_bytes

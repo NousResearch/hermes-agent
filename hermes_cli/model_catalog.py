@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from hermes_cli.version_info import hermes_user_agent
 from utils import atomic_json_write
@@ -528,3 +528,40 @@ def reset_cache() -> None:
     _catalog_cache = None
     _catalog_cache_source_mtime = 0.0
     _catalog_cache_source_path = ""
+
+
+class OpenRouterCuratedSnapshot(NamedTuple):
+    curated: list[tuple[str, str]]
+    in_ttl: bool
+    matches_manifest: bool
+
+
+def read_openrouter_curated_cache(path: Path, auth_fp: str, ttl: float) -> OpenRouterCuratedSnapshot | None:
+    """Persisted curated list for *auth_fp*, or None on mismatch/corruption.
+
+    Pre-auth-fingerprint files default to ``"anon"`` so keyed profiles never read a public-catalog list."""
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(obj, dict) or obj.get("auth_fp", "anon") != auth_fp:
+        return None
+    if not isinstance(items := obj.get("curated"), list):
+        return None
+    curated = [(str(it[0]), str(it[1])) for it in items if isinstance(it, (list, tuple)) and len(it) == 2]
+    if not curated:
+        return None
+    try:
+        in_ttl = time.time() - float(obj.get("fetched_at", 0)) <= ttl
+    except (TypeError, ValueError):
+        in_ttl = False
+    return OpenRouterCuratedSnapshot(curated, in_ttl, obj.get("manifest_at") == manifest_written_at())
+
+
+def write_openrouter_curated_cache(path: Path, curated: list[tuple[str, str]],
+                                   manifest_at: float, auth_fp: str) -> None:
+    try:
+        atomic_json_write(path, {"fetched_at": time.time(), "manifest_at": manifest_at,
+                                 "auth_fp": auth_fp, "curated": [list(c) for c in curated]})
+    except (OSError, TypeError, ValueError) as exc:
+        logger.debug("openrouter curated cache write failed: %s", exc)

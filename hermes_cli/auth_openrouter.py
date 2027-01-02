@@ -10,6 +10,7 @@ path is a 404 and never reaches the exchange.
 
 from __future__ import annotations
 
+import logging
 import secrets
 import webbrowser
 from typing import Any, Dict
@@ -20,6 +21,8 @@ from hermes_cli.auth_constants import (
 from hermes_cli.auth_device_flow import (
     _bind_loopback_callback_server, _can_open_graphical_browser, _is_remote_session,
     _make_loopback_callback_handler, _pkce_code_challenge, _pkce_code_verifier, _serve_loopback_callback)
+
+logger = logging.getLogger(__name__)
 
 _ERROR_BODY_LIMIT = 2048
 
@@ -130,3 +133,15 @@ def resolve_openrouter_api_key() -> str:
     from hermes_cli.auth import _resolve_api_key_provider_secret
 
     return _resolve_api_key_provider_secret("openrouter", _openrouter_pconfig())[0]
+
+
+def resolve_openrouter_catalog_auth() -> tuple[str, str]:
+    """``(api_key, cache_fingerprint)`` for OpenRouter's account-filtered catalog (``"anon"`` when keyless)."""
+    from agent.credential_persistence import fingerprint_secret_value
+
+    try:
+        key = resolve_openrouter_api_key() or ""
+    except Exception:
+        logger.debug("openrouter catalog key resolution failed", exc_info=True)
+        key = ""
+    return key, (fingerprint_secret_value(key) or "anon")

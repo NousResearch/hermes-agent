@@ -22,7 +22,7 @@ import urllib.request
 import urllib.error
 import time
 from pathlib import Path
-from typing import Any, NamedTuple, Optional
+from typing import Any, Optional
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
@@ -154,36 +154,6 @@ def _openrouter_catalog_disk_path() -> Path:
     return get_hermes_home() / "cache" / "openrouter_curated_catalog.json"
 
 
-class _OpenRouterSnapshot(NamedTuple):
-    curated: list[tuple[str, str]]
-    in_ttl: bool
-    matches_manifest: bool
-
-
-def _read_openrouter_catalog_disk() -> _OpenRouterSnapshot | None:
-    """The persisted curated list, or None (missing, corrupt or empty)."""
-    from hermes_cli.model_catalog import manifest_written_at
-
-    obj = _read_json_cache(_openrouter_catalog_disk_path())
-    if obj is None or not isinstance(items := obj.get("curated"), list):
-        return None
-    curated = [(str(it[0]), str(it[1])) for it in items if isinstance(it, (list, tuple)) and len(it) == 2]
-    if not curated:
-        return None
-    try:
-        in_ttl = time.time() - float(obj.get("fetched_at", 0)) <= _openrouter_catalog_disk_ttl()
-    except (TypeError, ValueError):
-        in_ttl = False
-    return _OpenRouterSnapshot(curated, in_ttl, obj.get("manifest_at") == manifest_written_at())
-
-
-def _write_openrouter_catalog_disk(curated: list[tuple[str, str]], manifest_at: float) -> None:
-    try:
-        _write_json_cache(
-            _openrouter_catalog_disk_path(),
-            {"fetched_at": time.time(), "manifest_at": manifest_at, "curated": [list(c) for c in curated]})
-    except Exception as exc:
-        logger.debug("openrouter curated catalog disk write failed: %s", exc)
 _ai_gateway_catalog_cache: list[tuple[str, str]] | None = None
 
 
@@ -628,11 +598,13 @@ def clamp_reasoning_effort_to_supported(
     return _clamp_effort(effort, supported_efforts)
 
 
-def _fetch_live_catalog_index(url: str, timeout: float, opener) -> Optional[tuple[list, dict[str, dict[str, Any]]]]:
+def _fetch_live_catalog_index(url: str, timeout: float, opener,
+                              *, headers: Optional[dict[str, str]] = None) -> Optional[tuple[list, dict[str, dict[str, Any]]]]:
     """GET an OpenAI-style ``/models`` listing → ``(raw data array, {id: item})``, or None when the
     endpoint is unreachable or the payload has no ``data`` list."""
     try:
-        payload = _get_json(url, timeout=timeout, headers={"Accept": "application/json"}, opener=opener)
+        payload = _get_json(url, timeout=timeout, headers={"Accept": "application/json", **(headers or {})},
+                            opener=opener)
     except Exception:
         return None
     live_items = payload.get("data", [])
@@ -650,7 +622,12 @@ def fetch_openrouter_models(
 
     A list from the current manifest refreshes in the background on expiry. ``cache_only``
     also avoids waiting when the manifest changed or the list is missing."""
-    snapshot = _read_openrouter_catalog_disk()
+    from hermes_cli.auth_openrouter import resolve_openrouter_catalog_auth
+    from hermes_cli.model_catalog import (read_openrouter_curated_cache,
+                                          write_openrouter_curated_cache)
+    api_key, auth_fp = resolve_openrouter_catalog_auth()
+    disk_path = _openrouter_catalog_disk_path()
+    snapshot = read_openrouter_curated_cache(disk_path, auth_fp, _openrouter_catalog_disk_ttl())
     if snapshot is not None and snapshot.matches_manifest and not force_refresh:
         if not snapshot.in_ttl:
             _spawn_swr_refresh("openrouter")
@@ -660,7 +637,8 @@ def fetch_openrouter_models(
         return list(snapshot.curated if snapshot is not None else OPENROUTER_MODELS)
 
     # Remote catalog manifest first, in-repo snapshot when unreachable; the live /v1/models filter
-    # (tool support, free pricing) is applied on top either way.
+    # (tool support, free pricing) is applied on top either way. Authenticated /models only lists
+    # models the account can route to (provider allowlist, ZDR); anonymous /models lists everything.
     from hermes_cli.model_catalog import get_curated_openrouter_models, manifest_written_at
     try:
         remote = get_curated_openrouter_models()
@@ -670,16 +648,27 @@ def fetch_openrouter_models(
     fallback = list(remote) if remote else list(OPENROUTER_MODELS)
     previous = list(snapshot.curated) if snapshot is not None else None
 
-    live = _fetch_live_catalog_index(_OPENROUTER_CATALOG_URL, timeout, _urlopen_model_catalog_request)
+    live = None
+    used_auth_fp = "anon"
+    if api_key:
+        live = _fetch_live_catalog_index(
+            _OPENROUTER_CATALOG_URL, timeout, _urlopen_model_catalog_request,
+            headers={"Authorization": f"Bearer {api_key}"})
+        if live is not None:
+            used_auth_fp = auth_fp
+    if live is None:
+        live = _fetch_live_catalog_index(_OPENROUTER_CATALOG_URL, timeout, _urlopen_model_catalog_request)
     if live is None:
         return previous or fallback
     live_items, live_by_id = live
 
-    # Free warm-up for the reasoning-capability cache: same payload the caps fetch would pull.
-    global _openrouter_reasoning_caps_cache
-    seeded = _seed_reasoning_caps(_OPENROUTER_CATALOG_URL, live_items)
-    if _openrouter_reasoning_caps_cache is None and seeded is not None:
-        _openrouter_reasoning_caps_cache = seeded
+    # Seed reasoning caps only from the full public catalog — an account-filtered list would
+    # replace the shared caps mirror with a subset.
+    if used_auth_fp == "anon":
+        global _openrouter_reasoning_caps_cache
+        seeded = _seed_reasoning_caps(_OPENROUTER_CATALOG_URL, live_items)
+        if _openrouter_reasoning_caps_cache is None and seeded is not None:
+            _openrouter_reasoning_caps_cache = seeded
 
     curated: list[tuple[str, str]] = []
     silent_default = get_preferred_silent_default_model("openrouter")
@@ -698,7 +687,7 @@ def fetch_openrouter_models(
         return previous or fallback
     if not curated[0][1]:
         curated[0] = (curated[0][0], "recommended")
-    _write_openrouter_catalog_disk(curated, manifest_at)
+    write_openrouter_curated_cache(disk_path, curated, manifest_at, used_auth_fp)
     return list(curated)
 
 

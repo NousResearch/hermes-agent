@@ -479,6 +479,36 @@ def _batch_span(
     return run_end, calls, call_uids
 
 
+def _rejoin_split_receipts(messages, end, calls, call_uids, marker, is_codex_interim):
+    """A delivery mirror can land between persisted receipts of one tool batch.
+
+    Only move real, owned receipts across plain assistant text. Never look
+    through a model reply, a user turn, a new batch, or a live row.
+    """
+    gap = []
+    late = []
+    ownership = None
+    for index in range(end, len(messages)):
+        row = messages[index]
+        if not isinstance(row, dict) or not row.get(marker):
+            break
+        if row.get("role") == "assistant" and not row.get("tool_calls"):
+            if row.get("finish_reason") or is_codex_interim(row) or not isinstance(row.get("content"), str):
+                break
+            gap.append(row)
+        elif row.get("role") == "tool" and not is_projected_orphan(row):
+            if ownership is None:
+                ownership = _run_ownership(calls, call_uids, [])[:4]
+            if not _real_owned_indices([row], *ownership):
+                break
+            late.append(row)
+        else:
+            break
+    if late:
+        messages[end:end + len(gap) + len(late)] = late + gap
+    return len(late)
+
+
 def project_partial_batches(messages: list[dict], *, include_empty: bool = False) -> tuple[list[dict], int]:
     """Check each durable assistant batch before an assistant fold invalidates its persistence stamp.
 
@@ -512,6 +542,13 @@ def project_partial_batches(messages: list[dict], *, include_empty: bool = False
         if not calls:
             continue
         answered_idx, count = answered_call_indices(messages, run_end + 1, calls, call_uids)
+        if include_empty and count and len(answered_idx) < len(calls):
+            moved = _rejoin_split_receipts(
+                messages, run_end + 1 + count, calls, call_uids, _DB_PERSISTED_MARKER, _is_codex_interim,
+            )
+            if moved:
+                repairs += moved
+                answered_idx, count = answered_call_indices(messages, run_end + 1, calls, call_uids)
         if (count == 0 and not include_empty) or len(answered_idx) == len(calls):
             continue
         results = messages[run_end + 1:run_end + 1 + count]
@@ -537,7 +574,7 @@ def project_partial_batches(messages: list[dict], *, include_empty: bool = False
 
 def project_store_read_batches(messages: list[dict]) -> tuple[list[dict], int]:
     """Store-read repair pass: project UNKNOWN notices even when a durable batch has zero receipts."""
-    return project_partial_batches(messages, include_empty=True)
+    return project_partial_batches(messages.copy(), include_empty=True)
 
 
 def _retag_tool_call(tc, wire_id: str):

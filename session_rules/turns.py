@@ -1471,7 +1471,7 @@ def _is_codex_interim(m: dict) -> bool:
     )
 
 
-def _merge_assistant_into(prev: dict, msg: dict) -> bool:
+def _merge_assistant_into(prev: dict, msg: dict, *, store_read: bool = False) -> bool:
     """Fold consecutive assistant *msg* into *prev* (union tool_calls, concat text). Returns whether *msg*'s
     text survives: multimodal (list) content is never joined."""
     prev_calls = list(prev.get("tool_calls") or [])
@@ -1523,27 +1523,15 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     if not prev.get("reasoning_content") and msg.get("reasoning_content"):
         prev["reasoning_content"] = msg["reasoning_content"]
         reasoning_carried = True
-    # A stale ``api_content`` sidecar overrides ``content`` at API-build time and would replay
-    # pre-merge bytes; drop it only when content actually changed.
-    # ``prev`` may carry an ``api_content`` sidecar (the exact bytes previously sent to the API, e.g. a
-    # sanitize-divergence stamp — see ``_flush_messages_to_session_db``) from BEFORE this merge. The sidecar
-    # takes priority over ``content`` at API-build time (``conversation_loop``'s ``api_messages`` build
-    # substitutes it back in for role ``assistant``), so leaving it in place while ``prev["content"]``
-    # changes would silently replay the pre-merge bytes and discard everything this merge just concatenated
-    # on — the same stale-field-survives-the-merge shape as the ``tool_calls`` gap above, just for a
-    # different field. Only drop it when the merge actually changed the resulting value (e.g. the later
-    # turn's content is ``None``, or either side is multimodal/list — both branches skip the reassignment
-    # and ``prev["content"]`` is untouched; a falsy ``new_content`` that strips to nothing also leaves
-    # ``joined`` equal to the original ``prev_content``): in those cases the sidecar is still the exact
-    # bytes previously sent for the UNCHANGED content, and dropping it would break the prompt-cache replay
-    # invariant for no reason.
+    # A stale api_content sidecar would override the joined text on the wire. Keep
+    # it for unchanged content (including multimodal rows) for prompt-cache replay.
     if content_rewritten:
         drop_stale_api_content(prev)
         unhide_merged_reply(prev, msg)
-    # The persist marker asserts the whole row is durable (content, tool_calls, reasoning sidecar), so
-    # any merged field stales it; pop it or the flush scan identity-skips the merged dict and the DB
-    # keeps the pre-merge row. The caller recomputes the flush cursor for the surviving sequence.
-    if content_rewritten or calls_changed or reasoning_carried:
+    # Live merges need flushing. On store read, folding two saved rows only
+    # changes the provider view: never append it or write it over the first row.
+    replay_only = store_read and prev.get(_DB_PERSISTED_MARKER) and msg.get(_DB_PERSISTED_MARKER)
+    if (content_rewritten or calls_changed or reasoning_carried) and not replay_only:
         prev.pop(_DB_PERSISTED_MARKER, None)
     return text_kept
 
@@ -1631,7 +1619,7 @@ def _retire_leading_drops(kept: list[dict], leading: list[dict]) -> None:
         _remember_absorbed_row(target, dropped, folded=False)
 
 
-def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int]:
+def _merge_consecutive_assistants(messages: list[dict], *, store_read: bool = False) -> tuple[list[dict], int]:
     """Pass 0: merge consecutive assistant turns (codex interims exempt)."""
     repairs = 0
     collapsed: list[dict] = []
@@ -1650,7 +1638,8 @@ def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int
             else:
                 _count_unnamed_row(prev, msg)
                 _remember_own_row(prev)
-                _remember_absorbed_row(prev, msg, folded=_merge_assistant_into(prev, msg))
+                folded = _merge_assistant_into(prev, msg, store_read=store_read)
+                _remember_absorbed_row(prev, msg, folded=folded)
             repairs += 1
             continue
         collapsed.append(msg)
@@ -1759,7 +1748,10 @@ def repair_message_sequence(agent, messages: list[dict], *, store_read: bool = F
     repairs = 0
     current = messages
     for repair_pass in (_STORE_READ_REPAIR_PASSES if store_read else _SEQUENCE_REPAIR_PASSES):
-        current, made = repair_pass(current)
+        if repair_pass is _merge_consecutive_assistants:
+            current, made = _merge_consecutive_assistants(current, store_read=store_read)
+        else:
+            current, made = repair_pass(current)
         repairs += made
     if repairs > 0:
         # Rewrite in place so persistence/return value/DB flush see the repaired sequence.

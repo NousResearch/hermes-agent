@@ -30,7 +30,12 @@ import {
 import { shortVersion } from '@/lib/version-label'
 import type { BackendUpdateWaitState } from '@/store/backend-update-wait'
 import { usePortalShell } from '@/store/shell-variant'
-import { $updateCanStopWork, $updateRunningWork, retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
+import {
+  $updateCanStopWork,
+  $updateRunningWork,
+  retryBackendUpdatePreflight,
+  setUpdateOverlayOpen
+} from '@/store/updates'
 import { sourceUpdateChannel } from '@/store/updates-channel'
 
 import { ActiveWorkNotice, BackendUpdatePreflightNotice } from './backend-update-wait-panel'
@@ -554,7 +559,14 @@ export function UpdatesOverlayIdleView({
   )
   const readyToRestart = target === 'client' && Boolean(status.preparedVersion)
 
-  const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle, notes.items, sourceWork)
+  const preflight = buildPreflightPitch(
+    target,
+    backendWait,
+    onForceInstall,
+    u.wait.updateWhenIdle,
+    notes.items,
+    sourceWork
+  )
 
   if (portal) {
     return (

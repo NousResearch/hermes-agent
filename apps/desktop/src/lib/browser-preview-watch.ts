@@ -188,8 +188,7 @@ export function createBrowserPreviewWatchBridge({
     }
   }
 
-  const backoffDelay = (failures: number) =>
-    Math.min(PREVIEW_WATCH_MAX_BACKOFF_MS, pollMs * 2 ** Math.min(failures, 4))
+  const backoffDelay = (failures: number) => Math.min(PREVIEW_WATCH_MAX_BACKOFF_MS, pollMs * 2 ** Math.min(failures, 4))
 
   const dropTarget = (target: TargetRecord) => {
     if (targets.get(target.key) !== target) {
@@ -280,10 +279,13 @@ export function createBrowserPreviewWatchBridge({
       window.clearTimeout(target.pollTimer)
     }
 
-    target.pollTimer = window.setTimeout(() => {
-      target.pollTimer = null
-      void pollTarget(target)
-    }, Math.max(50, delayMs))
+    target.pollTimer = window.setTimeout(
+      () => {
+        target.pollTimer = null
+        void pollTarget(target)
+      },
+      Math.max(50, delayMs)
+    )
   }
 
   const handlePollFailure = (target: TargetRecord, error: unknown): null | number => {

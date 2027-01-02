@@ -37,7 +37,8 @@ function systemText(updateSessionState: ReturnType<typeof statusContext>['update
   const updater = updateSessionState.mock.calls[0]?.[1]
 
   const next = updater?.({ messages: [] }) as
-    { messages: Array<{ parts: Array<{ text?: string }>; role: string }> } | undefined
+    | { messages: Array<{ parts: Array<{ text?: string }>; role: string }> }
+    | undefined
 
   return next?.messages.find(message => message.role === 'system')?.parts[0]?.text ?? ''
 }
@@ -59,7 +60,10 @@ describe('desktop status lines kept in the transcript', () => {
   })
 
   it('keeps what a schedule card saved or left out in the transcript', () => {
-    const { ctx, updateSessionState } = statusContext('Saved: "Pay rent" · Left out: "Water plants"', 'schedule_outcome')
+    const { ctx, updateSessionState } = statusContext(
+      'Saved: "Pay rent" · Left out: "Water plants"',
+      'schedule_outcome'
+    )
 
     expect(handleStatusEvent(ctx)).toBe(true)
     expect(systemText(updateSessionState)).toBe('Saved: "Pay rent" · Left out: "Water plants"')

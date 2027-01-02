@@ -19,7 +19,13 @@ import {
   setSessionOwnerHint,
   setUnlistedSessionOwnerRows
 } from '@/store/session'
-import { $sessionStates, $sessionTiles, type SessionTile, type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
+import {
+  $sessionStates,
+  $sessionTiles,
+  type SessionTile,
+  type SessionTileDelegate,
+  setSessionTileDelegate
+} from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
 
 import { useSessionTabActions } from './session-tile'
@@ -217,14 +223,23 @@ describe('tab actions after the chat changed elsewhere or on a copied profile', 
 
   it('offers no action when nothing says which of two copies the tab shows', () => {
     $selectedStoredSessionId.set('s1')
-    $sessions.set([row({ id: 's1', profile: 'default' }), row({ connection_id: 'studio', id: 's1', profile: 'default' })])
+    $sessions.set([
+      row({ id: 's1', profile: 'default' }),
+      row({ connection_id: 'studio', id: 's1', profile: 'default' })
+    ])
     const { result } = renderHook(() => useSessionTabActions({ storedSessionId: 's1', tabPaneId: 'workspace' }))
 
     expect(result.current).toMatchObject({ onArchive: undefined, onDelete: undefined, ownerUnknown: true })
   })
 
   const laptopRow = row({ archived: false, id: 's1', profile: 'default', title: 'Laptop copy' })
-  const studioRow = row({ archived: false, connection_id: 'studio', id: 's1', profile: 'default', title: 'Studio copy' })
+  const studioRow = row({
+    archived: false,
+    connection_id: 'studio',
+    id: 's1',
+    profile: 'default',
+    title: 'Studio copy'
+  })
 
   it.each([
     ['both copies', [laptopRow, studioRow]],
@@ -235,7 +250,12 @@ describe('tab actions after the chat changed elsewhere or on a copied profile', 
     $sessions.set(listed)
     const { result } = renderHook(() => useSessionTabActions(tab('s1')))
 
-    expect(result.current).toMatchObject({ onArchive: undefined, onBranch: undefined, onDelete: undefined, ownerUnknown: true })
+    expect(result.current).toMatchObject({
+      onArchive: undefined,
+      onBranch: undefined,
+      onDelete: undefined,
+      ownerUnknown: true
+    })
 
     // The tab says whose chat it is: that beats the remembered owner, and the action names the machine.
     act(() => $sessionTiles.set([{ ownerProfile: 'default', storedSessionId: 's1' }]))

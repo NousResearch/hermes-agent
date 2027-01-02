@@ -51,8 +51,7 @@ function Harness({
   )
 }
 
-const FAILED_TURN_NOTICE =
-  'Your request was not processed. Send it again if you still want me to carry it out.'
+const FAILED_TURN_NOTICE = 'Your request was not processed. Send it again if you still want me to carry it out.'
 
 const noticeMessage = (): ThreadMessage =>
   ({
@@ -470,9 +469,7 @@ describe('failed-turn retry notice', () => {
   it('leaves a notice without prompt payload as plain text', () => {
     const onRetryFailedTurn = vi.fn(async () => {})
     const empty = { ...noticeMessage(), metadata: { custom: {} } } as unknown as ThreadMessage
-    const { queryByRole } = render(
-      <RetryHarness notice={empty} onRetryFailedTurn={onRetryFailedTurn} />
-    )
+    const { queryByRole } = render(<RetryHarness notice={empty} onRetryFailedTurn={onRetryFailedTurn} />)
 
     expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
   })

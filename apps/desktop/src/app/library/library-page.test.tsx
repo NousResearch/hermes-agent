@@ -57,11 +57,13 @@ beforeEach(() => {
   vi.stubGlobal('hermesDesktop', {
     readFileText: vi.fn().mockResolvedValue({ path: '/out/brief.md', text: '# Brief\n\nLaunch checklist ready.' }),
     saveGatewayFile: vi.fn().mockResolvedValue({ saved: true }),
-    api: vi.fn().mockImplementation((req: { path?: string }) =>
-      req?.path?.includes('/api/fs/read-text')
-        ? Promise.resolve({ path: '/out/brief.md', text: '# Brief\n\nLaunch checklist ready.' })
-        : Promise.resolve('data:image/png;base64,AA==')
-    )
+    api: vi
+      .fn()
+      .mockImplementation((req: { path?: string }) =>
+        req?.path?.includes('/api/fs/read-text')
+          ? Promise.resolve({ path: '/out/brief.md', text: '# Brief\n\nLaunch checklist ready.' })
+          : Promise.resolve('data:image/png;base64,AA==')
+      )
   })
 })
 
@@ -135,10 +137,12 @@ it("shows a Docker agent's image from a chat on this computer that was never ope
   const { container } = mount('/?tab=image')
 
   await waitFor(() => expect(container.querySelector('[data-slot="library-thumb"] img')?.getAttribute('src')).toBe(src))
-  expect(api.mock.calls.map(([request]) => request).find(request => request.path.startsWith('/api/fs/'))).toMatchObject({
-    path: '/api/fs/stat?path=%2Fworkspace%2Fchart.png&session_id=art',
-    profile: 'design'
-  })
+  expect(api.mock.calls.map(([request]) => request).find(request => request.path.startsWith('/api/fs/'))).toMatchObject(
+    {
+      path: '/api/fs/stat?path=%2Fworkspace%2Fchart.png&session_id=art',
+      profile: 'design'
+    }
+  )
 })
 
 it('counts each kind in the horizontal tab bar and pages the images 24 at a time', async () => {
@@ -440,7 +444,13 @@ it('keeps the item details copy path control on the path row, not in the left pa
 })
 
 it('finds an item of an older chat once Search older chats has looked there', async () => {
-  const chat = (id: string, last_active: number) => ({ id, title: id, profile: 'design', last_active, message_count: 2 })
+  const chat = (id: string, last_active: number) => ({
+    id,
+    title: id,
+    profile: 'design',
+    last_active,
+    message_count: 2
+  })
   const recent = Array.from({ length: 30 }, (_, index) => chat(`recent${index}`, 1000 - index))
   listAllProfileSessions.mockImplementation(async (...args: unknown[]) => ({
     sessions: args[6] ? [chat('attic', 1)] : recent,

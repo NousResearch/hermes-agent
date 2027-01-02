@@ -60,7 +60,14 @@ it('another agent: a local gateway started again still gets its URL to the windo
   const run = (mode: 'local' | 'remote') => {
     const { connection, mint } = bridge(mode, 24_000)
 
-    return outcome(mintSecondaryWsUrl({ connectionId: null, profile: 'work' } as never, false, { getGatewayWsUrl: mint } as never, connection))
+    return outcome(
+      mintSecondaryWsUrl(
+        { connectionId: null, profile: 'work' } as never,
+        false,
+        { getGatewayWsUrl: mint } as never,
+        connection
+      )
+    )
   }
 
   expect([await run('local'), await run('remote')]).toEqual(['url', 'none'])

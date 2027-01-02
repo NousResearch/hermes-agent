@@ -26,7 +26,7 @@ const item = (value: string, sessionId = 'chat-1'): ArtifactRecord =>
     value
   }) as ArtifactRecord
 
-describe("Library item bytes", () => {
+describe('Library item bytes', () => {
   beforeEach(() => {
     workspaceCwd.mockReset().mockReturnValue('')
   })

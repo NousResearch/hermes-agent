@@ -20,7 +20,12 @@ export function lostBytes({ byteSize, text }: { byteSize?: number; text: string 
 }
 
 function mergeWithDisk(baseline: string, draft: string, disk: DiskText): null | string {
-  if (disk?.text === undefined || disk.binary || disk.truncated || lostBytes({ byteSize: disk.byteSize, text: disk.text })) {
+  if (
+    disk?.text === undefined ||
+    disk.binary ||
+    disk.truncated ||
+    lostBytes({ byteSize: disk.byteSize, text: disk.text })
+  ) {
     return null
   }
 
@@ -68,7 +73,17 @@ export function useDiskConflict(options: {
     [baselineRef, draftRef]
   )
 
-  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, savingRef, baselineRef, raiseConflict, setSelfReload, readText)
+  useLocalFileAutoRefresh(
+    autoReloadKey,
+    filePath,
+    sessionId,
+    editingRef,
+    savingRef,
+    baselineRef,
+    raiseConflict,
+    setSelfReload,
+    readText
+  )
 
   // Brings the disk's changes into the open editor as an edit the user can undo and still has to save.
   // The file is read again now, because it may have changed since the notice went up.
@@ -133,7 +148,12 @@ export function useDiskConflict(options: {
   return { conflict, editorRef, forgetMerges, keepBoth, raiseConflict, savingRef, setConflict, trackMerges }
 }
 
-export function DiskConflictNotice({ conflict, onDiscard, onKeepBoth, onOverwrite }: {
+export function DiskConflictNotice({
+  conflict,
+  onDiscard,
+  onKeepBoth,
+  onOverwrite
+}: {
   conflict: DiskConflict | null
   onDiscard: () => void
   onKeepBoth: () => Promise<void>

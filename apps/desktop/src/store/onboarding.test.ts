@@ -798,7 +798,9 @@ describe('a CLI provider whose CLI is not installed', () => {
       await startProviderOAuth(claude, onboardingContext(requestGateway))
       expect($desktopOnboarding.get().flow).toMatchObject({ message: sentence, status: 'error' })
       // "Run it yourself, then I've signed in" refuses the same way.
-      $desktopOnboarding.set(baseState({ manual, configured: manual, flow: { copied: false, provider: claude, status: 'external_pending' } }))
+      $desktopOnboarding.set(
+        baseState({ manual, configured: manual, flow: { copied: false, provider: claude, status: 'external_pending' } })
+      )
       await recheckExternalSignin(onboardingContext(requestGateway))
       expect($desktopOnboarding.get().flow).toMatchObject({ message: sentence, status: 'error' })
       expect(sent).toEqual([])
@@ -816,7 +818,10 @@ describe('a CLI provider whose CLI is not installed', () => {
     const stale: OAuthProvider = { ...base, cli_missing: sentence }
     installApiMock(async () => ({ providers: [base] }))
     $desktopOnboarding.set(baseState({ flow: { message: sentence, provider: stale, status: 'error' } }))
-    await retryFailedSignIn(stale, onboardingContext(async () => ({ ok: true }) as never))
+    await retryFailedSignIn(
+      stale,
+      onboardingContext(async () => ({ ok: true }) as never)
+    )
     expect($desktopOnboarding.get().flow).not.toMatchObject({ message: sentence, status: 'error' })
   })
 })
@@ -1032,7 +1037,9 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
         return {
           model: 'gpt-5.4-custom-pinned',
           provider: 'openai-codex',
-          providers: [{ is_current: true, models: ['gpt-6.3-astra'], name: 'ChatGPT or Codex Subscription', slug: 'openai-codex' }]
+          providers: [
+            { is_current: true, models: ['gpt-6.3-astra'], name: 'ChatGPT or Codex Subscription', slug: 'openai-codex' }
+          ]
         }
       }
 
@@ -1083,8 +1090,19 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
           model: 'claude-opus-5-6',
           provider: 'anthropic',
           providers: [
-            { authenticated: false, is_current: true, models: ['claude-opus-5-6'], name: 'Anthropic', slug: 'anthropic' },
-            { authenticated: true, models: ['gpt-6.3-astra'], name: 'ChatGPT or Codex Subscription', slug: 'openai-codex' }
+            {
+              authenticated: false,
+              is_current: true,
+              models: ['claude-opus-5-6'],
+              name: 'Anthropic',
+              slug: 'anthropic'
+            },
+            {
+              authenticated: true,
+              models: ['gpt-6.3-astra'],
+              name: 'ChatGPT or Codex Subscription',
+              slug: 'openai-codex'
+            }
           ]
         }
       }
@@ -1144,8 +1162,19 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
             model: 'claude-opus-5-6',
             provider: 'anthropic',
             providers: [
-              { authenticated: true, is_current: true, models: ['claude-opus-5-6'], name: 'Anthropic', slug: 'anthropic' },
-              { authenticated: true, models: ['gpt-6.3-astra'], name: 'ChatGPT or Codex Subscription', slug: 'openai-codex' }
+              {
+                authenticated: true,
+                is_current: true,
+                models: ['claude-opus-5-6'],
+                name: 'Anthropic',
+                slug: 'anthropic'
+              },
+              {
+                authenticated: true,
+                models: ['gpt-6.3-astra'],
+                name: 'ChatGPT or Codex Subscription',
+                slug: 'openai-codex'
+              }
             ]
           }
         }
@@ -1321,7 +1350,8 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
     const ctx: OnboardingContext = {
       profile: 'work',
       // SAFETY: onboarding reads only `provider_configured` from setup.status and `ok` from the rest.
-      requestGateway: async method => (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+      requestGateway: async method =>
+        (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
     }
 
     $desktopOnboarding.set(

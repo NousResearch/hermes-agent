@@ -6,11 +6,7 @@ import { $agentChatDepths } from '@/store/agent-chat-pages'
 import { agentReads } from '@/store/agent-reads'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { _resetCoveredSessionRowsForTests } from '@/store/covered-session-rows'
-import {
-  isDeltaTargetCurrent,
-  nextDeltaFenceTick,
-  resetDeltaRefreshWatermarks
-} from '@/store/delta-refresh-watermarks'
+import { isDeltaTargetCurrent, nextDeltaFenceTick, resetDeltaRefreshWatermarks } from '@/store/delta-refresh-watermarks'
 import { loadArchivedSessions } from '@/store/sidebar-archive'
 import type { PaginatedSessions, SessionInfo } from '@/types/hermes'
 
@@ -41,7 +37,10 @@ const rowsOf = (agents: Agents): Row[] =>
   Object.entries(agents).flatMap(([profile, ids]) => ids.map(id => ({ id, last_active: 1, profile, started_at: 1 })))
 
 const shown = (machine: string | undefined, agents: string[]) =>
-  rowsOf(Object.fromEntries(agents.map(name => [name, BEFORE]))).map(row => ({ ...row, connection_id: machine })) as SessionInfo[]
+  rowsOf(Object.fromEntries(agents.map(name => [name, BEFORE]))).map(row => ({
+    ...row,
+    connection_id: machine
+  })) as SessionInfo[]
 
 const failure = (profile: string) => ({ error: 'Could not read the session store.', profile })
 
@@ -157,7 +156,8 @@ const MACHINES: Record<string, { id?: string; keepsUnread: boolean; owner?: stri
   'an older SSH gateway with one backend per agent': {
     id: 'office',
     keepsUnread: true,
-    read: state => answerOf(studio, own('office', 'ssh', ...(state === 'deleted' ? ['default'] : ['default', 'work'])), flat(state))
+    read: state =>
+      answerOf(studio, own('office', 'ssh', ...(state === 'deleted' ? ['default'] : ['default', 'work'])), flat(state))
   },
   'a gateway that is also the primary': {
     id: 'office',
@@ -173,7 +173,8 @@ const MACHINES: Record<string, { id?: string; keepsUnread: boolean; owner?: stri
   'this device': {
     id: 'local',
     keepsUnread: false,
-    read: state => answerOf(studio, own('local', 'local', ...(state === 'read' ? ['default', 'work'] : ['default'])), flat('read'))
+    read: state =>
+      answerOf(studio, own('local', 'local', ...(state === 'read' ? ['default', 'work'] : ['default'])), flat('read'))
   }
 }
 

@@ -1,7 +1,11 @@
 import { type RefObject, useCallback, useMemo, useRef, useState } from 'react'
 import { type GetTargetScrollTop, useStickToBottom } from 'use-stick-to-bottom'
 
-import { readThreadScrollResizeMetrics, threadScrollEndTolerance, threadScrollTranscriptHeight } from '@/store/thread-scroll'
+import {
+  readThreadScrollResizeMetrics,
+  threadScrollEndTolerance,
+  threadScrollTranscriptHeight
+} from '@/store/thread-scroll'
 
 import { threadScrollDistanceFromElement } from './use-thread-bottom-follow'
 

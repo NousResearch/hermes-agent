@@ -10,7 +10,16 @@
 
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
-import { type ComponentProps, type CSSProperties, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
+import {
+  type ComponentProps,
+  type CSSProperties,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef
+} from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
@@ -449,11 +458,9 @@ function openStoredSessionFromWiring(
   if (sessionId && hasExplicitOwner && !alreadyWarm && !alreadyOpen && sessionOwnerOpenable(sessionId, ownerRoute)) {
     void Promise.resolve()
       .then(() =>
-        getLatestSessionMessages(
-          sessionId,
-          transcriptRestScope(ownerRoute, listedRow, ambientResumeConnectionId()),
-          { handoff: 'seed' }
-        )
+        getLatestSessionMessages(sessionId, transcriptRestScope(ownerRoute, listedRow, ambientResumeConnectionId()), {
+          handoff: 'seed'
+        })
       )
       .catch(() => undefined)
   }
@@ -1141,7 +1148,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // close GESTURE (⌘-click / middle-click) — the strip reads the closer, not
   // the `uncloseable` flag, so the pane stays undismissable either way.
   useEffect(() => {
-    registerPaneCloser('workspace', () => void closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner)))
+    registerPaneCloser(
+      'workspace',
+      () => void closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner))
+    )
 
     return () => registerPaneCloser('workspace')
   }, [navigate])
@@ -1260,7 +1270,12 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   const terminalNode = useMemo(() => <TerminalSurface />, [])
 
-  const { statusbarNode, systemStatusNode, globalNavNode } = useStatusbarSurfaces(actions, agentsOpen, chatOpen, commandCenterOpen)
+  const { statusbarNode, systemStatusNode, globalNavNode } = useStatusbarSurfaces(
+    actions,
+    agentsOpen,
+    chatOpen,
+    commandCenterOpen
+  )
 
   // The gateway instance + all chat reactivity are subscribed inside
   // ChatRoutesSurface / ChatView.

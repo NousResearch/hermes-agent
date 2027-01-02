@@ -8,7 +8,10 @@ import {
   isOutsideChatRow,
   type LayoutNode
 } from '@/components/pane-shell/tree/model'
-import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
+import {
+  resolveDisplayedGroupPanes,
+  tabStripVisibleForZone
+} from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $hiddenTreePanes,
@@ -49,7 +52,8 @@ export function isConversationPane(paneId: string): boolean {
  *  chat's place, so in Simple mode its zone carries the chat column's right-sidebar toggle. */
 export function isPageTabPane(paneId: string): boolean {
   return (
-    paneId.startsWith(`${ROUTE_TILE_PREFIX}:`) || (paneId.startsWith('plugin-workspace:') && !isConversationPane(paneId))
+    paneId.startsWith(`${ROUTE_TILE_PREFIX}:`) ||
+    (paneId.startsWith('plugin-workspace:') && !isConversationPane(paneId))
   )
 }
 
@@ -124,9 +128,7 @@ function visibleMainZones(tree: LayoutNode) {
       // Same resolver TreeGroup renders from, so the count cannot disagree with a zone's chrome.
       ...resolveDisplayedGroupPanes(node, { hiddenPanes, memoryKey, narrow, paneFor, routeCollapsed })
     }))
-    .filter(
-      ({ activeId }) => activeId && activeId !== 'sessions' && !paneChrome(paneFor(activeId)).headerVeto
-    )
+    .filter(({ activeId }) => activeId && activeId !== 'sessions' && !paneChrome(paneFor(activeId)).headerVeto)
 }
 
 type MainZone = ReturnType<typeof visibleMainZones>[number]

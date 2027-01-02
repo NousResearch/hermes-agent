@@ -29,9 +29,7 @@ interface BrowserRealProfilePanelProps {
 function browserSection(record: Record<string, unknown> | undefined): Record<string, unknown> {
   const browser = record?.browser
 
-  return browser && typeof browser === 'object' && !Array.isArray(browser)
-    ? (browser as Record<string, unknown>)
-    : {}
+  return browser && typeof browser === 'object' && !Array.isArray(browser) ? (browser as Record<string, unknown>) : {}
 }
 
 /** Shared with the Browser pane's first-open consent prompt, so both surfaces

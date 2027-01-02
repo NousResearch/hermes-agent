@@ -25,9 +25,15 @@ test.each(['first dial', 'redial', 'same URL'])('checks the transfer destination
     }
     return 'sent'
   })
-  const invoke = withCloudSignInSentinel(() => sendRegistryApiRequest({
-    ensure, expectedTransferUrl, fetch, forget: vi.fn(), pathFor: () => '/api/ops/import'
-  }))
+  const invoke = withCloudSignInSentinel(() =>
+    sendRegistryApiRequest({
+      ensure,
+      expectedTransferUrl,
+      fetch,
+      forget: vi.fn(),
+      pathFor: () => '/api/ops/import'
+    })
+  )
   const reply = invoke().then(unwrapCloudSignInIpc)
   if (stage === 'same URL') {
     await expect(reply).resolves.toMatchObject({ response: 'sent' })
@@ -57,9 +63,16 @@ test.each(['first dial', 'redial', 'unchanged'])('checks an SSH transfer source 
     }
     return 'sent'
   })
-  const invoke = withCloudSignInSentinel(() => sendRegistryApiRequest({
-    ensure, expectedTransferSource, fetch, forget: vi.fn(), pathFor: () => '/api/ops/backup/chunk', savedRow: () => row
-  }))
+  const invoke = withCloudSignInSentinel(() =>
+    sendRegistryApiRequest({
+      ensure,
+      expectedTransferSource,
+      fetch,
+      forget: vi.fn(),
+      pathFor: () => '/api/ops/backup/chunk',
+      savedRow: () => row
+    })
+  )
   const reply = invoke().then(unwrapCloudSignInIpc)
   if (stage === 'unchanged') {
     await expect(reply).resolves.toMatchObject({ response: 'sent' })
@@ -77,17 +90,30 @@ test('a registry request on a retired local gateway re-ensures once and answers 
   const fresh: Descriptor = { baseUrl: 'http://127.0.0.1:2', gatewayEndpoint: { instance_id: 'new' } }
   let cached = stale
   const ensure = vi.fn(async () => cached)
-  const forget = vi.fn(() => { cached = fresh })
+  const forget = vi.fn(() => {
+    cached = fresh
+  })
 
   const fetch = vi.fn(async (connection: Descriptor, requestPath: string) => {
-    if (connection === stale) {throw new Error('Gateway ticket bootstrap failed')}
+    if (connection === stale) {
+      throw new Error('Gateway ticket bootstrap failed')
+    }
 
     return { profiles: [], requestPath }
   })
 
-  const sent = await sendRegistryApiRequest({ ensure, fetch, forget, pathFor: c => `/api/profiles?at=${c.gatewayEndpoint?.instance_id}` })
+  const sent = await sendRegistryApiRequest({
+    ensure,
+    fetch,
+    forget,
+    pathFor: c => `/api/profiles?at=${c.gatewayEndpoint?.instance_id}`
+  })
 
-  expect(sent).toEqual({ connection: fresh, requestPath: '/api/profiles?at=new', response: { profiles: [], requestPath: '/api/profiles?at=new' } })
+  expect(sent).toEqual({
+    connection: fresh,
+    requestPath: '/api/profiles?at=new',
+    response: { profiles: [], requestPath: '/api/profiles?at=new' }
+  })
   expect(forget).toHaveBeenCalledTimes(1)
   expect(ensure).toHaveBeenCalledTimes(2)
   expect(fetch).toHaveBeenCalledTimes(2)
@@ -99,9 +125,13 @@ test('a remote registry request is sent once and never forgets a local descripto
   const remote: Descriptor = { baseUrl: 'https://box.example' }
   const ensure = vi.fn(async () => remote)
   const forget = vi.fn()
-  const fetch = vi.fn(async () => { throw new Error('Gateway ticket bootstrap failed') })
+  const fetch = vi.fn(async () => {
+    throw new Error('Gateway ticket bootstrap failed')
+  })
 
-  await expect(sendRegistryApiRequest({ ensure, fetch, forget, pathFor: () => '/api/config' })).rejects.toThrow('Gateway ticket bootstrap failed')
+  await expect(sendRegistryApiRequest({ ensure, fetch, forget, pathFor: () => '/api/config' })).rejects.toThrow(
+    'Gateway ticket bootstrap failed'
+  )
   expect(forget).not.toHaveBeenCalled()
   expect(ensure).toHaveBeenCalledTimes(1)
   expect(fetch).toHaveBeenCalledTimes(1)
@@ -112,10 +142,15 @@ test('the redial forgets exactly the descriptor that failed', async () => {
   const fresh = { gatewayEndpoint: { instance_id: 'new', transport: 'ssh' } }
   let cached: typeof stale = stale
   const ensure = vi.fn(async () => cached)
-  const forget = vi.fn((failed: unknown) => { expect(failed).toBe(stale); cached = fresh })
+  const forget = vi.fn((failed: unknown) => {
+    expect(failed).toBe(stale)
+    cached = fresh
+  })
 
   const fetch = vi.fn(async (connection: typeof stale) => {
-    if (connection === stale) {throw new Error('Gateway ticket channel is closed')}
+    if (connection === stale) {
+      throw new Error('Gateway ticket channel is closed')
+    }
 
     return 'ok'
   })

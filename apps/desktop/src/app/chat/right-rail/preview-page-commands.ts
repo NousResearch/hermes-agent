@@ -112,8 +112,13 @@ async function savePdf(webview: CommandedGuest, by: PrintAsker): Promise<void> {
     })
 
     const title = webview.getTitle?.() ?? ''
-    const name = title.replace(/[\s\\/:*?"<>|\p{Cc}]+/gu, ' ').trim().slice(0, 80)
-    downloadBlob(new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }), `${name || 'page'}.pdf`, url => note({ url }))
+    const name = title
+      .replace(/[\s\\/:*?"<>|\p{Cc}]+/gu, ' ')
+      .trim()
+      .slice(0, 80)
+    downloadBlob(new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }), `${name || 'page'}.pdf`, url =>
+      note({ url })
+    )
   } catch (error) {
     note('failed')
     notifyError(error, translateNow('preview.web.printFailed'))
@@ -296,7 +301,10 @@ export function usePreviewPageCommands(options: PageCommandOptions) {
     (key: PageKey) => {
       const command = commandForKey(key)
       // The user's own shortcut on this chord is the window's to run.
-      const isForPage = command !== undefined && ADDRESS_KEYS.has(command) && (APP_ACTIONS.has(command) || !userActionOn(comboOf(key) ?? ''))
+      const isForPage =
+        command !== undefined &&
+        ADDRESS_KEYS.has(command) &&
+        (APP_ACTIONS.has(command) || !userActionOn(comboOf(key) ?? ''))
 
       if (isForPage) {
         run(command)

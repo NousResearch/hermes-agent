@@ -34,8 +34,7 @@ export const jaMemoryLayers: MemoryLayersTranslations = {
     description: 'Hermes がメモリに保存しようとしている変更を、反映前に確認します。',
     loading: '承認待ちのメモリ変更を読み込み中…',
     emptyTitle: '承認待ちのメモリ変更はありません',
-    emptyDescription:
-      '確認待ちの変更はありません。承認がオンのとき、新しいメモリ書き込みがここに表示されます。',
+    emptyDescription: '確認待ちの変更はありません。承認がオンのとき、新しいメモリ書き込みがここに表示されます。',
     originBackground: 'バックグラウンドレビュー',
     originForeground: '提案された編集',
     originUnknown: 'メモリの変更',
@@ -50,8 +49,7 @@ export const jaMemoryLayers: MemoryLayersTranslations = {
     unpinned: '確認できません',
     staleWhy:
       '提案後にエントリが変わったため、そのままでは適用できません。破棄してから、もう一度 Hermes に依頼してください。',
-    unpinnedWhy:
-      'この変更の元になったエントリが見つかりません。破棄してから、もう一度 Hermes に依頼してください。',
+    unpinnedWhy: 'この変更の元になったエントリが見つかりません。破棄してから、もう一度 Hermes に依頼してください。',
     approve: '承認',
     discard: '破棄',
     approveAll: 'すべて承認',

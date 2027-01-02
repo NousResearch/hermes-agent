@@ -114,7 +114,13 @@ describe('system-resources statusbar cards', () => {
     uma: false
   }
 
-  const first = { index: 0, name: host.gpu_name, util_percent: 34, vram_used_bytes: 9 * GIB, vram_total_bytes: 16 * GIB }
+  const first = {
+    index: 0,
+    name: host.gpu_name,
+    util_percent: 34,
+    vram_used_bytes: 9 * GIB,
+    vram_total_bytes: 16 * GIB
+  }
 
   afterEach(() => {
     cleanup()
@@ -128,14 +134,24 @@ describe('system-resources statusbar cards', () => {
     const { result, unmount } = renderHook(() => useSystemResourcesStatusbarItem())
     await waitFor(() => expect(result.current.label).toContain('GPU'))
     const { container } = render(<>{result.current.menuContent as ReactNode}</>)
-    const answer = { cards: [...container.querySelectorAll('[data-slot="system-resources-gpu"]')], container, label: result.current.label }
+    const answer = {
+      cards: [...container.querySelectorAll('[data-slot="system-resources-gpu"]')],
+      container,
+      label: result.current.label
+    }
     unmount()
 
     return answer
   }
 
   it('shows each card with its own load and memory, and keeps the item short', async () => {
-    const second = { index: 1, name: 'NVIDIA GeForce RTX 4090', util_percent: 91, vram_used_bytes: 20 * GIB, vram_total_bytes: 24 * GIB }
+    const second = {
+      index: 1,
+      name: 'NVIDIA GeForce RTX 4090',
+      util_percent: 91,
+      vram_used_bytes: 20 * GIB,
+      vram_total_bytes: 24 * GIB
+    }
     const { cards, label } = await shown({ ...host, gpus: [first, second] })
 
     expect(label).toBe('2× GPU 91% · 29G/40G')
@@ -146,7 +162,13 @@ describe('system-resources statusbar cards', () => {
   })
 
   it('reads a figure a card does not report as unknown, and an idle card as zero', async () => {
-    const silent = { index: 1, name: 'NVIDIA GeForce GT 710', util_percent: null, vram_used_bytes: 0, vram_total_bytes: 2 * GIB }
+    const silent = {
+      index: 1,
+      name: 'NVIDIA GeForce GT 710',
+      util_percent: null,
+      vram_used_bytes: 0,
+      vram_total_bytes: 2 * GIB
+    }
     const { cards, label } = await shown({ ...host, gpus: [first, silent] })
 
     expect(label).toBe('2× GPU 34% · 9G/18G')

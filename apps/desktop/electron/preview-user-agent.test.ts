@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { applyPreviewWorkerUserAgent } from './preview-user-agent'
 
-const ELECTRON = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Hermes/1.2.3 Chrome/152.0.0.0 Electron/44.1.0 Safari/537.36'
+const ELECTRON =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Hermes/1.2.3 Chrome/152.0.0.0 Electron/44.1.0 Safari/537.36'
 const CHROMIUM = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36'
 
 describe('applyPreviewWorkerUserAgent', () => {
@@ -29,7 +30,10 @@ describe('applyPreviewWorkerUserAgent', () => {
 
     expect(answer(ELECTRON)).toEqual({ requestHeaders: { Accept: '*/*', 'User-Agent': CHROMIUM } })
     expect(answer('my-own-client/1')).toEqual({})
-    expect(session.registerPreloadScript).toHaveBeenCalledWith({ filePath: '/guest-preload.js', type: 'service-worker' })
+    expect(session.registerPreloadScript).toHaveBeenCalledWith({
+      filePath: '/guest-preload.js',
+      type: 'service-worker'
+    })
     expect(session.registerPreloadScript).toHaveBeenCalledWith({ filePath: '/popup-preload.js', type: 'frame' })
   })
 })

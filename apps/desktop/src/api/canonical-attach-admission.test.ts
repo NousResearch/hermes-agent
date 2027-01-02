@@ -152,16 +152,29 @@ test('an archived chat is resumed again before its next request', async () => {
   const { server, frames, sent, state } = await fakeOwner('image.attach_bytes', staged, 'local-owner')
   const client = new HermesGateway()
   const updated: unknown[] = []
-  client.onEvent(event => { if ((event.type as string) === 'session.updated') { updated.push(event.payload) } })
+  client.onEvent(event => {
+    if ((event.type as string) === 'session.updated') {
+      updated.push(event.payload)
+    }
+  })
 
-  const send = (session_id: string) =>
-    client.request('image.attach_bytes', { session_id, profile: 'alpha', ...image })
+  const send = (session_id: string) => client.request('image.attach_bytes', { session_id, profile: 'alpha', ...image })
 
   const update = async (archived: boolean) => {
     const seen = updated.length
-    state.socket!.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: {
-      type: 'session.updated', session_id: 'local-owner', replay_epoch: '1', seq: seen + 1,
-      payload: { session_id: 'local-owner', operation: 'sidebar', archived } } }))
+    state.socket!.send(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: {
+          type: 'session.updated',
+          session_id: 'local-owner',
+          replay_epoch: '1',
+          seq: seen + 1,
+          payload: { session_id: 'local-owner', operation: 'sidebar', archived }
+        }
+      })
+    )
     await expect.poll(() => updated.length).toBe(seen + 1)
     frames.length = 0
   }
@@ -192,21 +205,39 @@ const parentMutations = [
     params: { cols: 96, source: 'desktop', parent_session_id: 'segment-2' },
     operation: 'branch',
     payload: {},
-    replyBody: { session_id: 'local-owner', revision: 3, operation: 'branch', branched_session_id: 'child-1', copied_messages: 4 }
+    replyBody: {
+      session_id: 'local-owner',
+      revision: 3,
+      operation: 'branch',
+      branched_session_id: 'child-1',
+      copied_messages: 4
+    }
   },
   {
     method: 'session.branch_whole',
     params: { session_id: 'segment-2' },
     operation: 'branch',
     payload: {},
-    replyBody: { session_id: 'local-owner', revision: 3, operation: 'branch', branched_session_id: 'child-1', copied_messages: 4 }
+    replyBody: {
+      session_id: 'local-owner',
+      revision: 3,
+      operation: 'branch',
+      branched_session_id: 'child-1',
+      copied_messages: 4
+    }
   },
   {
     method: 'session.branch',
     params: { session_id: 'segment-2', through_message_id: 41 },
     operation: 'branch',
     payload: { through_message_id: 41 },
-    replyBody: { session_id: 'local-owner', revision: 3, operation: 'branch', branched_session_id: 'child-1', copied_messages: 2 }
+    replyBody: {
+      session_id: 'local-owner',
+      revision: 3,
+      operation: 'branch',
+      branched_session_id: 'child-1',
+      copied_messages: 2
+    }
   },
   {
     method: 'session.workspace.move',
@@ -244,9 +275,7 @@ test.each(parentMutations)(
       // Already attached on this socket: a second call skips session.resume and still addresses the owner.
       frames.length = 0
       await expect(send()).resolves.toMatchObject(operation === 'branch' ? { session_id: 'child-1' } : { ok: true })
-      expect(sent().map(frame => [frame.method, frame.params.session_id])).toEqual([
-        ['session.mutate', 'local-owner']
-      ])
+      expect(sent().map(frame => [frame.method, frame.params.session_id])).toEqual([['session.mutate', 'local-owner']])
 
       // Redial clears socket attachments: resumes the segment again and rewrites to the owner.
       client.close()
@@ -264,7 +293,13 @@ test.each(parentMutations)(
 )
 
 test('session.branch_stored on a segment id resolves an implicit named launch profile and caches both routes', async () => {
-  const replyBody = { session_id: 'local-owner', revision: 3, operation: 'branch', branched_session_id: 'child-1', copied_messages: 4 }
+  const replyBody = {
+    session_id: 'local-owner',
+    revision: 3,
+    operation: 'branch',
+    branched_session_id: 'child-1',
+    copied_messages: 4
+  }
   const { server, frames, sent } = await fakeOwner('session.mutate', replyBody, 'local-owner')
   const client = new HermesGateway()
 
@@ -281,7 +316,12 @@ test('session.branch_stored on a segment id resolves an implicit named launch pr
     // Follow-up naming the resolved profile directly reuses the owner mapping without re-resuming.
     frames.length = 0
     await expect(
-      client.request('session.branch_stored', { cols: 96, source: 'desktop', parent_session_id: 'segment-2', profile: 'alpha' })
+      client.request('session.branch_stored', {
+        cols: 96,
+        source: 'desktop',
+        parent_session_id: 'segment-2',
+        profile: 'alpha'
+      })
     ).resolves.toMatchObject({ session_id: 'child-1' })
     expect(sent().map(frame => [frame.method, frame.params.session_id, frame.params.profile])).toEqual([
       ['session.mutate', 'local-owner', 'alpha']
@@ -463,7 +503,8 @@ test('omitted launch-profile and explicit default stay isolated when one profile
     })
 
     const client = new HermesGateway()
-    const relevant = () => frames.filter(frame => frame.method === 'session.mutate' || frame.method === 'session.resume')
+    const relevant = () =>
+      frames.filter(frame => frame.method === 'session.mutate' || frame.method === 'session.resume')
 
     try {
       await client.connect(publicUrl(server))

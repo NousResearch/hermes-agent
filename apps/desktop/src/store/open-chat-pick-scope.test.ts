@@ -57,7 +57,8 @@ function openWorkChat() {
 }
 
 const controls = (request: (method: string) => Promise<unknown>) =>
-  renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway: request as never })).result.current
+  renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway: request as never })).result
+    .current
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -101,10 +102,11 @@ describe('a pick made in an open chat belongs to that chat’s agent (#174779)',
   it('carries the effort the same way', async () => {
     openWorkChat()
 
-    await applyModelPreset(
-      { effort: 'high' },
-      { reasoning: true, request: async () => ({ value: 'high' }) as never, sessionId: 'rt-work' } as never
-    )
+    await applyModelPreset({ effort: 'high' }, {
+      reasoning: true,
+      request: async () => ({ value: 'high' }) as never,
+      sessionId: 'rt-work'
+    } as never)
 
     expect(await newChat('work')).toMatchObject({ reasoning_effort: 'high' })
     expect(await newChat('default')).not.toHaveProperty('reasoning_effort')
@@ -125,13 +127,16 @@ describe('a saved pick that can no longer run is let go (#171299)', () => {
     providers: [{ aliases: ['custom:fast-local', 'fast-local'], models: ['a', 'b'], name: 'Fast', slug: 'fast-local' }]
   }
 
-  it.each(['local-qwen', 'custom:local-qwen'])('keeps %s, which shares its endpoint with another provider', async name => {
-    saveComposerSelection(pick('mine', name), WORK)
-    answers(GROUPED, ['fast-local', 'local-qwen', 'custom:local-qwen'])
+  it.each(['local-qwen', 'custom:local-qwen'])(
+    'keeps %s, which shares its endpoint with another provider',
+    async name => {
+      saveComposerSelection(pick('mine', name), WORK)
+      answers(GROUPED, ['fast-local', 'local-qwen', 'custom:local-qwen'])
 
-    expect(await newChat('work')).toMatchObject({ model: 'mine', provider: name })
-    expect(getComposerModelSelection(WORK).source).toBe('manual')
-  })
+      expect(await newChat('work')).toMatchObject({ model: 'mine', provider: name })
+      expect(getComposerModelSelection(WORK).source).toBe('manual')
+    }
+  )
 
   it.each([
     ['an older gateway only lists', GROUPED],

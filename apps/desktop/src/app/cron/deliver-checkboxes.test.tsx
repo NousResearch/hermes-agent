@@ -60,14 +60,7 @@ describe('the Inbox target', () => {
 
   it('is not offered to a script-only job', () => {
     render(
-      <DeliverCheckboxes
-        c={en.cron}
-        id="cron-deliver"
-        onChange={() => {}}
-        scriptOnly
-        targets={targets}
-        value="local"
-      />
+      <DeliverCheckboxes c={en.cron} id="cron-deliver" onChange={() => {}} scriptOnly targets={targets} value="local" />
     )
 
     expect(screen.getByRole('checkbox', { name: 'This desktop' })).toBeTruthy()

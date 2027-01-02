@@ -79,10 +79,7 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
         badge={<StatusChip status={routineStatus(job, live)} />}
         breadcrumb={
           <PageBreadcrumb
-            items={[
-              onBack ? { label: t.cron.title, onClick: onBack } : { label: t.cron.title },
-              { label: title }
-            ]}
+            items={[onBack ? { label: t.cron.title, onClick: onBack } : { label: t.cron.title }, { label: title }]}
             label={t.cron.title}
           />
         }
@@ -196,7 +193,9 @@ function RoutineSummary({ job }: { job: CronJob }) {
     <PageCard aria-label={routineTitle(job)} as="section" className="routines-summary">
       <div className="routines-summary-instruction">
         <h2>{copy.instruction}</h2>
-        <p data-folded={long && !expanded ? '' : undefined} data-selectable-text="true">{instruction}</p>
+        <p data-folded={long && !expanded ? '' : undefined} data-selectable-text="true">
+          {instruction}
+        </p>
         {long && (
           <Button aria-expanded={expanded} onClick={() => setExpanded(!expanded)} size="inline" variant="textStrong">
             {expanded ? t.common.collapse : t.common.expand}

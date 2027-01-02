@@ -113,13 +113,7 @@ function Dictation() {
     onTranscript: () => undefined
   })
 
-  return (
-    <PortalMicButton
-      disabled={false}
-      onDictate={dictate}
-      status={voiceStatus}
-    />
-  )
+  return <PortalMicButton disabled={false} onDictate={dictate} status={voiceStatus} />
 }
 
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))

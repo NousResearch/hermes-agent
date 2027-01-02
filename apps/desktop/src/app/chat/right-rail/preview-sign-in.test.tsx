@@ -53,7 +53,9 @@ function openTab(visible = true) {
 }
 
 const ask = (webContentsId: number, retry = false) =>
-  act(async () => emit({ request: { coversPage: false, id: 3, origin: 'https://staging.test:8443', retry }, webContentsId }))
+  act(async () =>
+    emit({ request: { coversPage: false, id: 3, origin: 'https://staging.test:8443', retry }, webContentsId })
+  )
 
 describe('PreviewSignIn', () => {
   it("shows the site's origin and sends what the user typed", async () => {
@@ -75,7 +77,13 @@ describe('PreviewSignIn', () => {
 
   it("names the next site and hides the page on screen until the next site's page is there", async () => {
     const { container } = openTab()
-    const request = { address: 'http://next.test/end', coversPage: true, id: 4, origin: 'http://next.test', retry: false }
+    const request = {
+      address: 'http://next.test/end',
+      coversPage: true,
+      id: 4,
+      origin: 'http://next.test',
+      retry: false
+    }
     const cover = () => container.querySelector('[data-slot="preview-sign-in"]')
     await act(async () => emit({ request, webContentsId: 7 }))
 

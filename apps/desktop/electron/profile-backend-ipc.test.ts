@@ -25,7 +25,10 @@ import { type ProfileBackendIpcDeps, registerProfileBackendIpc } from './profile
 // The user answers every native confirm with its first button (Allow) unless a test holds the dialog open.
 const electron = vi.hoisted(() => ({
   showMessageBox: vi.fn(async (): Promise<{ response: number }> => ({ response: 0 })),
-  windows: [] as { isDestroyed: () => boolean; webContents: { isDestroyed: () => boolean; send: (...args: unknown[]) => void } }[]
+  windows: [] as {
+    isDestroyed: () => boolean
+    webContents: { isDestroyed: () => boolean; send: (...args: unknown[]) => void }
+  }[]
 }))
 
 vi.mock('electron', () => ({
@@ -154,13 +157,18 @@ function backendDials() {
   })
 
   const dial = (profile: string, start: () => Promise<string>, inheritsPrimary = false) =>
-    dials.run(null, profile, () => {
-      const pooled = pool.get(profile) ?? start()
+    dials.run(
+      null,
+      profile,
+      () => {
+        const pooled = pool.get(profile) ?? start()
 
-      pool.set(profile, pooled)
+        pool.set(profile, pooled)
 
-      return pooled
-    }, { inheritsPrimary })
+        return pooled
+      },
+      { inheritsPrimary }
+    )
 
   return {
     deps: { forgetDials: dials.forget, stopPool: (scope: string) => pool.delete(scope) },

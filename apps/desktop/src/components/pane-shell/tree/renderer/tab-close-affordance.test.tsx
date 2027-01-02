@@ -107,8 +107,20 @@ it('gives tool and plugin tabs an icon lane whichever tab is in front, and chats
   $shellChoice.set(true)
   disposers.push(
     () => $shellChoice.set(null),
-    registry.register({ area: 'panes', data: { tabLead: () => <i /> }, id: 'files', render: () => null, title: 'Files' }),
-    registry.register({ area: 'panes', id: 'scribe:pane', render: () => null, source: 'plugin:scribe', title: 'Scribe' }),
+    registry.register({
+      area: 'panes',
+      data: { tabLead: () => <i /> },
+      id: 'files',
+      render: () => null,
+      title: 'Files'
+    }),
+    registry.register({
+      area: 'panes',
+      id: 'scribe:pane',
+      render: () => null,
+      source: 'plugin:scribe',
+      title: 'Scribe'
+    }),
     registry.register({ area: 'panes', data: { conversation: true }, id: 'room', render: () => null, title: 'Room' }),
     registry.register({ area: 'panes', id: 'route-tile:/artifacts', render: () => null, title: 'Artifacts' }),
     registry.register({ area: 'panes', id: 'logs', render: () => null, title: 'Logs' })
@@ -125,7 +137,10 @@ it('gives tool and plugin tabs an icon lane whichever tab is in front, and chats
       </MemoryRouter>
     )
 
-    expect(ids.filter(id => tabEl(id)!.dataset.iconLane), `${active} in front`).toEqual(['files', 'scribe:pane'])
+    expect(
+      ids.filter(id => tabEl(id)!.dataset.iconLane),
+      `${active} in front`
+    ).toEqual(['files', 'scribe:pane'])
     expect(ids.filter(id => tabEl(id)!.querySelector('.codicon-extensions'))).toEqual(['scribe:pane'])
     cleanup()
   }

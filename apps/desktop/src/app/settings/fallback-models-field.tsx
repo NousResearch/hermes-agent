@@ -140,7 +140,9 @@ export function FallbackModelsField({
   const queryKey = scope ? ['model-options', 'global', profileScopeKey(scope)] : ['model-options', 'global']
   const modelOptions = useQuery({ queryKey, queryFn: () => getGlobalModelOptions(undefined, scope) })
   const queryClient = useQueryClient()
-  const refreshModels = useRefreshModels(scope, options => queryClient.setQueryData(queryKey, options), { ownKey: queryKey })
+  const refreshModels = useRefreshModels(scope, options => queryClient.setQueryData(queryKey, options), {
+    ownKey: queryKey
+  })
 
   const customModels = useStore($customModels)
 

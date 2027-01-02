@@ -63,7 +63,18 @@ describe('isStableBundledStamp and isStableBundledDesktop', () => {
     ['Official Canary tag', makeStableStamp({ tag: 'canary.20261209T120000Z-v0.25.0' })],
     ['Canary tag', makeStableStamp({ tag: 'v0.25.0-canary.20261209T120000Z' })],
     ['Canary build metadata tag', makeStableStamp({ tag: 'v0.25.0+canary.20261209T120000Z' })],
-    ['Canary CLI command name', makeStableStamp({ runtime: { repoDir: 'repo', toolsDir: 'tools', storePython: 'py', sitePackages: 'sp', commands: { hermes: 'bin/hermes-canary' } } })],
+    [
+      'Canary CLI command name',
+      makeStableStamp({
+        runtime: {
+          repoDir: 'repo',
+          toolsDir: 'tools',
+          storePython: 'py',
+          sitePackages: 'sp',
+          commands: { hermes: 'bin/hermes-canary' }
+        }
+      })
+    ],
     ['commit build', makeStableStamp({ source: 'commit-build', updateMechanism: 'external', tag: null })],
     [
       'custom channel build',

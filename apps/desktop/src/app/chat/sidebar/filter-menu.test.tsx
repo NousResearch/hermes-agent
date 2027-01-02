@@ -64,7 +64,14 @@ it('translates the live filter menu while preserving selected values and the cur
 })
 
 it("leaves an archived project's folder out of the project filter, unless it is the filter in use", async () => {
-  const node = (id: string, inArchivedProject = false) => ({ id, inArchivedProject, label: id, path: `/work/${id}`, repos: [], sessionCount: 1 })
+  const node = (id: string, inArchivedProject = false) => ({
+    id,
+    inArchivedProject,
+    label: id,
+    path: `/work/${id}`,
+    repos: [],
+    sessionCount: 1
+  })
   $projectTree.set([node('docs'), node('shop'), node('retired', true)])
   render(<SidebarFilterMenu />)
   const { filters, project } = resolveTranslations('en').sidebar.filter

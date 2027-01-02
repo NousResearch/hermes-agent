@@ -84,7 +84,9 @@ export async function connectCloudAgent(agent: DesktopCloudAgent, org?: string):
 
   // Read after the sign-in: on the Webapp the sign-in itself saves the connection.
   const registry = await desktop.connections.list()
-  const saved = registry.connections.find(c => c.kind === 'cloud' && cloudDashboardKey(c.url) === cloudDashboardKey(url))
+  const saved = registry.connections.find(
+    c => c.kind === 'cloud' && cloudDashboardKey(c.url) === cloudDashboardKey(url)
+  )
 
   if (saved) {
     return saved.id

@@ -48,7 +48,10 @@ export async function warnIfTerminalBackendUnavailable(): Promise<boolean> {
     title: translateNow(`${copy}.unavailableTitle`),
     message: translateNow(`${copy}.unavailableMessage`, broken.label),
     detail: broken.detail || undefined,
-    action: { label: translateNow(`${copy}.openBackendSettings`), onClick: () => requestRoute(toolsRoute($portalShell.get(), $activeGatewayProfile.get())) },
+    action: {
+      label: translateNow(`${copy}.openBackendSettings`),
+      onClick: () => requestRoute(toolsRoute($portalShell.get(), $activeGatewayProfile.get()))
+    },
     secondaryAction: {
       label: translateNow(`${copy}.useLocal`),
       onClick: () =>

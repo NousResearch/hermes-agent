@@ -132,7 +132,8 @@ function click(contents: FakeContents, button = 'left') {
   contents.emit('before-mouse-event', {}, { button, type: 'mouseUp' })
 }
 
-const key = (contents: FakeContents, input: object) => contents.emit('before-input-event', {}, { type: 'keyDown', ...input })
+const key = (contents: FakeContents, input: object) =>
+  contents.emit('before-input-event', {}, { type: 'keyDown', ...input })
 
 describe('installPreviewGuestPopups', () => {
   beforeEach(() => {
@@ -344,7 +345,10 @@ describe('installPreviewGuestPopups', () => {
     click(guest)
     const child = new FakeContents()
     const opened = guest.handler(POPUP)
-    assert.equal(opened.createWindow?.({ frame: false, height: 1, kiosk: true, webContents: child, width: 9999 }), child)
+    assert.equal(
+      opened.createWindow?.({ frame: false, height: 1, kiosk: true, webContents: child, width: 9999 }),
+      child
+    )
 
     const [popup] = windows
     assert.equal(popup.options.frame, undefined)
@@ -440,7 +444,12 @@ describe('installPreviewGuestPopups', () => {
       guest.handler(POPUP).createWindow!({ webContents: child })
       child.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url })
 
-      return { child, popup: windows[0], tabs: () => embedder.sent.slice(1), wanted: [[PREVIEW_GUEST_TAB_CHANNEL, { guestId: guest.id, url }]] }
+      return {
+        child,
+        popup: windows[0],
+        tabs: () => embedder.sent.slice(1),
+        wanted: [[PREVIEW_GUEST_TAB_CHANNEL, { guestId: guest.id, url }]]
+      }
     }
 
     test('for a refused certificate of the page, not of a frame or for another failure', () => {
@@ -460,7 +469,9 @@ describe('installPreviewGuestPopups', () => {
   function askingPopup() {
     const { embedder, guest } = rig()
     const headers: { sent?: (details: unknown) => void } = {}
-    const webRequest = { onSendHeaders: (_filter: unknown, listener: (details: unknown) => void) => (headers.sent = listener) }
+    const webRequest = {
+      onSendHeaders: (_filter: unknown, listener: (details: unknown) => void) => (headers.sent = listener)
+    }
     Object.assign(guest, { getType: () => 'webview', hostWebContents: embedder })
     Object.assign(guest.session!, { webRequest })
     click(guest)
@@ -470,7 +481,9 @@ describe('installPreviewGuestPopups', () => {
     const [popup] = windows
 
     const asked = () =>
-      (embedder.sent.findLast(([channel]: any) => channel === PREVIEW_SIGN_IN_CHANNEL) as any)?.[1] as PreviewSignInEvent
+      (
+        embedder.sent.findLast(([channel]: any) => channel === PREVIEW_SIGN_IN_CHANNEL) as any
+      )?.[1] as PreviewSignInEvent
 
     const answer = (credentials: PreviewSignInAnswer) =>
       answerPreviewSignIn(
@@ -489,7 +502,13 @@ describe('installPreviewGuestPopups', () => {
 
     const challenge = (to: string, isProxy = false) => {
       const callback = vi.fn()
-      child.emit('login', { preventDefault() {} }, { isRequestForNavigation: true, url: to }, { isProxy, realm: 'r' }, callback)
+      child.emit(
+        'login',
+        { preventDefault() {} },
+        { isRequestForNavigation: true, url: to },
+        { isProxy, realm: 'r' },
+        callback
+      )
 
       return callback
     }
@@ -505,7 +524,8 @@ describe('installPreviewGuestPopups', () => {
     const hideOpener = () =>
       notePreviewGuestHidden(embedder as unknown as WebContents, guest as unknown as WebContents, true)
 
-    const moved = () => embedder.sent.filter(([channel]: any) => channel === PREVIEW_GUEST_TAB_CHANNEL).map((call: any) => call[1].url)
+    const moved = () =>
+      embedder.sent.filter(([channel]: any) => channel === PREVIEW_GUEST_TAB_CHANNEL).map((call: any) => call[1].url)
 
     return { answer, asked, challenge, child, embedder, guest, hideOpener, moved, open, popup, refuseCertificate, sent }
   }
@@ -518,10 +538,19 @@ describe('installPreviewGuestPopups', () => {
       const callback = vi.fn()
       const preventDefault = vi.fn()
       sent({ resourceType: 'mainFrame', url })
-      child.emit('login', { preventDefault }, { isRequestForNavigation: true, url }, { isProxy: false, realm: 'r' }, callback)
+      child.emit(
+        'login',
+        { preventDefault },
+        { isRequestForNavigation: true, url },
+        { isProxy: false, realm: 'r' },
+        callback
+      )
 
       assert.equal(preventDefault.mock.calls.length, 1)
-      assert.deepEqual([asked().webContentsId, asked().request?.origin, asked().request?.popup], [guest.id, 'https://accounts.example', true])
+      assert.deepEqual(
+        [asked().webContentsId, asked().request?.origin, asked().request?.popup],
+        [guest.id, 'https://accounts.example', true]
+      )
       // It is not the page the tab's address bar names.
       assert.equal(asked().request?.address, undefined)
       assert.equal(popup.isVisible(), false)
@@ -531,7 +560,10 @@ describe('installPreviewGuestPopups', () => {
       assert.equal(asked().request, null)
       assert.equal(popup.isVisible(), true)
       assert.equal(popup.destroyed, false)
-      assert.equal(embedder.sent.some(([channel]: any) => channel === PREVIEW_GUEST_TAB_CHANNEL), false)
+      assert.equal(
+        embedder.sent.some(([channel]: any) => channel === PREVIEW_GUEST_TAB_CHANNEL),
+        false
+      )
     })
 
     test.each([
@@ -590,10 +622,13 @@ describe('installPreviewGuestPopups', () => {
 
     test.each<[string, (tab: ReturnType<typeof askingPopup>) => void]>([
       ['the page goes on by itself', ({ open }) => open('https://next.example/')],
-      ['loading is stopped', ({ child }) => {
-        Object.assign(child, { isLoadingMainFrame: () => false })
-        child.emit('did-stop-loading')
-      }],
+      [
+        'loading is stopped',
+        ({ child }) => {
+          Object.assign(child, { isLoadingMainFrame: () => false })
+          child.emit('did-stop-loading')
+        }
+      ],
       ['the page crashes', ({ child }) => child.emit('render-process-gone')]
     ])('when %s', (_name, happens) => {
       const tab = askingPopup()

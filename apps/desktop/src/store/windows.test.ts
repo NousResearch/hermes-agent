@@ -304,11 +304,15 @@ describe('reloadWithoutLaunchRoute', () => {
   })
 
   it('restarts on a named gateway through Electron’s record, and says so until the next restart', () => {
-    const location = restart('file:///app/index.html?peer=1&profile=default&connectionId=a#/', () => restartOnConnection('b'), {
-      connectionId: 'b',
-      profile: 'default',
-      registryScoped: true
-    })
+    const location = restart(
+      'file:///app/index.html?peer=1&profile=default&connectionId=a#/',
+      () => restartOnConnection('b'),
+      {
+        connectionId: 'b',
+        profile: 'default',
+        registryScoped: true
+      }
+    )
     const url = String(location.replace.mock.calls[0]?.[0])
     expect(url).toBe('file:///app/index.html?peer=1&restarted=1#/')
 
@@ -320,7 +324,11 @@ describe('reloadWithoutLaunchRoute', () => {
 
   it('restarts in place on the same profile, and leaves a window pinned there as it was opened', () => {
     const route = { connectionId: 'b', profile: 'work', registryScoped: true }
-    const location = restart('file:///app/index.html?peer=1&profile=default&connectionId=a#/c', () => restartInPlace('b', 'work'), route)
+    const location = restart(
+      'file:///app/index.html?peer=1&profile=default&connectionId=a#/c',
+      () => restartInPlace('b', 'work'),
+      route
+    )
     expect(String(location.replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?peer=1&restarted=1#/c')
 
     const href = 'file:///app/index.html?peer=1&profile=work&connectionId=b&profileWindow=1#/c'

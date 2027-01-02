@@ -227,9 +227,7 @@ describe('unified brandFor lookup', () => {
       })
     ).toEqual(['connectors__slack__send_message', 'mcp__linear__list_issues'])
 
-    expect(externalServiceIdentity('mcp__acme__run')?.key).not.toBe(
-      externalServiceIdentity('mcp__acme_mcp__run')?.key
-    )
+    expect(externalServiceIdentity('mcp__acme__run')?.key).not.toBe(externalServiceIdentity('mcp__acme_mcp__run')?.key)
     expect(formatIntegrationRunHeadline(['mcp__acme__run', 'mcp__acme_mcp__run'])).toBe('Used Acme and Acme')
   })
 })

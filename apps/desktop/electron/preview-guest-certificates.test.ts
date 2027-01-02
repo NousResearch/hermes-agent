@@ -37,10 +37,16 @@ describe('isLocalNetworkUrl', () => {
     host => expect(isLocalNetworkUrl(`https://${host}:8443/`)).toBe(true)
   )
 
-  it.each(['example.com', '172.15.0.1', '172.32.0.1', '192.169.1.1', '8.8.8.8', '10.0.0.1.example.com', 'localhost.example.com', 'local'])(
-    'counts %s as public',
-    host => expect(isLocalNetworkUrl(`https://${host}/`)).toBe(false)
-  )
+  it.each([
+    'example.com',
+    '172.15.0.1',
+    '172.32.0.1',
+    '192.169.1.1',
+    '8.8.8.8',
+    '10.0.0.1.example.com',
+    'localhost.example.com',
+    'local'
+  ])('counts %s as public', host => expect(isLocalNetworkUrl(`https://${host}/`)).toBe(false))
 })
 
 describe('watchPreviewGuestCertificates', () => {
@@ -110,18 +116,19 @@ describe('certificates the system store trusts on Linux', () => {
     await load('https://10.0.0.8/', served)
     await load('https://[fd00::8]/', served)
 
-    expect(vi.mocked(tls.connect).mock.calls.map(([options]) => (options as tls.ConnectionOptions).servername)).toEqual([
-      'wiki.intranet.example',
-      undefined,
-      undefined
-    ])
+    expect(vi.mocked(tls.connect).mock.calls.map(([options]) => (options as tls.ConnectionOptions).servername)).toEqual(
+      ['wiki.intranet.example', undefined, undefined]
+    )
   })
 
   it('leaves the offer of the page on screen alone when a check for a page the user left ends late', async () => {
     systemVerdict(false)
     let finish!: (proxy: string) => void
     const slow = new Promise<string>(resolve => (finish = resolve))
-    const { guest, load } = openTab({ resolveProxy: (url: string) => (url.includes(':9443') ? slow : 'DIRECT') } as never, 'linux')
+    const { guest, load } = openTab(
+      { resolveProxy: (url: string) => (url.includes(':9443') ? slow : 'DIRECT') } as never,
+      'linux'
+    )
     const navigate = () => guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
 
     navigate()

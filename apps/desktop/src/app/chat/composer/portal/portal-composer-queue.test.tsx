@@ -113,9 +113,7 @@ describe('Portal composer queued preview (HADESK-1478)', () => {
   })
 
   it('previews the user entry behind an automatic one, never the wake-up', () => {
-    const { container } = render(
-      <Harness queuedPrompts={[queued('kanban wake-up', true), queued('ship it')]} />
-    )
+    const { container } = render(<Harness queuedPrompts={[queued('kanban wake-up', true), queued('ship it')]} />)
     const row = container.querySelector('[data-slot="portal-composer-queued"]')
 
     expect(row?.textContent).toContain('ship it')

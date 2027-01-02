@@ -405,7 +405,7 @@ test('actual MSIX manifest writer consumes the channel quad across rollover inst
     for (const tree of ['pm', 'scripts/releases']) {
       fs.cpSync(path.join(repo, tree), path.join(root, tree), {
         recursive: true,
-        filter: (src) => path.basename(src) !== '__pycache__',
+        filter: src => path.basename(src) !== '__pycache__'
       })
     }
 

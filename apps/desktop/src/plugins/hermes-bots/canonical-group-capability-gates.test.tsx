@@ -420,7 +420,9 @@ it('never offers Create for a mixed selection on a legacy gateway, and finds a g
   let updated = false
   request.mockImplementation(async (route, method) => {
     // The other machine cannot seat this one's bots either.
-    if (method === 'groups.capabilities' && route?.connectionId !== 'local') {return { driver: true, persistent_process: true }}
+    if (method === 'groups.capabilities' && route?.connectionId !== 'local') {
+      return { driver: true, persistent_process: true }
+    }
 
     if (method === 'groups.capabilities') {
       capabilityReads += 1
@@ -441,7 +443,9 @@ it('never offers Create for a mixed selection on a legacy gateway, and finds a g
 
   const submit = screen.getByRole('button', { name: 'Create group (3)' }) as HTMLButtonElement
   expect(submit.disabled).toBe(true)
-  await waitFor(() => expect(screen.getByRole('note').textContent).toBe(CROSS_GATEWAY_GROUP_LOCALES.en.ownerUpdateRequired('This device')))
+  await waitFor(() =>
+    expect(screen.getByRole('note').textContent).toBe(CROSS_GATEWAY_GROUP_LOCALES.en.ownerUpdateRequired('This device'))
+  )
 
   updated = true
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))

@@ -1,5 +1,9 @@
 import { Box, NoSelect, ScrollBox, type ScrollBoxHandle, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
-import type { DelegationPauseResponse, DelegationStatusResponse, SubagentInterruptResponse } from '@hermes/shared/gateway-types'
+import type {
+  DelegationPauseResponse,
+  DelegationStatusResponse,
+  SubagentInterruptResponse
+} from '@hermes/shared/gateway-types'
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
@@ -654,11 +658,14 @@ function useFeedbackLines(flash: string, cols: number, height: number, active: b
     setFlashPage(0)
   }, [flash])
 
-  useInput(ch => {
-    if (ch === '+' || ch === '-') {
-      setFlashPage(Math.max(0, Math.min(pages - 1, page + (ch === '+' ? 1 : -1))))
-    }
-  }, { isActive: active && pages > 1 })
+  useInput(
+    ch => {
+      if (ch === '+' || ch === '-') {
+        setFlashPage(Math.max(0, Math.min(pages - 1, page + (ch === '+' ? 1 : -1))))
+      }
+    },
+    { isActive: active && pages > 1 }
+  )
 
   return footer
 }
@@ -798,7 +805,10 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
 
   const interrupt = async (id: string) => {
     try {
-      const raw = await gw.request<SubagentInterruptResponse>('subagent.interrupt', { session_id: sid, subagent_id: id })
+      const raw = await gw.request<SubagentInterruptResponse>('subagent.interrupt', {
+        session_id: sid,
+        subagent_id: id
+      })
       const found = asRpcResult<SubagentInterruptResponse>(raw)?.found
 
       return { id, found }

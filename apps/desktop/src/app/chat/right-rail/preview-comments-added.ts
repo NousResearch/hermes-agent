@@ -13,7 +13,8 @@ function chatName(tabId: string | undefined): string {
   const owner = tab ? previewCommentOwner(tab) : 'active'
   const { conversationId, room } = owner === 'active' || !owner ? {} : { room: undefined, ...owner }
   const rooms = document.querySelectorAll<HTMLElement>('[data-preview-annotate-composer-key]')
-  const group = room && [...rooms].find(one => one.dataset.previewAnnotateComposerKey === room)?.dataset.previewAnnotateGroup
+  const group =
+    room && [...rooms].find(one => one.dataset.previewAnnotateComposerKey === room)?.dataset.previewAnnotateGroup
   const chat = conversationId ?? currentSessionId($selectedStoredSessionId.get())
   const row = chat ? $sessions.get().find(session => sessionMatchesStoredId(session, chat)) : undefined
 

@@ -54,10 +54,7 @@ export function useReplacedPause({ currentKey, host, onReplaced, onReplacedLive,
   const [liveKey, setLiveKey] = useState<string>()
   const [answeredKey, setAnsweredKey] = useState<string>()
 
-  const replaced =
-    liveKey === undefined
-      ? replacedBefore()
-      : liveKey !== currentKey && liveKey !== answeredKey
+  const replaced = liveKey === undefined ? replacedBefore() : liveKey !== currentKey && liveKey !== answeredKey
 
   const waiting = Boolean(onReplaced) && replaced
 

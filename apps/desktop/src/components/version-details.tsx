@@ -80,14 +80,14 @@ export function hasVersionDetailRows(
     showVersions ||
     Boolean(
       version.commit ||
-        channel ||
-        version.source ||
-        version.distribution === 'nix' ||
-        version.distribution === 'docker' ||
-        distributionLabelKey(version) ||
-        version.hermesRuntime?.type === 'embedded' ||
-        version.hermesRuntime?.type === 'external' ||
-        version.installId
+      channel ||
+      version.source ||
+      version.distribution === 'nix' ||
+      version.distribution === 'docker' ||
+      distributionLabelKey(version) ||
+      version.hermesRuntime?.type === 'embedded' ||
+      version.hermesRuntime?.type === 'external' ||
+      version.installId
     )
   )
 }
@@ -162,10 +162,7 @@ function formatDistributionLabel(
   return distributionKey ? u[distributionKey] : null
 }
 
-function formatRuntimeLabel(
-  version: DesktopVersionInfo,
-  u: ReturnType<typeof useI18n>['t']['updates']
-): string | null {
+function formatRuntimeLabel(version: DesktopVersionInfo, u: ReturnType<typeof useI18n>['t']['updates']): string | null {
   if (version.hermesRuntime?.type === 'embedded') {
     return u.versionDetailsRuntimeEmbedded
   }

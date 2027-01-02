@@ -223,7 +223,11 @@ it('fills only the missing model when newer settings overtook the reply too', as
       } as unknown as GatewayEventContext)
     })
 
-  await receive(handleSessionUpdatedEvent, 'session.updated', { operation: 'sidebar', revision: 5, session_id: runtime })
+  await receive(handleSessionUpdatedEvent, 'session.updated', {
+    operation: 'sidebar',
+    revision: 5,
+    session_id: runtime
+  })
   // Another window turns fast mode off and lowers the effort before the older reply arrives.
   await receive(handleSessionInfoEvent, 'session.info', {
     fast: false,

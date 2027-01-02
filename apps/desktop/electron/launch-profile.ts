@@ -76,7 +76,9 @@ function ignoresSavedProfile(env: NodeJS.ProcessEnv): boolean {
 /** The profile `hermes gateway ensure` runs without `--profile`. The name is as saved: not yet known to be valid. */
 export function unnamedProfile(rootHome: string, env: NodeJS.ProcessEnv): string {
   try {
-    return (ignoresSavedProfile(env) ? '' : readFileSync(path.join(rootHome, 'active_profile'), 'utf8').trim()) || 'default'
+    return (
+      (ignoresSavedProfile(env) ? '' : readFileSync(path.join(rootHome, 'active_profile'), 'utf8').trim()) || 'default'
+    )
   } catch {
     return 'default'
   }
@@ -95,7 +97,9 @@ export function desktopLaunchProfile(
   const seed = () =>
     existsSync(configPath)
       ? null
-      : readLegacyActiveProfile(path.join(rootHome, 'active_profile'), readFileSync, name => DESKTOP_PROFILE_NAME_RE.test(name))
+      : readLegacyActiveProfile(path.join(rootHome, 'active_profile'), readFileSync, name =>
+          DESKTOP_PROFILE_NAME_RE.test(name)
+        )
 
   return (
     parseLaunchProfile(argv) ??

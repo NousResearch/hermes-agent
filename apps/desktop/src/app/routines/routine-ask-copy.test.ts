@@ -12,6 +12,10 @@ it('has every wording the consent check is tested with', () => {
   const locales = Object.keys(wordings.request) as BundledLocale[]
 
   expect(locales).toHaveLength(9)
-  expect(Object.fromEntries(locales.map(locale => [locale, routineAskCopy(locale).request('{0}')]))).toEqual(wordings.request)
-  expect(Object.fromEntries(locales.map(locale => [locale, routinesCopy(locale).askInChatPrompt]))).toEqual(wordings.starter)
+  expect(Object.fromEntries(locales.map(locale => [locale, routineAskCopy(locale).request('{0}')]))).toEqual(
+    wordings.request
+  )
+  expect(Object.fromEntries(locales.map(locale => [locale, routinesCopy(locale).askInChatPrompt]))).toEqual(
+    wordings.starter
+  )
 })

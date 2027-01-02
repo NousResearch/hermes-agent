@@ -12,7 +12,9 @@ import { revalidateGatewayDescriptor } from './wake-recovery'
 export async function redialActiveSecondaryRoute(options: {
   forceRevalidate: boolean
   isCancelled: () => boolean
-  revalidate: ((options?: { connectionId?: string | null; force?: boolean; primary?: boolean }) => Promise<unknown>) | undefined
+  revalidate:
+    | ((options?: { connectionId?: string | null; force?: boolean; primary?: boolean }) => Promise<unknown>)
+    | undefined
 }): Promise<void> {
   const { forceRevalidate, isCancelled, revalidate } = options
 

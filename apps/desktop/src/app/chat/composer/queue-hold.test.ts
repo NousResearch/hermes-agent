@@ -71,7 +71,11 @@ it('asks the owner to hold a compressed chat’s queue, parked under its lineage
   })
   reconcileOwnerQueueHold('root', true)
 
-  expect(stopInterruptParams('runtime', ['tip', 'runtime'])).toEqual({ session_id: 'runtime', hold_queue: true, [USER_STOP]: true })
+  expect(stopInterruptParams('runtime', ['tip', 'runtime'])).toEqual({
+    session_id: 'runtime',
+    hold_queue: true,
+    [USER_STOP]: true
+  })
 })
 
 it("marks a person's Stop even with nothing to hold, never Send now's interrupt", () => {
@@ -203,8 +207,9 @@ it('lets the owner’s release lift a Stop over a queue that also holds its rows
   reconcilePendingSubmissions('mixed', moving, { epoch: 'e', sequence: 12 }, false)
 
   // Only the owner can run its own row: once it lets go, the local prompt must flow again.
-  expect(shouldAutoDrain({ isBusy: false, parked: isQueueParked('mixed'), queueLength: getQueuedPrompts('mixed').length }))
-    .toBe(true)
+  expect(
+    shouldAutoDrain({ isBusy: false, parked: isQueueParked('mixed'), queueLength: getQueuedPrompts('mixed').length })
+  ).toBe(true)
 })
 
 it('takes the destination’s later snapshot when a migration meets it', () => {

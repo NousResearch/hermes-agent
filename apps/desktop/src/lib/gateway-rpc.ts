@@ -60,9 +60,7 @@ export function isUnroutedRestPath(error: unknown): boolean {
 export function isMissingPostRoute(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
 
-  return (
-    isUnroutedRestPath(error) || /(?:^\s*|error:\s*)(?:405\b|404:\s*\{"detail":\s*"Not Found"\})/i.test(message)
-  )
+  return isUnroutedRestPath(error) || /(?:^\s*|error:\s*)(?:405\b|404:\s*\{"detail":\s*"Not Found"\})/i.test(message)
 }
 
 /** True when the backend refused a request because it owns the profile and the

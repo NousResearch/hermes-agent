@@ -196,7 +196,13 @@ describe('assistant markdown direction', () => {
 
   it('leaves numeric and neutral table cells dir-free so they inherit the table', () => {
     const container = renderMarkdown(
-      ['| עברית | English | מספר |', '| --- | --- | --- |', '| נתון | text | 123 |', '| עוד | more | $42.00 |', '| — | — | — |'].join('\n')
+      [
+        '| עברית | English | מספר |',
+        '| --- | --- | --- |',
+        '| נתון | text | 123 |',
+        '| עוד | more | $42.00 |',
+        '| — | — | — |'
+      ].join('\n')
     )
     const cells = [...container.querySelectorAll('.aui-md td')]
     const byText = (text: string) => cells.find(cell => cell.textContent === text)

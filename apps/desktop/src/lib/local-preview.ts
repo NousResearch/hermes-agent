@@ -242,7 +242,10 @@ function matchRangeAtRuleEnd(css: string, index: number): number | null {
 
     const next = css[end]
 
-    if (next !== undefined && (CSS_WS_CHAR.test(next) || next === '(' || next === '/' || next === '"' || next === "'")) {
+    if (
+      next !== undefined &&
+      (CSS_WS_CHAR.test(next) || next === '(' || next === '/' || next === '"' || next === "'")
+    ) {
       return end
     }
   }
@@ -944,10 +947,7 @@ async function enrichPreviewTarget(
 
 // A docker agent's container path misses on this disk; retry once with its host path (#143098). Only reads use
 // that path: saves keep the chat's own (`agentFile`), and `source` is how the file card finds its open preview.
-async function agentHostPreviewTarget(
-  rawTarget: string,
-  scope?: DesktopFsSessionScope
-): Promise<PreviewTarget | null> {
+async function agentHostPreviewTarget(rawTarget: string, scope?: DesktopFsSessionScope): Promise<PreviewTarget | null> {
   let path = rawTarget.trim()
   let hostPath = await resolveAgentHostPath(path, scope)
   const file = hostPath ? null : withoutLineReference(path)

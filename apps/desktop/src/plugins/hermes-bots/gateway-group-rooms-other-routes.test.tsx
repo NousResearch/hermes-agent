@@ -35,7 +35,12 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
       connections,
       profileRoutes,
       requestProfile,
-      state: { ...sdk.host.state, connectionId: atom<null | string>('local'), gateway: atom('open'), gatewayProfile: atom('default') }
+      state: {
+        ...sdk.host.state,
+        connectionId: atom<null | string>('local'),
+        gateway: atom('open'),
+        gatewayProfile: atom('default')
+      }
     },
     usePluginI18n: () => translateBotsIn('en')
   }
@@ -45,7 +50,10 @@ import { $canonicalGroupBindings, refreshGatewayGroupRooms } from './canonical-g
 import { renderAllGatewayRooms as renderGatewayRooms } from './gateway-group-rooms-test-harness'
 
 const route = (connectionId: string, profile: string) => ({
-  connectionId, profile, targetProfile: profile, mode: connectionId === 'local' ? 'local' : 'remote'
+  connectionId,
+  profile,
+  targetProfile: profile,
+  mode: connectionId === 'local' ? 'local' : 'remote'
 })
 
 const room = (room_id: string, name: string) => ({ room_id, name, members: [], updated_at: Date.now() / 1000 })
@@ -55,14 +63,22 @@ let rooms: Record<string, (() => unknown) | undefined>
 beforeEach(() => {
   rooms = {
     'local/default': () => ({ rooms: [room('room-mac', 'Launch')], next_offset: null }),
-    'studio/default': () => ({ rooms: [room('room-studio', 'Launch'), room('room-2', 'Studio, Garage')], next_offset: null })
+    'studio/default': () => ({
+      rooms: [room('room-studio', 'Launch'), room('room-2', 'Studio, Garage')],
+      next_offset: null
+    })
   }
-  connections.mockResolvedValue([{ id: 'local', label: 'This Mac' }, { id: 'studio', label: 'Studio' }])
+  connections.mockResolvedValue([
+    { id: 'local', label: 'This Mac' },
+    { id: 'studio', label: 'Studio' }
+  ])
   profileRoutes.mockResolvedValue([route('local', 'default'), route('studio', 'default'), route('garage', 'default')])
   requestProfile.mockImplementation(async (target: { connectionId: string; profile: string }) => {
     const answer = rooms[`${target.connectionId}/${target.profile}`]
 
-    if (!answer) {throw new Error('Hermes gateway is not connected')}
+    if (!answer) {
+      throw new Error('Hermes gateway is not connected')
+    }
 
     return answer()
   })
@@ -75,7 +91,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-it('lists another gateway\'s rooms beside the active one\'s, same-name rooms as separate rows', async () => {
+it("lists another gateway's rooms beside the active one's, same-name rooms as separate rows", async () => {
   const opened: string[] = []
   renderGatewayRooms(key => opened.push(key))
 
@@ -116,7 +132,7 @@ it('a relayed Webapp pop-out asks only its pinned gateway, never the hub it is s
   }
 })
 
-it('an unreachable gateway hides no other gateway\'s rooms and keeps its own last good list', async () => {
+it("an unreachable gateway hides no other gateway's rooms and keeps its own last good list", async () => {
   renderGatewayRooms()
   await screen.findByRole('button', { name: 'Studio, Garage' })
 
@@ -130,18 +146,27 @@ it('an unreachable gateway hides no other gateway\'s rooms and keeps its own las
   expect(screen.getByRole('button', { name: 'Studio, Garage' })).toBeTruthy()
   expect(screen.queryByRole('alert')).toBeNull()
   // The machine that stopped answering says so on its rows; the active one's do not.
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Studio, Garage' }).textContent).toContain('Studio · offline'))
-  expect(screen.getAllByRole('button', { name: 'Launch' }).filter(row => row.textContent?.includes('offline'))).toHaveLength(1)
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Studio, Garage' }).textContent).toContain('Studio · offline')
+  )
+  expect(
+    screen.getAllByRole('button', { name: 'Launch' }).filter(row => row.textContent?.includes('offline'))
+  ).toHaveLength(1)
 
   rooms['studio/default'] = () => ({ rooms: [room('room-2', 'Studio, Garage')], next_offset: null })
   refreshGatewayGroupRooms()
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Studio, Garage' }).textContent).not.toContain('offline'))
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Studio, Garage' }).textContent).not.toContain('offline')
+  )
 })
 
 it('one gateway answering for a room under two profiles lists it once', async () => {
   classic.on = true
   profileRoutes.mockResolvedValue([route('local', 'default'), route('local', 'launch-ops')])
-  rooms['local/launch-ops'] = () => ({ rooms: [room('room-mac', 'Launch'), room('room-ops', 'Ops only')], next_offset: null })
+  rooms['local/launch-ops'] = () => ({
+    rooms: [room('room-mac', 'Launch'), room('room-ops', 'Ops only')],
+    next_offset: null
+  })
   renderGatewayRooms()
 
   await screen.findByRole('button', { name: 'Ops only' })
@@ -154,15 +179,32 @@ it('keeps the chats of a saved machine that is off when Desktop starts, and of a
   const start = async () => {
     vi.resetModules()
     const { setPluginCtx } = await import('./shared')
-    setPluginCtx({ storage: { get: (key: string, fallback: unknown) => stored[key] ?? fallback, set: (key: string, value: unknown) => { stored[key] = value } } } as never)
+    setPluginCtx({
+      storage: {
+        get: (key: string, fallback: unknown) => stored[key] ?? fallback,
+        set: (key: string, value: unknown) => {
+          stored[key] = value
+        }
+      }
+    } as never)
 
     return (await import('./gateway-group-rooms-test-harness')).renderAllGatewayRooms
   }
 
-  const answer = (unreadable: string[], ...list: [string, string, string][]) => () => ({
-    rooms: list.map(([id, name, profile]) => ({ ...room(id, name), profile })), unread_profiles: unreadable, next_offset: null })
+  const answer =
+    (unreadable: string[], ...list: [string, string, string][]) =>
+    () => ({
+      rooms: list.map(([id, name, profile]) => ({ ...room(id, name), profile })),
+      unread_profiles: unreadable,
+      next_offset: null
+    })
 
-  rooms['studio/default'] = answer([], ['room-2', 'Garage', 'default'], ['room-3', 'Work', 'work'], ['room-4', 'Ended', 'default'])
+  rooms['studio/default'] = answer(
+    [],
+    ['room-2', 'Garage', 'default'],
+    ['room-3', 'Work', 'work'],
+    ['room-4', 'Ended', 'default']
+  )
   ;(await start())()
   await screen.findByRole('button', { name: 'Ended' })
   cleanup()

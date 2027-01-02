@@ -83,10 +83,7 @@ export async function checkLightPackage(deps: LightPackageCheckDeps): Promise<Ap
     }
 
     const entry = await (deps.readEntry ?? readAppInstallerMainEntry)(file)
-    const available = newerWindowsVersion(
-      checkAppInstallerMainEntry(entry, source, deps.identityName).version,
-      version
-    )
+    const available = newerWindowsVersion(checkAppInstallerMainEntry(entry, source, deps.identityName).version, version)
 
     return { available, sourceUri: source }
   } catch (error) {

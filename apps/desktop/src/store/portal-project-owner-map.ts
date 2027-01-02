@@ -6,7 +6,9 @@ import type { PortalProjectBackendSessions } from './portal-projects'
 // so a direct lookup has to visit entries in cache order. The cache is replaced on every write.
 const cacheKeyOrder = new WeakMap<object, ReadonlyMap<string, number>>()
 
-function projectCacheKeyOrder(cache: Readonly<Record<string, PortalProjectBackendSessions>>): ReadonlyMap<string, number> {
+function projectCacheKeyOrder(
+  cache: Readonly<Record<string, PortalProjectBackendSessions>>
+): ReadonlyMap<string, number> {
   let order = cacheKeyOrder.get(cache)
 
   if (!order) {

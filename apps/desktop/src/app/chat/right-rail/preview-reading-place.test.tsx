@@ -58,7 +58,10 @@ beforeEach(() => {
   vi.spyOn(EditorView.prototype, 'posAtCoords').mockImplementation(function (this: EditorView, { y }: { y: number }) {
     const block = this.lineBlockAtHeight(y - this.documentTop)
 
-    return Math.min(block.to, block.from + Math.floor((y - this.documentTop - block.top) / this.defaultLineHeight) * COLUMNS)
+    return Math.min(
+      block.to,
+      block.from + Math.floor((y - this.documentTop - block.top) / this.defaultLineHeight) * COLUMNS
+    )
   })
   vi.spyOn(EditorView.prototype, 'coordsAtPos').mockImplementation(function (this: EditorView, pos) {
     const block = this.lineBlockAt(pos)
@@ -123,7 +126,12 @@ it('returns to the line in a diff whose removed rows fill more than the mounted 
   Object.assign(window.hermesDesktop!, {
     git: {
       fileDiff: async () =>
-        [`@@ -100,${removed.length + 2} +100,2 @@`, ` ${kept[99]}`, ...removed.map(row => `-${row}`), ` ${kept[100]}`].join('\n')
+        [
+          `@@ -100,${removed.length + 2} +100,2 @@`,
+          ` ${kept[99]}`,
+          ...removed.map(row => `-${row}`),
+          ` ${kept[100]}`
+        ].join('\n')
     },
     gitRoot: async () => '/workspace'
   })
@@ -143,10 +151,14 @@ it('returns to the line in a diff whose removed rows fill more than the mounted 
 })
 
 it('marks rendered blocks with their line in the file, unless the math rewrite moved lines', () => {
-  const note = ['# Setup', '', 'Intro', 'goes on', '', '```sh', '# Setup', '```', '', '# Setup', '', '- a', '- b'].join('\n')
+  const note = ['# Setup', '', 'Intro', 'goes on', '', '```sh', '# Setup', '```', '', '# Setup', '', '- a', '- b'].join(
+    '\n'
+  )
   const lines = (text: string) => {
     const { container, unmount } = render(<MarkdownPreview text={text} />)
-    const marked = [...container.querySelectorAll<HTMLElement>('[data-source-line]')].map(el => Number(el.dataset.sourceLine))
+    const marked = [...container.querySelectorAll<HTMLElement>('[data-source-line]')].map(el =>
+      Number(el.dataset.sourceLine)
+    )
     unmount()
 
     return marked

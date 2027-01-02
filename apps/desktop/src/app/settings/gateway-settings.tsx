@@ -729,11 +729,7 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
           </div>
         ) : null}
 
-        <GatewayModeSection
-          disabled={state.envOverride}
-          mode={chosen}
-          onSelect={choose}
-        />
+        <GatewayModeSection disabled={state.envOverride} mode={chosen} onSelect={choose} />
 
         {/* Hermes Cloud: the Nous account the gateway holds, its machines and the saved Cloud rows.
           Replaces the URL/token form while in cloud mode. */}

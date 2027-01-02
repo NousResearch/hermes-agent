@@ -21,10 +21,9 @@ export function releasePendingPortalProjectForFolder(owner: AgentSidebarOwner, f
     return
   }
 
-  const match = matchActiveFolderPortalProject(
-    agentPortalProjectsFor($portalAgentProjects.get(), owner).projects,
-    [folder]
-  )
+  const match = matchActiveFolderPortalProject(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects, [
+    folder
+  ])
 
   if (match && match !== pending.projectId) {
     clearPendingPortalProjectNewChat()

@@ -40,7 +40,10 @@ function pickCanonicalConnection(candidates: RosterCandidate[], primaryConnectio
  * that did not list it: that may be an idle ssh host, which search skips and a click has to dial.
  * The window's own connection, and one pinned to a single remote profile, keep their rows.
  */
-export function onOneConnectionPerBackend(groups: RosterCandidate[][], primaryConnectionId?: string): RosterCandidate[] {
+export function onOneConnectionPerBackend(
+  groups: RosterCandidate[][],
+  primaryConnectionId?: string
+): RosterCandidate[] {
   return groups.map(group => {
     const picked = pickCanonicalConnection(group, primaryConnectionId)
     const { id, kind, remoteProfile } = picked.connection

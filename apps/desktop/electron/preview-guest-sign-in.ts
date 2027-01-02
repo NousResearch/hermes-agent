@@ -229,8 +229,7 @@ export function watchPreviewGuestSignIn(
     // Once the next page has asked, the one on screen is on its way out.
     const leaving = requests.opening || requests.prompts.some(prompt => prompt.address)
 
-    const ownRequest =
-      !requests.declined && !leaving && origin === pageOrigin && !requests.foreign.has(address)
+    const ownRequest = !requests.declined && !leaving && origin === pageOrigin && !requests.foreign.has(address)
 
     if (authInfo.isProxy || !origin || !(topLevel || ownRequest)) {
       return

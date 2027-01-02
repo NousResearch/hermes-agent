@@ -181,7 +181,8 @@ export function replaceAppImage(
   const next = { ...connected, [fileId(result.activeAppImage) ?? '']: connected[runningId] ?? false }
 
   // Null when it could not be told at that time: by now another file can be there.
-  const previousId = result.previousId === undefined && result.previous ? fileId(result.previous) : result.previousId ?? null
+  const previousId =
+    result.previousId === undefined && result.previous ? fileId(result.previous) : (result.previousId ?? null)
 
   if (previousId && oldId in connected) {
     next[previousId] = connected[oldId]
@@ -191,7 +192,10 @@ export function replaceAppImage(
     // There was nothing to replace, so whoever set the earlier ones aside still cleans them up.
     writeRecord(userDataDir, { ...record, connected: next })
   } else if (result.previous) {
-    const replaced = [...(replacedBy === build ? record.replaced : []), { file: result.previous, id: previousId, by: build }]
+    const replaced = [
+      ...(replacedBy === build ? record.replaced : []),
+      { file: result.previous, id: previousId, by: build }
+    ]
     writeRecord(userDataDir, { wayBack: result.previous, id: previousId, replacedBy: build, replaced, connected: next })
   } else if (wayBack && id === runningId) {
     // The way back is the running file itself, installed again: follow it to where it is now.
@@ -206,7 +210,10 @@ export function replaceAppImage(
 }
 
 /** The start-up checks passed. Returns what to do once a window has connected, which proves this version works. */
-export function startAppImage({ userDataDir, build, running }: RunningAppImage, log: (message: string) => void): () => void {
+export function startAppImage(
+  { userDataDir, build, running }: RunningAppImage,
+  log: (message: string) => void
+): () => void {
   const runningId = fileId(running)
   const record = readRecord(userDataDir)
   const isWayBack = record.wayBack !== null && record.id === runningId
@@ -219,7 +226,11 @@ export function startAppImage({ userDataDir, build, running }: RunningAppImage, 
   return () => connects({ userDataDir, build, running }, runningId, log)
 }
 
-function connects({ userDataDir, build, running }: RunningAppImage, runningId: string | null, log: (message: string) => void): void {
+function connects(
+  { userDataDir, build, running }: RunningAppImage,
+  runningId: string | null,
+  log: (message: string) => void
+): void {
   const record = readRecord(userDataDir)
   previous = null
 

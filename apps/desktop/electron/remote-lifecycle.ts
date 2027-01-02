@@ -319,7 +319,11 @@ const HERMES_PRESENCE_SH =
 
 /** True or false when the host answered; null for any other output. Rejects when the session failed. */
 async function probeHermesPresence(ssh): Promise<boolean | null> {
-  const answer = String(await ssh.exec(HERMES_PRESENCE_SH)).trim().split('\n').pop()?.trim()
+  const answer = String(await ssh.exec(HERMES_PRESENCE_SH))
+    .trim()
+    .split('\n')
+    .pop()
+    ?.trim()
 
   return answer === 'HERMES_PRESENT' ? true : answer === 'HERMES_ABSENT' ? false : null
 }

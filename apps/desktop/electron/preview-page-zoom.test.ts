@@ -24,7 +24,12 @@ import { percentToZoomLevel, zoomLevelToPercent } from './zoom'
 let storagePath: string
 
 function jar(): Session {
-  const session = { getUserAgent: () => '', setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(), storagePath }
+  const session = {
+    getUserAgent: () => '',
+    setPermissionCheckHandler: vi.fn(),
+    setPermissionRequestHandler: vi.fn(),
+    storagePath
+  }
 
   applyPreviewGuestAttachPrefs({}, PREVIEW_GUEST_PARTITION, '/preload.js', () => session as never)
 
@@ -66,12 +71,16 @@ class Guest extends EventEmitter {
   press(key: string) {
     const preventDefault = vi.fn()
 
-    this.emit('before-input-event', { preventDefault }, {
-      control: process.platform !== 'darwin',
-      key,
-      meta: process.platform === 'darwin',
-      type: 'keyDown'
-    })
+    this.emit(
+      'before-input-event',
+      { preventDefault },
+      {
+        control: process.platform !== 'darwin',
+        key,
+        meta: process.platform === 'darwin',
+        type: 'keyDown'
+      }
+    )
 
     return preventDefault
   }
@@ -146,7 +155,8 @@ it('lets the page answer Cmd+Shift+R on macOS and keeps the menu item quiet', ()
     const guest = new Guest(jar()).load('https://a.example/')
     const preventDefault = vi.fn()
     const key = { alt: false, code: 'KeyR', control: false, key: 'r', meta: true, shift: true, type: 'keyDown' }
-    const forwarded = () => guest.hostWebContents.send.mock.calls.filter(([channel]) => channel === 'hermes:preview-page-key')
+    const forwarded = () =>
+      guest.hostWebContents.send.mock.calls.filter(([channel]) => channel === 'hermes:preview-page-key')
 
     guest.emit('before-input-event', { preventDefault }, key)
     expect(preventDefault).not.toHaveBeenCalled()
@@ -154,7 +164,11 @@ it('lets the page answer Cmd+Shift+R on macOS and keeps the menu item quiet', ()
     // The page handled it: its preload says nothing.
     expect(forwarded()).toEqual([])
 
-    guest.ipc.emit(GUEST_KEY_CHANNEL, {}, { altKey: false, code: 'KeyR', ctrlKey: false, key: 'r', metaKey: true, shiftKey: true })
+    guest.ipc.emit(
+      GUEST_KEY_CHANNEL,
+      {},
+      { altKey: false, code: 'KeyR', ctrlKey: false, key: 'r', metaKey: true, shiftKey: true }
+    )
     expect(forwarded()).toHaveLength(1)
 
     guest.emit('before-input-event', { preventDefault }, { ...key, code: 'KeyC', key: 'c', shift: false })

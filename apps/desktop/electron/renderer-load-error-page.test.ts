@@ -35,8 +35,14 @@ test('error page reload button targets the real renderer URL when provided', () 
 test('error page says where the replaced version is, and how to get past its newer-version notice', () => {
   const html = buildRendererLoadErrorPage({ previousAppImage: '/home/u/Apps/Hermes <b>-previous.AppImage' })
 
-  assert.match(html, /The version you had is still at <code>\/home\/u\/Apps\/Hermes &lt;b&gt;-previous\.AppImage<\/code>/)
-  assert.match(html, /quit Hermes and open that file\. To quit, choose <b>Quit Hermes<\/b> in its tray menu, or press Alt\+F4 if it has no tray icon/)
+  assert.match(
+    html,
+    /The version you had is still at <code>\/home\/u\/Apps\/Hermes &lt;b&gt;-previous\.AppImage<\/code>/
+  )
+  assert.match(
+    html,
+    /quit Hermes and open that file\. To quit, choose <b>Quit Hermes<\/b> in its tray menu, or press Alt\+F4 if it has no tray icon/
+  )
   assert.match(html, /Continue without changing links/)
   assert.doesNotMatch(buildRendererLoadErrorPage(), /The version you had/)
 })

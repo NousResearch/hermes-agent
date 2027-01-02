@@ -610,7 +610,10 @@ export function useModelControls({
           noteComposerEdit()
           setCurrentModelTransient(selection.model)
           setCurrentProviderTransient(selection.provider)
-          saveComposerSelection({ model: selection.model, provider: selection.provider, source: 'manual' }, composerScope)
+          saveComposerSelection(
+            { model: selection.model, provider: selection.provider, source: 'manual' },
+            composerScope
+          )
         }
 
         // Optimistic — session.info confirms; a failed pick rolls back. The wire stamp belongs to
@@ -955,9 +958,7 @@ export function useModelControls({
             }
           })
 
-          return selection.awaitOutcome
-            ? answered.then(applied => (applied || confirmedByEvent) && !superseded)
-            : false
+          return selection.awaitOutcome ? answered.then(applied => (applied || confirmedByEvent) && !superseded) : false
         }
 
         handleApplied(pickToken, result)

@@ -194,7 +194,11 @@ export function installGuestPasswords(top: Window): void {
     for (const field of fieldsIn('input, textarea')) {
       if (left.has(field) || isPasswordBox(field)) {
         mark(field)
-      } else if (!boxes.has(field) && isTextField(field) && [...left].some(box => takesOver(field, box, before, treeOf.get(box)))) {
+      } else if (
+        !boxes.has(field) &&
+        isTextField(field) &&
+        [...left].some(box => takesOver(field, box, before, treeOf.get(box)))
+      ) {
         mark(field)
       }
     }
@@ -255,7 +259,8 @@ export function installGuestPasswords(top: Window): void {
     }
 
     // Typing does not reveal a box, and must not wait for a walk of a large page.
-    const typing = key && key !== 'Enter' && (repeat || isPasswordBox(field) || isTextField(field) || field.isContentEditable)
+    const typing =
+      key && key !== 'Enter' && (repeat || isPasswordBox(field) || isTextField(field) || field.isContentEditable)
 
     if (!typing && event.type !== 'focusout') {
       attendAll()

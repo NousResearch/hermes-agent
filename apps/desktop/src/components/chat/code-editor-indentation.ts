@@ -160,7 +160,7 @@ const shiftSpaces =
     const lines = new Map<number, Line>()
 
     for (const { empty, from, to } of state.selection.ranges) {
-      for (let at = from; at <= to; ) {
+      for (let at = from; at <= to;) {
         const line = state.doc.lineAt(at)
 
         // A selection that ends at a line's start does not include that line.
@@ -193,7 +193,9 @@ const shiftSpaces =
     const set = state.changes(changes)
 
     const selection = EditorSelection.create(
-      state.selection.ranges.map(({ anchor, head }) => EditorSelection.range(set.mapPos(anchor, 1), set.mapPos(head, 1))),
+      state.selection.ranges.map(({ anchor, head }) =>
+        EditorSelection.range(set.mapPos(anchor, 1), set.mapPos(head, 1))
+      ),
       state.selection.mainIndex
     )
 

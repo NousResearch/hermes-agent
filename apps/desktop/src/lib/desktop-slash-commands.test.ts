@@ -180,9 +180,9 @@ describe('desktop slash command curation', () => {
         { isArgCompletion: true }
       )
     ).toEqual([])
-    expect(
-      filterDesktopSubcommandCompletions('/sugg', [{ text: '/suggestions' }], { isArgCompletion: false })
-    ).toEqual([{ text: '/suggestions' }])
+    expect(filterDesktopSubcommandCompletions('/sugg', [{ text: '/suggestions' }], { isArgCompletion: false })).toEqual(
+      [{ text: '/suggestions' }]
+    )
   })
 
   it('leaves the /suggestions write verbs alone when a standalone backend runs them', () => {

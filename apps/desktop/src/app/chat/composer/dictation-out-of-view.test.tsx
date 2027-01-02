@@ -123,24 +123,27 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-it.each(['/artifacts', '/settings', '/agents'])('opening %s over the chat closes the microphone; the words wait in the box', async page => {
-  const { box, view } = open()
-  await dictate(view)
+it.each(['/artifacts', '/settings', '/agents'])(
+  'opening %s over the chat closes the microphone; the words wait in the box',
+  async page => {
+    const { box, view } = open()
+    await dictate(view)
 
-  expect($dictating.get()).toBe(true)
-  await act(async () => go(page))
-  expect(mic.stop).toHaveBeenCalledOnce()
-  // Replies may be read aloud again.
-  expect($dictating.get()).toBe(false)
-  await act(async () => transcript.resolve('book a table'))
-  // The shortcut does not open it again while the chat is out of view.
-  await act(async () => requestComposerDictation('main'))
-  expect(mic.start).toHaveBeenCalledOnce()
+    expect($dictating.get()).toBe(true)
+    await act(async () => go(page))
+    expect(mic.stop).toHaveBeenCalledOnce()
+    // Replies may be read aloud again.
+    expect($dictating.get()).toBe(false)
+    await act(async () => transcript.resolve('book a table'))
+    // The shortcut does not open it again while the chat is out of view.
+    await act(async () => requestComposerDictation('main'))
+    expect(mic.start).toHaveBeenCalledOnce()
 
-  await act(async () => go('/s1'))
-  await waitFor(() => expect(box().textContent).toBe('book a table'))
-  expect(submit).not.toHaveBeenCalled()
-})
+    await act(async () => go('/s1'))
+    await waitFor(() => expect(box().textContent).toBe('book a table'))
+    expect(submit).not.toHaveBeenCalled()
+  }
+)
 
 it('a page beside a chat that stays in view does not end its dictation', async () => {
   const { view } = open('tile')
@@ -176,7 +179,10 @@ it('words that arrive while a queued message is edited wait in the draft under i
 })
 
 it.each([
-  ['another take showed the same words', async (scope: string) => void (await landDictation(scope, 'book a table', {}))],
+  [
+    'another take showed the same words',
+    async (scope: string) => void (await landDictation(scope, 'book a table', {}))
+  ],
   [
     'they were sent and typed again',
     async (scope: string) => {

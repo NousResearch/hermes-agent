@@ -95,7 +95,10 @@ export function PortalSidebarHead({
       <div className="portal-sidebar-brand">
         <span className="portal-sidebar-wordmark">{t.simplifiedAgents.chats}</span>
       </div>
-      <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]" data-slot="portal-sidebar-head-actions">
+      <div
+        className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
+        data-slot="portal-sidebar-head-actions"
+      >
         {showConnecting ? (
           <span
             className="mr-1 inline-flex items-center gap-1.5 text-[length:var(--portal-type-meta-size)] text-muted-foreground"

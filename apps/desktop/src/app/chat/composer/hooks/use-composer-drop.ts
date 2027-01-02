@@ -155,9 +155,10 @@ export function useComposerDrop({
 
     const active = $connection.get()
     const uploadProfile = active?.profile?.trim() || windowProfileOverride() || 'default'
-    const switchTarget = connectionId && connectionId !== (active?.connectionId ?? LOCAL_CONNECTION_ID)
-      ? t.profiles.switchToConnection(connectionId)
-      : profile && profile !== uploadProfile && t.profiles.switchToProfile(profile)
+    const switchTarget =
+      connectionId && connectionId !== (active?.connectionId ?? LOCAL_CONNECTION_ID)
+        ? t.profiles.switchToConnection(connectionId)
+        : profile && profile !== uploadProfile && t.profiles.switchToProfile(profile)
 
     if (switchTarget) {
       notify({ kind: 'warning', durationMs: 0, title: t.desktop.clipboardPasteFailed, message: switchTarget })

@@ -213,10 +213,7 @@ const HOME_SOURCE_IDS = new Set(['cli', 'desktop', 'tui'])
  *  redesigned sidebar keeps the chat where it was (#173114); the classic one files by `source`, as its
  *  platform sections, totals and paging do. A row that does not say where it was started is filed by
  *  `source`. */
-export function filedSource(row: {
-  created_source?: null | string
-  source?: null | string
-}): null | string {
+export function filedSource(row: { created_source?: null | string; source?: null | string }): null | string {
   const created = normalizeSessionSource(row.created_source)
 
   return created && HOME_SOURCE_IDS.has(created) && isMessagingSource(row.source)

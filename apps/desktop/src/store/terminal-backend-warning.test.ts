@@ -65,7 +65,7 @@ test('local or ready backends and probe failures stay silent', async () => {
 })
 
 // The redesign's Capabilities page has no Tools tab: the backend's settings are on the agent's Tools page.
-test('in the redesign, Open settings goes to the agent\'s Tools page, not to a tab that is gone', async () => {
+test("in the redesign, Open settings goes to the agent's Tools page, not to a tab that is gone", async () => {
   $shellChoice.set(true)
   getTerminalBackends.mockResolvedValue({
     active: 'docker',

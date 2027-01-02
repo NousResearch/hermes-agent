@@ -1,5 +1,10 @@
 import { forgetFailedDescriptor } from './backend-descriptor-cache'
-import { backendScopePrefix, LOCAL_CONNECTION_ID, type RegistryLocalRoute, resolveRegistryLocalRoute } from './connection-registry'
+import {
+  backendScopePrefix,
+  LOCAL_CONNECTION_ID,
+  type RegistryLocalRoute,
+  resolveRegistryLocalRoute
+} from './connection-registry'
 import { assertNotPassiveSpawn } from './host-backend-singleton'
 
 /**

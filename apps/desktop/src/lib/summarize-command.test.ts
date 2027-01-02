@@ -99,14 +99,7 @@ describe('summarizeShellCommand', () => {
     })
 
     it('ignores separators, quotes and echoes inside the body', () => {
-      const cmd = [
-        'cat <<EOF',
-        'a; b && c || d',
-        "echo 'unbalanced",
-        'echo not a command',
-        'EOF',
-        'ls -la'
-      ].join('\n')
+      const cmd = ['cat <<EOF', 'a; b && c || d', "echo 'unbalanced", 'echo not a command', 'EOF', 'ls -la'].join('\n')
 
       expect(summarizeShellCommand(cmd)).toBe('cat <<EOF + 1 command')
     })

@@ -337,7 +337,11 @@ async function windowsUserSidAsync(options: SecretFileAsyncOptions): Promise<nul
 
   const env = options.env || process.env
   const run = options.execFile || execFileText
-  const lookup = () => run(windowsWhoamiExecutable(env), WHOAMI_ARGS, WHOAMI_OPTIONS).then(raw => parseWhoamiSid(String(raw)), () => null)
+  const lookup = () =>
+    run(windowsWhoamiExecutable(env), WHOAMI_ARGS, WHOAMI_OPTIONS).then(
+      raw => parseWhoamiSid(String(raw)),
+      () => null
+    )
 
   if (options.execFile || options.env) {
     return lookup()
@@ -361,7 +365,11 @@ async function windowsUserSidAsync(options: SecretFileAsyncOptions): Promise<nul
  * `targetPath`: they share its temp name. That name is not the sync writer's,
  * so a sync write may take over from one still waiting here (see `signal`).
  */
-async function writeSecretFileAtomicAsync(targetPath: string, data: string, options: SecretFileAsyncOptions = {}): Promise<void> {
+async function writeSecretFileAtomicAsync(
+  targetPath: string,
+  data: string,
+  options: SecretFileAsyncOptions = {}
+): Promise<void> {
   const tmp = targetPath + '.staged.tmp'
 
   await fs.promises.rm(tmp, { force: true })
@@ -373,7 +381,10 @@ async function writeSecretFileAtomicAsync(targetPath: string, data: string, opti
 
     if (args) {
       // A DACL that cannot be set does not lose the write, as in tightenSecretFileMode.
-      await (options.execFile || execFileText)('icacls', args, { timeout: WINDOWS_ACL_TIMEOUT_MS, windowsHide: true }).catch(() => '')
+      await (options.execFile || execFileText)('icacls', args, {
+        timeout: WINDOWS_ACL_TIMEOUT_MS,
+        windowsHide: true
+      }).catch(() => '')
     }
   } else {
     tightenSecretFileMode(tmp, { platform: options.platform })
@@ -586,7 +597,9 @@ function credentialStoreRel(normalized: string, root: string): null | string {
 }
 
 function isCredentialStoreRel(rel: string): boolean {
-  return HERMES_CREDENTIAL_FILES.has(rel) || HERMES_CREDENTIAL_DIRS.some(dir => rel === dir || rel.startsWith(`${dir}/`))
+  return (
+    HERMES_CREDENTIAL_FILES.has(rel) || HERMES_CREDENTIAL_DIRS.some(dir => rel === dir || rel.startsWith(`${dir}/`))
+  )
 }
 
 // Where each home's and profile's stores really live: a symlinked profile home,
@@ -942,12 +955,7 @@ async function resolveLiteralPreviewPath(
   // decoded target is typed by what it actually is.
   const decoded = decodedPathIfMissing(resolved)
 
-  if (
-    decoded &&
-    !(await pathKind(resolved)) &&
-    (!automatic || !isNetworkShare(decoded)) &&
-    (await pathKind(decoded))
-  ) {
+  if (decoded && !(await pathKind(resolved)) && (!automatic || !isNetworkShare(decoded)) && (await pathKind(decoded))) {
     resolved = decoded
   }
 

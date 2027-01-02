@@ -222,26 +222,14 @@ export function useSessionDotState({
  * The color is a bar, in every state; only a state draws a dot, in its own
  * semantic color, so the two are never mistaken for each other (#171058).
  */
-export function SessionStatusDot({
-  session,
-  branchStem,
-  className,
-  ...chat
-}: SessionStatusDotProps) {
+export function SessionStatusDot({ session, branchStem, className, ...chat }: SessionStatusDotProps) {
   // Subscribe to the shared color map for reactivity; sessionColorFor falls
   // back to the resolver for a session outside the recents page.
   useStore($sessionColorById)
   const color = sessionColorFor(session) ?? null
   const state = useSessionDotState(chat)
 
-  return (
-    <SessionStatusDotView
-      branchStem={branchStem}
-      className={className}
-      color={color}
-      state={state}
-    />
-  )
+  return <SessionStatusDotView branchStem={branchStem} className={className} color={color} state={state} />
 }
 
 export interface SessionStatusDotViewProps extends Pick<SessionStatusDotProps, 'branchStem' | 'className'> {

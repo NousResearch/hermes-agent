@@ -198,7 +198,9 @@ describe('seating a room', () => {
       sourceScoped: true
     }
 
-    modules.chat.$groupChats.set(rooms({ Research: { log: [], members: [stored], watermarks: { 't::loopback-19119::profile-a': 1 } } }))
+    modules.chat.$groupChats.set(
+      rooms({ Research: { log: [], members: [stored], watermarks: { 't::loopback-19119::profile-a': 1 } } })
+    )
 
     const members = modules.membership.groupChatMemberBots('Research', [live, stored], {
       'profile-a': { group: 'Research' }

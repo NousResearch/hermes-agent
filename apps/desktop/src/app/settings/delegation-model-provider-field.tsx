@@ -54,7 +54,9 @@ export function useOwnerCatalog(scope: ProfileScope | undefined) {
   const queryKey = ['model-options', 'delegation', profileScopeKey(scope)]
   const query = useQuery({ queryKey, queryFn: () => getGlobalModelOptions(undefined, scope), retry: false })
   const queryClient = useQueryClient()
-  const refreshModels = useRefreshModels(scope, options => queryClient.setQueryData(queryKey, options), { ownKey: queryKey })
+  const refreshModels = useRefreshModels(scope, options => queryClient.setQueryData(queryKey, options), {
+    ownKey: queryKey
+  })
 
   const customModels = useStore($customModels)
 
@@ -103,7 +105,9 @@ function DelegationRouteEditor({
         draft={draft}
         providers={displayProviders(providers, draft.provider)}
       />
-      {showsModel && <ModelRow description={modelDescription} draft={draft} onRefresh={refreshModels} providers={providers} />}
+      {showsModel && (
+        <ModelRow description={modelDescription} draft={draft} onRefresh={refreshModels} providers={providers} />
+      )}
       <div className="grid justify-items-end gap-3 pb-3 text-right">
         <RouteNotes draft={draft} />
         {query.isError && <CatalogRetry fetching={query.isFetching} onRetry={() => void query.refetch()} />}

@@ -21,15 +21,23 @@ export function seatedAgent(
   member: CanonicalRoomMember | undefined,
   roster: readonly RosterRow[]
 ): RosterRow | undefined {
-  if (!member) {return undefined}
+  if (!member) {
+    return undefined
+  }
   const { target } = member
 
   if (target?.kind === 'peer') {
-    return roster.find(row => row.installId && `install:${row.installId}` === target.installation_id &&
-      resolveBotConnectionRoute(row).route?.targetProfile === target.profile)
+    return roster.find(
+      row =>
+        row.installId &&
+        `install:${row.installId}` === target.installation_id &&
+        resolveBotConnectionRoute(row).route?.targetProfile === target.profile
+    )
   }
 
-  if (!connectionId || (target?.kind && target.kind !== 'local')) {return undefined}
+  if (!connectionId || (target?.kind && target.kind !== 'local')) {
+    return undefined
+  }
   const profile = seatProfile(member)
 
   return roster.find(row => {
@@ -52,12 +60,16 @@ export function agentMemberName(
   const agent = seatedAgent(connectionId, member, roster)
   const name = agent && displayName(agent, botRosterMeta(agent, meta))
 
-  if (!name || member.target?.kind !== 'peer') {return name || undefined}
+  if (!name || member.target?.kind !== 'peer') {
+    return name || undefined
+  }
   const saved = member.display_name ?? ''
   const at = saved.lastIndexOf(MACHINE_SEPARATOR)
   const machine = at < 0 ? '' : saved.slice(at + MACHINE_SEPARATOR.length)
 
-  if (!machine) {return name}
+  if (!machine) {
+    return name
+  }
   // An agent nobody named reads as its computer here, by the name that has now or had then: its saved label says more.
   const computers = [machine, agent?.connectionLabel?.trim()].map(label => label?.toLowerCase())
 
@@ -99,17 +111,26 @@ export function useShownMembers<Member extends CanonicalRoomMember>(
 
   return useMemo(() => {
     const known = JSON.parse(names) as (null | string)[]
-    const labels = members.map((member, index) => known[index] || member.display_name || member.handle || member.member_id)
+    const labels = members.map(
+      (member, index) => known[index] || member.display_name || member.handle || member.member_id
+    )
 
     return members.map((member, index) => {
       const name = labels[index].toLowerCase()
 
-      const ambiguous = member.handle && members.some((other, at) => other.handle !== member.handle &&
-        (labels[at].toLowerCase() === name || other.handle?.toLowerCase() === name))
+      const ambiguous =
+        member.handle &&
+        members.some(
+          (other, at) =>
+            other.handle !== member.handle &&
+            (labels[at].toLowerCase() === name || other.handle?.toLowerCase() === name)
+        )
 
       const shown = ambiguous ? withHandle(labels[index], member) : known[index]
 
-      return shown ? { ...member, agent_name: shown, display_name: shown, ...(ambiguous && { ambiguous: true as const }) } : member
+      return shown
+        ? { ...member, agent_name: shown, display_name: shown, ...(ambiguous && { ambiguous: true as const }) }
+        : member
     })
   }, [members, names])
 }

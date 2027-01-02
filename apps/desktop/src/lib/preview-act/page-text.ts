@@ -182,11 +182,7 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
     const box = frame.getBoundingClientRect()
 
     return (
-      box.width >= 3 &&
-      box.height >= 3 &&
-      rendered(frame) &&
-      styleOf(frame).visibility !== 'hidden' &&
-      !covered(frame)
+      box.width >= 3 && box.height >= 3 && rendered(frame) && styleOf(frame).visibility !== 'hidden' && !covered(frame)
     )
   }
 

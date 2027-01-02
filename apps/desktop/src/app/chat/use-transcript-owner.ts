@@ -136,7 +136,13 @@ export function useTranscriptChat(): null | TranscriptChat {
   const outside = useContext(TranscriptOwnerContext) !== undefined
   const view = useSessionView()
 
-  const stores = [view.$transcriptStoredId, view.$runtimeId, $activeConnectionId, $activeGatewayProfile, ...OWNER_STORES]
+  const stores = [
+    view.$transcriptStoredId,
+    view.$runtimeId,
+    $activeConnectionId,
+    $activeGatewayProfile,
+    ...OWNER_STORES
+  ]
 
   const key = useStoresSelector(stores, () => {
     const sessionId = view.$transcriptStoredId.get()

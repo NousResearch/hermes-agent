@@ -16,7 +16,11 @@ vi.mock('@hermes/plugin-sdk', async () => {
   return {
     atom,
     queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-    host: { ...doors, state: { connectionId, focusedSessionOwner: atom(null) }, activeConnectionId: () => connectionId.get() },
+    host: {
+      ...doors,
+      state: { connectionId, focusedSessionOwner: atom(null) },
+      activeConnectionId: () => connectionId.get()
+    },
     useValue: vi.fn(),
     usePluginI18n: vi.fn(),
     captureGatewayFileDownload: vi.fn()

@@ -428,9 +428,7 @@ export function saveOutbox(
 ) {
   const key = claimOutboxKey()
 
-  const filled = Object.fromEntries(
-    [...fillFields].filter(([name, fields]) => pending.has(name) && fields.length > 0)
-  )
+  const filled = Object.fromEntries([...fillFields].filter(([name, fields]) => pending.has(name) && fields.length > 0))
 
   const doc: OutboxDoc = {
     bases: Object.fromEntries([...bases].filter(([name]) => pending.has(name))),

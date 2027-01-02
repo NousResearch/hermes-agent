@@ -18,7 +18,10 @@ vi.mock('./voice-client-direct', async original => ({
   directTtsStreamsPcm: () => true,
   streamSpeechClientDirect: async function* () {
     const { rate, seconds } = wire
-    const pcm = Int16Array.from({ length: seconds * rate }, (_, i) => 16_000 * Math.sin((2 * Math.PI * TONE * i) / rate))
+    const pcm = Int16Array.from(
+      { length: seconds * rate },
+      (_, i) => 16_000 * Math.sin((2 * Math.PI * TONE * i) / rate)
+    )
     const bytes = new Uint8Array(pcm.buffer)
 
     for (let from = 0; from < bytes.length; from += 1_297) {
@@ -49,10 +52,13 @@ beforeEach(() => {
   forgetUnlockedSoundForTests()
   contexts.length = 0
   vi.stubGlobal('AudioContext', DeviceContext)
-  vi.stubGlobal('Audio', class {
-    src = ''
-    play = async () => undefined
-  })
+  vi.stubGlobal(
+    'Audio',
+    class {
+      src = ''
+      play = async () => undefined
+    }
+  )
 })
 afterEach(() => {
   stopVoicePlayback()

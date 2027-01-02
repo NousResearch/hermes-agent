@@ -83,40 +83,44 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-it.each(['message box', 'transcript', 'message box, while transcribing', 'message box, after Stop and send, while transcribing'])(
-  'ends the reply and the recording once and keeps the words, from the %s',
-  async from => {
-    const transcript = Promise.withResolvers<string>()
-    const onCancel = vi.fn()
-    const sent = vi.fn(async () => true)
-    mic.start.mockImplementation(async () => void (mic.recording = true))
-    mic.stop.mockImplementation(async () => {
-      mic.recording = false
+it.each([
+  'message box',
+  'transcript',
+  'message box, while transcribing',
+  'message box, after Stop and send, while transcribing'
+])('ends the reply and the recording once and keeps the words, from the %s', async from => {
+  const transcript = Promise.withResolvers<string>()
+  const onCancel = vi.fn()
+  const sent = vi.fn(async () => true)
+  mic.start.mockImplementation(async () => void (mic.recording = true))
+  mic.stop.mockImplementation(async () => {
+    mic.recording = false
 
-      return { audio: new Blob(['a']) }
-    })
-    const { container, getByRole } = render(<Harness onCancel={onCancel} onSubmit={sent} onTranscribeAudio={() => transcript.promise} sessionId={from} />)
-    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    return { audio: new Blob(['a']) }
+  })
+  const { container, getByRole } = render(
+    <Harness onCancel={onCancel} onSubmit={sent} onTranscribeAudio={() => transcript.promise} sessionId={from} />
+  )
+  const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
 
-    await act(async () => requestComposerDictation('main'))
-    await waitFor(() => expect(getByRole('button', { name: /(stop|turn off) dictation/i })).toBeTruthy())
+  await act(async () => requestComposerDictation('main'))
+  await waitFor(() => expect(getByRole('button', { name: /(stop|turn off) dictation/i })).toBeTruthy())
 
-    if (from.endsWith('transcribing')) {
-      const button = from.includes('Stop and send') ? 'Stop and send' : 'Stop dictation'
-      fireEvent.click(getByRole('button', { name: button }))
-      await waitFor(() => expect(mic.stop).toHaveBeenCalledOnce())
-    }
-
-    await act(async () => void fireEvent.keyDown(from === 'transcript' ? window : editor, { key: 'Escape' }))
-
-    expect(onCancel).toHaveBeenCalledOnce()
-    expect(mic.stop).toHaveBeenCalledOnce()
-    expect(mic.cancel).not.toHaveBeenCalled()
-    await act(async () => transcript.resolve('book a table'))
-    await waitFor(() => expect(editor.textContent).toBe('book a table'))
-    expect(sent).not.toHaveBeenCalled()
+  if (from.endsWith('transcribing')) {
+    const button = from.includes('Stop and send') ? 'Stop and send' : 'Stop dictation'
+    fireEvent.click(getByRole('button', { name: button }))
+    await waitFor(() => expect(mic.stop).toHaveBeenCalledOnce())
   }
-)
+
+  await act(async () => void fireEvent.keyDown(from === 'transcript' ? window : editor, { key: 'Escape' }))
+
+  expect(onCancel).toHaveBeenCalledOnce()
+  expect(mic.stop).toHaveBeenCalledOnce()
+  expect(mic.cancel).not.toHaveBeenCalled()
+  await act(async () => transcript.resolve('book a table'))
+  await waitFor(() => expect(editor.textContent).toBe('book a table'))
+  expect(sent).not.toHaveBeenCalled()
+})
 
 // No reply runs, so taking the send back is all Escape can do, and only for the chat that has the key.
 it.each([

@@ -267,7 +267,9 @@ it('re-renders nothing on a profile switch that keeps the language and packs', a
   const koPack = koPackRequest()
 
   const request = vi.fn(async (method: string, params: { lang?: string }) =>
-    method === 'i18n.catalog' && params.lang !== 'ko' ? { lang: params.lang, surface: 'desktop', messages: {} } : koPack(method)
+    method === 'i18n.catalog' && params.lang !== 'ko'
+      ? { lang: params.lang, surface: 'desktop', messages: {} }
+      : koPack(method)
   )
 
   let renders = 0
@@ -296,7 +298,9 @@ it('re-renders nothing on a profile switch that keeps the language and packs', a
 
   act(() => route('coder'))
   await waitFor(() => expect(request.mock.calls.length).toBeGreaterThan(syncs))
-  await waitFor(() => expect(window.hermesDesktop.api).toHaveBeenCalledWith(expect.objectContaining({ profile: 'coder' })))
+  await waitFor(() =>
+    expect(window.hermesDesktop.api).toHaveBeenCalledWith(expect.objectContaining({ profile: 'coder' }))
+  )
   await act(async () => undefined)
   expect(renders).toBe(settled)
   expect(screen.getByTestId('save').textContent).toBe('저장')

@@ -103,7 +103,8 @@ describe('an optimistic prompt and its stored row (HADESK-540)', () => {
 // `session.steer` / `session.redirect`: the bubble is painted under a screen id before the gateway names the send.
 describe('a message sent mid-turn and its stored row', () => {
   const bubble = (id: string): ChatMessage => ({ id, role: 'user', parts: [textPart(TEXT)] })
-  const accepted = (messages: ChatMessage[], id: string, send: string) => bindAcceptedCorrection({ messages }, id, send).messages
+  const accepted = (messages: ChatMessage[], id: string, send: string) =>
+    bindAcceptedCorrection({ messages }, id, send).messages
 
   // The newest page of a long chat can start inside a reply the screen shows as one bubble. The graft then
   // keeps the screen's own rows, this bubble among them, beside the stored row.
@@ -149,7 +150,8 @@ describe('a message sent mid-turn and its stored row', () => {
   it('is found by its send id when an older page loads and when a tail is grafted on', () => {
     const live = (send: string) => accepted([bubble('user-1-a'), stream(textPart('checked'))], 'user-1-a', send)
     const newer = stored({ id: 200, role: 'assistant', content: 'newer', timestamp: 200 })
-    const paged = (send: string) => userIds(mergeOlderTranscriptPage([...newer, ...live(send)], stored(priorReply, prompt())))
+    const paged = (send: string) =>
+      userIds(mergeOlderTranscriptPage([...newer, ...live(send)], stored(priorReply, prompt())))
 
     expect(paged(SUB)).toHaveLength(1)
     expect(paged(REPEAT_SUB)).toContain('user-1-a')

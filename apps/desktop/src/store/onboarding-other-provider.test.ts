@@ -87,7 +87,13 @@ const shown = () =>
     .map(item => `${item.title} ${item.message}`)
 
 const WITH = (label: string) => ({ ...DEAD_NOUS, other_provider: label.toLowerCase(), other_provider_label: label })
-const NOT_READY = { checksDisagree: true, provider: 'nous', ready: false, reason: null, source: 'runtime_check' as const }
+const NOT_READY = {
+  checksDisagree: true,
+  provider: 'nous',
+  ready: false,
+  reason: null,
+  source: 'runtime_check' as const
+}
 const LOCAL_DOWN = { ok: false, error: 'not running', error_code: 'local_runtime_unavailable' }
 
 it('shows one readiness notice, and only while the latest check supports it', async () => {

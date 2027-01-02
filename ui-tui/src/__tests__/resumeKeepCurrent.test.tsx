@@ -205,62 +205,66 @@ it('canonical gateway, busy: the busy session is not detached and keeps this vie
   }
 })
 
-it.each([false, true])('busy is read at adoption: canonical=%s, turn starts while the resume is in flight', async canonical => {
-  const f = fixture(canonical)
+it.each([false, true])(
+  'busy is read at adoption: canonical=%s, turn starts while the resume is in flight',
+  async canonical => {
+    const f = fixture(canonical)
 
-  try {
-    await f.resume('x')
-    expect(getUiState().busy).toBe(false)
+    try {
+      await f.resume('x')
+      expect(getUiState().busy).toBe(false)
 
-    f.holdResumes()
-    const pending = f.lifecycle().resumeById('a')
-    await vi.waitFor(() => expect(calls(f.request, 'session.resume')).toHaveLength(2))
+      f.holdResumes()
+      const pending = f.lifecycle().resumeById('a')
+      await vi.waitFor(() => expect(calls(f.request, 'session.resume')).toHaveLength(2))
 
-    // The row was picked while idle; the turn starts before session.resume answers.
-    patchUiState({ busy: true })
-    await f.release('a')
-    await pending
-    await vi.waitFor(() => expect(getUiState().sid).toBe('a'))
-    await settle()
+      // The row was picked while idle; the turn starts before session.resume answers.
+      patchUiState({ busy: true })
+      await f.release('a')
+      await pending
+      await vi.waitFor(() => expect(getUiState().sid).toBe('a'))
+      await settle()
 
-    expect(calls(f.request, canonical ? 'session.detach' : 'session.close')).toEqual([])
-  } finally {
-    f.cleanup()
-  }
-})
-
-it.each([false, true])('busy is read at adoption: canonical=%s, turn ends while the resume is in flight', async canonical => {
-  const f = fixture(canonical)
-
-  try {
-    await f.resume('x')
-    patchUiState({ busy: true })
-
-    f.holdResumes()
-    const pending = f.lifecycle().resumeById('a')
-    await vi.waitFor(() => expect(calls(f.request, 'session.resume')).toHaveLength(2))
-
-    // The row was picked mid-turn; the turn finished before session.resume answers: close as usual.
-    patchUiState({ busy: false })
-    await f.release('a')
-    await pending
-    await vi.waitFor(() => expect(getUiState().sid).toBe('a'))
-
-    await vi.waitFor(() =>
-      expect(calls(f.request, canonical ? 'session.detach' : 'session.close')).toHaveLength(1)
-    )
-
-    if (canonical) {
-      expect(calls(f.request, 'session.detach')[0]).toEqual({
-        end_reason: 'tui_close',
-        session_id: 'x',
-        subscription_id: 'sub-1'
-      })
+      expect(calls(f.request, canonical ? 'session.detach' : 'session.close')).toEqual([])
+    } finally {
+      f.cleanup()
     }
-  } finally {
-    f.cleanup()
   }
-})
+)
+
+it.each([false, true])(
+  'busy is read at adoption: canonical=%s, turn ends while the resume is in flight',
+  async canonical => {
+    const f = fixture(canonical)
+
+    try {
+      await f.resume('x')
+      patchUiState({ busy: true })
+
+      f.holdResumes()
+      const pending = f.lifecycle().resumeById('a')
+      await vi.waitFor(() => expect(calls(f.request, 'session.resume')).toHaveLength(2))
+
+      // The row was picked mid-turn; the turn finished before session.resume answers: close as usual.
+      patchUiState({ busy: false })
+      await f.release('a')
+      await pending
+      await vi.waitFor(() => expect(getUiState().sid).toBe('a'))
+
+      await vi.waitFor(() => expect(calls(f.request, canonical ? 'session.detach' : 'session.close')).toHaveLength(1))
+
+      if (canonical) {
+        expect(calls(f.request, 'session.detach')[0]).toEqual({
+          end_reason: 'tui_close',
+          session_id: 'x',
+          subscription_id: 'sub-1'
+        })
+      }
+    } finally {
+      f.cleanup()
+    }
+  }
+)
 
 it('canonical gateway, busy: resuming the session already shown keeps it and sends no detach', async () => {
   const f = fixture(true)

@@ -51,15 +51,7 @@ function Harness({ hub, name }: { hub?: HubInstall; name: string }) {
   const { data } = useQuery<SkillInfo[]>({ enabled: false, queryFn: () => [], queryKey: skillsQueryKey(PROFILE) })
   const skill = data?.find(row => row.name === name)
 
-  return skill ? (
-    <SkillDetail
-      hub={hub}
-      onArchive={() => {}}
-      onEdit={() => {}}
-      profile={PROFILE}
-      skill={skill}
-    />
-  ) : null
+  return skill ? <SkillDetail hub={hub} onArchive={() => {}} onEdit={() => {}} profile={PROFILE} skill={skill} /> : null
 }
 
 function renderDetail(name: string, hub?: HubInstall) {
@@ -148,12 +140,15 @@ describe('SkillDetail hub actions', () => {
     await waitFor(() => expect(uninstallHubSkill).toHaveBeenCalledWith('anatomy-notes', 'anatomy-notes', PROFILE))
   })
 
-  it.each(['bundled', 'agent', 'external', 'hub'] as const)('offers no Update or Remove for a %s skill without a hub record', provenance => {
-    seed(row(provenance))
-    renderDetail('anatomy')
+  it.each(['bundled', 'agent', 'external', 'hub'] as const)(
+    'offers no Update or Remove for a %s skill without a hub record',
+    provenance => {
+      seed(row(provenance))
+      renderDetail('anatomy')
 
-    expect(screen.queryByRole('button', { name: /^(Update|Remove): / })).toBeNull()
-  })
+      expect(screen.queryByRole('button', { name: /^(Update|Remove): / })).toBeNull()
+    }
+  )
 
   it("reads the text from the row's own folder, not from whatever has its name", async () => {
     seed({ ...row('hub'), path: '/project/anatomy' })

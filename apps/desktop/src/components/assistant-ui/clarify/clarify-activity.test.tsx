@@ -42,12 +42,25 @@ it('reports picks and typing to the gateway, now and then, and survives a gatewa
   rememberServerRequest({ fail: vi.fn(), id: 'srq-1', method: 'clarify', params: {}, respond: vi.fn() })
   $activeSessionId.set('session-1')
   $gateway.set({ request } as never)
-  setClarifyRequest({ lockedAnswers: { q0: 'staging' }, questions: QUESTIONS, requestId: 'srq-1', sessionId: 'session-1' })
+  setClarifyRequest({
+    lockedAnswers: { q0: 'staging' },
+    questions: QUESTIONS,
+    requestId: 'srq-1',
+    sessionId: 'session-1'
+  })
   const args = { questions: QUESTIONS.map(({ choices, question }) => ({ choices, question })) }
 
   const props: ToolCallMessagePartProps = {
-    addResult: vi.fn(), args, argsText: JSON.stringify(args), isError: false, respondToApproval: vi.fn(),
-    result: undefined, resume: vi.fn(), status: { type: 'running' }, toolCallId: 'c1', toolName: 'clarify',
+    addResult: vi.fn(),
+    args,
+    argsText: JSON.stringify(args),
+    isError: false,
+    respondToApproval: vi.fn(),
+    result: undefined,
+    resume: vi.fn(),
+    status: { type: 'running' },
+    toolCallId: 'c1',
+    toolName: 'clarify',
     type: 'tool-call'
   }
 
@@ -77,6 +90,9 @@ it('reports picks and typing to the gateway, now and then, and survives a gatewa
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: /Confirm and continue/ }))
   })
-  expect((request.mock.calls as unknown[][]).filter(call => call[0] === 'clarify.lock')
-    .map(call => (call[1] as { answer: string }).answer)).toEqual(['production', 'after 5pm'])
+  expect(
+    (request.mock.calls as unknown[][])
+      .filter(call => call[0] === 'clarify.lock')
+      .map(call => (call[1] as { answer: string }).answer)
+  ).toEqual(['production', 'after 5pm'])
 })

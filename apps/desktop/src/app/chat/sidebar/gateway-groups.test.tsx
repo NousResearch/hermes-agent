@@ -80,12 +80,9 @@ it('keeps equal profile names on separate gateways and routes section creation a
     ])
   )
   expect(screen.getAllByText('100')).toHaveLength(1)
-  expect(
-    screen
-      .getByText('100')
-      .closest('[data-gateway-group]')
-      ?.getAttribute('data-gateway-group')
-  ).toBe(JSON.stringify([null, 'default']))
+  expect(screen.getByText('100').closest('[data-gateway-group]')?.getAttribute('data-gateway-group')).toBe(
+    JSON.stringify([null, 'default'])
+  )
   act(() =>
     $sessions.set([
       ...$sessions.get(),

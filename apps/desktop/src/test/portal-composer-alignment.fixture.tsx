@@ -77,7 +77,12 @@ function Harness() {
       composerSpeed.set(speed ?? '')
       dropLabel()
       dropLabel = label
-        ? registry.register({ area: COMPOSER_AREAS.modelPill, data: { label: () => label }, id: 'fixture', source: 'disk' })
+        ? registry.register({
+            area: COMPOSER_AREAS.modelPill,
+            data: { label: () => label },
+            id: 'fixture',
+            source: 'disk'
+          })
         : () => {}
     }
   })
@@ -96,7 +101,11 @@ function Harness() {
           {/* The composer dock is a fixed child of the stage; the pad keeps it off the viewport top. */}
           <div
             data-chat-surface=""
-            style={{ position: 'relative', width: '100%', ...(fullStage ? { height: '100%' } : { paddingTop: '300px' }) }}
+            style={{
+              position: 'relative',
+              width: '100%',
+              ...(fullStage ? { height: '100%' } : { paddingTop: '300px' })
+            }}
           >
             <ChatBar
               busy={false}

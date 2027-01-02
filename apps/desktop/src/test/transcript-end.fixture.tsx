@@ -74,7 +74,10 @@ if (place === 'tray') {
 
 // A chat with no messages yet: truly empty, or with text of its own to scroll.
 const noMessages = place === 'empty' || place === 'held' || place === 'voice-call'
-const LINES = Array.from({ length: 60 }, (_, line) => `Last line ${line} gjpqy walks the old town and eats by the river`)
+const LINES = Array.from(
+  { length: 60 },
+  (_, line) => `Last line ${line} gjpqy walks the old town and eats by the river`
+)
 
 if (place === 'held') {
   $visitorAccess.set({ kind: 'sign_up_required', signUpUrl: 'https://portal.example/sign-up' })
@@ -203,7 +206,8 @@ const stage = document.getElementById('root')!
 
 // The page as the shell paints it (portal-shell.css): the canvas under the stage's veil.
 if (!classic) {
-  stage.style.background = 'var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), var(--portal-surface-canvas)'
+  stage.style.background =
+    'var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), var(--portal-surface-canvas)'
 }
 
 createRoot(stage).render(

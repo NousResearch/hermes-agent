@@ -265,9 +265,7 @@ function carryOpenEdits(
       ? undefined
       : submissionOf(previous.find(message => message.id === id))
 
-    const stored = sent
-      ? current.find(message => message.role === 'user' && submissionOf(message) === sent)
-      : undefined
+    const stored = sent ? current.find(message => message.role === 'user' && submissionOf(message) === sent) : undefined
 
     if (stored && !edits.has(stored.id)) {
       edits.delete(id)

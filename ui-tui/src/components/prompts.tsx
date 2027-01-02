@@ -251,7 +251,13 @@ export function batchApprovalLayout(rows: number, jobCount: number, optCount: nu
 }
 
 /** A batched card's job rows: the window `fit` keeps on screen, its "more" markers and the count line. */
-function BatchJobRows({ fit, jobs, kept, sel, t }: {
+function BatchJobRows({
+  fit,
+  jobs,
+  kept,
+  sel,
+  t
+}: {
   fit: ReturnType<typeof batchApprovalLayout>
   jobs: NonNullable<ApprovalReq['jobs']>
   kept: ReadonlySet<number>
@@ -262,7 +268,9 @@ function BatchJobRows({ fit, jobs, kept, sel, t }: {
 
   return (
     <Box flexDirection="column" marginTop={1}>
-      {fit.jobStart > 0 ? <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsAbove(fit.jobStart)}</Text> : null}
+      {fit.jobStart > 0 ? (
+        <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsAbove(fit.jobStart)}</Text>
+      ) : null}
       {jobs.slice(fit.jobStart, fit.jobEnd).map((job, offset) => {
         const i = fit.jobStart + offset
 
@@ -279,7 +287,9 @@ function BatchJobRows({ fit, jobs, kept, sel, t }: {
         <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsBelow(jobs.length - fit.jobEnd)}</Text>
       ) : null}
       <Text color={kept.size ? t.color.muted : t.color.warn}>
-        {kept.size ? T.prompt.approval.schedule.batchCount(kept.size, jobs.length) : T.prompt.approval.schedule.batchNone}
+        {kept.size
+          ? T.prompt.approval.schedule.batchCount(kept.size, jobs.length)
+          : T.prompt.approval.schedule.batchNone}
       </Text>
     </Box>
   )
@@ -354,48 +364,51 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: 
     return include ? onChoice(choice, include) : onChoice(choice)
   }
 
-  useInput((ch, key) => {
-    if (telling) {
-      // The command stays held while the user types; Esc returns to the choices without answering.
-      if (key.escape) {
-        setTelling(false)
-      }
+  useInput(
+    (ch, key) => {
+      if (telling) {
+        // The command stays held while the user types; Esc returns to the choices without answering.
+        if (key.escape) {
+          setTelling(false)
+        }
 
-      return
-    }
-
-    if (req.optional) {
-      if (key.return && (passing.current || performance.now() - wroteAt.current < REPEAT_ENTER_MS)) {
         return
       }
 
-      if (!key.ctrl && !key.meta && !key.escape && (passing.current || startsMessage(ch, pages > 1))) {
-        passing.current = true
+      if (req.optional) {
+        if (key.return && (passing.current || performance.now() - wroteAt.current < REPEAT_ENTER_MS)) {
+          return
+        }
 
-        return onType?.(ch)
+        if (!key.ctrl && !key.meta && !key.escape && (passing.current || startsMessage(ch, pages > 1))) {
+          passing.current = true
+
+          return onType?.(ch)
+        }
       }
-    }
 
-    const ageMs = Date.now() - shownAt
+      const ageMs = Date.now() - shownAt
 
-    const action = jobs.length
-      ? batchApprovalAction(ch, key, sel, jobs.length, opts, ageMs)
-      : approvalAction(ch, key, sel, opts, ageMs)
+      const action = jobs.length
+        ? batchApprovalAction(ch, key, sel, jobs.length, opts, ageMs)
+        : approvalAction(ch, key, sel, opts, ageMs)
 
-    if (action.kind === 'toggle') {
-      toggle(jobs[action.job]!.index)
-    } else if (action.kind === 'choose' && action.choice === 'tell') {
-      setSel(jobs.length + opts.indexOf('tell'))
-      setTelling(true)
-    } else if (action.kind === 'choose') {
-      choose(action.choice)
-    } else if (action.kind === 'move') {
-      setSel(s => s + action.delta)
-      setPage(0) // a job's own text starts at its top
-    } else if (action.kind === 'page') {
-      setPage(p => p + 1)
-    }
-  }, { isActive: !writing })
+      if (action.kind === 'toggle') {
+        toggle(jobs[action.job]!.index)
+      } else if (action.kind === 'choose' && action.choice === 'tell') {
+        setSel(jobs.length + opts.indexOf('tell'))
+        setTelling(true)
+      } else if (action.kind === 'choose') {
+        choose(action.choice)
+      } else if (action.kind === 'move') {
+        setSel(s => s + action.delta)
+        setPage(0) // a job's own text starts at its top
+      } else if (action.kind === 'page') {
+        setPage(p => p + 1)
+      }
+    },
+    { isActive: !writing }
+  )
 
   // Wrap long single-line commands to the panel width instead of clipping the
   // tail (mirrors the CLI approval panel fix — the full command must be
@@ -746,7 +759,9 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
                 ))}
 
                 {qPages > 1 ? (
-                  <Text color={t.color.warn}>{T.prompt.clarify.page(qStart + 1, qEnd, questionLines.length, letterKey)}</Text>
+                  <Text color={t.color.warn}>
+                    {T.prompt.clarify.page(qStart + 1, qEnd, questionLines.length, letterKey)}
+                  </Text>
                 ) : null}
               </>
             ) : (
@@ -783,7 +798,11 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
                     <Text key={ci}>
                       <Text color={t.color.muted} {...chipRowProps(t, sel === ci)}>
                         {sel === ci ? '▸ ' : '  '}
-                        {multi && ci < activeChoices.length ? (picked.includes(activeChoices[ci]!) ? '[x] ' : '[ ] ') : ''}
+                        {multi && ci < activeChoices.length
+                          ? picked.includes(activeChoices[ci]!)
+                            ? '[x] '
+                            : '[ ] '
+                          : ''}
                         {ci + 1}. <Ansi>{c}</Ansi>
                       </Text>
                     </Text>

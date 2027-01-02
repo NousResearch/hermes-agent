@@ -74,7 +74,8 @@ async function pressComposerChord() {
 function selectText(from: [number, number], to: [number, number]) {
   const node = window.document.querySelector('[data-find-row-start] pre')!.firstChild!
   const lines = node.textContent!.split('\n')
-  const at = ([line, column]: [number, number]) => lines.slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0) + column
+  const at = ([line, column]: [number, number]) =>
+    lines.slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0) + column
   act(() => {
     window.getSelection()!.setBaseAndExtent(node, at(from), node, at(to))
     window.document.dispatchEvent(new Event('selectionchange'))
@@ -118,7 +119,14 @@ it('sends a reference to saved editor text and the text itself while it is unsav
     <LocalFilePreview
       reloadKey={0}
       tabId="file:ref"
-      target={{ kind: 'file', label: 'ref.py', path: '/w/ref.py', previewKind: 'text', source: '/w/ref.py', url: 'file:///w/ref.py' }}
+      target={{
+        kind: 'file',
+        label: 'ref.py',
+        path: '/w/ref.py',
+        previewKind: 'text',
+        source: '/w/ref.py',
+        url: 'file:///w/ref.py'
+      }}
     />
   )
 
@@ -142,7 +150,14 @@ it('sends a reference to saved editor text and the text itself while it is unsav
 })
 
 it('sends to the chat that owns the preview, not to the one last typed in', async () => {
-  const target = { kind: 'file' as const, label: 'ref.py', path: '/w/ref.py', previewKind: 'text' as const, source: '/w/ref.py', url: 'file:///w/ref.py' }
+  const target = {
+    kind: 'file' as const,
+    label: 'ref.py',
+    path: '/w/ref.py',
+    previewKind: 'text' as const,
+    source: '/w/ref.py',
+    url: 'file:///w/ref.py'
+  }
   const chats = ['chat-a', 'chat-b']
   const got: string[] = []
 
@@ -159,7 +174,12 @@ it('sends to the chat that owns the preview, not to the one last typed in', asyn
   $sessions.set([{ cwd: '/w', id: 'chat-a' } as SessionInfo])
   $currentCwd.set('/elsewhere')
   $sessionTiles.set(chats.map(storedSessionId => ({ storedSessionId })))
-  $layoutTree.set(split('row', chats.map(id => group([`session-tile:${id}`], { id }))))
+  $layoutTree.set(
+    split(
+      'row',
+      chats.map(id => group([`session-tile:${id}`], { id }))
+    )
+  )
   $previewTabs.set([{ id: 'file:ref', sessionId: 'chat-a', target }])
   stops.push(
     ...chats.map(id => registerFloatingComposer(id, { groupId: id, target: `tile:${id}` })),
@@ -207,7 +227,14 @@ it('sends to the chat that owns the preview, not to the one last typed in', asyn
   expect(got).toEqual(['tile:chat-a `ref.py:1`\n```\nxone\n```', 'focus tile:chat-a'])
 })
 
-const REF_TARGET = { kind: 'file' as const, label: 'ref.py', path: '/w/ref.py', previewKind: 'text' as const, source: '/w/ref.py', url: 'file:///w/ref.py' }
+const REF_TARGET = {
+  kind: 'file' as const,
+  label: 'ref.py',
+  path: '/w/ref.py',
+  previewKind: 'text' as const,
+  source: '/w/ref.py',
+  url: 'file:///w/ref.py'
+}
 
 const stubFile = (text: string, bridge: object = {}) =>
   vi.stubGlobal('hermesDesktop', {

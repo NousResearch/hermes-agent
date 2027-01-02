@@ -2,12 +2,10 @@ import type { UpdateWaitCopy } from './types_update_wait'
 
 export const enUpdateWait: UpdateWaitCopy = {
   preflightHeading: count => (count === 1 ? '1 active task is running' : `${count} active tasks are running`),
-  preflightBody:
-    'Live work is never interrupted. Starting the update now waits for these to finish before restarting.',
+  preflightBody: 'Live work is never interrupted. Starting the update now waits for these to finish before restarting.',
   windowsAppBody:
     'Hermes closes while this finishes, for up to 10 minutes, then updates and reopens. Anything still running after that is stopped.',
-  sourceAppBody:
-    'Hermes closes and waits for this to finish, usually for up to 30 minutes, then updates and reopens.',
+  sourceAppBody: 'Hermes closes and waits for this to finish, usually for up to 30 minutes, then updates and reopens.',
   sourceStopNote:
     'If you stop it instead, replies cut off in this app or a terminal do not continue on their own: send your message again.',
   sourceConfirmBody:

@@ -58,7 +58,13 @@ function settle(id: string, reason = 'timeout') {
   })
 }
 
-function Panel({ paneVisible = true, placement = 'inline' }: { paneVisible?: boolean; placement?: 'floating' | 'inline' }) {
+function Panel({
+  paneVisible = true,
+  placement = 'inline'
+}: {
+  paneVisible?: boolean
+  placement?: 'floating' | 'inline'
+}) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning: false, messages: [], onNew: async () => {} })
 
   return (
@@ -110,47 +116,50 @@ describe.each([
   ['inline', false],
   ['floating', false],
   ['inline', true]
-] as const)('a request that replaces one this window did not answer (%s stack, reduced motion %s)', (placement, reduced) => {
-  beforeEach(() => {
-    motionPreference.reduced = reduced
-    park('A')
-    park('B')
-    render(<Panel placement={placement} />)
-  })
+] as const)(
+  'a request that replaces one this window did not answer (%s stack, reduced motion %s)',
+  (placement, reduced) => {
+    beforeEach(() => {
+      motionPreference.reduced = reduced
+      park('A')
+      park('B')
+      render(<Panel placement={placement} />)
+    })
 
-  it('takes no Enter, Escape or click until it alone has been in view, then takes a fresh one', async () => {
-    settle('A')
-    expect([press('Enter'), press('Escape')], 'the shortcuts reached the chat behind the card').toEqual([true, true])
-    releaseApprovalKey()
-    fireEvent.click(run('B'))
-    expect(answers).toEqual([])
-    expect(card('B')!.hasAttribute('inert')).toBe(true)
+    it('takes no Enter, Escape or click until it alone has been in view, then takes a fresh one', async () => {
+      settle('A')
+      expect([press('Enter'), press('Escape')], 'the shortcuts reached the chat behind the card').toEqual([true, true])
+      releaseApprovalKey()
+      fireEvent.click(run('B'))
+      expect(answers).toEqual([])
+      expect(card('B')!.hasAttribute('inert')).toBe(true)
 
-    await waitFor(() => expect(card('A')).toBeNull())
-    const alone = performance.now()
-    press('Enter')
-    releaseApprovalKey()
-    fireEvent.click(run('B'))
-    expect(answers, 'B answered as soon as A was gone, before anyone could read it').toEqual([])
+      await waitFor(() => expect(card('A')).toBeNull())
+      const alone = performance.now()
+      press('Enter')
+      releaseApprovalKey()
+      fireEvent.click(run('B'))
+      expect(answers, 'B answered as soon as A was gone, before anyone could read it').toEqual([])
 
-    await live('B')
-    expect(performance.now() - alone).toBeGreaterThan(400)
-    press('Enter')
-    await waitFor(() => expect(answers).toEqual([['B', { choice: 'once' }]]))
-  })
+      await live('B')
+      expect(performance.now() - alone).toBeGreaterThan(400)
+      press('Enter')
+      await waitFor(() => expect(answers).toEqual([['B', { choice: 'once' }]]))
+    })
 
-  it('takes a key held through the change only after it is released and pressed again', async () => {
-    settle('A')
-    press('Enter')
-    await live('B')
-    expect(press('Enter', true)).toBe(true)
-    expect(answers).toEqual([])
+    it('takes a key held through the change only after it is released and pressed again', async () => {
+      settle('A')
+      press('Enter')
+      await live('B')
+      expect(press('Enter', true)).toBe(true)
+      expect(answers).toEqual([])
 
-    releaseApprovalKey()
-    press('Enter')
-    await waitFor(() => expect(answers).toEqual([['B', { choice: 'once' }]]))
-  })
-})
+      releaseApprovalKey()
+      press('Enter')
+      await waitFor(() => expect(answers).toEqual([['B', { choice: 'once' }]]))
+    })
+  }
+)
 
 describe('what the pause covers', () => {
   it('a card another window answered', () => {
@@ -275,7 +284,9 @@ describe('time that does not count as seeing the new request', () => {
   ])('a card far taller than its pane, showing %s', async (_, top, answerable) => {
     const box = HTMLElement.prototype.getBoundingClientRect
 
-    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
       return this.dataset.slot === 'card-stack-front' ? new DOMRect(0, top, 400, 1500) : box.call(this)
     })
 
@@ -477,8 +488,7 @@ describe('the next request comes long after the first expired', () => {
 })
 
 describe('a replaced card, the screen reader and the other chats', () => {
-  const spoken = () =>
-    Array.from(window.document.querySelectorAll('[aria-live] p'), line => line.textContent)
+  const spoken = () => Array.from(window.document.querySelectorAll('[aria-live] p'), line => line.textContent)
 
   it('speaks the request behind an expired one once, and one asked for only after that', async () => {
     park('speech-A')
@@ -539,7 +549,13 @@ describe('a replaced card, the screen reader and the other chats', () => {
         return { prompt_id: id, status } as never
       }
 
-      const prompt = { choices: ['once', 'deny'], command: 'command', execution_generation: 2, kind: 'approval', prompt_id: id }
+      const prompt = {
+        choices: ['once', 'deny'],
+        command: 'command',
+        execution_generation: 2,
+        kind: 'approval',
+        prompt_id: id
+      }
 
       return { execution_generation: 2, prompts: [prompt], revision: 1, session_id: 's' } as never
     })

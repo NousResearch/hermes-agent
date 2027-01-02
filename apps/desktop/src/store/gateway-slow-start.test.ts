@@ -7,7 +7,10 @@ import { notifyError } from '@/store/notifications'
 
 import { shownSocketState } from './gateway-dial-failures'
 
-vi.mock(import('@/store/notifications'), async importOriginal => ({ ...(await importOriginal()), notifyError: vi.fn() }))
+vi.mock(import('@/store/notifications'), async importOriginal => ({
+  ...(await importOriginal()),
+  notifyError: vi.fn()
+}))
 
 beforeEach(() => vi.mocked(notifyError).mockReset())
 
@@ -24,7 +27,12 @@ it.each<[string, ConnectionState]>([
 })
 
 it('reports a failed resume, but not one turned away while its machine is still being redialed', () => {
-  notifyResumeFailed(new Error('Backend for "default" is reconnecting; retry after it settles.'), 'Resume failed', 's1', undefined)
+  notifyResumeFailed(
+    new Error('Backend for "default" is reconnecting; retry after it settles.'),
+    'Resume failed',
+    's1',
+    undefined
+  )
   expect(notifyError).not.toHaveBeenCalled()
 
   notifyResumeFailed(new Error('session not found'), 'Resume failed', 's1', undefined)

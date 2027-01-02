@@ -20,7 +20,13 @@ import {
   openPetGenerate,
   resetPetGen
 } from './pet-generate'
-import { $selectedStoredSessionId, _resetSessionOwnerHintsForTests, setConnection, setSessionOwnerHint, setSessions } from './session'
+import {
+  $selectedStoredSessionId,
+  _resetSessionOwnerHintsForTests,
+  setConnection,
+  setSessionOwnerHint,
+  setSessions
+} from './session'
 
 const drafts = [{ dataUri: 'data:image/png;base64,AA==', index: 0 }]
 
@@ -139,7 +145,9 @@ describe('a refused step of the pet generator costs nothing', () => {
     let finish = (_result: unknown) => {}
     send.mockImplementationOnce(() => new Promise(resolve => (finish = resolve)) as never)
     const drawing = draw()
-    await vi.waitFor(() => expect(send).toHaveBeenCalledWith('pet.generate', expect.anything(), expect.anything(), expect.anything()))
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenCalledWith('pet.generate', expect.anything(), expect.anything(), expect.anything())
+    )
     openChat('there')
 
     // One draft has streamed in.

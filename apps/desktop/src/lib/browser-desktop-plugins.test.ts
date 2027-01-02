@@ -125,7 +125,9 @@ describe('browser-hosted Desktop plugins', () => {
       path: '/srv/.hermes/desktop-plugins/notes/plugin.js'
     })
     expect(previews.watchPreviewFile).not.toHaveBeenCalled()
-    await expect(bridge.stopPreviewFileWatch?.('desktop-plugin:/srv/.hermes/desktop-plugins/notes/plugin.js')).resolves.toBe(true)
+    await expect(
+      bridge.stopPreviewFileWatch?.('desktop-plugin:/srv/.hermes/desktop-plugins/notes/plugin.js')
+    ).resolves.toBe(true)
     expect(previews.stopPreviewFileWatch).not.toHaveBeenCalled()
 
     await expect(bridge.watchPreviewFile?.('file:///srv/workspace/report.html')).resolves.toEqual({

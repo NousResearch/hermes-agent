@@ -27,9 +27,8 @@ export function createdSkillCount(args: unknown, result: unknown): number {
   }
 
   if (Array.isArray(outcome.results)) {
-    return outcome.results
-      .map(row => recordOf(row))
-      .filter(row => row.action === 'create' && row.success === true).length
+    return outcome.results.map(row => recordOf(row)).filter(row => row.action === 'create' && row.success === true)
+      .length
   }
 
   const call = recordOf(args)

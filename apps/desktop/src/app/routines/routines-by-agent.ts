@@ -5,11 +5,7 @@ import { $apiRequestScope } from '@/api/client'
 import type { CronJob } from '@/hermes'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import {
-  $cronJobsLoadFailure,
-  $cronJobsSnapshotScope,
-  isCronAuthError
-} from '@/store/cron'
+import { $cronJobsLoadFailure, $cronJobsSnapshotScope, isCronAuthError } from '@/store/cron'
 import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
 import { agentBackendProfile } from '@/store/fleet-roster'
 import { activeGatewayConnectionId } from '@/store/gateway'
@@ -126,7 +122,8 @@ export function useAgentRoutinesState(owner: { connectionId?: null | string; pro
 
   // An owner on the ambient source is on the connection the snapshot was read from.
   const connectionId = owner.connectionId ?? (snapshotScope.split('\u0000')[0] || null)
-  const agentJobs = routinesByAgent(jobs, snapshotScope).get(agentSidebarKey({ connectionId, profile: owner.profile })) ?? []
+  const agentJobs =
+    routinesByAgent(jobs, snapshotScope).get(agentSidebarKey({ connectionId, profile: owner.profile })) ?? []
   const failed = agentJobs.length === 0 && cronScopeMatchesOwner(failure?.scope ?? '', owner, requestScope.connectionId)
   const authFailed = failed && isCronAuthError(failure?.error)
 

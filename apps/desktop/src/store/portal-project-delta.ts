@@ -25,9 +25,7 @@ function recencyOf(row: SessionInfo): number {
 }
 
 function isPortalEntryTruncated(entry: PortalProjectBackendSessions): boolean {
-  return Boolean(
-    entry.hasMore === true || entry.hasMore === null || entry.sessionIds.length < entry.sessionCount
-  )
+  return Boolean(entry.hasMore === true || entry.hasMore === null || entry.sessionIds.length < entry.sessionCount)
 }
 
 function resolveStalePortalProjectIds(

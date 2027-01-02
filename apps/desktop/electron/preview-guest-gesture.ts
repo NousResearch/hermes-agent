@@ -142,26 +142,29 @@ export function watchPreviewGesture(contents: WebContents): PreviewGesture {
     }
   })
 
-  contents.ipc.on(GUEST_PRESS_CHANNEL, ({ senderFrame }, kind: unknown, at: unknown, link: unknown, isTyping: unknown) => {
-    // An event is never later than main's own sight of it, but may be much earlier when main was busy.
-    // So this press's report lies between the previous input and this one; any other is stale.
-    if (
-      !press ||
-      !senderFrame ||
-      kind !== press.kind ||
-      typeof at !== 'number' ||
-      !(at > press.after + CLOCK_SPREAD_MS && at <= press.at + CLOCK_SPREAD_MS)
-    ) {
-      return
-    }
+  contents.ipc.on(
+    GUEST_PRESS_CHANNEL,
+    ({ senderFrame }, kind: unknown, at: unknown, link: unknown, isTyping: unknown) => {
+      // An event is never later than main's own sight of it, but may be much earlier when main was busy.
+      // So this press's report lies between the previous input and this one; any other is stale.
+      if (
+        !press ||
+        !senderFrame ||
+        kind !== press.kind ||
+        typeof at !== 'number' ||
+        !(at > press.after + CLOCK_SPREAD_MS && at <= press.at + CLOCK_SPREAD_MS)
+      ) {
+        return
+      }
 
-    // Main sees taps in the page's own process only, so a tap it saw was not in any other.
-    if (kind === 'touch' && senderFrame.processId !== contents.mainFrame.processId) {
-      return
-    }
+      // Main sees taps in the page's own process only, so a tap it saw was not in any other.
+      if (kind === 'touch' && senderFrame.processId !== contents.mainFrame.processId) {
+        return
+      }
 
-    pressed = describeFrame(senderFrame, link, isTyping === true)
-  })
+      pressed = describeFrame(senderFrame, link, isTyping === true)
+    }
+  )
 
   // The press belonged to the page that was left, not to the one it led to.
   contents.on('did-navigate', clear)

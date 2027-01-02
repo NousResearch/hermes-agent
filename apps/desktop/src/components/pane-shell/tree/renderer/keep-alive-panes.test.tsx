@@ -581,9 +581,7 @@ it('keeps a sheet page on screen when it grows while its docked zone is still in
   registerPane('live', true, { collapsible: true, placement: 'right' })
   registerPane('terminal', false, { placement: 'right' })
   registerPane('workspace', false, { placement: 'main' })
-  setTree(
-    split('row', [group(['workspace']), group(['live', 'terminal'], { active: 'live', id: 'side' })])
-  )
+  setTree(split('row', [group(['workspace']), group(['live', 'terminal'], { active: 'live', id: 'side' })]))
   render(<LayoutTreeRoot />, { wrapper: MemoryRouter })
   act(() => $narrowViewport.set(true))
   fireEvent(window, new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: 'live', mode: 'open' } }))

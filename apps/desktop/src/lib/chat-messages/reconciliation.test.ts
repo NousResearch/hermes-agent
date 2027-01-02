@@ -718,9 +718,7 @@ it('skips whitespace normalization on a growing text tail when no local part imp
   const localInvalid: ChatMessage[] = [
     { id: 'a3', role: 'assistant', parts: [{ ...textPart('keep   me'), timestamp: undefined }] }
   ]
-  const storedZero: ChatMessage[] = [
-    { id: 'a3', role: 'assistant', parts: [{ ...textPart('keep me'), timestamp: 0 }] }
-  ]
+  const storedZero: ChatMessage[] = [{ id: 'a3', role: 'assistant', parts: [{ ...textPart('keep me'), timestamp: 0 }] }]
   const mergedZero = reconcileLocalAssistantTimeline(storedZero, localInvalid)
   expect(mergedZero[0].parts[0].timestamp).toBeUndefined()
 

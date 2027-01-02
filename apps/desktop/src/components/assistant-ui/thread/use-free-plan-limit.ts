@@ -64,7 +64,15 @@ interface OwnerOptions {
 
 // Lives at the runtime boundary, not the transcript row. Scrolling the card out
 // of the virtual list must not retire a queue, a focus listener, or the strip.
-export function useFreePlanLimitOwner({ messages, busy, isHistorical, sessionId, storedId, view, reload }: OwnerOptions) {
+export function useFreePlanLimitOwner({
+  messages,
+  busy,
+  isHistorical,
+  sessionId,
+  storedId,
+  view,
+  reload
+}: OwnerOptions) {
   const tail = limitTail(messages, busy, isHistorical)
   const surface = tail?.errorSurface
   const messageId = tail?.id
@@ -75,9 +83,20 @@ export function useFreePlanLimitOwner({ messages, busy, isHistorical, sessionId,
   const target = owner?.targetProfile ?? profile
 
   // Skip recovery binding when tools may have run so a plan refresh cannot offer or trigger blind prompt reload.
-  const key = owner && promptId && surface?.toolsMayHaveRun !== true
-    ? JSON.stringify([connection, profile, target, sessionId, storedId, promptId, messageId, surface?.orgId, surface?.resetsAt])
-    : null
+  const key =
+    owner && promptId && surface?.toolsMayHaveRun !== true
+      ? JSON.stringify([
+          connection,
+          profile,
+          target,
+          sessionId,
+          storedId,
+          promptId,
+          messageId,
+          surface?.orgId,
+          surface?.resetsAt
+        ])
+      : null
 
   const [bound, setBound] = useState<BoundTurn | null>(null)
 
@@ -119,9 +138,14 @@ export function useFreePlanLimitOwner({ messages, busy, isHistorical, sessionId,
         throw new Error('Gateway unavailable')
       }
 
-      return requestForOwnedSession<SubscriptionStateResponse>(sessionId, ambientRequestFor(gateway), 'subscription.state', {
-        profile: target
-      })
+      return requestForOwnedSession<SubscriptionStateResponse>(
+        sessionId,
+        ambientRequestFor(gateway),
+        'subscription.state',
+        {
+          profile: target
+        }
+      )
     }
 
     const { flow, detach } = attachFreePlanRecovery(

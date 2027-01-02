@@ -811,9 +811,9 @@ describe('dropTilesForProfile', () => {
     mod.dropTilesForProfile('worker')
 
     expect(mod.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['remote-worker-chat'])
-    expect(
-      (storedTiles().__window__ as Array<{ storedSessionId: string }>).map(tile => tile.storedSessionId)
-    ).toEqual(['remote-worker-chat'])
+    expect((storedTiles().__window__ as Array<{ storedSessionId: string }>).map(tile => tile.storedSessionId)).toEqual([
+      'remote-worker-chat'
+    ])
   })
   it("drops Bot Mode tiles owned by a locally-deleted profile and keeps the other bots' tiles", () => {
     mod.openSessionTile('bot-chat-1', 'right', undefined, undefined, {
@@ -1938,7 +1938,9 @@ describe('Portal Bot Chat main + tile dedupe (HADESK-1017)', () => {
   it('Classic still mints a Bot tab beside the same chat loaded in MAIN', () => {
     mountMain(false)
     openSessionTile('bot-chat', 'right', 'workspace', undefined, scope)
-    expect($sessionTiles.get()).toEqual([expect.objectContaining({ storedSessionId: 'bot-chat', workspaceMode: 'bots' })])
+    expect($sessionTiles.get()).toEqual([
+      expect.objectContaining({ storedSessionId: 'bot-chat', workspaceMode: 'bots' })
+    ])
     expect(focusOpenSession('bot-chat', scope)).toBeNull()
   })
 })

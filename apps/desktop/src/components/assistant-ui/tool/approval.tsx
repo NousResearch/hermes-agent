@@ -143,12 +143,7 @@ export const PendingApprovalStack: FC = () => {
       <ApprovalActivity floating={placement === 'floating'} visible={requests.some(isTurnApproval)} />
       <ApprovalAnnouncerContext value={announcer}>
         {/* Per chat: opening another chat in this pane is not one card replacing another. */}
-        <ApprovalQueue
-          floating={placement === 'floating'}
-          key={sessionId ?? ''}
-          requests={requests}
-          total={total}
-        />
+        <ApprovalQueue floating={placement === 'floating'} key={sessionId ?? ''} requests={requests} total={total} />
       </ApprovalAnnouncerContext>
       {/* Always mounted: a region that arrives with its text is often not read. */}
       <div aria-live="polite" className="sr-only" data-slot="tool-approval-announcer" role="log">
@@ -313,7 +308,9 @@ export function ApprovalQueue({
       onReplacedLive={onReplacedLive}
       onSwipe={(request, _side, action) => {
         void action
-          .depart(() => sendApproval(request, 'deny', () => announce(answerSpoken(request, 'deny', t.assistant.approval))))
+          .depart(() =>
+            sendApproval(request, 'deny', () => announce(answerSpoken(request, 'deny', t.assistant.approval)))
+          )
           .catch(error => {
             releaseApprovalKey()
             notifyError(error, t.assistant.approval.sendFailed)
@@ -400,8 +397,7 @@ function ApprovalEffectLines({ effect }: { effect?: ApprovalEffect }) {
 
   const who = effect.recipients.length > 0 ? effect.recipients.join(', ') : copy.recipientsUnread
 
-  const target =
-    effect.action === 'draft' ? copy.draftFor : effect.action === 'delete' ? copy.deletesIn : copy.sendsTo
+  const target = effect.action === 'draft' ? copy.draftFor : effect.action === 'delete' ? copy.deletesIn : copy.sendsTo
 
   const undo =
     effect.reversible === true ? copy.undoable : effect.reversible === false ? copy.notUndoable : copy.undoUnknown
@@ -867,7 +863,10 @@ interface TurnCardView {
 }
 
 // One card for the turn's own approvals; each kind supplies only its words and body.
-const TURN_CARD_VIEWS: Record<'command' | 'fileEdit' | 'schedule' | 'spend', (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView> = {
+const TURN_CARD_VIEWS: Record<
+  'command' | 'fileEdit' | 'schedule' | 'spend',
+  (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView
+> = {
   command: (request, copy) => {
     const command = request.command.trim()
     const showsDescription = !command || SYNTHETIC_COMMAND_RE.test(command)
@@ -927,7 +926,13 @@ const TURN_CARD_VIEWS: Record<'command' | 'fileEdit' | 'schedule' | 'spend', (re
 }
 
 const turnCardKind = (request: ApprovalRequest): keyof typeof TURN_CARD_VIEWS =>
-  isScheduleApproval(request) ? 'schedule' : isSpendApproval(request) ? 'spend' : request.fileDiff ? 'fileEdit' : 'command'
+  isScheduleApproval(request)
+    ? 'schedule'
+    : isSpendApproval(request)
+      ? 'spend'
+      : request.fileDiff
+        ? 'fileEdit'
+        : 'command'
 
 /** The file a card asks to write and what changes in it. Lines wrap: they are read, not skimmed. */
 function ApprovalFileChange({ change, id }: { change?: ApprovalFileDiff; id: string }) {

@@ -28,8 +28,12 @@ import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/type
 import { useMessageReactions } from '@/components/assistant-ui/thread/use-message-reactions'
 import { renderUserMessageText, UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
 import {
-  replyGate, replyTargetAttrs, startReplyToMessage, USER_ACTION_ICON_BUTTON_CLASS,
-  UserReplyActionButton, UserReplyHeader
+  replyGate,
+  replyTargetAttrs,
+  startReplyToMessage,
+  USER_ACTION_ICON_BUTTON_CLASS,
+  UserReplyActionButton,
+  UserReplyHeader
 } from '@/components/assistant-ui/thread/user-reply-header'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -406,7 +410,13 @@ function useTapPress() {
 
   const onPress = (event: ReactPointerEvent) => {
     const touch = isTouchInteraction(event.nativeEvent)
-    pressRef.current = { hadSelection: hasTextSelection(), time: event.timeStamp, touch, x: event.clientX, y: event.clientY }
+    pressRef.current = {
+      hadSelection: hasTextSelection(),
+      time: event.timeStamp,
+      touch,
+      x: event.clientX,
+      y: event.clientY
+    }
 
     return touch
   }
@@ -775,7 +785,16 @@ export const UserMessage: FC<{
   const pinnable = usePromptPinOffered()
 
   const startReply = useCallback(
-    () => startReplyToMessage({ author: 'user', messageId, readOnly, rowId: rootRowId, scopeKey: scope.sessionKey, target: scope.target, text: messageText }),
+    () =>
+      startReplyToMessage({
+        author: 'user',
+        messageId,
+        readOnly,
+        rowId: rootRowId,
+        scopeKey: scope.sessionKey,
+        target: scope.target,
+        text: messageText
+      }),
     [messageId, messageText, readOnly, rootRowId, scope.sessionKey, scope.target]
   )
   const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)

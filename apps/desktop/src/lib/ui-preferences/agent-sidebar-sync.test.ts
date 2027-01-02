@@ -22,11 +22,7 @@ afterEach(() => {
 })
 
 /** One page load of an origin holding `stored`, against the machine store file, as boot.ts + main.tsx run it. */
-async function load(
-  file: string,
-  stored: Record<string, string> = {},
-  { full = false, late = false } = {}
-) {
+async function load(file: string, stored: Record<string, string> = {}, { full = false, late = false } = {}) {
   window.localStorage.clear()
   window.sessionStorage.clear()
   Object.entries(stored).forEach(([key, value]) => window.localStorage.setItem(key, value))

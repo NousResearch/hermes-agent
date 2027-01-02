@@ -31,5 +31,7 @@ it('gives a slow open the keyboard only while the user has not moved on', () => 
   expect(finish()).toBe('tile:late')
   expect(finish(() => field.focus())).toBeNull()
   expect(finish(() => document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })))).toBeNull()
-  expect(finish(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a' })))).toBeNull()
+  expect(
+    finish(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a' })))
+  ).toBeNull()
 })

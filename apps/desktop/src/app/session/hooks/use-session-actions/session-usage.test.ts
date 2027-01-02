@@ -56,10 +56,24 @@ describe('statusbar usage follows the session switched to', () => {
     [{ calls: 4, compressions: 1, input: 9, output: 1, total: 10 }, false]
   ] as const)('applies lazy row usage %o as an overlay: %s', (usage, overlay) => {
     const sid = 'lazy-sid'
-    const own = { avg_tps: 12, cache_hit_pct: 55, calls: 3, compressions: 1, context_used: 40_000, input: 30, output: 9, total: 39 }
+    const own = {
+      avg_tps: 12,
+      cache_hit_pct: 55,
+      calls: 3,
+      compressions: 1,
+      context_used: 40_000,
+      input: 30,
+      output: 9,
+      total: 39
+    }
 
-    $sessionStates.set({ [sid]: { ...createClientSessionState(), usage: own } as ClientSessionState, other: {
-      ...createClientSessionState(), usage: { ...previous, context_used: 99 } } as ClientSessionState })
+    $sessionStates.set({
+      [sid]: { ...createClientSessionState(), usage: own } as ClientSessionState,
+      other: {
+        ...createClientSessionState(),
+        usage: { ...previous, context_used: 99 }
+      } as ClientSessionState
+    })
     setCurrentUsage(previous)
     applyRuntimeInfo({ lazy: true, usage }, { sessionId: sid })
 

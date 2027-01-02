@@ -33,7 +33,13 @@ const texts = (messages: ChatMessage[]) => messages.map(message => chatMessageTe
 it('keeps the line after a reply that finished while the window was elsewhere', () => {
   const page = toChatMessages([...earlier, row(3, 'user', 'hello'), row(4, 'assistant', 'partial done')])
 
-  expect(texts(reconcileDurableHistory(page, running('par')))).toEqual(['before', 'answer', 'hello', 'partial done', LINE])
+  expect(texts(reconcileDurableHistory(page, running('par')))).toEqual([
+    'before',
+    'answer',
+    'hello',
+    'partial done',
+    LINE
+  ])
 })
 
 it('drops the line when the reply is another one', () => {
@@ -59,7 +65,13 @@ it('never draws the line above the running prompt when the stored page ends befo
     prefetchMatchesResumedSession: true,
     prefetchedResult: { messages: earlier, session_id: 'chat' } as SessionMessagesResponse,
     prefetchedTranscriptMessages: toChatMessages(earlier),
-    resumed: { ...live('partial done'), info: {}, message_count: 2, messages: [], resumed: 'chat' } as unknown as SessionResumeResult,
+    resumed: {
+      ...live('partial done'),
+      info: {},
+      message_count: 2,
+      messages: [],
+      resumed: 'chat'
+    } as unknown as SessionResumeResult,
     resumedSameSelectedSession: false,
     resumeStartedAt: 0,
     resumeStartMessages: current,
@@ -70,9 +82,24 @@ it('never draws the line above the running prompt when the stored page ends befo
 })
 
 it.each([
-  ['attachment markers', 'look\n[Image attached at: /tmp/a.png]', bubble('user-1', 'user', 'look', { attachmentRefs: ['@image:/tmp/a.png'] }), true],
-  ['a leading file reference', '@file:notes.md\n\nsum it up', bubble('user-1', 'user', '@file:notes.md\n\nsum it up'), true],
-  ['another file under the same words', '@file:other.md\n\nsum it up', bubble('user-1', 'user', '@file:notes.md\n\nsum it up'), false],
+  [
+    'attachment markers',
+    'look\n[Image attached at: /tmp/a.png]',
+    bubble('user-1', 'user', 'look', { attachmentRefs: ['@image:/tmp/a.png'] }),
+    true
+  ],
+  [
+    'a leading file reference',
+    '@file:notes.md\n\nsum it up',
+    bubble('user-1', 'user', '@file:notes.md\n\nsum it up'),
+    true
+  ],
+  [
+    'another file under the same words',
+    '@file:other.md\n\nsum it up',
+    bubble('user-1', 'user', '@file:notes.md\n\nsum it up'),
+    false
+  ],
   ['an edited prompt', 'sum it up shortly', bubble('user-1', 'user', 'sum it up'), false],
   ['another row with the same prompt', 'sum it up', bubble('user-1', 'user', 'sum it up', { rowId: 30 }), false]
 ])('a prompt stored with %s', (_what, stored, prompt, stays) => {

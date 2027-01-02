@@ -15,7 +15,13 @@ import { $activeConnectionId } from '@/store/connections'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $machinesBehind, type MachineBehind } from '@/store/machine-versions'
 import { $connection } from '@/store/session'
-import { $backendUpdateApply, $backendUpdateStatus, $updateApply, $updateStatus, type UpdateTarget } from '@/store/updates'
+import {
+  $backendUpdateApply,
+  $backendUpdateStatus,
+  $updateApply,
+  $updateStatus,
+  type UpdateTarget
+} from '@/store/updates'
 
 export type UpdateSignal =
   /** An update is waiting to be installed. */

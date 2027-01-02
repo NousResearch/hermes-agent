@@ -27,34 +27,35 @@ const en: LibraryHistoryCopy = {
 
 const fr: LibraryHistoryCopy = {
   covered: chats => `Éléments de ${chats} ${chats === 1 ? 'discussion' : 'discussions'}`,
-  coveredAll: chats => chats === 1 ? 'Éléments de votre seule discussion' : `Éléments de l’ensemble des ${chats} discussions`,
+  coveredAll: chats =>
+    chats === 1 ? 'Éléments de votre seule discussion' : `Éléments de l’ensemble des ${chats} discussions`,
   older: 'Chercher dans les discussions plus anciennes',
   listing: 'Recherche des discussions plus anciennes',
   progress: (done, total) => `Lecture des discussions plus anciennes : ${done} sur ${total}`,
   listFailed: 'Impossible de charger les discussions plus anciennes',
-  unread: chats => chats === 1 ? '1 discussion n’a pas pu être lue' : `${chats} discussions n’ont pas pu être lues`,
+  unread: chats => (chats === 1 ? '1 discussion n’a pas pu être lue' : `${chats} discussions n’ont pas pu être lues`),
   retry: 'Réessayer'
 }
 
 const de: LibraryHistoryCopy = {
   covered: chats => `Einträge aus ${chats} ${chats === 1 ? 'Chat' : 'Chats'}`,
-  coveredAll: chats => chats === 1 ? 'Einträge aus deinem einzigen Chat' : `Einträge aus allen ${chats} Chats`,
+  coveredAll: chats => (chats === 1 ? 'Einträge aus deinem einzigen Chat' : `Einträge aus allen ${chats} Chats`),
   older: 'Ältere Chats durchsuchen',
   listing: 'Ältere Chats werden gesucht',
   progress: (done, total) => `Ältere Chats werden gelesen: ${done} von ${total}`,
   listFailed: 'Ältere Chats konnten nicht geladen werden',
-  unread: chats => chats === 1 ? '1 Chat konnte nicht gelesen werden' : `${chats} Chats konnten nicht gelesen werden`,
+  unread: chats => (chats === 1 ? '1 Chat konnte nicht gelesen werden' : `${chats} Chats konnten nicht gelesen werden`),
   retry: 'Erneut versuchen'
 }
 
 const es: LibraryHistoryCopy = {
   covered: chats => `Elementos de ${chats} ${chats === 1 ? 'chat' : 'chats'}`,
-  coveredAll: chats => chats === 1 ? 'Elementos de tu único chat' : `Elementos de los ${chats} chats`,
+  coveredAll: chats => (chats === 1 ? 'Elementos de tu único chat' : `Elementos de los ${chats} chats`),
   older: 'Buscar en chats anteriores',
   listing: 'Buscando chats anteriores',
   progress: (done, total) => `Leyendo chats anteriores: ${done} de ${total}`,
   listFailed: 'No se pudieron cargar los chats anteriores',
-  unread: chats => chats === 1 ? 'No se pudo leer 1 chat' : `No se pudieron leer ${chats} chats`,
+  unread: chats => (chats === 1 ? 'No se pudo leer 1 chat' : `No se pudieron leer ${chats} chats`),
   retry: 'Reintentar'
 }
 

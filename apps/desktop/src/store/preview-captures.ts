@@ -3,7 +3,13 @@ import { atom, computed, type ReadableAtom } from 'nanostores'
 import type { PreviewCapture } from '../../electron/preview-guest-permissions'
 
 import { $previewTabs, previewTabInAnyProfile } from './preview'
-import { $draftMachine, $pendingRuntimeByTab, $rotatedSessionIds, currentSessionId, sessionConnectionId } from './preview-ownership'
+import {
+  $draftMachine,
+  $pendingRuntimeByTab,
+  $rotatedSessionIds,
+  currentSessionId,
+  sessionConnectionId
+} from './preview-ownership'
 import {
   $connection,
   $cronSessions,

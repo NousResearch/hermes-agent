@@ -217,9 +217,7 @@ export function mainChatOwner(): SessionOwnerScope {
 export function collectCurrentProvisionalChats(untitledLabel: string): SessionInfo[] {
   return collectProvisionalChats({
     mainDraft: mainDraftOwner(),
-    realIds: new Set(
-      [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()].map(row => row.id)
-    ),
+    realIds: new Set([...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()].map(row => row.id)),
     removed: $removedSessionIds.get(),
     stubs: $unlistedSessionOwnerRows.get(),
     tabFolders: $draftTabFolders.get(),

@@ -480,7 +480,9 @@ export function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNo
     return null
   }
 
-  const [hovered, active] = [$hoveredTreeGroup.get(), $activeTreeGroup.get()].map(id => (id ? findGroup(tree, id) : null))
+  const [hovered, active] = [$hoveredTreeGroup.get(), $activeTreeGroup.get()].map(id =>
+    id ? findGroup(tree, id) : null
+  )
   const showsChat = (group: GroupNode | null) => Boolean(group && isSessionStripPane(displayedPaneInGroup(group)))
 
   for (const group of showsChat(hovered) && showsChat(active) ? [active] : [hovered, active]) {

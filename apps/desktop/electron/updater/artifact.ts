@@ -54,7 +54,10 @@ export async function downloadPinnedArtifact(directory: string, artifact: Pinned
   const stalled = new AbortController()
 
   const idle = setTimeout(
-    () => stalled.abort(new Error(`Pinned artifact download stopped: nothing arrived for ${DOWNLOAD_STALL_MS / 1000} seconds`)),
+    () =>
+      stalled.abort(
+        new Error(`Pinned artifact download stopped: nothing arrived for ${DOWNLOAD_STALL_MS / 1000} seconds`)
+      ),
     DOWNLOAD_STALL_MS
   )
 

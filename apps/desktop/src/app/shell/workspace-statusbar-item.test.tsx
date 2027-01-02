@@ -180,14 +180,28 @@ describe('useWorkspaceStatusbarItem', () => {
     expect(setActiveProject).not.toHaveBeenCalled()
 
     // Its own folder stays listed after that folder's project was archived.
-    const retired = { id: '/work/game', inArchivedProject: true, isAuto: true, label: 'game', path: '/work/game', repos: [], sessionCount: 1 }
+    const retired = {
+      id: '/work/game',
+      inArchivedProject: true,
+      isAuto: true,
+      label: 'game',
+      path: '/work/game',
+      repos: [],
+      sessionCount: 1
+    }
     act(() => $projectTree.set([...$projectTree.get(), retired]))
     pressAndRelease(screen.getByRole('button', { name: 'game' }))
     expect(await screen.findByRole('menuitem', { current: true, name: 'game' })).toBeTruthy()
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
 
     // Also from a subfolder or a linked worktree; another agent's archived folder is not its own.
-    const worktree = { groups: [{ id: '/work/game-fix', label: 'fix', path: '/work/game-fix', sessions: [] }], id: '/work/game', label: 'game', path: '/work/game', sessionCount: 1 }
+    const worktree = {
+      groups: [{ id: '/work/game-fix', label: 'fix', path: '/work/game-fix', sessions: [] }],
+      id: '/work/game',
+      label: 'game',
+      path: '/work/game',
+      sessionCount: 1
+    }
     act(() =>
       $projectTree.set([
         { ...retired, repos: [worktree] },
@@ -331,7 +345,15 @@ describe('useWorkspaceStatusbarItem', () => {
   it.each(['private', 'group'])('keeps only its own archived folder for a %s chat behind a symlink', async kind => {
     const room = 'plugin-workspace:hermes-bots:group:atlas'
     const previousTree = $layoutTree.get()
-    const node = (id: string, extra: object = {}) => ({ id, isAuto: true, label: id, path: `/real/${id}`, repos: [], sessionCount: 1, ...extra })
+    const node = (id: string, extra: object = {}) => ({
+      id,
+      isAuto: true,
+      label: id,
+      path: `/real/${id}`,
+      repos: [],
+      sessionCount: 1,
+      ...extra
+    })
     $projectTree.set([
       node('home', { isNoProject: true, linkedCwds: ['/downloads'], path: null }),
       node('loose'),

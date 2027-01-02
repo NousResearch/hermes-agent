@@ -305,33 +305,34 @@ export function openLink(
   // pulls the layout/session graph behind it. A static edge would make one
   // link helper drag that whole tree into anything that renders a link. The
   // tab lands a microtask later, which is invisible.
-  void Promise.all([
-    import('@/store/preview'),
-    import('@/app/routes'),
-    import('@/lib/preview-reach')
-  ]).then(([{ openPreview, openUrlInNewBrowserTab }, { appViewForPath }, { targetFrom }]) => {
-    // The in-app browser is the chat's side pane. From any other page
-    // (Plugins, Connections, Settings) it would load out of sight, so the
-    // click looked dead: hand those links to the OS browser instead.
-    const pane =
-      options.pane ?? (appViewForPath(window.location.hash.replace(/^#/, '') || '/') === 'chat' ? 'chat' : 'page')
+  void Promise.all([import('@/store/preview'), import('@/app/routes'), import('@/lib/preview-reach')]).then(
+    ([{ openPreview, openUrlInNewBrowserTab }, { appViewForPath }, { targetFrom }]) => {
+      // The in-app browser is the chat's side pane. From any other page
+      // (Plugins, Connections, Settings) it would load out of sight, so the
+      // click looked dead: hand those links to the OS browser instead.
+      const pane =
+        options.pane ?? (appViewForPath(window.location.hash.replace(/^#/, '') || '/') === 'chat' ? 'chat' : 'page')
 
-    if (pane !== 'chat') {
-      openExternalLink(target)
+      if (pane !== 'chat') {
+        openExternalLink(target)
 
-      return
+        return
+      }
+
+      noteUserOpen(target)
+
+      const picked = targetFrom(
+        { kind: 'url', label: hostPathLabel(target), source: target, url: target },
+        options.from
+      )
+
+      if (options.newTab) {
+        openUrlInNewBrowserTab(picked.url, picked.label, picked)
+      } else {
+        openPreview(picked)
+      }
     }
-
-    noteUserOpen(target)
-
-    const picked = targetFrom({ kind: 'url', label: hostPathLabel(target), source: target, url: target }, options.from)
-
-    if (options.newTab) {
-      openUrlInNewBrowserTab(picked.url, picked.label, picked)
-    } else {
-      openPreview(picked)
-    }
-  })
+  )
 }
 
 /** The chat a link belongs to when that is not the one in front (a pinned note's), marked on the

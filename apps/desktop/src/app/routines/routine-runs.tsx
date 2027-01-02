@@ -60,7 +60,8 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
     // records a failed attempt without a cron.changed event, so a new attempt is a new read. A bigger
     // batch keeps the shorter list on screen while it loads; another routine's never stands in.
     queryKey: ['routine-runs', routineKey(job), runAttemptKey(job), limit],
-    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === routineKey(job) ? previous : undefined),
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === routineKey(job) ? previous : undefined,
     queryFn: async () => {
       const result = await getCronJobRuns(job.id, limit, automaticScope(scope))
       // A fresh read re-evaluates every run already opened (#88443).
@@ -193,7 +194,11 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
   // A run with no chat behind it says what went wrong in place.
   const reason =
     failed && !opens
-      ? plainRunError(outputRunStatus(run)?.reason ?? run.preview ?? '', copy, agentLabel(job.profile ?? '', job.connection_id))
+      ? plainRunError(
+          outputRunStatus(run)?.reason ?? run.preview ?? '',
+          copy,
+          agentLabel(job.profile ?? '', job.connection_id)
+        )
       : ''
 
   const action = opens ? (

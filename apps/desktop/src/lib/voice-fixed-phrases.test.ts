@@ -44,12 +44,18 @@ describe('a promise outside English', () => {
 })
 
 describe('calling the task off outside English', () => {
-  it.each(['Abbrechen!', 'Annule, s’il te plaît.', '¡Cancela!', 'Annulla', 'キャンセルして。', 'Отмена', '取消。', 'إلغاء'])(
-    '%s',
-    said => {
-      expect(cancelsTaskElsewhere(said)).toBe(true)
-    }
-  )
+  it.each([
+    'Abbrechen!',
+    'Annule, s’il te plaît.',
+    '¡Cancela!',
+    'Annulla',
+    'キャンセルして。',
+    'Отмена',
+    '取消。',
+    'إلغاء'
+  ])('%s', said => {
+    expect(cancelsTaskElsewhere(said)).toBe(true)
+  })
 
   it.each([
     'Abbrechen?',

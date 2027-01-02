@@ -42,7 +42,13 @@ it.each([
   $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
   $fleetRoster.set({
     agents: [
-      { connectionId: 'office', connectionKind: 'ssh', connectionLabel: 'Office', handle: 'default', profile: 'default' }
+      {
+        connectionId: 'office',
+        connectionKind: 'ssh',
+        connectionLabel: 'Office',
+        handle: 'default',
+        profile: 'default'
+      }
     ],
     primaryConnectionId: 'local',
     sources: [{ connectionId: 'office', error: 'connect-on-demand', kind: 'ssh', label: 'Office', reachable: true }]
@@ -74,11 +80,14 @@ it('opens the Bot Chat of the agent whose text a search found, not as an ordinar
     { name: 'default', is_default: true },
     { name: 'research', is_default: false }
   ] as typeof $profiles.value)
-  vi.spyOn(apiClient, 'hermesApi').mockImplementation(async request => ({
-    results: String(request.path).includes('profile=research')
-      ? [{ profile: 'research', session_id: 'research-bot', snippet: 'quokka', title: 'Bot Chat' }]
-      : []
-  }) as never)
+  vi.spyOn(apiClient, 'hermesApi').mockImplementation(
+    async request =>
+      ({
+        results: String(request.path).includes('profile=research')
+          ? [{ profile: 'research', session_id: 'research-bot', snippet: 'quokka', title: 'Bot Chat' }]
+          : []
+      }) as never
+  )
   const open = vi.spyOn(botChatRow, 'openAgentBotChat').mockReturnValueOnce(true).mockReturnValueOnce(false)
   const onResumeSession = vi.fn()
 

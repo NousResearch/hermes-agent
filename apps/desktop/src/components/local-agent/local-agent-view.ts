@@ -53,9 +53,7 @@ const READY: Record<LocalAgentSurface, (copy: LocalAgentCopy) => { title: string
 }
 
 const readyView = (input: ViewInput) =>
-  input.unopened
-    ? { title: input.copy.recoveryTitle, body: input.copy.recovery }
-    : READY[input.surface](input.copy)
+  input.unopened ? { title: input.copy.recoveryTitle, body: input.copy.recovery } : READY[input.surface](input.copy)
 
 const VIEWS: Record<ShownStatus, (input: ViewInput) => LocalAgentView> = {
   available: ({ copy, state, t }) =>

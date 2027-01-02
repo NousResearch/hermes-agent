@@ -161,8 +161,10 @@ function memberOwesAnswer(
   log: GroupMessage[],
   seesNewUserEntry: boolean
 ): boolean {
-  return Boolean(context.addressedKeys?.has(groupMemberKey(member))) &&
+  return (
+    Boolean(context.addressedKeys?.has(groupMemberKey(member))) &&
     (seesNewUserEntry || !answeredSinceLastUser(log, member, context.thread))
+  )
 }
 
 /** True when `member` has a room entry in `thread` after the latest user entry there. */
@@ -212,25 +214,42 @@ async function seatRefused(context: GroupRoundMemberContext, member: GroupMember
   const roster = $lastRoster.get()
 
   // Not certain when the message was sent, so it was sent without this member: nothing learned since changes that.
-  const seat = member.unproven ? member : groupChatMemberBots(context.group, roster, $botMeta.get()).find(bot => botRosterKey(bot) === key) ?? member
+  const seat = member.unproven
+    ? member
+    : (groupChatMemberBots(context.group, roster, $botMeta.get()).find(bot => botRosterKey(bot) === key) ?? member)
 
   const unavailable = () => {
-    recordGroupActivity(context.group, { kind: 'failed', member: groupMemberKey(member), reason: 'member_unavailable', thread: context.thread })
+    recordGroupActivity(context.group, {
+      kind: 'failed',
+      member: groupMemberKey(member),
+      reason: 'member_unavailable',
+      thread: context.thread
+    })
     context.failedMembers?.add(groupMemberKey(member))
 
     return true
   }
 
-  if (context.failedMembers?.has(groupMemberKey(member))) {return true}
+  if (context.failedMembers?.has(groupMemberKey(member))) {
+    return true
+  }
 
   // While its machine is off there was no question to answer, so the Activity list says why it is silent.
-  if (seat.unproven) {return botSourceStatus(seat).available || unavailable()}
+  if (seat.unproven) {
+    return botSourceStatus(seat).available || unavailable()
+  }
 
-  if (!seat.installId || roster.some(bot => bot.installId && botRosterKey(bot) === key)) {return false}
-  const answer = await requestForBot<{ install_id?: string } | null>(member, 'profiles.list', { include_sessions: false }).catch(() => null)
+  if (!seat.installId || roster.some(bot => bot.installId && botRosterKey(bot) === key)) {
+    return false
+  }
+  const answer = await requestForBot<{ install_id?: string } | null>(member, 'profiles.list', {
+    include_sessions: false
+  }).catch(() => null)
 
   // Stop can be pressed while the machine answers.
-  if (!context.isCurrent()) {return true}
+  if (!context.isCurrent()) {
+    return true
+  }
 
   // No answer, or one without the id, is no proof either.
   return answer?.install_id !== seat.installId && unavailable()

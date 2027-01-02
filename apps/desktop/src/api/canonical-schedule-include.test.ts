@@ -16,9 +16,20 @@ async function answerBatchedCard(answer: Record<string, unknown>) {
   vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockImplementation(async (method, params) => {
     if (method === 'session.resume') {
       return {
-        session_id: 's', revision: 1, execution_generation: 2,
-        prompts: [{ kind: 'approval', prompt_id: 'card', execution_generation: 2, approval_kind: 'schedule',
-          command: '<cronjob_manage>', choices: ['once', 'deny'], jobs: JOBS }]
+        session_id: 's',
+        revision: 1,
+        execution_generation: 2,
+        prompts: [
+          {
+            kind: 'approval',
+            prompt_id: 'card',
+            execution_generation: 2,
+            approval_kind: 'schedule',
+            command: '<cronjob_manage>',
+            choices: ['once', 'deny'],
+            jobs: JOBS
+          }
+        ]
       } as never
     }
 
@@ -30,7 +41,9 @@ async function answerBatchedCard(answer: Record<string, unknown>) {
   })
   const client = new HermesGateway()
   const shown: { respond: (result: Record<string, unknown>) => boolean }[] = []
-  client.onRequest(request => { shown.push(request as never) })
+  client.onRequest(request => {
+    shown.push(request as never)
+  })
   await client.connect('ws://localhost/api/ws?native_dial=fixture&ticket=first')
   await client.request('session.resume', { session_id: 's', profile: 'alpha' })
   shown[0].respond(answer)

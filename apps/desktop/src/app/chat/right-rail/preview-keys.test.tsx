@@ -70,7 +70,8 @@ function Preview({ hidden = false, path }: { hidden?: boolean; path: string }) {
 }
 
 const editorIn = (path: string) => screen.getByTestId(path).querySelector('.cm-editor')
-const press = (init: KeyboardEventInit) => fireEvent.keyDown(window.document.activeElement ?? window.document.body, init)
+const press = (init: KeyboardEventInit) =>
+  fireEvent.keyDown(window.document.activeElement ?? window.document.body, init)
 const CTRL_E = { code: 'KeyE', ctrlKey: true, key: 'e' }
 
 it('Ctrl+E edits the preview on screen, and only when no text field has focus', async () => {
@@ -100,7 +101,11 @@ it('Ctrl+E edits the preview on screen, and only when no text field has focus', 
 
 it('Ctrl+E in a text field goes on to the next action on that key', async () => {
   const run = vi.fn()
-  const off = registry.register({ area: KEYBINDS_AREA, data: { defaults: ['mod+e'], id: 'demo.run', label: 'Demo', run }, id: 'demo.run' })
+  const off = registry.register({
+    area: KEYBINDS_AREA,
+    data: { defaults: ['mod+e'], id: 'demo.run', label: 'Demo', run },
+    id: 'demo.run'
+  })
 
   render(
     <MemoryRouter>

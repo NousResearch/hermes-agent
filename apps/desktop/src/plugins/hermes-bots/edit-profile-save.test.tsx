@@ -102,6 +102,9 @@ it('offers Retry, never an empty persona box, when SOUL.md could not be read', a
   fireEvent.change(await screen.findByPlaceholderText('editor.gatewayDefault'), { target: { value: 'my-model' } })
   await save(onClose)
   // Newest first; the saves above left theirs.
-  expect($notifications.get()[0]).toMatchObject({ closesAfterMs: undefined, message: expect.stringContaining('sectionsFailed') })
+  expect($notifications.get()[0]).toMatchObject({
+    closesAfterMs: undefined,
+    message: expect.stringContaining('sectionsFailed')
+  })
   expect(requestForBot.mock.calls.some(call => call[1] === 'profiles.configure')).toBe(false)
 })

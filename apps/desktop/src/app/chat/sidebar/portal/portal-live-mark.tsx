@@ -64,7 +64,6 @@ export function useCollapsedLiveSummary(
   return { summary, workingAttr: summary.dominant ? 'true' : undefined }
 }
 
-
 interface PortalRowMarkProps {
   state: SessionDotState
   slot: 'collapsed-live-status' | 'session-status'

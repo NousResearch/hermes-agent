@@ -15,9 +15,10 @@ const { openTabFromPage } = await import('./preview-page-tab')
 const { previewCommentOwner } = await import('./preview-comment-owner')
 const { $pendingRuntimeByTab } = await import('./preview-ownership')
 
-const tab = { id: 'browser-1', target: { kind: 'url', label: '', source: '', url: 'http://site.test' } } as never as Parameters<
-  typeof previewCommentOwner
->[0]
+const tab = {
+  id: 'browser-1',
+  target: { kind: 'url', label: '', source: '', url: 'http://site.test' }
+} as never as Parameters<typeof previewCommentOwner>[0]
 
 afterEach(() => {
   front.room = false

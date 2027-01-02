@@ -63,11 +63,7 @@ import {
   retrackLiveBaseline,
   saveLiveBaseline
 } from './item-index-live-baseline'
-import {
-  $removedSessionIds,
-  captureSessionTombstoneGenerations,
-  tombstoneLifecycleChanged
-} from './session-removal'
+import { $removedSessionIds, captureSessionTombstoneGenerations, tombstoneLifecycleChanged } from './session-removal'
 /** The recent chats the index follows (Figma 1163:17707: "Data: 30 latest chats").
  *  Chat sources only: cron/kanban/one-shot/messaging rows are not conversations
  *  and, being always newest, would fill the window and evict real chats. */
@@ -739,9 +735,7 @@ async function runRefresh(owner: string): Promise<void> {
     const stale = rows.filter(row => {
       const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
 
-      return (
-        held?.marker !== sessionMarker(row) || (held?.incrementalReads ?? 0) > 0 || held?.needsFullRead === true
-      )
+      return held?.marker !== sessionMarker(row) || (held?.incrementalReads ?? 0) > 0 || held?.needsFullRead === true
     })
 
     const failures: ArtifactLoadFailure[] = []

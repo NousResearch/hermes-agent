@@ -104,9 +104,7 @@ describe("another gateway's project git", () => {
 
     await waitFor(() => expect($startWorkSessionRequest.get()).not.toBeNull())
 
-    const add = api.mock.calls
-      .map(([request]) => request)
-      .find(request => request.path === '/api/git/worktree/create')
+    const add = api.mock.calls.map(([request]) => request).find(request => request.path === '/api/git/worktree/create')
 
     expect(add).toMatchObject({ ...STUDIO, method: 'POST', body: { branch: 'my-work', path: '/code/app' } })
     expect(localGit.worktreeAdd).not.toHaveBeenCalled()

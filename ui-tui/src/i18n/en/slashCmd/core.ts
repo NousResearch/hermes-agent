@@ -110,7 +110,8 @@ export const slashCmdCoreEn = {
       noActiveSession: 'no active session — nothing to save',
       saved: (file: string) => `conversation saved to: ${file}`,
       savedOnHost: (file: string) => `conversation saved as raw JSON on the gateway host: ${file}`,
-      keptExisting: (name: string) => `${name} already existed, so it was left untouched (add \`overwrite\` to replace it).`,
+      keptExisting: (name: string) =>
+        `${name} already existed, so it was left untouched (add \`overwrite\` to replace it).`,
       legacyRefused:
         'not saved: this gateway does not serve /save export (an older gateway, or a sidecar without the session authority), so it cannot write a redacted, named or md/html copy. Attach to the gateway that owns the session or update it, or run plain /save to write raw JSON on the gateway host.',
       failed: 'failed to save'
@@ -173,7 +174,8 @@ export const slashCmdCoreEn = {
     rewind: {
       nothing: 'nothing to rewind to',
       noPrevious: 'No previous message to edit.',
-      editNotSent: '↺ edit not sent: the session changed before the rewind, so nothing was removed (↑ recalls the text)',
+      editNotSent:
+        '↺ edit not sent: the session changed before the rewind, so nothing was removed (↑ recalls the text)',
       editNotSentUnknown:
         '↺ edit not sent: the session changed while the rewind was in flight, so it may have been applied; check that session (↑ recalls the text)',
       cancelled: '↺ Rewind cancelled; nothing was removed.',

@@ -5,7 +5,12 @@ import { test } from 'vitest'
 import { stripTerminalIdentity } from './terminal-identity-env'
 
 test('the embedded shell keeps the user env but not the launching terminal it is not running in', () => {
-  const kept = { GIT_ASKPASS: '/x/askpass.sh', PATH: '/usr/bin', VSCODE_GIT_IPC_HANDLE: '/x/git.sock', ZELLIJ_CONFIG_DIR: '/x' }
+  const kept = {
+    GIT_ASKPASS: '/x/askpass.sh',
+    PATH: '/usr/bin',
+    VSCODE_GIT_IPC_HANDLE: '/x/git.sock',
+    ZELLIJ_CONFIG_DIR: '/x'
+  }
 
   const env: NodeJS.ProcessEnv = {
     ...kept,

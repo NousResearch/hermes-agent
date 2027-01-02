@@ -288,9 +288,7 @@ export function ConnectorsTab({
           offline={offline}
           onAddServer={() => setAddOpen(true)}
           onCloseCard={() => setOpenKey(null)}
-          onConnect={(card, alias) =>
-            connectAccount(card, false, alias === undefined ? undefined : { alias })
-          }
+          onConnect={(card, alias) => connectAccount(card, false, alias === undefined ? undefined : { alias })}
           onDisconnectApp={removeConfirmed}
           onGiveUp={opId => void write(connector.giveUp(opId))}
           onOpenCard={card => setOpenKey(cardKey(card))}

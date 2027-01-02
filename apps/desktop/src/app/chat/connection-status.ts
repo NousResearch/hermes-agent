@@ -163,7 +163,12 @@ function connectionNotice({
 }
 
 /** The calm line for a machine whose connection is open while its gateway answers nobody. */
-function silenceNotice(silent: boolean, state: string, failure: null | string, t: ReturnType<typeof useI18n>['t']): null | string {
+function silenceNotice(
+  silent: boolean,
+  state: string,
+  failure: null | string,
+  t: ReturnType<typeof useI18n>['t']
+): null | string {
   return silent && state === 'open' && !failure ? t.notifications.errors.gatewayNoReply : null
 }
 

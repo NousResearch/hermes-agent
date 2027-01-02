@@ -143,10 +143,7 @@ afterEach(() => {
 })
 
 function placeholderText(container: HTMLElement) {
-  return container
-    .querySelector('[data-slot="portal-composer-placeholder"]')
-    ?.textContent?.replace(/\s+/g, ' ')
-    .trim()
+  return container.querySelector('[data-slot="portal-composer-placeholder"]')?.textContent?.replace(/\s+/g, ' ').trim()
 }
 
 describe('thread scroll chrome', () => {

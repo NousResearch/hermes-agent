@@ -54,7 +54,13 @@ import { LightTools } from '../light-tools'
 
 import type { DescriptorHost } from './descriptor'
 import { deviceExecEnv, registerUserDeviceIpc } from './ipc'
-import { deviceTarget, dialedRoute, dialedSource, LIGHT_USER_DEVICE_SETTINGS_FILE, USER_DEVICE_SETTINGS_FILE } from './settings'
+import {
+  deviceTarget,
+  dialedRoute,
+  dialedSource,
+  LIGHT_USER_DEVICE_SETTINGS_FILE,
+  USER_DEVICE_SETTINGS_FILE
+} from './settings'
 
 describe('deviceExecEnv', () => {
   it("keeps the user's shell env but never the app's credentials or settings", () => {
@@ -124,10 +130,14 @@ describe('hermes:user-device:set-mode', () => {
   it('a save that fails leaves the mode where the renderer shows it; an older Off reads as not asked', async () => {
     electron.userData = dir
     // An older build saved a machine-wide `mode` (Off by default): the setting is per agent now, asked first.
-    fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: 'device-aaaa-1111', mode: 'off' }))
+    fs.writeFileSync(
+      path.join(dir, USER_DEVICE_SETTINGS_FILE),
+      JSON.stringify({ deviceId: 'device-aaaa-1111', mode: 'off' })
+    )
 
     const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
-    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
     const authorize = { device_id: 'device-aaaa-1111', session_id: 's1', summary: 'ls', tool: 'terminal' }
 
     // The settings path is now a directory: writing the file fails.
@@ -138,14 +148,17 @@ describe('hermes:user-device:set-mode', () => {
 
     expect(() => call('set-mode', agent, 'off')).toThrow()
     expect(call('state')).toMatchObject({ agents: {} })
-    expect(call('authorize', authorize, agent)).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
+    expect(call('authorize', authorize, agent)).toEqual({
+      ok: true,
+      result: { denied: true, reason: 'not allowed yet' }
+    })
     expect(call('authorize', authorize, agent, true)).toMatchObject({ ok: true, result: { scope: 'session' } })
 
     api.dispose()
   })
 })
 
-describe('an older build\'s saved settings', () => {
+describe("an older build's saved settings", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'user-device-legacy-'))
 
   afterAll(() => fs.rmSync(dir, { force: true, recursive: true }))
@@ -165,12 +178,17 @@ describe('an older build\'s saved settings', () => {
     const start = () =>
       registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
     const api = start()
-    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
     const authorize = (profile: string) =>
-      call('authorize', { device_id: 'device-cccc-3333', profile, session_id: 's1', summary: 'ls', tool: 'terminal' }, {
-        connectionId: 'spark',
-        profile
-      })
+      call(
+        'authorize',
+        { device_id: 'device-cccc-3333', profile, session_id: 's1', summary: 'ls', tool: 'terminal' },
+        {
+          connectionId: 'spark',
+          profile
+        }
+      )
 
     expect(call('state')).toEqual(expect.objectContaining({ agents: { [key('quiet')]: 'off' } }))
     expect(authorize('asker')).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
@@ -439,7 +457,9 @@ describe('Lite device consent', () => {
     expect(authorize('coder', 'other')).toMatchObject({ code: 4403, ok: false })
     expect(authorize(null)).toEqual(unasked)
     // An older gateway names no agent: its card is answered for that chat.
-    expect(call('authorize', { ...params, profile: null }, dialed, true)).toMatchObject({ result: { scope: 'session' } })
+    expect(call('authorize', { ...params, profile: null }, dialed, true)).toMatchObject({
+      result: { scope: 'session' }
+    })
     expect(() => call('set-mode', { ...agent, connectionId: null }, 'on', displayed)).toThrow(/refresh/i)
     expect(authorize('coder', null)).toEqual(unasked)
     const {
@@ -533,7 +553,13 @@ describe('Lite device consent', () => {
 
     try {
       const { descriptor } = call('state') as UserDeviceState
-      const params = { device_id: descriptor.device_id, profile: 'coder', session_id: 's1', summary: 'ls', tool: 'terminal' }
+      const params = {
+        device_id: descriptor.device_id,
+        profile: 'coder',
+        session_id: 's1',
+        summary: 'ls',
+        tool: 'terminal'
+      }
 
       expect(descriptor).toMatchObject({ shell: bash, shell_available: true })
       // Asking costs nothing: only an allowed agent unpacks it.
@@ -589,7 +615,13 @@ describe('Lite device consent', () => {
 
     try {
       const { descriptor } = call('state') as UserDeviceState
-      const params = { device_id: descriptor.device_id, profile: 'coder', session_id: 's1', summary: 'ls', tool: 'terminal' }
+      const params = {
+        device_id: descriptor.device_id,
+        profile: 'coder',
+        session_id: 's1',
+        summary: 'ls',
+        tool: 'terminal'
+      }
 
       expect(descriptor.shell_available).toBe(true) // the older one, as last looked up
       call('set-mode', agent, 'on', deviceTarget(row))
@@ -697,7 +729,8 @@ describe('a removed connection', () => {
       rememberLog: () => undefined
     })
 
-    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
     const agent = { connectionId: 'spark', profile: 'coder' }
     const exec = (grant: string, command: string) =>
       call('exec', { command, device_id: DEVICE, exec_id: command, grant, profile: 'coder', session_id: 's1' }, agent)
@@ -709,7 +742,10 @@ describe('a removed connection', () => {
 
     evictConnectionCaches('spark')
 
-    expect(await running).toMatchObject({ ok: true, result: { output: expect.stringContaining('[Command cancelled]') } })
+    expect(await running).toMatchObject({
+      ok: true,
+      result: { output: expect.stringContaining('[Command cancelled]') }
+    })
     expect(await exec(result.grant, 'echo after')).toMatchObject({ code: 4403, ok: false })
 
     api.dispose()

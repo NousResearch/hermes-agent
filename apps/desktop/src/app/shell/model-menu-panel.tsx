@@ -38,7 +38,9 @@ function useSetupOwner(ownerConnectionId: string | undefined, profile: string, s
 
 /** What the menu lists: every provider's models, whatever order they came in. */
 const listedModels = (options: ModelOptionsResult | undefined) =>
-  JSON.stringify((options?.providers ?? []).map(row => [row.slug, ...(row.models ?? []).toSorted()].join('\n')).toSorted())
+  JSON.stringify(
+    (options?.providers ?? []).map(row => [row.slug, ...(row.models ?? []).toSorted()].join('\n')).toSorted()
+  )
 
 /** `catalog` is the chat's list the refresh was asked for: a late result must not label another chat's menu. */
 interface RefreshState {

@@ -247,8 +247,5 @@ export async function applyModelPreset(
       ? undefined
       : writeOption(dimension, value, { ...ctx, inherited, onRefused: left => ctx.onFailure?.(dimension, left) })
 
-  await Promise.all([
-    write('effort', preset.effort, ctx.inheritEffort),
-    write('speed', tier, ctx.inheritSpeed)
-  ])
+  await Promise.all([write('effort', preset.effort, ctx.inheritEffort), write('speed', tier, ctx.inheritSpeed)])
 }

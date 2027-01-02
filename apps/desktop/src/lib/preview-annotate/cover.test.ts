@@ -168,7 +168,9 @@ describe('what a picture of the page covers', () => {
         get: (_target, key) =>
           key === 'getPropertyValue'
             ? (property: string) =>
-                values[property] ?? values[property.replace(/-(.)/g, (_all, letter: string) => letter.toUpperCase())] ?? ''
+                values[property] ??
+                values[property.replace(/-(.)/g, (_all, letter: string) => letter.toUpperCase())] ??
+                ''
             : (values[String(key)] ?? '')
       })
     })

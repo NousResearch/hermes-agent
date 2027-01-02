@@ -45,8 +45,7 @@ afterEach(() => {
   persistAppearance.mockReset()
 })
 
-beforeEach(() => {
-})
+beforeEach(() => {})
 
 describe('choice sheet', () => {
   it('retries the empty Default value after a failed save', async () => {
@@ -95,9 +94,7 @@ describe('choice sheet', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'More settings' }))
-    expect(screen.getByTestId('location').textContent).toBe(
-      '/settings?tab=config:voice&full=1&agentProfile=default'
-    )
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=config:voice&full=1&agentProfile=default')
   })
 })
 

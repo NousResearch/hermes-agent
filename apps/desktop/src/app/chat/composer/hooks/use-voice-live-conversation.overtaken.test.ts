@@ -20,7 +20,12 @@ interface VoiceReply {
 /** A bubble's third field is when its message began (seconds, the chat's message clock). */
 function voiceReply(pending: boolean, ...bubbles: [id: string, text: string, startedAt?: number][]): VoiceReply {
   return {
-    bubbles: bubbles.map(([id, text, startedAt]) => ({ correction: 0, id, ...(startedAt !== undefined && { startedAt }), text })),
+    bubbles: bubbles.map(([id, text, startedAt]) => ({
+      correction: 0,
+      id,
+      ...(startedAt !== undefined && { startedAt }),
+      text
+    })),
     corrections: 0,
     id: bubbles[0][0],
     pending,
@@ -83,19 +88,21 @@ describe('Live voice: an answer the user changed is never read out', () => {
   /** `delegating`, plus words GPT-Live kept to itself joining the turn as a note (accepted). */
   async function delegatingWithAside(turn: Turn) {
     const onAside = vi.fn(async () => true)
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        turnProgress: () => ({ stepsDone: turn.steps ?? 0, tool: turn.tool }),
-        busy,
-        consumePendingResponse: () => {
-          turn.reply = null
-        },
-        enabled: true,
-        onAside,
-        onSubmit: vi.fn(),
-        pendingResponse: () => turn.reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          turnProgress: () => ({ stepsDone: turn.steps ?? 0, tool: turn.tool }),
+          busy,
+          consumePendingResponse: () => {
+            turn.reply = null
+          },
+          enabled: true,
+          onAside,
+          onSubmit: vi.fn(),
+          pendingResponse: () => turn.reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
 
     await act(async () => {
@@ -108,9 +115,10 @@ describe('Live voice: an answer the user changed is never read out', () => {
       handlers.onDelegation('d1', [request])
     })
     hook.rerender({ busy: true })
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
     const steer = { endMs: 3, speaker: 'user' as const, startMs: 2, text: 'Actually, swap Paris for Rome.' }
     const aside = async () => {
       await act(async () => {
@@ -287,7 +295,12 @@ describe('Live voice: a side question while Hermes works', () => {
     })
     const handlers = transport.handlers.at(-1)!
     const session = transport.sessions.at(-1)!
-    const request = { endMs: 1, speaker: 'user' as const, startMs: 0, text: "Compare this weekend's highs in Lisbon and Rome" }
+    const request = {
+      endMs: 1,
+      speaker: 'user' as const,
+      startMs: 0,
+      text: "Compare this weekend's highs in Lisbon and Rome"
+    }
     act(() => {
       handlers.onDelegation('d1', [request])
     })
@@ -307,4 +320,3 @@ describe('Live voice: a side question while Hermes works', () => {
     expect(session.speak).not.toHaveBeenCalled()
   })
 })
-

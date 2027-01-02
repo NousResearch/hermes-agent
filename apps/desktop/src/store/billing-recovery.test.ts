@@ -8,7 +8,12 @@ vi.mock('./gateway', () => ({ requestGatewayForAgent }))
 import { $billingBlocks, setBillingBlock } from './billing-block'
 import { checkBillingRecovery } from './billing-recovery'
 
-const nous = { is_nous: true, message: 'Out of credits', provider: 'nous', provider_label: 'Nous Portal' } as BillingBlock
+const nous = {
+  is_nous: true,
+  message: 'Out of credits',
+  provider: 'nous',
+  provider_label: 'Nous Portal'
+} as BillingBlock
 
 const answer = (balance_usd: null | string, logged_in = true) =>
   requestGatewayForAgent.mockResolvedValueOnce({ balance_usd, logged_in, ok: true })

@@ -38,7 +38,11 @@ export function useSavedSessionOrder(
       listed.map(s => s.id),
       orderIds,
       manual,
-      idsRemovedFrom({ connection_id: owner.connection_id || connectionId, profile: owner.profile }, orderIds, removedIds)
+      idsRemovedFrom(
+        { connection_id: owner.connection_id || connectionId, profile: owner.profile },
+        orderIds,
+        removedIds
+      )
     )
 
     if (!next.length && manual) {

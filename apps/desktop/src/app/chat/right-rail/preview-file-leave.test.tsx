@@ -109,7 +109,8 @@ it('shows the new text after Discard when the file changed behind the question',
 
 it.each(['saved', 'failed'])('waits for a running save before Escape leaves (write %s)', async result => {
   let answer = () => undefined as void
-  write = () => new Promise((resolve, reject) => (answer = () => (result === 'saved' ? resolve() : reject(new Error('disk full')))))
+  write = () =>
+    new Promise((resolve, reject) => (answer = () => (result === 'saved' ? resolve() : reject(new Error('disk full')))))
 
   const view = await editing('typed ')
   fireEvent.click(screen.getByRole('button', { name: /Save/ }))

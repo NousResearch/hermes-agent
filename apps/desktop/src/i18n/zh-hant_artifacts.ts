@@ -132,8 +132,7 @@ export const zhHantArtifacts = {
       siteSignInSubmit: '登入',
       siteSignInPopup: '請求來自此頁面開啟的視窗。',
       leaveTitle: '離開此頁面？',
-      commentsAdded: (count, chat) =>
-        `已將 ${count} 則批註新增到「${chat}」`,
+      commentsAdded: (count, chat) => `已將 ${count} 則批註新增到「${chat}」`,
       leaveAsk: {
         back: '返回可能會遺失你在此頁面上輸入的內容。',
         chat: '刪除此對話會關閉其頁面，可能會遺失你輸入的內容。',
@@ -156,7 +155,8 @@ export const zhHantArtifacts = {
       permissionAllow: '允許',
       permissionBlock: '封鎖',
       permissionLasts: '允許僅對此網站有效，直到你結束應用程式。',
-      permissionSystemRefused: '這台電腦不允許 Hermes 使用攝影機或麥克風。請在系統的隱私權設定中允許，然後重新載入頁面。',
+      permissionSystemRefused:
+        '這台電腦不允許 Hermes 使用攝影機或麥克風。請在系統的隱私權設定中允許，然後重新載入頁面。',
       captureAway: {
         camera: (site: string) => `${site} 可以使用你的攝影機`,
         microphone: (site: string) => `${site} 可以使用你的麥克風`,
@@ -171,7 +171,8 @@ export const zhHantArtifacts = {
       },
       certificateTitle: '此網站的憑證不受信任',
       certificateBody: '這台電腦上沒有任何憑證能證明此網站的身分，因此未開啟該頁面。',
-      certificateLocalBody: '這台電腦上沒有任何憑證能為此憑證擔保。對於你自己電腦或網路上的伺服器，這很常見。僅在你了解該伺服器時才開啟；此許可在結束應用程式前有效。',
+      certificateLocalBody:
+        '這台電腦上沒有任何憑證能為此憑證擔保。對於你自己電腦或網路上的伺服器，這很常見。僅在你了解該伺服器時才開啟；此許可在結束應用程式前有效。',
       certificateOpenAnyway: '仍要開啟',
       remoteLoopback:
         '這個位址指向執行代理的那台機器，而不是本機。瀏覽器窗格會在本機載入頁面，因此遠端開發伺服器需要連接埠轉送或可連線的主機名稱。',

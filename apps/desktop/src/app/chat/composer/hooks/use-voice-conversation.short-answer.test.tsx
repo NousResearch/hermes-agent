@@ -399,7 +399,12 @@ async function askedAloud(card: Pick<VoicePrompt, 'choices' | 'kind' | 'question
     return takes
   })
 
-  const call = await hearing(TRAIN, { answer, pending: () => open.card, readAnswer: readCardAnswer, speech: () => speech })
+  const call = await hearing(TRAIN, {
+    answer,
+    pending: () => open.card,
+    readAnswer: readCardAnswer,
+    speech: () => speech
+  })
   await call.replyEnds()
   await waitFor(() => expect(call.hook.result.current.status).toBe('listening'))
   await call.say('Paint the house.')

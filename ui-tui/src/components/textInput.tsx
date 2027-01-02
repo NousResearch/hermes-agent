@@ -976,7 +976,20 @@ export function TextInput({
     return nativeCursor
       ? paintHighlights(display, accentOpen, highlights) || ' '
       : renderWithCursor(display, cur, accentOpen, highlights)
-  }, [accentOpen, columns, cur, display, focus, ghostSuffix, highlights, mask, nativeCursor, placeholder, placeholderColor, selected])
+  }, [
+    accentOpen,
+    columns,
+    cur,
+    display,
+    focus,
+    ghostSuffix,
+    highlights,
+    mask,
+    nativeCursor,
+    placeholder,
+    placeholderColor,
+    selected
+  ])
 
   useEffect(() => {
     // `value === vRef.current` misses a deferred flush still in flight: the
@@ -1455,8 +1468,22 @@ export function TextInput({
   }
 
   bindGhostApi(ghostApiRef, {
-    cbChange, columns, curRef, emittedValueRef, focus, lineWidthRef, liveValueTarget,
-    mask, parentChangeTimer, pendingParentValue, postSubmitKeys, selRef, self, setCur, setSel, vRef
+    cbChange,
+    columns,
+    curRef,
+    emittedValueRef,
+    focus,
+    lineWidthRef,
+    liveValueTarget,
+    mask,
+    parentChangeTimer,
+    pendingParentValue,
+    postSubmitKeys,
+    selRef,
+    self,
+    setCur,
+    setSel,
+    vRef
   })
 
   const submit = (text: string) => {

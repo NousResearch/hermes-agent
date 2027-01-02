@@ -34,7 +34,11 @@ const moved = (profile: string, id = 'copied') =>
 
 const sidebar = () =>
   renderHook(
-    () => useAgentSidebar({ onLoadMoreMessaging: async () => {}, onLoadMoreSessions: () => {} } as unknown as ComponentProps<typeof PortalSidebar>),
+    () =>
+      useAgentSidebar({
+        onLoadMoreMessaging: async () => {},
+        onLoadMoreSessions: () => {}
+      } as unknown as ComponentProps<typeof PortalSidebar>),
     { wrapper: ({ children }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider> }
   ).result.current
 
@@ -87,7 +91,14 @@ it('still lists them with messaging chats hidden', () => {
 
 it('counts a moved chat once in its project, beside the total the gateway gives without it', () => {
   const owner = { connectionId: 'local', profile: 'default' }
-  const project: PortalProject = { archived: false, backend: true, createdAt: 1, id: 'trip', name: 'Trip', path: '/work/trip' }
+  const project: PortalProject = {
+    archived: false,
+    backend: true,
+    createdAt: 1,
+    id: 'trip',
+    name: 'Trip',
+    path: '/work/trip'
+  }
   const agentProjects = { projects: [project], sessionProject: {} }
   const row: SessionInfo = { ...moved('default'), project_id: null }
   const { loadedByProject } = bucketAgentSessions([row], {
@@ -103,7 +114,15 @@ it('counts a moved chat once in its project, beside the total the gateway gives 
     agentProjects,
     allAgentSessionsById: new Map([[row.id, row]]),
     archivedIds: new Set(),
-    backendEntry: { failed: false, hasMore: true, loading: false, paged: true, sessionCount: 30, sessionIds: ['older'], sessions: [older] },
+    backendEntry: {
+      failed: false,
+      hasMore: true,
+      loading: false,
+      paged: true,
+      sessionCount: 30,
+      sessionIds: ['older'],
+      sessions: [older]
+    },
     backendSupportsProjectId: true,
     isPinned: () => false,
     loadedProjectSessions: loadedByProject.get('trip') ?? [],

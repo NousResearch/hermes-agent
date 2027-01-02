@@ -48,12 +48,7 @@ import { $selectedBot } from './bot-state'
 import { $botsPaneHosted } from './bots-pane-host'
 import { createCanonicalChat } from './canonical-chat'
 import { canonicalMemberName } from './canonical-group-activity'
-import {
-  botOnConnection,
-  connectionName,
-  seatableGroupBots,
-  useGroupCapability
-} from './canonical-group-capabilities'
+import { botOnConnection, connectionName, seatableGroupBots, useGroupCapability } from './canonical-group-capabilities'
 import type { GroupCreationPlan } from './canonical-group-capabilities'
 import { canCreateGroup, revalidateGroupHost, useGroupHost } from './canonical-group-host'
 import { createGroupAcrossConnections, currentSetupKey, needsSignIn, peerSetupText } from './canonical-group-peers'
@@ -92,7 +87,6 @@ import { deleteBot } from './profile-ops'
 import { botRosterMeta } from './routing'
 import { composeSoul } from './soul'
 import type { BotMeta, ConnectionRow, RosterRow } from './types'
-
 
 /** Share one in-flight async operation across concurrent callers. Failures
  * clear the slot so a later attempt can retry. */
@@ -291,9 +285,7 @@ function StagedCapabilities({
     </div>
   ) : kind === 'skills' ? (
     noSkills ? (
-      <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">
-        {b.editor.emptySkillsHint}
-      </div>
+      <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">{b.editor.emptySkillsHint}</div>
     ) : (
       <div className="grid gap-1.5">
         <Input
@@ -318,9 +310,7 @@ function StagedCapabilities({
             onToggle={(name, enabled) => onToggle('skills', name, enabled)}
           />
         </div>
-        <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
-          {b.editor.catalogHint(caps.source)}
-        </div>
+        <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">{b.editor.catalogHint(caps.source)}</div>
       </div>
     )
   ) : kind === 'toolsets' ? (
@@ -337,9 +327,7 @@ function StagedCapabilities({
           onToggle={(name, enabled) => onToggle('toolsets', name, enabled)}
         />
       </div>
-      <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
-        {b.editor.defaultToolsHint}
-      </div>
+      <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">{b.editor.defaultToolsHint}</div>
     </div>
   ) : kind === 'plugins' ? (
     caps.plugins.length === 0 ? (
@@ -369,16 +357,11 @@ function StagedCapabilities({
         <div className="grid gap-1">
           {caps.mcp.map(m => (
             <label className="flex items-start gap-2 text-xs text-(--ui-text-secondary)" key={m.name}>
-              <Checkbox
-                checked={!!m.enabled}
-                onCheckedChange={value => onToggle('mcp', m.name, Boolean(value))}
-              />
+              <Checkbox checked={!!m.enabled} onCheckedChange={value => onToggle('mcp', m.name, Boolean(value))} />
               <span className="min-w-0">
                 <span>{m.name}</span>
                 {m.description ? (
-                  <div className="truncate text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
-                    {m.description}
-                  </div>
+                  <div className="truncate text-[0.65rem] leading-4 text-(--ui-text-quaternary)">{m.description}</div>
                 ) : null}
               </span>
             </label>
@@ -462,7 +445,9 @@ function liveRosterRow(name: string, connectionId: string, fallback: RosterRow):
   const live = $lastRoster.get().find(row => botRosterKey(row) === key)
   const active = String(host.state?.connectionId?.get?.() || '').trim()
 
-  return live ?? (connectionId && connectionId !== active ? { ...fallback, connectionId, sourceScoped: true } : fallback)
+  return (
+    live ?? (connectionId && connectionId !== active ? { ...fallback, connectionId, sourceScoped: true } : fallback)
+  )
 }
 
 function useDraftProfile(
@@ -494,7 +479,6 @@ function useDraftProfile(
   return { discardDraft, draftGenRef, draftTargetRef, draftReceiptRef }
 }
 
-
 interface CreatedAgentAppearance {
   activeConnectionId: string
   color: null | string
@@ -517,7 +501,8 @@ function resolveCreatedShape(portal: boolean, image: null | string, shape: strin
     return shape
   }
 
-  const defaultIndex = typeof sdk !== 'undefined' && 'defaultAvatarIndexFor' in sdk ? sdk.defaultAvatarIndexFor : undefined
+  const defaultIndex =
+    typeof sdk !== 'undefined' && 'defaultAvatarIndexFor' in sdk ? sdk.defaultAvatarIndexFor : undefined
   const formatOrb = typeof sdk !== 'undefined' && 'formatOrbShape' in sdk ? sdk.formatOrbShape : undefined
 
   return formatOrb && defaultIndex ? formatOrb(defaultIndex(slug), false) : shape
@@ -1044,7 +1029,12 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
 
       // Not for a draft a target change discarded while readiness ran.
       if (receipt?.warning && draftReceiptRef.current === receipt) {
-        host.notify({ kind: 'warning', title: receipt.warning.title, message: receipt.warning.message, persistent: true })
+        host.notify({
+          kind: 'warning',
+          title: receipt.warning.title,
+          message: receipt.warning.message,
+          persistent: true
+        })
       }
 
       // Persistent when it carries an action the user still has to take.
@@ -1131,7 +1121,12 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
           {labeled(
             b.editor.name,
             <>
-              <Input autoFocus onChange={event => setName(event.target.value)} placeholder="inbox-triage" value={name} />
+              <Input
+                autoFocus
+                onChange={event => setName(event.target.value)}
+                placeholder="inbox-triage"
+                value={name}
+              />
               <FieldHint>{b.editor.nameHint}</FieldHint>
             </>
           )}
@@ -1339,8 +1334,20 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             </div>
           ) : null}
         </div>
-        <DialogFooter className="border-t border-(--portal-stroke-divider,var(--ui-stroke-secondary)) pt-4" data-divider="true">
-          <Button className="text-sm" disabled={busy} onClick={() => { discardDraft(); reset(); onClose() }} variant="ghost">
+        <DialogFooter
+          className="border-t border-(--portal-stroke-divider,var(--ui-stroke-secondary)) pt-4"
+          data-divider="true"
+        >
+          <Button
+            className="text-sm"
+            disabled={busy}
+            onClick={() => {
+              discardDraft()
+              reset()
+              onClose()
+            }}
+            variant="ghost"
+          >
             {t.common.cancel}
           </Button>
           <Button className="text-sm" disabled={busy || !valid || taken} onClick={submit}>
@@ -1381,7 +1388,15 @@ export function GroupDialog({ bot, onClose, onCreated }: GroupDialogProps) {
   const [creating, setCreating] = useState<null | string>(null)
 
   if (creating !== null) {
-    return <CreateGroupChatDialog onClose={onClose} onCreated={onCreated} open roster={roster} seed={{ bots: [row], name: creating }} />
+    return (
+      <CreateGroupChatDialog
+        onClose={onClose}
+        onCreated={onCreated}
+        open
+        roster={roster}
+        seed={{ bots: [row], name: creating }}
+      />
+    )
   }
 
   const setMembership = async (group: string, enabled: boolean) => {
@@ -1393,7 +1408,10 @@ export function GroupDialog({ bot, onClose, onCreated }: GroupDialogProps) {
       return false
     }
 
-    host.notify({ kind: 'info', message: enabled ? b.group.memberAdded(botName, group) : b.group.memberRemoved(botName, group) })
+    host.notify({
+      kind: 'info',
+      message: enabled ? b.group.memberAdded(botName, group) : b.group.memberRemoved(botName, group)
+    })
 
     return true
   }
@@ -1512,17 +1530,32 @@ function GroupPlanNote({ connectionId, plan, owner, picked }: GroupPlanNoteProps
   const local = (plan.connectionId ?? connectionId) === 'local'
 
   // The dialog's status line already says the owner can't run group chats right now.
-  if ((engine === 'gateway' && !picked) || reason === 'owner_unavailable') {return null}
+  if ((engine === 'gateway' && !picked) || reason === 'owner_unavailable') {
+    return null
+  }
 
-  const text = engine === 'gateway' ? b.crossGateway.runsOn(owner, local)
-    : engine === 'gateway-peer' ? `${b.crossGateway.runsOn(owner, local)} ${b.crossGateway.textOnlyPeers}`
-      : engine === 'checking' ? b.crossGateway.checkingPeers
-        : groupPlanProblem(plan, where, local, b)
+  const text =
+    engine === 'gateway'
+      ? b.crossGateway.runsOn(owner, local)
+      : engine === 'gateway-peer'
+        ? `${b.crossGateway.runsOn(owner, local)} ${b.crossGateway.textOnlyPeers}`
+        : engine === 'checking'
+          ? b.crossGateway.checkingPeers
+          : groupPlanProblem(plan, where, local, b)
 
-  return <p className="text-xs text-(--ui-text-secondary)" data-group-engine={engine} role="note">{text}</p>
+  return (
+    <p className="text-xs text-(--ui-text-secondary)" data-group-engine={engine} role="note">
+      {text}
+    </p>
+  )
 }
 
-function groupPlanProblem({ reason = '', outdated }: GroupCreationPlan, where: string, local: boolean, b: ReturnType<typeof useBots>): string {
+function groupPlanProblem(
+  { reason = '', outdated }: GroupCreationPlan,
+  where: string,
+  local: boolean,
+  b: ReturnType<typeof useBots>
+): string {
   const place = local ? b.bot.thisDevice : where
 
   const words: Record<string, string> = {
@@ -1533,18 +1566,32 @@ function groupPlanProblem({ reason = '', outdated }: GroupCreationPlan, where: s
     peer_gateway_changed: b.crossGateway.peerGatewayChanged(place)
   }
 
-  if (words[reason]) {return words[reason]}
+  if (words[reason]) {
+    return words[reason]
+  }
 
-  if (needsSignIn(reason)) {return b.crossGateway.peerSignInNeeded(place)}
+  if (needsSignIn(reason)) {
+    return b.crossGateway.peerSignInNeeded(place)
+  }
 
   // Setup advice is for an older Hermes, or for what a current one still needs; else it cannot be reached.
-  return reason !== 'unreachable' && (outdated || currentSetupKey(reason)) ? peerSetupText(reason, place, b.canonical, outdated)
+  return reason !== 'unreachable' && (outdated || currentSetupKey(reason))
+    ? peerSetupText(reason, place, b.canonical, outdated)
     : b.crossGateway.peerCheckFailed(where, local)
 }
 
 /** The roster rows the picker does not offer (never an outage placeholder), matching `query`. */
-function unseatedGroupBots(roster: RosterRow[], selectable: RosterRow[], allMeta: Record<string, BotMeta>, query: string) {
-  return filterBots(roster.filter(bot => !bot?.ghost && !selectable.includes(bot)), allMeta, query)
+function unseatedGroupBots(
+  roster: RosterRow[],
+  selectable: RosterRow[],
+  allMeta: Record<string, BotMeta>,
+  query: string
+) {
+  return filterBots(
+    roster.filter(bot => !bot?.ghost && !selectable.includes(bot)),
+    allMeta,
+    query
+  )
 }
 
 /** Bots the group chat cannot seat, each named with the capability reason that keeps it out (not
@@ -1607,7 +1654,9 @@ function GroupPickerEmpty({
     )
   }
 
-  return <GroupPickerUnseated allMeta={allMeta} bots={unseated} connectionId={connectionId} lead={b.group.noSeatableBots} />
+  return (
+    <GroupPickerUnseated allMeta={allMeta} bots={unseated} connectionId={connectionId} lead={b.group.noSeatableBots} />
+  )
 }
 
 /** The picked bots as removable chips. The redesign keeps the row in place, empty included, so
@@ -1651,14 +1700,23 @@ function GroupPickedRow({
   )
 }
 
-function groupMachineFilter(selectableRoster: readonly RosterRow[], connectionId: string | null, machine: string, thisDevice: string) {
+function groupMachineFilter(
+  selectableRoster: readonly RosterRow[],
+  connectionId: string | null,
+  machine: string,
+  thisDevice: string
+) {
   const machineId = (bot: RosterRow) => `machine:${bot.connectionId || bot.route?.connectionId || connectionId || ''}`
-  const fallback = (bot: RosterRow) => botOnConnection(bot, connectionId) ? thisDevice : bot.connectionId || bot.route?.connectionId || thisDevice
+  const fallback = (bot: RosterRow) =>
+    botOnConnection(bot, connectionId) ? thisDevice : bot.connectionId || bot.route?.connectionId || thisDevice
   const machines = new Map<string, { label: string; count: number }>()
   for (const bot of selectableRoster) {
     const id = machineId(bot)
     const existing = machines.get(id)
-    machines.set(id, { label: bot.connectionLabel || existing?.label || fallback(bot), count: (existing?.count ?? 0) + 1 })
+    machines.set(id, {
+      label: bot.connectionLabel || existing?.label || fallback(bot),
+      count: (existing?.count ?? 0) + 1
+    })
   }
   const machineName = (bot: RosterRow) => machines.get(machineId(bot))?.label ?? fallback(bot)
   const scope = machines.size > 1 && machines.has(machine) ? machine : 'all'
@@ -1719,10 +1777,16 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   const engine = plan.engine
   const hostId = plan.host?.connectionId ?? connectionId
 
-  const owner = connectionName(roster.find(bot => (bot.connectionId ?? connectionId) === hostId && bot.connectionLabel)) ||
+  const owner =
+    connectionName(roster.find(bot => (bot.connectionId ?? connectionId) === hostId && bot.connectionLabel)) ||
     (hostId === 'local' ? b.bot.thisDevice : hostId || b.bot.thisDevice)
 
-  const { machines, machineName, scope, inScope } = groupMachineFilter(selectableRoster, connectionId, machine, b.bot.thisDevice)
+  const { machines, machineName, scope, inScope } = groupMachineFilter(
+    selectableRoster,
+    connectionId,
+    machine,
+    b.bot.thisDevice
+  )
   const candidates = selectableRoster.filter(inScope)
   const visible = filterBots(candidates, allMeta, query)
   const unseated = unseatedGroupBots(roster, selectableRoster, allMeta, query).filter(inScope)
@@ -1742,57 +1806,87 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   const creating = useRef(false)
 
   const create = async () => {
-    if (creating.current) {return}
+    if (creating.current) {
+      return
+    }
     creating.current = true
     const submitted = draft.current
     setNotice('')
 
     try {
-    const entered = name.trim().slice(0, 64)
+      const entered = name.trim().slice(0, 64)
 
-    if (selected.length < 2) {
-      return
-    }
+      if (selected.length < 2) {
+        return
+      }
 
-    const route = observedRoute
+      const route = observedRoute
 
-    if (!route) {
-      throw new Error(b.canonical.driverUnavailable)
-    }
+      if (!route) {
+        throw new Error(b.canonical.driverUnavailable)
+      }
 
-    const { engine: fresh, host: home, selection, targets, sourceCurrent } = await revalidateGroupHost(
-      route, capability, source, selected, plan, b.canonical.driverUnavailable).catch(error => {
-        setPeerCheck(value => value + 1)
-        throw error
-      })
+      const {
+        engine: fresh,
+        host: home,
+        selection,
+        targets,
+        sourceCurrent
+      } = await revalidateGroupHost(route, capability, source, selected, plan, b.canonical.driverUnavailable).catch(
+        error => {
+          setPeerCheck(value => value + 1)
+          throw error
+        }
+      )
 
-    if (!sourceCurrent()) {throw new Error(b.canonical.driverUnavailable)}
+      if (!sourceCurrent()) {
+        throw new Error(b.canonical.driverUnavailable)
+      }
 
-    const members = durableGroupChatMembers(selection)
+      const members = durableGroupChatMembers(selection)
 
-    // Keyed on the name as entered, blank included: the Bots' names that fill a blank one change
-    // with the roster, so the sent name is chosen once, inside the frozen request.
-    const fallback = placeholder.slice(0, 64)
+      // Keyed on the name as entered, blank included: the Bots' names that fill a blank one change
+      // with the roster, so the sent name is chosen once, inside the frozen request.
+      const fallback = placeholder.slice(0, 64)
 
-    const created = fresh === 'gateway-peer'
-      ? await createGroupAcrossConnections(home, entered, members, targets, intent.current, typed => typed || fallback)
-      : { ...await createCanonicalGroup(home, entered, members, intent.current,
-        typed => uniqueGroupChatName(typed || fallback, new Set(liveGroupChatNames()))), unjoined: [] }
+      const created =
+        fresh === 'gateway-peer'
+          ? await createGroupAcrossConnections(
+              home,
+              entered,
+              members,
+              targets,
+              intent.current,
+              typed => typed || fallback
+            )
+          : {
+              ...(await createCanonicalGroup(home, entered, members, intent.current, typed =>
+                uniqueGroupChatName(typed || fallback, new Set(liveGroupChatNames()))
+              )),
+              unjoined: []
+            }
 
-    // Creation already succeeded; leave it on its owner without adopting a stale result.
-    if (!sourceCurrent()) {return}
-    intent.current = {}
+      // Creation already succeeded; leave it on its owner without adopting a stale result.
+      if (!sourceCurrent()) {
+        return
+      }
+      intent.current = {}
 
-    const key = registerCanonicalGroup(home, created.room, { created: true })
-    refreshGatewayGroupRooms()
-    onClose()
-    onCreated?.(key, 'key')
+      const key = registerCanonicalGroup(home, created.room, { created: true })
+      refreshGatewayGroupRooms()
+      onClose()
+      onCreated?.(key, 'key')
 
-    // The room is made either way; say who is missing so a seat that failed is never silent.
-    if (created.unjoined.length) {
-      host.notify({ kind: 'warning', message: b.canonical.createdNotJoined
-        .replace('{names}', created.unjoined.map(({ member }) => canonicalMemberName(member)).join(', ')) })
-    }
+      // The room is made either way; say who is missing so a seat that failed is never silent.
+      if (created.unjoined.length) {
+        host.notify({
+          kind: 'warning',
+          message: b.canonical.createdNotJoined.replace(
+            '{names}',
+            created.unjoined.map(({ member }) => canonicalMemberName(member)).join(', ')
+          )
+        })
+      }
     } catch (error) {
       const next = canonicalGroupCreateNotice(error, b.canonical)
 
@@ -1801,7 +1895,9 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
       } else if (draft.current === submitted) {
         setNotice(next)
       }
-    } finally { creating.current = false }
+    } finally {
+      creating.current = false
+    }
   }
 
   return (
@@ -1813,20 +1909,28 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
       }}
       open={open}
     >
-      <DialogContent className="max-w-md" onOpenAutoFocus={event => {
-        if (search.current) {
-          event.preventDefault()
-          search.current.focus()
-        }
-      }}>
+      <DialogContent
+        className="max-w-md"
+        onOpenAutoFocus={event => {
+          if (search.current) {
+            event.preventDefault()
+            search.current.focus()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{b.group.newTitle}</DialogTitle>
-          <DialogDescription>{b.crossGateway.pickBots(GROUP_CHAT_MAX_MEMBERS)} {b.crossGateway.gatewayMembership}</DialogDescription>
+          <DialogDescription>
+            {b.crossGateway.pickBots(GROUP_CHAT_MAX_MEMBERS)} {b.crossGateway.gatewayMembership}
+          </DialogDescription>
         </DialogHeader>
         {plan.reason === 'owner_unavailable' && <p role="status">{b.canonical.driverUnavailable}</p>}
         <GroupPlanNote connectionId={hostId} owner={owner} picked={selected.length > 1} plan={plan} />
-        {engine === 'unavailable' &&
-          <Button onClick={() => setPeerCheck(value => value + 1)} size="sm" variant="ghost">{t.common.retry}</Button>}
+        {engine === 'unavailable' && (
+          <Button onClick={() => setPeerCheck(value => value + 1)} size="sm" variant="ghost">
+            {t.common.retry}
+          </Button>
+        )}
         <div className="flex items-center gap-2">
           <SearchField
             aria-label={b.group.searchToAdd}
@@ -1845,12 +1949,16 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
               <SelectContent>
                 <SelectItem value="all">{b.roster.allGateways}</SelectItem>
                 {Array.from(machines, ([id, { label, count }]) => (
-                  <SelectItem key={id} value={id}>{label} ({count})</SelectItem>
+                  <SelectItem key={id} value={id}>
+                    {label} ({count})
+                  </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           )}
-          <span aria-live="polite" className="shrink-0 text-xs text-(--ui-text-secondary) tabular-nums">{selected.length} / {GROUP_CHAT_MAX_MEMBERS}</span>
+          <span aria-live="polite" className="shrink-0 text-xs text-(--ui-text-secondary) tabular-nums">
+            {selected.length} / {GROUP_CHAT_MAX_MEMBERS}
+          </span>
         </div>
         <GroupPickedRow allMeta={allMeta} onRemove={bot => select(bot, false)} portal={portal} selected={selected} />
         <div className="max-h-64 min-h-0 overflow-y-auto overscroll-contain">
@@ -1911,7 +2019,12 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
             )}
             {/* The redesign names the agents it leaves out, so "Pick 2" never hides why only one is offered. */}
             {portal && visible.length > 0 && unseated.length > 0 && (
-              <GroupPickerUnseated allMeta={allMeta} bots={unseated} connectionId={connectionId} lead={b.group.cannotJoinHere} />
+              <GroupPickerUnseated
+                allMeta={allMeta}
+                bots={unseated}
+                connectionId={connectionId}
+                lead={b.group.cannotJoinHere}
+              />
             )}
           </div>
         </div>
@@ -1934,7 +2047,11 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
             />
           </form>
         </div>
-        {notice && <p className="text-xs text-(--ui-text-secondary)" role="status">{notice}</p>}
+        {notice && (
+          <p className="text-xs text-(--ui-text-secondary)" role="status">
+            {notice}
+          </p>
+        )}
         <DialogFooter>
           <Button onClick={onClose} variant="secondary">
             {t.common.cancel}

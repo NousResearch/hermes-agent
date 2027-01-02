@@ -102,7 +102,9 @@ describe('cron helpers are profile-scoped', () => {
     const body = { prompt: 'Check mail', schedule: 'every 1h' }
     const owner = { connectionId: 'studio', profile: 'ops' }
     api.mockRejectedValueOnce(new Error('404 Not Found'))
-    await expect(createPausedCronJob('draft', body, owner, { install_id: 'machine', profile: 'ops' })).rejects.toThrow('404 Not Found')
+    await expect(createPausedCronJob('draft', body, owner, { install_id: 'machine', profile: 'ops' })).rejects.toThrow(
+      '404 Not Found'
+    )
     expect(api).toHaveBeenCalledTimes(1)
     expect(api.mock.calls[0][0]).toMatchObject({
       ...owner,
@@ -114,7 +116,9 @@ describe('cron helpers are profile-scoped', () => {
 
   it('names a listed job’s own agent on an SSH connection pinned to another one', () => {
     $connectionsRegistry.set({
-      connections: [{ id: 'wsl', kind: 'ssh', label: 'WSL', remoteProfile: 'web', tokenPreview: null, tokenSet: false }],
+      connections: [
+        { id: 'wsl', kind: 'ssh', label: 'WSL', remoteProfile: 'web', tokenPreview: null, tokenSet: false }
+      ],
       primary: 'wsl',
       secureTokenStorage: true,
       version: 2
@@ -123,7 +127,10 @@ describe('cron helpers are profile-scoped', () => {
     $connectionsRegistry.set(null)
 
     // As the route's profile, `default` would be rewritten to the pinned agent in the path as well.
-    expect(api.mock.calls.at(-1)?.[0]).toMatchObject({ connectionId: 'wsl', path: '/api/cron/jobs/brief?profile=default&exact_profile=true' })
+    expect(api.mock.calls.at(-1)?.[0]).toMatchObject({
+      connectionId: 'wsl',
+      path: '/api/cron/jobs/brief?profile=default&exact_profile=true'
+    })
     expect(api.mock.calls.at(-1)?.[0].profile).toBeUndefined()
   })
 
@@ -195,7 +202,7 @@ describe('cron run rows carry their owning connection', () => {
     // The ambient local door can resolve a profile to its legacy remote
     // override; a `local` tag would pin those runs back to this machine.
     setApiRequestLocalMode(true)
-    const pending = deferred<{ runs: typeof run[] }>()
+    const pending = deferred<{ runs: (typeof run)[] }>()
     api.mockReturnValueOnce(pending.promise)
     const request = getCronJobRuns('job-1')
     setApiRequestConnection('gw-tailscale')

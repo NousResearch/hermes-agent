@@ -25,7 +25,12 @@ import { $desktopOnboarding } from '@/store/onboarding'
 import { clearRemoteLaunchPicture } from '@/store/remote-launch'
 import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
-import { classifyLocalBootFailure, type LocalBootFailureCopy, localBootFailureCopy, plainBootFailureCopy } from './boot-failure-cause'
+import {
+  classifyLocalBootFailure,
+  type LocalBootFailureCopy,
+  localBootFailureCopy,
+  plainBootFailureCopy
+} from './boot-failure-cause'
 import { BootFailureModal } from './boot-failure-modal'
 import type { RemoteReauth } from './boot-failure-reauth'
 import {
@@ -148,7 +153,12 @@ function resolveRecoveryActions(input: RecoveryActionsInput): { actions: Recover
   }
 
   if (input.onStartGateway) {
-    const startAction = { ...retryAction, key: 'start-gateway', label: input.startGatewayLabel, onClick: input.onStartGateway }
+    const startAction = {
+      ...retryAction,
+      key: 'start-gateway',
+      label: input.startGatewayLabel,
+      onClick: input.onStartGateway
+    }
 
     return canManageGateway
       ? { actions: [startAction, { ...settingsAction, variant: 'secondary' }, localAction], hint: '' }
@@ -256,11 +266,12 @@ function recoveryPresentation(
   localHeld: boolean
 ) {
   const copy = t.boot.failure
-  const failureCopy: LocalBootFailureCopy = config?.mode === 'ssh'
-    ? { headline: sshBootFailureHeadline(config, boot.error, t.settings.gateway, boot.errorKind), rawDetail: null }
-    : remoteOnly
-      ? plainBootFailureCopy(boot.error || copy.title)
-      : localBootFailureCopy(boot.error, t.boot.causes)
+  const failureCopy: LocalBootFailureCopy =
+    config?.mode === 'ssh'
+      ? { headline: sshBootFailureHeadline(config, boot.error, t.settings.gateway, boot.errorKind), rawDetail: null }
+      : remoteOnly
+        ? plainBootFailureCopy(boot.error || copy.title)
+        : localBootFailureCopy(boot.error, t.boot.causes)
 
   if (reauth) {
     return { failureCopy, title: copy.remoteTitle, description: copy.remoteDescription }
@@ -276,16 +287,24 @@ function recoveryPresentation(
     return { failureCopy, title: copy.cloudDownTitle, description: copy.cloudDownDescription }
   }
 
-  const description = remoteOnly && !localHeld
-    ? (config?.envOverride ? t.settings.gateway.envOverrideTitle : t.install.remoteSetupDesc)
-    : copy.description
+  const description =
+    remoteOnly && !localHeld
+      ? config?.envOverride
+        ? t.settings.gateway.envOverrideTitle
+        : t.install.remoteSetupDesc
+      : copy.description
 
   return { failureCopy, title: copy.title, description }
 }
 
 // The full settings pane includes local fallbacks. Light reuses its first-run
 // form instead, unless the launch environment owns the connection.
-function recoveryActionsForHost(input: RecoveryActionsInput, remoteOnly: boolean, config: DesktopConnectionConfig | null, connectLabel: string) {
+function recoveryActionsForHost(
+  input: RecoveryActionsInput,
+  remoteOnly: boolean,
+  config: DesktopConnectionConfig | null,
+  connectLabel: string
+) {
   if (!remoteOnly) {
     return resolveRecoveryActions(input)
   }
@@ -596,7 +615,14 @@ export function BootFailureOverlay() {
 
   const copy = t.boot.failure
 
-  const { failureCopy, title, description } = recoveryPresentation(t, boot, connectionConfig, remoteOnly, remoteReauth, localHeld && !remoteFailure)
+  const { failureCopy, title, description } = recoveryPresentation(
+    t,
+    boot,
+    connectionConfig,
+    remoteOnly,
+    remoteReauth,
+    localHeld && !remoteFailure
+  )
 
   const label = signInLabel(remoteReauth, {
     identityProvider: copy.identityProvider,
@@ -610,23 +636,28 @@ export function BootFailureOverlay() {
   // guidance instead of the generic remote-failure copy (#85335).
   const cloudDown = Boolean(boot.isCloudBackendDown)
 
-  const { actions, hint } = recoveryActionsForHost({
-    bootError: boot.error,
-    bundled,
-    canManageGateway,
-    cloudDown,
-    copy,
-    label,
-    onOpenSettings: () => setView('connect'),
-    onRepair: () => void repair(),
-    onRetry: () => void retry(),
-    onSignIn: () => void signInRemote(),
-    onStartGateway: boot.errorKind === 'gateway-stopped' ? () => void startStoppedGateway(null, retry) : null,
-    onSwitchLocal: () => void switchToLocalGateway(),
-    remoteFailure,
-    remoteReauth,
-    startGatewayLabel: t.boot.errors.startStoppedGateway
-  }, remoteOnly, connectionConfig, t.install.connectExistingTitle)
+  const { actions, hint } = recoveryActionsForHost(
+    {
+      bootError: boot.error,
+      bundled,
+      canManageGateway,
+      cloudDown,
+      copy,
+      label,
+      onOpenSettings: () => setView('connect'),
+      onRepair: () => void repair(),
+      onRetry: () => void retry(),
+      onSignIn: () => void signInRemote(),
+      onStartGateway: boot.errorKind === 'gateway-stopped' ? () => void startStoppedGateway(null, retry) : null,
+      onSwitchLocal: () => void switchToLocalGateway(),
+      remoteFailure,
+      remoteReauth,
+      startGatewayLabel: t.boot.errors.startStoppedGateway
+    },
+    remoteOnly,
+    connectionConfig,
+    t.install.connectExistingTitle
+  )
 
   if (view === 'connect') {
     return (
@@ -661,13 +692,9 @@ export function BootFailureOverlay() {
           <ErrorIcon className="mt-0.5" size="1.25rem" />
           <div>
             <DialogPrimitive.Title asChild>
-              <h2 className="text-[0.9375rem] font-semibold tracking-tight">
-                {title}
-              </h2>
+              <h2 className="text-[0.9375rem] font-semibold tracking-tight">{title}</h2>
             </DialogPrimitive.Title>
-            <p className="mt-1 text-[0.8125rem] leading-5 text-(--ui-text-tertiary)">
-              {description}
-            </p>
+            <p className="mt-1 text-[0.8125rem] leading-5 text-(--ui-text-tertiary)">{description}</p>
           </div>
         </div>
 

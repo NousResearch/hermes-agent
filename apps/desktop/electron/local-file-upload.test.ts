@@ -61,9 +61,11 @@ const streams: Answer = ({ kind }) =>
 // A gateway from before multipart: measured on the unpatched server, a text form is a 422 and one with
 // real file bytes a 500 (it cannot describe binary input in its own 422).
 const jsonOnly: Answer = ({ kind }) =>
-  kind === 'json' ? ok : kind === 'empty form'
-    ? { body: { detail: [{ loc: ['body'], type: 'model_attributes_type' }] }, status: 422 }
-    : { body: 'Internal Server Error', status: 500 }
+  kind === 'json'
+    ? ok
+    : kind === 'empty form'
+      ? { body: { detail: [{ loc: ['body'], type: 'model_attributes_type' }] }, status: 422 }
+      : { body: 'Internal Server Error', status: 500 }
 
 async function gateway<T>(answer: Answer, run: (baseUrl: string, seen: Seen[]) => Promise<T>): Promise<T> {
   const seen: Seen[] = []
@@ -140,12 +142,17 @@ function uploader(baseUrl: string, overrides: { cookie?: ReturnType<typeof vi.fn
     destination: () => baseUrl,
     imageMaxBytes: () => overrides.imageMaxBytes ?? 16 * 1024 * 1024,
     log,
-    mimeTypeForPath: file => (file.endsWith('.png') ? 'image/png' : file.endsWith('.mp4') ? 'video/mp4' : 'application/octet-stream'),
+    mimeTypeForPath: file =>
+      file.endsWith('.png') ? 'image/png' : file.endsWith('.mp4') ? 'video/mp4' : 'application/octet-stream',
     send: request =>
-      fetchJsonForBackend({ authMode: overrides.cookie ? 'oauth' : undefined, baseUrl, token: 't' }, request.path as string, {
-        method: request.method as string,
-        upload: request.upload
-      })
+      fetchJsonForBackend(
+        { authMode: overrides.cookie ? 'oauth' : undefined, baseUrl, token: 't' },
+        request.path as string,
+        {
+          method: request.method as string,
+          upload: request.upload
+        }
+      )
   })
 
   return { log, upload: (request: Record<string, unknown>) => upload(null, request) }
@@ -208,7 +215,9 @@ test('a refusal of the file itself is reported, not sent again', async () => {
 
   await gateway(refuses, async (baseUrl, seen) => {
     const { log, upload } = uploader(baseUrl)
-    await expect(upload({ filePath: file, filename: 'shot.png', path: IMAGE })).rejects.toThrow('400: {"detail":"Unsupported image type"}')
+    await expect(upload({ filePath: file, filename: 'shot.png', path: IMAGE })).rejects.toThrow(
+      '400: {"detail":"Unsupported image type"}'
+    )
     expect(seen).toHaveLength(2)
     expect(log).toHaveBeenCalledWith(expect.stringContaining('POST /api/chat/image-upload'))
   })
@@ -217,10 +226,15 @@ test('a refusal of the file itself is reported, not sent again', async () => {
 test('an upload that is not signed in stops at the empty form', async () => {
   const { file } = write('shot.png', BIG)
 
-  await gateway(() => ({ body: { detail: 'Unauthorized' }, status: 401 }), async (baseUrl, seen) => {
-    await expect(uploader(baseUrl).upload({ filePath: file, filename: 'shot.png', path: IMAGE })).rejects.toMatchObject({ statusCode: 401 })
-    expect(seen.map(entry => entry.kind)).toEqual(['empty form'])
-  })
+  await gateway(
+    () => ({ body: { detail: 'Unauthorized' }, status: 401 }),
+    async (baseUrl, seen) => {
+      await expect(
+        uploader(baseUrl).upload({ filePath: file, filename: 'shot.png', path: IMAGE })
+      ).rejects.toMatchObject({ statusCode: 401 })
+      expect(seen.map(entry => entry.kind)).toEqual(['empty form'])
+    }
+  )
 })
 
 test('a small file goes straight out as JSON', async () => {
@@ -238,38 +252,44 @@ test('a cookie-session gateway still gets its upload, as the JSON body it always
 
   await uploader('http://gateway.invalid', { cookie }).upload({ filePath: file, filename: 'shot.png', path: IMAGE })
 
-  expect(cookie).toHaveBeenCalledExactlyOnceWith(`http://gateway.invalid${IMAGE}`, expect.objectContaining({
-    body: { data_url: `data:image/png;base64,${data.toString('base64')}`, filename: 'shot.png' },
-    method: 'POST'
-  }))
-})
-
-test.each([0, 1, 2, 3, 196_607, 196_608, 196_609, 400_001])('streamed JSON of %i bytes equals JSON.stringify', async size => {
-  const { data, file } = write('a.png', size)
-  const filename = 'Über "größe"\\\n\u2028.png'
-  const handle = await fs.promises.open(file)
-
-  try {
-    const upload = new LocalFileUpload(handle, size, 'image/png', filename)
-    const parts: Buffer[] = []
-    let length = 0
-
-    await sendLocalFile(upload, async (body: StreamedBody) => {
-      length = body.length
-
-      for await (const chunk of body.chunks()) {
-        parts.push(chunk)
-      }
+  expect(cookie).toHaveBeenCalledExactlyOnceWith(
+    `http://gateway.invalid${IMAGE}`,
+    expect.objectContaining({
+      body: { data_url: `data:image/png;base64,${data.toString('base64')}`, filename: 'shot.png' },
+      method: 'POST'
     })
-
-    const want = { data_url: `data:image/png;base64,${data.toString('base64')}`, filename }
-    expect(Buffer.concat(parts).equals(Buffer.from(JSON.stringify(want)))).toBe(true)
-    expect(length).toBe(Buffer.concat(parts).length)
-    expect(await localFileJson(upload)).toEqual(want)
-  } finally {
-    await handle.close()
-  }
+  )
 })
+
+test.each([0, 1, 2, 3, 196_607, 196_608, 196_609, 400_001])(
+  'streamed JSON of %i bytes equals JSON.stringify',
+  async size => {
+    const { data, file } = write('a.png', size)
+    const filename = 'Über "größe"\\\n\u2028.png'
+    const handle = await fs.promises.open(file)
+
+    try {
+      const upload = new LocalFileUpload(handle, size, 'image/png', filename)
+      const parts: Buffer[] = []
+      let length = 0
+
+      await sendLocalFile(upload, async (body: StreamedBody) => {
+        length = body.length
+
+        for await (const chunk of body.chunks()) {
+          parts.push(chunk)
+        }
+      })
+
+      const want = { data_url: `data:image/png;base64,${data.toString('base64')}`, filename }
+      expect(Buffer.concat(parts).equals(Buffer.from(JSON.stringify(want)))).toBe(true)
+      expect(length).toBe(Buffer.concat(parts).length)
+      expect(await localFileJson(upload)).toEqual(want)
+    } finally {
+      await handle.close()
+    }
+  }
+)
 
 test('a file cut short while it streams fails the upload instead of sending other bytes', async () => {
   const { file } = write('clip.mp4', 4 * BIG)
@@ -283,7 +303,9 @@ test('a file cut short while it streams fails the upload instead of sending othe
   }
 
   await gateway(cuts, async (baseUrl, seen) => {
-    await expect(uploader(baseUrl).upload({ filePath: file, filename: 'clip.mp4', path: CLIP })).rejects.toThrow('changed while it was being uploaded')
+    await expect(uploader(baseUrl).upload({ filePath: file, filename: 'clip.mp4', path: CLIP })).rejects.toThrow(
+      'changed while it was being uploaded'
+    )
     expect(seen.map(entry => entry.kind)).toEqual(['empty form'])
   })
 })
@@ -309,9 +331,13 @@ test('an answer before the end of the file is read, and the rest is not sent', a
   const handle = await fs.promises.open(file)
 
   try {
-    const body = requestPayload({ upload: new StreamedBody('x/y', 48 * 1024 * 1024, () => handle.createReadStream({ autoClose: false })) })
+    const body = requestPayload({
+      upload: new StreamedBody('x/y', 48 * 1024 * 1024, () => handle.createReadStream({ autoClose: false }))
+    })
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
-    await expect(fetchJson(url, null, { method: 'POST', upload: body.body })).rejects.toThrow('413: {"detail":"Clip is too large; cap is 64 MB"}')
+    await expect(fetchJson(url, null, { method: 'POST', upload: body.body })).rejects.toThrow(
+      '413: {"detail":"Clip is too large; cap is 64 MB"}'
+    )
     expect(received).toBeLessThan(1024 * 1024)
   } finally {
     await handle.close()
@@ -322,7 +348,13 @@ test('an answer before the end of the file is read, and the rest is not sent', a
 
 test('the renderer can only send files it could already read, and only to the chat routes', async () => {
   const send = vi.fn()
-  const upload = createLocalFileUploader({ destination: () => 'local', imageMaxBytes: () => 1000, log: vi.fn(), mimeTypeForPath: () => 'image/png', send })
+  const upload = createLocalFileUploader({
+    destination: () => 'local',
+    imageMaxBytes: () => 1000,
+    log: vi.fn(),
+    mimeTypeForPath: () => 'image/png',
+    send
+  })
   const { file } = write('shot.png', 500)
   const big = write('big.png', 1001).file
   const secret = path.join(dir, '.ssh', 'id_rsa')
@@ -355,9 +387,23 @@ test('the renderer can only send files it could already read, and only to the ch
   expect(send).not.toHaveBeenCalled()
 
   // Only the named fields travel on: a renderer cannot smuggle a method, body or header along.
-  await upload(null, { body: 'x', connectionId: 'c', filePath: file, filename: 'a.png', headers: {}, method: 'DELETE', path: IMAGE, profile: 'p' })
+  await upload(null, {
+    body: 'x',
+    connectionId: 'c',
+    filePath: file,
+    filename: 'a.png',
+    headers: {},
+    method: 'DELETE',
+    path: IMAGE,
+    profile: 'p'
+  })
   expect(send).toHaveBeenCalledExactlyOnceWith({
-    connectionId: 'c', method: 'POST', passive: undefined, path: IMAGE, profile: 'p', upload: expect.any(LocalFileUpload)
+    connectionId: 'c',
+    method: 'POST',
+    passive: undefined,
+    path: IMAGE,
+    profile: 'p',
+    upload: expect.any(LocalFileUpload)
   })
 })
 
@@ -365,65 +411,81 @@ test('the renderer can only send files it could already read, and only to the ch
 async function uploadWhileSwitching(when: 'dialing' | 'never' | 'opening', connectionId?: string) {
   const { data, file } = write('shot.png', BIG)
 
-  return gateway(streams, (first, firstSeen) => gateway(streams, async (second, secondSeen) => {
-    let primary = first
-    const switchPrimary = () => { primary = second }
+  return gateway(streams, (first, firstSeen) =>
+    gateway(streams, async (second, secondSeen) => {
+      let primary = first
+      const switchPrimary = () => {
+        primary = second
+      }
 
-    const fetchJsonForBackend = createBackendJsonFetcher({
-      ensureNativeAccessToken: async () => null, fetchJson: fetchJson as never, fetchJsonViaOauthSession: vi.fn() as never
-    })
+      const fetchJsonForBackend = createBackendJsonFetcher({
+        ensureNativeAccessToken: async () => null,
+        fetchJson: fetchJson as never,
+        fetchJsonViaOauthSession: vi.fn() as never
+      })
 
-    const upload = createLocalFileUploader({
-      destination: (profile, route) => profileRequestSource(
-        profile, route, () => ({ primaryProfile: 'default', primaryRemoteActive: true }),
-        () => ({ authMode: 'token', kind: 'remote', source: 'settings', url: primary }) as DesktopRemoteRoute
-      ),
-      imageMaxBytes: () => 16 * 1024 * 1024,
-      log: vi.fn(),
-      mimeTypeForPath: () => 'image/png',
-      send: async request => {
-        if (when === 'dialing') {
+      const upload = createLocalFileUploader({
+        destination: (profile, route) =>
+          profileRequestSource(
+            profile,
+            route,
+            () => ({ primaryProfile: 'default', primaryRemoteActive: true }),
+            () => ({ authMode: 'token', kind: 'remote', source: 'settings', url: primary }) as DesktopRemoteRoute
+          ),
+        imageMaxBytes: () => 16 * 1024 * 1024,
+        log: vi.fn(),
+        mimeTypeForPath: () => 'image/png',
+        send: async request => {
+          if (when === 'dialing') {
+            switchPrimary()
+          }
+
+          await Promise.resolve()
+
+          return fetchJsonForBackend({ baseUrl: connectionId ? first : primary, token: 't' }, request.path as string, {
+            method: 'POST',
+            upload: request.upload
+          })
+        }
+      })
+
+      const open = fs.promises.open.bind(fs.promises)
+
+      const opening = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+        if (when === 'opening') {
           switchPrimary()
         }
 
-        await Promise.resolve()
+        return open(...args)
+      })
 
-        return fetchJsonForBackend({ baseUrl: connectionId ? first : primary, token: 't' }, request.path as string, {
-          method: 'POST', upload: request.upload
-        })
+      try {
+        const request = { connectionId, filePath: file, filename: 'shot.png', path: IMAGE, profile: 'work' }
+        const result = await upload(null, request).catch((error: Error) => error.message)
+
+        return { data, first: firstSeen, result, second: secondSeen }
+      } finally {
+        opening.mockRestore()
       }
     })
-
-    const open = fs.promises.open.bind(fs.promises)
-
-    const opening = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
-      if (when === 'opening') {
-        switchPrimary()
-      }
-
-      return open(...args)
-    })
-
-    try {
-      const request = { connectionId, filePath: file, filename: 'shot.png', path: IMAGE, profile: 'work' }
-      const result = await upload(null, request).catch((error: Error) => error.message)
-
-      return { data, first: firstSeen, result, second: secondSeen }
-    } finally {
-      opening.mockRestore()
-    }
-  }))
+  )
 }
 
-test.each(['opening', 'dialing'] as const)('a primary switched while %s refuses an unpinned upload before any byte leaves', async when => {
-  const { first, result, second } = await uploadWhileSwitching(when)
+test.each(['opening', 'dialing'] as const)(
+  'a primary switched while %s refuses an unpinned upload before any byte leaves',
+  async when => {
+    const { first, result, second } = await uploadWhileSwitching(when)
 
-  expect([...first, ...second]).toEqual([])
-  expect(result).toBe('Submission destination changed; retry from the original session')
-})
+    expect([...first, ...second]).toEqual([])
+    expect(result).toBe('Submission destination changed; retry from the original session')
+  }
+)
 
 test('an unpinned upload still streams to an unchanged primary, and a pinned one ignores the switch', async () => {
-  for (const { data, first, result, second } of [await uploadWhileSwitching('never'), await uploadWhileSwitching('opening', 'c1')]) {
+  for (const { data, first, result, second } of [
+    await uploadWhileSwitching('never'),
+    await uploadWhileSwitching('opening', 'c1')
+  ]) {
     expect(result).toEqual(ok.body)
     expect(first.map(entry => entry.kind)).toEqual(['empty form', 'multipart'])
     expect(sha(multipartFile(first[1]).data)).toBe(sha(data))
@@ -433,12 +495,20 @@ test('an unpinned upload still streams to an unchanged primary, and a pinned one
 
 test('a renderer in-memory upload keeps its multipart framing', () => {
   const bytes = crypto.randomBytes(100)
-  const { body, contentType } = requestPayload({ upload: { bytes: new Uint8Array(bytes).buffer, contentType: 'text/plain', filename: 'a"\r\nb.txt' } })
+  const { body, contentType } = requestPayload({
+    upload: { bytes: new Uint8Array(bytes).buffer, contentType: 'text/plain', filename: 'a"\r\nb.txt' }
+  })
   const boundary = /boundary=(.+)$/.exec(contentType)![1]
 
-  expect((body as Buffer).equals(Buffer.concat([
-    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a___b.txt"\r\nContent-Type: text/plain\r\n\r\n`),
-    bytes,
-    Buffer.from(`\r\n--${boundary}--\r\n`)
-  ]))).toBe(true)
+  expect(
+    (body as Buffer).equals(
+      Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a___b.txt"\r\nContent-Type: text/plain\r\n\r\n`
+        ),
+        bytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`)
+      ])
+    )
+  ).toBe(true)
 })

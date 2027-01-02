@@ -88,7 +88,12 @@ describe('MarkdownLink filesystem hrefs', () => {
   })
 
   it('shows a refused link as its plain label', () => {
-    const { container } = render(<MarkdownTextContent isRunning={false} text="[plans](pricing) [v2](release.v2) [web](github.com/o/r/README.md) [x](javascript:alert(1))" />)
+    const { container } = render(
+      <MarkdownTextContent
+        isRunning={false}
+        text="[plans](pricing) [v2](release.v2) [web](github.com/o/r/README.md) [x](javascript:alert(1))"
+      />
+    )
 
     expect(container.textContent).toBe('plans v2 web x')
     expect(container.querySelector('a')).toBeNull()

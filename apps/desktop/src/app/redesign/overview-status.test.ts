@@ -2,11 +2,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  overviewStatus,
-  type OverviewStatusInputs,
-  useDebouncedOverviewStatus
-} from './overview-status'
+import { overviewStatus, type OverviewStatusInputs, useDebouncedOverviewStatus } from './overview-status'
 
 const quiet: OverviewStatusInputs = {
   background: false,
@@ -23,12 +19,12 @@ describe('overviewStatus', () => {
   })
 
   it('applies the M6 priority order exactly', () => {
-    expect(overviewStatus({ ...quiet, background: true, needsInput: true, reachable: false, stalled: true, working: true })).toBe(
-      'offline'
-    )
-    expect(overviewStatus({ ...quiet, background: true, needsInput: true, stalled: true, thinking: true, working: true })).toBe(
-      'needs-you'
-    )
+    expect(
+      overviewStatus({ ...quiet, background: true, needsInput: true, reachable: false, stalled: true, working: true })
+    ).toBe('offline')
+    expect(
+      overviewStatus({ ...quiet, background: true, needsInput: true, stalled: true, thinking: true, working: true })
+    ).toBe('needs-you')
     expect(overviewStatus({ ...quiet, background: true, stalled: true, thinking: true, working: true })).toBe('working')
     expect(overviewStatus({ ...quiet, background: true, stalled: true, thinking: true })).toBe('thinking')
     expect(overviewStatus({ ...quiet, background: true, stalled: true })).toBe('still-working')

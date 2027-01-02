@@ -4,7 +4,7 @@ import { test } from 'vitest'
 
 import { buildAgentRoster } from './connection-registry'
 
-test('roster: a machine\'s agents share the connection that lists them all, never an idle ssh one (#169316)', () => {
+test("roster: a machine's agents share the connection that lists them all, never an idle ssh one (#169316)", () => {
   const lan = { id: 'lan', kind: 'ssh' as const, label: 'LAN', host: 'box' }
   const web = { id: 'web', kind: 'remote' as const, label: 'Web', url: 'https://box.example' }
   const grok = { display_name: 'Grok' }

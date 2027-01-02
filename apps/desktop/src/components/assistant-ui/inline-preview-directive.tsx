@@ -451,7 +451,10 @@ function InlineHtmlFrame({
       }
 
       // A network share is dialed from this computer only when the user opens it.
-      if (deferNetworkPreview(path) && agentIsHere({ connectionId: scope?.owner?.connectionId, sessionId: scope?.sessionId })) {
+      if (
+        deferNetworkPreview(path) &&
+        agentIsHere({ connectionId: scope?.owner?.connectionId, sessionId: scope?.sessionId })
+      ) {
         setFailed(true)
 
         return
@@ -537,7 +540,8 @@ function InlineHtmlFrame({
 
           if (!sent) {
             const outcome =
-              requestComposerSubmit(prompt, { displayKind: 'hidden', target: composerTarget }) && composerSubmitOutcome()
+              requestComposerSubmit(prompt, { displayKind: 'hidden', target: composerTarget }) &&
+              composerSubmitOutcome()
 
             const stillSending = new Promise<boolean>(resolve => setTimeout(resolve, INTENT_DELIVERY_WAIT_MS, true))
             sent = Promise.race([outcome, stillSending]).finally(() => sending.delete(prompt))

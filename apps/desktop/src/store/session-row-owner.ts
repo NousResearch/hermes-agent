@@ -47,10 +47,7 @@ export function sessionRowMatchesOwner(row: SessionInfo, owner?: null | SessionR
  * the write — an unpin, say — to that other chat (#148392). Only an unconstrained lookup takes the
  * first match, for a stale route or an unlisted stub.
  */
-export function sessionRowForOwner(
-  sessionId: string,
-  owner?: null | SessionRowOwner
-): SessionInfo | undefined {
+export function sessionRowForOwner(sessionId: string, owner?: null | SessionRowOwner): SessionInfo | undefined {
   return ownerLookupSessionRows()
     .filter(row => sessionMatchesStoredId(row, sessionId))
     .find(row => sessionRowMatchesOwner(row, owner))
@@ -67,7 +64,9 @@ export interface ClosedOwner {
 /** Whether `owner` (a route, or an agent's name alone) is the one it belonged to. A backend names an
  *  agent as it does itself, so a route without a target may hold either name. */
 export function ownsClosed(owner: SessionOwnerScope, { machine, profile, targetProfile }: ClosedOwner): boolean {
-  const route = isSessionOwnerRoute(owner) ? owner : { connectionId: undefined, profile: owner || profile, targetProfile: undefined }
+  const route = isSessionOwnerRoute(owner)
+    ? owner
+    : { connectionId: undefined, profile: owner || profile, targetProfile: undefined }
   const name = normalizeProfileKey(route.targetProfile || route.profile)
 
   return (

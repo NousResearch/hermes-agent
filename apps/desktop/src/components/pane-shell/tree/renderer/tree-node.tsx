@@ -9,7 +9,9 @@ import { TreeSplit } from './tree-split'
 /** A zone, touching every window edge while it fills the work area: its header then clears the
  *  window controls and moves the window, wherever its track stands. */
 function Zone(props: ComponentProps<typeof TreeGroup>) {
-  const edges = useZoneExpansion(props.node.active, props.node.minimized).expanded ? { bottomEdge: true, leftEdge: true, rightEdge: true, topEdge: true } : {}
+  const edges = useZoneExpansion(props.node.active, props.node.minimized).expanded
+    ? { bottomEdge: true, leftEdge: true, rightEdge: true, topEdge: true }
+    : {}
 
   return <TreeGroup {...props} {...edges} />
 }

@@ -36,7 +36,10 @@ export function createProfileArchiveDownloader({
   send,
   showSaveDialog
 }: ProfileArchiveDeps) {
-  return async (_event: unknown, request: ProfileArchiveRequest): Promise<{ filename: string; path: string } | null> => {
+  return async (
+    _event: unknown,
+    request: ProfileArchiveRequest
+  ): Promise<{ filename: string; path: string } | null> => {
     const profile = String(request?.profile ?? '').trim()
 
     if (!profile) {
@@ -48,7 +51,9 @@ export function createProfileArchiveDownloader({
     // A connection pinned to one remote agent lists it as `default`. The gateway exports whichever agent the
     // path names, so that name would save the host's own default agent.
     const pinned =
-      profile === 'default' ? connections().find(connection => connection.id === connectionId)?.remoteProfile : undefined
+      profile === 'default'
+        ? connections().find(connection => connection.id === connectionId)?.remoteProfile
+        : undefined
 
     const filename = `${pinned || profile}.tar.gz`
 

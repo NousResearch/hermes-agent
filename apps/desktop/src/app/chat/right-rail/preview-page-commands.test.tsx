@@ -50,7 +50,9 @@ function mount() {
 
   const print = (isPart: boolean) =>
     act(async () => {
-      webview.dispatchEvent(Object.assign(new Event('ipc-message'), { args: [isPart, 'self'], channel: 'preview-page-print' }))
+      webview.dispatchEvent(
+        Object.assign(new Event('ipc-message'), { args: [isPart, 'self'], channel: 'preview-page-print' })
+      )
     })
 
   return { ...run, onAddressKey: result.current.onAddressKey, print, tabId, webview }
@@ -126,9 +128,7 @@ it('saves the page as a PDF for its Print button, says so to main, and offers th
   await page.print(false)
   expect(download).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), 'Trip 1 2.pdf', expect.any(Function))
   download.mock.calls[0][2]('blob:pdf')
-  expect(notePrint.mock.calls).toEqual([
-    [7, { url: 'blob:pdf' }]
-  ])
+  expect(notePrint.mock.calls).toEqual([[7, { url: 'blob:pdf' }]])
 
   await page.print(true)
   expect(download).toHaveBeenCalledOnce()

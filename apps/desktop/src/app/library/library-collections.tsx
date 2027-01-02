@@ -195,7 +195,12 @@ export function ItemGrid({ items, chats, onOpen }: ImageGridProps) {
         return (
           <div className="library-card-frame" key={item.id}>
             {item.kind === 'link' ? (
-              <ExternalLink className="library-card" href={item.href} onClick={() => keep?.noteOpened(item)} title={item.value}>
+              <ExternalLink
+                className="library-card"
+                href={item.href}
+                onClick={() => keep?.noteOpened(item)}
+                title={item.value}
+              >
                 {card}
               </ExternalLink>
             ) : (

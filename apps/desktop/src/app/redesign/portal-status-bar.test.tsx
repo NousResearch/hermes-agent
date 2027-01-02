@@ -412,7 +412,11 @@ describe('reordering the redesign’s status bar', () => {
 
     workspace.focus()
 
-    for (const [code, key] of [['Space', ' '], ['ArrowRight', 'ArrowRight'], ['Space', ' ']]) {
+    for (const [code, key] of [
+      ['Space', ' '],
+      ['ArrowRight', 'ArrowRight'],
+      ['Space', ' ']
+    ]) {
       fireEvent.keyDown(workspace, { code, key })
       await settleMove()
     }
@@ -454,15 +458,27 @@ describe('reordering the redesign’s status bar', () => {
   }
 
   it.each([
-    ['ArrowRight', ['workspace-cwd', 'kanban:count', 'cache-hit-rate', 'approval-mode'], ['cache-hit-rate', 'workspace-cwd', 'approval-mode']],
-    ['ArrowLeft', ['cache-hit-rate', 'kanban:count', 'workspace-cwd', 'approval-mode'], ['workspace-cwd', 'cache-hit-rate', 'approval-mode']]
+    [
+      'ArrowRight',
+      ['workspace-cwd', 'kanban:count', 'cache-hit-rate', 'approval-mode'],
+      ['cache-hit-rate', 'workspace-cwd', 'approval-mode']
+    ],
+    [
+      'ArrowLeft',
+      ['cache-hit-rate', 'kanban:count', 'workspace-cwd', 'approval-mode'],
+      ['workspace-cwd', 'cache-hit-rate', 'approval-mode']
+    ]
   ])('moves a much wider chip past the empty one with %s', async (arrow, before, after) => {
     layOutWideRow(before)
     await settleMove()
     const workspace = chip('workspace-cwd')
     workspace.focus()
     await pressKeys(workspace, 'Space', arrow, 'Space')
-    expect(chipOrder().filter(id => id !== 'kanban:count').slice(0, 3)).toEqual(after)
+    expect(
+      chipOrder()
+        .filter(id => id !== 'kanban:count')
+        .slice(0, 3)
+    ).toEqual(after)
   })
 
   it('keeps the gaps even while a chip moves left past the empty one', async () => {
@@ -658,8 +674,11 @@ describe('reordering the redesign’s status bar', () => {
     renderBar(MENU_CHIPS)
 
     const trigger = menuTrigger('workspace-cwd')
-    const finger = (target: Element | Document, type: 'pointerDown' | 'pointerUp' | 'pointerCancel', pointerId: number) =>
-      fireEvent[type](target, { button: 0, isPrimary: pointerId === 1, pointerId, pointerType: 'touch' })
+    const finger = (
+      target: Element | Document,
+      type: 'pointerDown' | 'pointerUp' | 'pointerCancel',
+      pointerId: number
+    ) => fireEvent[type](target, { button: 0, isPrimary: pointerId === 1, pointerId, pointerType: 'touch' })
 
     // A second finger lifting does not count as the first one's release.
     finger(trigger, 'pointerDown', 1)
@@ -802,8 +821,7 @@ describe('a contributed chip that draws nothing', () => {
       </MemoryRouter>
     )
 
-    const css = (id: string) =>
-      getComputedStyle(baseElement.querySelector<HTMLElement>(`[data-status-item="${id}"]`)!)
+    const css = (id: string) => getComputedStyle(baseElement.querySelector<HTMLElement>(`[data-status-item="${id}"]`)!)
 
     // Unseen, no keyboard stop, its gap given back; still laid out, since a drag measures every box.
     expect(css('kanban:count').visibility).toBe('hidden')

@@ -43,7 +43,8 @@ export function resolvePrependAnchorLanding(
   el: HTMLElement | null,
   load: { settled: boolean; target: ThreadScrollState }
 ): number | null {
-  const clientHeight = el && anchored != null && shouldAnchorBeforePrepend(load.settled, load.target) ? el.clientHeight : 0
+  const clientHeight =
+    el && anchored != null && shouldAnchorBeforePrepend(load.settled, load.target) ? el.clientHeight : 0
 
   return prependLandingFromBottom(anchored, reader, clientHeight, load)
 }

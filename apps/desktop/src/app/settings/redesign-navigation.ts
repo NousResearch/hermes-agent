@@ -165,12 +165,7 @@ const REDESIGN_SINGLE_PAGES: ReadonlySet<string> = new Set([
  *  portal-safety-fields.tsx): one row and one heading, whichever subpage a link names.
  *  Providers and Tools & Keys too: their in-page tabs own the sub-views, so the route is the
  *  destination itself, never a detail page with a breadcrumb (HADESK-387). */
-const REDESIGN_WHOLE_PAGES: ReadonlySet<string> = new Set([
-  'config:safety',
-  'providers',
-  'keys',
-  'config:advanced'
-])
+const REDESIGN_WHOLE_PAGES: ReadonlySet<string> = new Set(['config:safety', 'providers', 'keys', 'config:advanced'])
 
 function withoutOwnSubpages<Link extends OverlayNavLink>(group: Link): Link {
   const children = group.children?.filter(child => !child.id.startsWith(`${group.id}:`))
@@ -200,8 +195,8 @@ export function settingsNavigationPresentation(
   // to the group's first subpage; on the first/default child itself, `group.onSelect` is a no-op.
   const groupNavigable = Boolean(
     activeGroup &&
-      activeChild &&
-      (activeGroup.hasOverview || Boolean(activeGrandchild) || activeChild !== activeGroup.children?.[0])
+    activeChild &&
+    (activeGroup.hasOverview || Boolean(activeGrandchild) || activeChild !== activeGroup.children?.[0])
   )
 
   if (!redesign) {

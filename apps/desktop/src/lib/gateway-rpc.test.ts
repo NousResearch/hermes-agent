@@ -1,7 +1,12 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { describe, expect, it } from 'vitest'
 
-import { chatControlRefusal, isMissingPendingPromptRequest, isMissingRpcMethod, isOfflineMaintenance } from './gateway-rpc'
+import {
+  chatControlRefusal,
+  isMissingPendingPromptRequest,
+  isMissingRpcMethod,
+  isOfflineMaintenance
+} from './gateway-rpc'
 
 describe('isMissingRpcMethod', () => {
   it('trusts the JSON-RPC code over the message when the frame survived', () => {
@@ -25,9 +30,12 @@ describe('isMissingRpcMethod', () => {
 describe('isOfflineMaintenance', () => {
   it('matches only the anchored HTTP 409 status marker, bare or through the IPC bridge', () => {
     // Real server form (api-transport.ts::httpStatusError) and its IPC-wrapped twin.
-    const detail = '{"detail":"Exclusive maintenance refused: Gateway runtime already owns profile /x. Drain and stop the gateway, then retry."}'
+    const detail =
+      '{"detail":"Exclusive maintenance refused: Gateway runtime already owns profile /x. Drain and stop the gateway, then retry."}'
     expect(isOfflineMaintenance(new Error(`409: ${detail}`))).toBe(true)
-    expect(isOfflineMaintenance(new Error(`Error invoking remote method 'hermes:api': Error: 409: ${detail}`))).toBe(true)
+    expect(isOfflineMaintenance(new Error(`Error invoking remote method 'hermes:api': Error: 409: ${detail}`))).toBe(
+      true
+    )
     // Decoys: a 409 token in a body, a longer number, another status, bare conflict text.
     expect(isOfflineMaintenance(new Error('500: Query returned 409 rows'))).toBe(false)
     expect(isOfflineMaintenance(new Error('4096: not a status'))).toBe(false)
@@ -51,7 +59,12 @@ describe('isMissingPendingPromptRequest', () => {
 describe('chatControlRefusal', () => {
   it('names the app only when the refusal is about which app owns the chat', () => {
     const refusal = (field: string) =>
-      chatControlRefusal(new JsonRpcGatewayError('unsupported_command', { code: 4001, data: { detail: 'why', field, platform: 'telegram' } }))
+      chatControlRefusal(
+        new JsonRpcGatewayError('unsupported_command', {
+          code: 4001,
+          data: { detail: 'why', field, platform: 'telegram' }
+        })
+      )
 
     expect(refusal('session_source')).toEqual({ platform: 'telegram' })
     expect(refusal('text')).toBeNull()

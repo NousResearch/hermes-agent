@@ -596,7 +596,8 @@ export const zhHantChrome = {
     terminalGatewayRemoved: '已移除的閘道',
     terminalGatewayRemovedBody: '此終端機所在的閘道已被移除，無法重新開啟。請關閉此分頁。',
     terminalGatewayNoShellBody: '此閘道不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
-    terminalGatewayTooOldBody: '此閘道上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
+    terminalGatewayTooOldBody:
+      '此閘道上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
     terminalGatewayUnsupportedSurfaceBody:
       '那裡的 Hermes 以儀表板方式執行，沒有終端機。請在那台電腦上執行 `hermes gateway migrate --backends --apply`，然後開啟新的終端機。',
     terminalGatewayNoTerminalBody:

@@ -11,8 +11,7 @@ export const runsOnEnter = (line: string) => looksLikeSlashCommand(line) || line
 
 /** What Up brings back for a line *typed* and sent as *sent*. A space in front of `/` or `!` made it text;
  *  without that space, Enter would run it. */
-export const recallText = (typed: string, sent: string) =>
-  /^\s/.test(typed) && runsOnEnter(sent) ? ` ${sent}` : sent
+export const recallText = (typed: string, sent: string) => (/^\s/.test(typed) && runsOnEnter(sent) ? ` ${sent}` : sent)
 
 export function useInputHistory(gw: Pick<GatewayClient, 'request'>) {
   const historyRef = useRef<string[]>(inputHistory.load())

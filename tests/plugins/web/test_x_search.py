@@ -217,6 +217,7 @@ def test_x_search_uses_xai_oauth_when_only_oauth_available(monkeypatch):
     monkeypatch.setattr(
         "plugins.web.xai.x_search.resolve_xai_http_credentials", _fake_resolve
     )
+    monkeypatch.setattr("plugins.web.xai.x_search.has_xai_credentials", lambda: True)
     invalidate_check_fn_cache()
 
     assert check_x_search_requirements() is True
@@ -252,6 +253,7 @@ def test_x_search_returns_tool_error_when_no_credentials(monkeypatch):
     monkeypatch.setattr(
         "plugins.web.xai.x_search.resolve_xai_http_credentials", _fake_resolve
     )
+    monkeypatch.setattr("plugins.web.xai.x_search.has_xai_credentials", lambda: False)
     invalidate_check_fn_cache()
 
     assert check_x_search_requirements() is False
@@ -261,10 +263,6 @@ def test_x_search_returns_tool_error_when_no_credentials(monkeypatch):
     result = json.loads(x_search_tool(query="anything"))
     assert result["error"]
 
-# ---------------------------------------------------------------------------
-# Degraded-result flag — distinguish citation-backed answers from
-# unsourced fluff when narrowing filters returned nothing.
-# ---------------------------------------------------------------------------
 
 def test_x_search_not_degraded_when_no_filters_active(monkeypatch):
     """A broad query that returns no citations isn't necessarily degraded.

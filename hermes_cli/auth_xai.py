@@ -723,31 +723,28 @@ def _dict_get(obj: Any, key: str) -> Any:
 
 
 def has_xai_credentials() -> bool:
-    """Cheap probe: True when xAI credentials are *likely* usable.
+    """Cheap local probe: True when xAI credentials are *likely* usable.
 
-    Deliberately avoids :func:`resolve_xai_http_credentials` (disk locks, OAuth network
-    refresh) — hot-paint callers and ``WebSearchProvider.is_available()`` must not do network
-    I/O. Checks, fast-to-slow: ``XAI_API_KEY``; ``providers.xai-oauth.tokens.access_token`` in
-    ``auth.json``; any ``credential_pool.xai-oauth`` entry with an ``access_token`` (pool-only
-    multi-account grants never write the providers singleton). Returns False on any exception
+    Deliberately avoids :func:`resolve_xai_http_credentials` (OAuth network refresh) —
+    hot-paint callers and ``WebSearchProvider.is_available()`` must not do network I/O.
+    Answers from the same credential sources that resolver accepts, without refreshing: the
+    explicit API key (``XAI_API_KEY`` env/``.env``, ``providers.xai`` config entry, or an
+    ``xai`` pool row added by ``hermes auth add xai --type api-key``), the xAI OAuth provider
+    state (``providers.xai-oauth.tokens.access_token``), and any ``credential_pool.xai-oauth``
+    entry with an ``access_token`` — both store reads keep the global-root fallback so a named
+    profile sees the root profile's login and pooled accounts. Returns False on any exception
     so a corrupted auth store can't block other availability scans.
     """
-    from agent.secret_scope import get_secret
-
-    if (get_secret("XAI_API_KEY", "") or "").strip():
-        return True
     try:
-        from hermes_constants import get_hermes_home
-        auth_path = get_hermes_home() / "auth.json"
-        if not auth_path.exists():
-            return False
-        store = json.loads(auth_path.read_text(encoding="utf-8-sig"))
-        tokens = _dict_get(_dict_get(_dict_get(store, "providers"), "xai-oauth"), "tokens")
+        if str(_resolve_explicit_xai_api_key() or "").strip():
+            return True
+        from hermes_cli.auth import _load_auth_store, _load_provider_state, read_credential_pool
+        tokens = _dict_get(_load_provider_state(_load_auth_store(), "xai-oauth"), "tokens")
         if str(_dict_get(tokens, "access_token") or "").strip():
             return True
-        entries = _dict_get(_dict_get(store, "credential_pool"), "xai-oauth")
-        return isinstance(entries, list) and any(
-            isinstance(e, dict) and str(e.get("access_token", "") or "").strip() for e in entries
+        return any(
+            str(_dict_get(entry, "access_token") or "").strip()
+            for entry in read_credential_pool("xai-oauth")
         )
     except Exception:
         return False

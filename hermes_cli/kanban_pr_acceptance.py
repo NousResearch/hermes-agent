@@ -174,6 +174,10 @@ def collect_acceptance(contract: str, published_pr: str | None,
         receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
         if not required:
             receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
+            # First-class signal (#167149): a caller can tell "this repository has no gate"
+            # from a collection failure without parsing prose. The remedy is to declare
+            # local-only (or configure required checks), never to force completion.
+            receipt["suggestion"] = "local-only"
             return receipt
         pages = _api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=latest",
                      paginate=True, profile_home=profile_home)

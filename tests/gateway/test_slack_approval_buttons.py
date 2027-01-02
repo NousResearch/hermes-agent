@@ -179,6 +179,47 @@ class TestSlackApprovalAction:
         assert len(section_text) <= 3000
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("count, resolved, expected", [
+        (1, "Alice Smith", "Alice Smith"),
+        (1, "U1", "legacy_name"),
+        (0, None, None),
+    ], ids=["display-name", "lookup-fallback", "expired"])
+    async def test_approval_label_after_resolution(self, count, resolved, expected):
+        adapter = _make_adapter()
+        _attach_auth_runner(adapter)
+        adapter._approval_resolved["1.2"] = False
+        adapter._approval_request_ids["1.2"] = "req-1"
+        body = {
+            "team": {"id": "T1"},
+            "message": {"ts": "1.2"},
+            "channel": {"id": "C1"},
+            "user": {"name": "legacy_name", "id": "U1"},
+        }
+        action = {"action_id": "hermes_approve_always", "value": "session-key"}
+
+        async def lookup(user_id, chat_id, team_id):
+            resolve.assert_called_once_with(
+                "session-key", "always", "req-1", actor_id="U1", extra=adapter.config.extra
+            )
+            return resolved
+
+        with patch("approval.gate.resolve_gateway_approval_card", return_value=count) as resolve, \
+                patch.object(adapter, "_resolve_user_name", side_effect=lookup) as name:
+            await adapter._handle_approval_action(AsyncMock(), body, action)
+
+        update = adapter._team_clients["T1"].chat_update.call_args.kwargs
+        label = update["blocks"][1]["elements"][0]["text"]
+        assert label == update["text"]
+        if not count:
+            name.assert_not_awaited()
+            assert "legacy_name" not in label
+            return
+        name.assert_awaited_once_with("U1", chat_id="C1", team_id="T1")
+        assert expected in label
+        if resolved != "U1":
+            assert "legacy_name" not in label
+
+    @pytest.mark.asyncio
     async def test_global_allowlist_blocks_unauthorized_click(self, monkeypatch):
         adapter = _make_adapter()
         adapter._approval_resolved["1234.5678"] = False

@@ -5818,6 +5818,12 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         except Exception as exc:
             logger.error("Failed to resolve gateway approval from Slack button: %s", exc)
             count = 0
+        # Slack's payload may carry a legacy username. Never delay the decision
+        # for users.info, and keep the payload name if lookup returns the ID.
+        if count:
+            display_name = await self._resolve_user_name(user_id, chat_id=channel_id, team_id=team_id)
+            if display_name and display_name != user_id:
+                user_name = display_name
         # The click runs outside the send's binding: rebuild the card as it was sent.
         with approval_kind_scope(self._approval_kinds.pop(approval_key, "command")):
             decision_text = (t(self._APPROVAL_DECISION_KEYS[choice], user=user_name) if count

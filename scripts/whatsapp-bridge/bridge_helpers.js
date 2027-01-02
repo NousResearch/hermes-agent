@@ -423,7 +423,11 @@ export async function extractBridgeEvent({
   const quotedMessageId = contextInfo?.stanzaId || null;
   const quotedParticipant = normalizeWhatsAppId(contextInfo?.participant || '') || null;
   const quotedRemoteJid = normalizeWhatsAppId(contextInfo?.remoteJid || '') || null;
-  const hasQuotedMessage = !!contextInfo?.quotedMessage;
+  const sameChat = !quotedRemoteJid || quotedRemoteJid === normalizeWhatsAppId(chatId);
+  const stub = unwrapMessageEnvelopes(contextInfo?.quotedMessage || {});
+  let quotedFileName = stub.documentMessage?.fileName || '';
+  let quotedAncestorId = null;
+  let hasQuotedMessage = !!contextInfo?.quotedMessage;
   let quotedText = textFromQuotedMessage(contextInfo?.quotedMessage);
   let quotedMediaUrls = [];
   let quotedMediaType = '';
@@ -434,9 +438,31 @@ export async function extractBridgeEvent({
   // media (downloaded when it first arrived) via lookupQuotedMedia so a
   // reply to an uncaptioned photo/video/document/voice note still gives the
   // agent the original file, not just silence.
-  if (quotedMessageId && typeof lookupQuotedMedia === 'function') {
-    const original = lookupQuotedMedia(quotedRemoteJid || chatId, quotedMessageId);
+  if (sameChat && quotedMessageId && typeof lookupQuotedMedia === 'function') {
+    const original = lookupQuotedMedia(chatId, quotedMessageId);
     if (original) {
+      hasQuotedMessage = true;
+      quotedFileName = original.fileName || quotedFileName;
+      // Preserve the immediate target. Only a text-only link can lead to older evidence;
+      // never replace a missing direct attachment with a different file.
+      if (!original.hasMedia && !quotedFileName && !Object.keys(stub).some(k =>
+          ['imageMessage', 'audioMessage', 'videoMessage', 'stickerMessage', 'documentMessage'].includes(k))) {
+        const seen = new Set([quotedMessageId]);
+        let id = original.quotedMessageId;
+        while (id && seen.size < 5 && !seen.has(id)) {
+          seen.add(id);
+          const parent = lookupQuotedMedia(chatId, id);
+          if (!parent) break;
+          if (parent.hasMedia || parent.fileName) {
+            quotedAncestorId = id;
+            quotedFileName = parent.fileName || '';
+            quotedMediaUrls = parent.mediaUrls || [];
+            quotedMediaType = parent.mediaType || '';
+            break;
+          }
+          id = parent.quotedMessageId;
+        }
+      }
       if (original.hasMedia && original.mediaUrls?.length) {
         quotedMediaUrls = original.mediaUrls;
         quotedMediaType = original.mediaType || '';
@@ -626,6 +652,8 @@ export async function extractBridgeEvent({
     quotedRemoteJid,
     quotedText,
     quotedMediaUrls,
+    quotedFileName,
+    quotedAncestorId,
     quotedMediaType,
     hasQuotedMessage,
     isForwarded: !!contextInfo?.isForwarded,

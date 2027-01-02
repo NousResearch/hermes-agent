@@ -104,3 +104,11 @@ async def test_a_recording_replied_to_is_context_never_the_senders_prompt(make_r
     assert given[0].startswith("[From the message the user replied to, not sent by the user: ")
     assert "compare the flights" in given[0]
     assert 'Prompt: "sum this up"' in sent[-1]
+
+@pytest.mark.asyncio
+async def test_bg_reply_reaches_model_once_without_leaking_into_notices(make_runner):
+    event = MessageEvent(text="/bg explain", source=SOURCE, message_id="8",
+                         reply_to_message_id="7", reply_to_text="selected subject")
+    ack, given, sent = await _run_bg(make_runner(), event)
+    assert given == ['[Replying to: "selected subject"]\n\nexplain']
+    assert "selected subject" not in ack and all("selected subject" not in msg for msg in sent)

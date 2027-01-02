@@ -934,6 +934,8 @@ async function startSocket() {
       // content instead of seeing only a stripped-down quoted-message stub.
       quotedMediaCache.remember(chatId, msg.key.id, {
         body: event.body,
+        fileName: event.fileName,
+        quotedMessageId: !event.quotedRemoteJid || event.quotedRemoteJid === chatId ? event.quotedMessageId : null,
         hasMedia: event.hasMedia,
         mediaType: event.mediaType,
         mediaUrls: event.mediaUrls,

@@ -837,7 +837,9 @@ class GatewayBusySessionMixin:
         import json
         from gateway.session import label_shared_sender
 
+        from gateway.inbound_reply_context import with_reply_target
         source = event.source
+        text = with_reply_target(event, text, isolated=True)
         text = label_shared_sender(
             source, text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
             thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
@@ -1492,6 +1494,7 @@ class GatewayBusySessionMixin:
             media_types=list(getattr(event, "media_types", []) or []),
             media_text_inlined=list(getattr(event, "media_text_inlined", []) or []),
             media_filenames=list(getattr(event, "media_filenames", []) or []),
+            media_origin=dict(event.media_origin),
             reply_to_message_id=event.reply_to_message_id, reply_to_text=event.reply_to_text,
             reply_to_author_id=event.reply_to_author_id,
             reply_to_author_name=event.reply_to_author_name,
@@ -1527,6 +1530,9 @@ class GatewayBusySessionMixin:
             adapter = self._delivery_adapter_for(source)
             if adapter and await self._queue_command_turn(quick_key, event, MessageEvent(
                 text=steer_text, message_type=MessageType.TEXT, source=event.source,
+                reply_to_message_id=event.reply_to_message_id, reply_to_text=event.reply_to_text,
+                reply_to_author_id=event.reply_to_author_id, reply_to_author_name=event.reply_to_author_name,
+                reply_to_is_own_message=event.reply_to_is_own_message,
                 # A slash command dict carries the invocation's reply context (Slack); a platform
                 # object such as a Discord interaction is no chat message, so the turn gets none.
                 raw_message=event.raw_message if isinstance(event.raw_message, dict) else None,

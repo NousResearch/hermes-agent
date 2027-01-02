@@ -119,6 +119,9 @@ class GatewayGoalCommandsMixin:
                     media_text_inlined=list(event.media_text_inlined) if media else [],
                     media_filenames=list(event.media_filenames) if media else [],
                 )
+                if kickoff:
+                    turn.absorb_reply_context(event)
+                    turn.media_origin = dict(event.media_origin)
                 self._enqueue_fifo(quick_key, turn, adapter)
         except Exception as exc:
             logger.debug("goal %s failed: %s", label, exc)
@@ -151,7 +154,8 @@ class GatewayGoalCommandsMixin:
         if noted:
             from gateway.session_busy_controls import steer_media_text
             text = steer_media_text(text, [url for url, _m in noted], [mime for _u, mime in noted])
-        return text, images, bool(media) or text != args, None
+        from gateway.inbound_reply_context import with_reply_target
+        return with_reply_target(event, text, isolated=True), images, bool(media) or text != args, None
 
     @staticmethod
     def _mark_attachments_used(carried: bool) -> None:

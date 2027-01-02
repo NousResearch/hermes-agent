@@ -1549,6 +1549,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 print(f"[{self.name}] Failed to read document text: {e}", flush=True)
         return body, inlined
 
+    def _existing_quoted_media(self, data, raw_reply_id):
+        return [pair for pair in self._quoted_media(data, raw_reply_id) if os.path.isfile(pair[0])]
+
     def _quoted_media(self, data: dict[str, Any], raw_reply_id: Any) -> list[tuple[str, str]]:
         """``(path, mime)`` for the quoted message's attachment, folded into this event's own media so the
         vision/audio pipeline sees it like a direct send. ``contextInfo.quotedMessage`` carries only a
@@ -1609,7 +1612,18 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             # Quoted message stays in structured fields only — GatewayRunner renders the "[Replying to: ...]" pointer.
             quoted = bool(data.get("hasQuotedMessage"))
             raw_reply_id = data.get("quotedMessageId") if quoted else None
-            quoted_media = self._quoted_media(data, raw_reply_id) if quoted else []
+            quoted_media = []
+            if quoted:
+                quoted_media = await asyncio.to_thread(self._existing_quoted_media, data, raw_reply_id)
+            quote = str(data.get("quotedText") or "").strip()
+            name = str(data.get("quotedFileName") or "").strip() if quoted else ""
+            if quoted and (name or data.get("quotedAncestorId")):
+                relation = "Earlier reply-chain attachment" if data.get("quotedAncestorId") else "Document"
+                label = f"[{relation}: {name or 'media'}]"
+                if label not in quote:
+                    quote = f"{quote}\n{label}".strip()
+                if not quoted_media:
+                    quote += " (attachment unavailable; metadata only)"
             typed_text, media_origin = body, {path: "quoted" for path, _ in quoted_media}
             if data.get("isForwarded"):
                 media_origin.update(dict.fromkeys(cached_urls, "forwarded"))
@@ -1636,7 +1650,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 media_urls=cached_urls, media_types=media_types, media_text_inlined=media_text_inlined, metadata=metadata,
                 typed_text=typed_text, media_origin=media_origin,
                 reply_to_message_id=str(raw_reply_id) if raw_reply_id is not None else None,
-                reply_to_text=str(data.get("quotedText") or "").strip() or None,
+                reply_to_text=quote or None,
                 reply_to_author_id=(self._normalize_whatsapp_id(data.get("quotedParticipant")) or None) if quoted else None,
                 reply_to_is_own_message=self._message_is_reply_to_bot(data) if quoted else False,
                 reply_expected=True if clips else None,  # a spoken wake word addressed the bot

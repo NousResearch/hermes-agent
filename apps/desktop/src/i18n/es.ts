@@ -6211,6 +6211,7 @@ export const esOverrides = {
     sttDisabled: 'Voz a texto está deshabilitado en la configuración.',
     sttCheckFailed: 'No se pudo comprobar si voz a texto está activado para este agente. Inténtalo de nuevo.',
     stopFailed: 'No se pudo detener',
+    stopProcessFailed: 'No se pudo detener el proceso',
     stopRetry: 'Reintentar',
     stopHoldNotStored: 'Detenido, pero no se pudo guardar la pausa de la cola: reiniciar Hermes ejecutaría los mensajes en cola.',
     regenerateFailed: 'No se pudo regenerar',

@@ -6230,6 +6230,7 @@ export const deOverrides = {
     sttDisabled: 'Sprach-zu-Text ist in den Einstellungen deaktiviert.',
     sttCheckFailed: 'Konnte nicht prüfen, ob Sprach-zu-Text für diesen Agenten aktiviert ist. Versuche es erneut.',
     stopFailed: 'Stopp fehlgeschlagen',
+    stopProcessFailed: 'Der Prozess konnte nicht gestoppt werden',
     stopRetry: 'Erneut versuchen',
     stopHoldNotStored: 'Gestoppt, aber die Pause der Warteschlange konnte nicht gespeichert werden: Ein Neustart von Hermes würde die wartenden Nachrichten ausführen.',
     regenerateFailed: 'Regenerieren fehlgeschlagen',

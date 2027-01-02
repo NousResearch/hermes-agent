@@ -5414,6 +5414,7 @@ export const zhOverrides = {
     sttDisabled: '设置中已禁用语音转文字。',
     sttCheckFailed: '无法确认此智能体是否已启用语音转文字。请重试。',
     stopFailed: '停止失败',
+    stopProcessFailed: '无法停止进程',
     stopRetry: '重试',
     stopHoldNotStored: '已停止，但无法保存队列的暂停状态：重启 Hermes 将运行排队的消息。',
     regenerateFailed: '重新生成失败',

@@ -4494,6 +4494,7 @@ export const jaOverrides = {
     sttDisabled: '音声認識は設定で無効になっています。',
     sttCheckFailed: 'このエージェントで音声認識が有効か確認できませんでした。もう一度お試しください。',
     stopFailed: '停止に失敗しました',
+    stopProcessFailed: 'プロセスを停止できませんでした',
     stopRetry: '再試行',
     stopHoldNotStored: '停止しましたが、キューの一時停止を保存できませんでした。Hermes を再起動すると、キュー内のメッセージが実行されます。',
     regenerateFailed: '再生成に失敗しました',

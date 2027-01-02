@@ -5483,6 +5483,7 @@ export const en: Translations = {
     sttDisabled: 'Speech-to-text is disabled in settings.',
     sttCheckFailed: "Couldn't check whether speech-to-text is on for this agent. Try again.",
     stopFailed: 'Stop failed',
+    stopProcessFailed: 'Could not stop the process',
     stopRetry: 'Retry',
     stopHoldNotStored: "Stopped, but the queue's pause could not be saved: restarting Hermes would run the queued messages.",
     regenerateFailed: 'Regenerate failed',

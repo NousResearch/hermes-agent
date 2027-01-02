@@ -509,6 +509,7 @@ export const arChat = {
     sttDisabled: 'تحويل الكلام إلى نص معطل',
     sttCheckFailed: 'تعذر التحقق مما إذا كان تحويل الكلام إلى نص مفعّلًا لهذا الوكيل. حاول مرة أخرى.',
     stopFailed: 'فشل الإيقاف',
+    stopProcessFailed: 'تعذّر إيقاف العملية',
     stopRetry: 'إعادة المحاولة',
     stopHoldNotStored: 'تم الإيقاف، لكن تعذّر حفظ إيقاف قائمة الانتظار مؤقتًا: إعادة تشغيل Hermes ستُشغّل الرسائل المنتظرة.',
     regenerateFailed: 'فشلت إعادة التوليد',

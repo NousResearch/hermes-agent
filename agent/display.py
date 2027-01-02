@@ -366,6 +366,33 @@ _PRIMARY_ARGS = {
     "skill_manage": "name",
 }
 _FALLBACK_PREVIEW_KEYS = ("query", "text", "command", "path", "name", "prompt", "code", "goal")
+# Argument keys carrying the model's narration rather than the call's payload.
+_NARRATION_ARG_KEYS = frozenset({"description", "explanation", "reason", "thought"})
+_SIGNATURE_PAIR_LEN = 80
+
+
+def _format_arg_value(value: Any) -> str:
+    if isinstance(value, str):  # masked while its lines are intact: some rules read a field per line
+        return _oneline(redact_sensitive_text(value, force=True))
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_format_arg_value(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "(" + ", ".join(f"{k}: {_format_arg_value(v)}" for k, v in value.items()) + ")"
+    return str(value)
+
+
+def _signature_preview(args: dict, max_len: int) -> str | None:
+    """``key: value, key: value`` for tools with no curated preview (MCP, connector and
+    plugin tools): a bare tool name says nothing about *which* issue is being created or
+    *which* page searched. Narration keys are dropped. Credentials are masked by field name at any
+    depth, as in an approval prompt, and by shape; only then is each pair cut, so one long document
+    cannot fill the screen."""
+    from approval.tool_policy import _mask_secret_fields  # health: allow PLC0415 -- keep the display import light
+
+    pairs = [
+        _tail_trunc(redact_sensitive_text(f"{k}: {_format_arg_value(v)}", force=True), _SIGNATURE_PAIR_LEN)
+        for k, v in _mask_secret_fields(args).items() if str(k).lower() not in _NARRATION_ARG_KEYS and v is not None]
+    return _tail_trunc(", ".join(pairs), max_len) or None
 
 
 def _delegate_action_preview(args: dict) -> str | None:
@@ -516,7 +543,7 @@ def build_tool_preview(tool_name: str, args: dict, max_len: int | None = None) -
 def _primary_arg_preview(tool_name: str, args: dict, max_len: int) -> str | None:
     key = _PRIMARY_ARGS.get(tool_name) or next((k for k in _FALLBACK_PREVIEW_KEYS if k in args), None)
     if not key or key not in args:
-        return None
+        return _signature_preview(args, max_len)
     value = args[key]
     preview = _oneline(str((value[0] if value else "") if isinstance(value, list) else value))
     return _tail_trunc(preview, max_len) if preview else None

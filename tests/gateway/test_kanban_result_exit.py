@@ -39,6 +39,15 @@ def _bound_claim(tmp_path, monkeypatch):
         (None, 1),
         ({"failed": True, "failure_reason": "rate_limit"}, kb.KANBAN_RATE_LIMIT_EXIT_CODE),
         ({"failed": True, "failure_reason": "auth"}, kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE),
+        # A soft compaction deferral the in-place wait-out could not resolve ends with
+        # ``compression_deferred`` and ``failed=False`` (#179190): the request was never sent
+        # and the turn persists, so it books as retry-later, not as a crash.
+        ({"completed": False, "failed": False, "partial": True, "compression_deferred": True,
+          "compression_deferred_reason": "transient_block"}, kb.KANBAN_RATE_LIMIT_EXIT_CODE),
+        ({"completed": False, "failed": False, "partial": True, "compression_deferred": True,
+          "compression_deferred_reason": "lock"}, kb.KANBAN_RATE_LIMIT_EXIT_CODE),
+        ({"completed": False, "failed": False, "partial": True, "compression_deferred": True},
+         kb.KANBAN_RATE_LIMIT_EXIT_CODE),
     ],
 )
 def test_managed_result_persists_exact_worker_exit(tmp_path, monkeypatch, result, expected):

@@ -42,6 +42,14 @@ def turn_exit_code(
         if reason in terminal_reasons:
             from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
             return KANBAN_TERMINAL_PROVIDER_EXIT_CODE
+        if result.get("compression_deferred") and not result.get("failed"):
+            # A soft compaction deferral the in-place wait-out could not resolve (summary
+            # cooldown, the ``_MAX_WAITS`` cap, or a holder outliving the host's compaction
+            # timeout): the turn ends before its request is sent and persists, so booking it
+            # as a crash would burn the card's retry budget on a timing race (#179190).
+            # "Retry in a moment" is literally what the result says: non-budget exit.
+            from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
+            return KANBAN_RATE_LIMIT_EXIT_CODE
     return 1
 
 

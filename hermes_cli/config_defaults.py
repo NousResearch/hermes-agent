@@ -2608,14 +2608,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "local_runtime": {
         # Off = detection-only (Hermes still finds an external llama-server you run).
         "enabled": False,
-        # Engine versions and every dependent library are pinned by pm/lock.json.
-        # auto = CUDA on NVIDIA, Metal on macOS, Vulkan on other GPUs, else CPU. Explicit:
-        # cuda|metal|vulkan|hip|cpu.
+        # Engine versions and every dependent library are pinned by pm/lock.json. auto = CUDA on
+        # NVIDIA, Metal on macOS, Vulkan on other GPUs, else CPU. Explicit: cuda|metal|vulkan|hip|cpu.
         "backend": "auto",
         "models_max": 4,  # Router process: how many models may be resident at once.
         "port": 0,  # Port for the managed server. 0 = pick a free port at spawn.
         # Extra ports detection probes for an external llama-server (besides 8080 and 9931).
         "detect_ports": [],
+        "launch_overrides": {"gpt-oss-20b-MXFP4": {"batch-size": 4096, "ubatch-size": 2048}},  # gpt-oss default
     },
     "_config_version": 69,  # Config schema version - bump this when adding new required fields
 }

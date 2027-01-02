@@ -238,7 +238,8 @@ def _admitted_models_max(mdir: Path, configured: int, engine_tag: str | None = N
 
 
 def _generate_presets(mdir: Path, preset_path: Path, residents: int = 1, *,
-                      engine_tag: str | None = None) -> Path | None:
+                      engine_tag: str | None = None,
+                      launch_overrides: dict | None = None) -> Path | None:
     """Write the launch-policy INI for every staged model; returns the path to hand the router.
 
     Priced against CAPACITY, not live free VRAM: this runs while the outgoing server instance may
@@ -260,7 +261,8 @@ def _generate_presets(mdir: Path, preset_path: Path, residents: int = 1, *,
     try:
         capacity = probe_budget(planning=True)
         for entry in generate_presets(mdir, capacity, preset_path, live=_launch_budget(capacity),
-                                      residents=residents, engine_tag=engine_tag):
+                                      residents=residents, engine_tag=engine_tag,
+                                      launch_overrides=launch_overrides):
             if entry.refusal:
                 logger.warning("model refused by physics check: %s", entry.refusal)
         return preset_path
@@ -292,7 +294,7 @@ def _launch_budget(capacity, own_bytes: int = 0):
 _HOLDS_MEMORY = frozenset({"loaded", "loading", "sleeping", "ready"})
 
 
-def refit_idle_presets(sup) -> bool:
+def refit_idle_presets(sup, launch_overrides: dict | None = None) -> bool:
     """Re-plan launch windows and prompt caches while no model is loaded.
 
     Boot plans every window once, but models load later (on demand, after an idle unload), and by
@@ -319,7 +321,8 @@ def refit_idle_presets(sup) -> bool:
         if live.commit_room_bytes == room and abs(live.usable_vram_bytes - usable) < _REFIT_STEP_BYTES:
             return False
     text = render_presets(plan_presets(models_dir(), capacity, live=live, residents=sup.models_max,
-                                       engine_tag=_SERVING_ENGINE.tag if _SERVING_ENGINE is not None else None))
+                                       engine_tag=_SERVING_ENGINE.tag if _SERVING_ENGINE is not None else None,
+                                       launch_overrides=launch_overrides))
     # Held across the write and the reload so a restart can't spawn between them; everything
     # slow ran above.
     with sup._lifecycle_lock:
@@ -499,7 +502,9 @@ def ensure_local_runtime(config: dict, force: bool = False, *, models_max: int |
             if models_max is None:
                 models_max = _admitted_models_max(mdir, int(section.get("models_max", 4)), engine.tag)
             preset_path = _generate_presets(mdir, runtimes_root() / "presets.ini", models_max,
-                                            engine_tag=engine.tag)
+                                            engine_tag=engine.tag,
+                                            launch_overrides=section.get("launch_overrides"))
+            launch_overrides = section.get("launch_overrides")
 
             sup = LlamaServerSupervisor(engine.binary, mdir, preset_path=preset_path,
                                         models_max=models_max,
@@ -515,7 +520,7 @@ def ensure_local_runtime(config: dict, force: bool = False, *, models_max: int |
             _SUPERVISOR = sup
             _stop_at_exit()
             logger.info("managed llama-server up at %s (backend=%s tag=%s)", sup.base_url, engine.backend, engine.tag)
-            _start_idle_sweeper(sup)
+            _start_idle_sweeper(sup, launch_overrides=launch_overrides)
             return sup
         except Exception as exc:
             _SERVING_ENGINE = None
@@ -566,7 +571,7 @@ _SWEEP_EVERY_S = 120
 _REFIT_EVERY_S = 30
 
 
-def _start_idle_sweeper(sup) -> None:
+def _start_idle_sweeper(sup, launch_overrides: dict | None = None) -> None:
     """Idle-residency loop: every couple of minutes, unload models idle past the supervisor's
     threshold; every 30 s with nothing loaded, re-plan launch windows against free GPU memory.
     Daemon thread tied to the supervisor's lifetime — exits when the server stops."""
@@ -583,7 +588,7 @@ def _start_idle_sweeper(sup) -> None:
                 except Exception as exc:
                     logger.debug("idle sweep skipped: %s", exc)
             try:
-                refit_idle_presets(sup)
+                refit_idle_presets(sup, launch_overrides=launch_overrides)
             except Exception as exc:
                 logger.debug("launch window re-plan skipped: %s", exc)
 

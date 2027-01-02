@@ -11,6 +11,7 @@ import re
 import stat
 import sys
 from collections.abc import Iterable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -901,6 +902,52 @@ def extract_skill_conditions(frontmatter: dict[str, Any]) -> dict[str, list]:
     """Extract conditional activation fields from parsed frontmatter (absent = ``[]``)."""
     hermes = _hermes_metadata(frontmatter)
     return {key: hermes.get(key, []) for key in _CONDITION_KEYS}
+
+
+def _ambient_skill_session_info() -> dict[str, str]:
+    """Session facts a ``filter_skill_visible`` callback may gate on, resolved without an
+    agent object (listing paths build before/independently of one). Same fields and
+    resolution order as ``agent.system_prompt._plugin_session_info`` where ambient
+    sources exist; agent-backed fields (session_id/model/provider) stay empty."""
+    info: dict[str, str] = {"session_id": "", "model": "", "provider": "", "platform": "",
+                            "profile_name": "", "cwd": ""}
+    with suppress(Exception):
+        from gateway.session_context import get_session_env
+        info["platform"] = (os.getenv("HERMES_PLATFORM") or os.getenv("HERMES_SESSION_PLATFORM")
+                            or get_session_env("HERMES_SESSION_PLATFORM") or "")
+    with suppress(Exception):
+        from hermes_cli.profiles import get_active_profile_name
+        info["profile_name"] = str(get_active_profile_name() or "default")
+    with suppress(Exception):
+        from agent.runtime_cwd import resolve_context_cwd
+        info["cwd"] = str(resolve_context_cwd() or os.getcwd())
+    return info
+
+
+def skill_visibility_veto() -> Callable[[str, dict[str, Any]], bool] | None:
+    """``hides(skill_name, frontmatter)`` for one model-facing skill listing, or ``None`` when no
+    ``filter_skill_visible`` callback is registered — callers then skip the per-row work entirely.
+
+    Resolved once per listing: the listener and the ambient session facts are read here, not per row.
+    Called only AFTER the stock gates (disabled/platform/apps/conditions) and after name resolution,
+    so a plugin can add hiding but never un-hide, and hiding a skill never exposes a lower-tier copy
+    of the same name. ``False`` from any callback hides the skill; ``None``/``True`` is no opinion;
+    any error or timeout fails open (the hook is bounded)."""
+    from hermes_cli.plugins import has_hook, invoke_hook
+    if not has_hook("filter_skill_visible"):
+        return None
+    session_info = _ambient_skill_session_info()
+
+    def hides(skill_name: str, frontmatter: dict[str, Any] | None) -> bool:
+        try:
+            results = invoke_hook("filter_skill_visible", skill_name=skill_name,
+                                  frontmatter=frontmatter or {}, session_info=session_info)
+        except Exception:
+            logger.debug("filter_skill_visible callback failed; skill stays visible", exc_info=True)
+            return False
+        return any(r is False for r in results)
+
+    return hides
 
 
 def extract_skill_config_vars(frontmatter: dict[str, Any]) -> list[dict[str, Any]]:

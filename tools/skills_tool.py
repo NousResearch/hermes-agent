@@ -601,14 +601,40 @@ def _skill_catalog(
     return [dict(s) for s in skills]
 
 
-def find_all_skills(*, skip_disabled: bool = False) -> list[dict[str, Any]]:
+def _without_plugin_hidden(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop the rows a ``filter_skill_visible`` callback hides, applied AFTER the catalog resolved
+    loadable names: hiding a skill removes its name, it never exposes a lower-tier copy that would
+    still load the hidden one. Nothing is read when no callback is registered; a row whose
+    frontmatter cannot be read stays (fail-open, like the hook itself)."""
+    veto = skill_utils.skill_visibility_veto()
+    if veto is None:
+        return rows
+    kept = []
+    for row in rows:
+        try:
+            frontmatter, _description = _memo_parse("row", row["path"], _read_skill_text(row["path"])[:4000], _catalog_row_fields)
+        except Exception:  # unreadable or unparseable SKILL.md: fail open, like the hook itself
+            logger.debug("Could not read %s for filter_skill_visible; skill stays listed", row["path"], exc_info=True)
+            kept.append(row)
+            continue
+        if not veto(str(row["name"]), frontmatter):
+            kept.append(row)
+    return kept
+
+
+def find_all_skills(*, skip_disabled: bool = False, model_facing: bool = False) -> list[dict[str, Any]]:
     """Loadable skills (name, description, category): ``name`` is what skill_view() accepts —
     the declared name, or the exact relative path for a same-tier duplicate. Shadowed and
     unloadable copies are left out. ``skip_disabled=True`` ignores disabled state (config UI) and marks
-    an install on the revoked list with ``revoked``, the reason."""
+    an install on the revoked list with ``revoked``, the reason. ``model_facing=True`` is for a
+    listing the model reads (``skills_list``): ``filter_skill_visible`` plugins may hide rows there;
+    configuration, command discovery and the other callers keep the full catalog."""
+    rows = [s for s in _skill_catalog(skip_disabled=skip_disabled) if s["load_name"]]
+    if model_facing:
+        rows = _without_plugin_hidden(rows)
     return [{"name": s["load_name"], "description": s["description"], "category": s["category"],
              **({"revoked": s["revoked"]} if s["revoked"] else {})}
-            for s in _skill_catalog(skip_disabled=skip_disabled) if s["load_name"]]
+            for s in rows]
 
 
 def sort_skills(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -635,14 +661,17 @@ def skills_list(category: str | None = None, task_id: str | None = None) -> str:
     """Tier 1 listing: name + description (+ category) only; ``task_id`` is handler parity."""
     try:
         _skills_dir().mkdir(parents=True, exist_ok=True)
-        all_skills = find_all_skills()
+        all_skills = find_all_skills(model_facing=True)
         try:
             from hermes_cli.plugins import discover_plugins, get_plugin_manager
             discover_plugins()
+            veto = skill_utils.skill_visibility_veto()  # one listener for the plugin rows too
             for plugin_skill in get_plugin_manager().list_plugin_skill_metadata():
                 frontmatter = plugin_skill.pop("frontmatter", {})
                 if (not (skill_matches_platform(frontmatter) and skill_matches_environment(frontmatter)
                          and skill_matches_apps(frontmatter)) or _is_skill_disabled(plugin_skill["name"])):
+                    continue
+                if veto is not None and veto(str(plugin_skill["name"]), frontmatter):
                     continue
                 all_skills.append(plugin_skill)
         except Exception:

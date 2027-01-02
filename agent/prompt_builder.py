@@ -36,7 +36,7 @@ from agent.skill_utils import (
     SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
-    skill_matches_platform, skill_matches_platform_list, still_regular,
+    skill_matches_platform, skill_matches_platform_list, skill_visibility_veto, still_regular,
 )
 from agent.skills_walk import forget_skills_walk, skill_tree
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
@@ -1045,9 +1045,9 @@ _BOOT_HEADER_LIMIT = 512
 _BOOT_FILE_LIMIT = 64 * 1024
 # v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
 # duplicate-name resolution; v5 stores descriptions clipped at a word boundary; v7 stores ``platforms`` as the
-# matcher reads it; v8 adds ``environments``. Older snapshots are rebuilt.
+# matcher reads it; v8 adds ``environments``; v9 persists the full parsed frontmatter per entry (filter_skill_visible gating). Older snapshots are rebuilt.
 # ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
-_SKILLS_SNAPSHOT_VERSION = 8
+_SKILLS_SNAPSHOT_VERSION = 9
 
 
 def _skills_prompt_snapshot_path() -> Path:
@@ -1160,6 +1160,7 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
         "requires_apps": frontmatter_str_list(frontmatter, "requires_apps"),
         # Blank tags are kept: ``environments: [""]`` names no active tag, so the cold scan hides it too.
         "environments": [str(e) for e in frontmatter_list(frontmatter, "environments")],
+        "frontmatter": frontmatter,  # full parsed header, filter_skill_visible plugins gate on arbitrary keys
     }
     return entry
 
@@ -1248,10 +1249,11 @@ def _skill_should_show(
 
 def _plugin_skill_prompt_rows(
     disabled: set[str], available_tools: set[str] | None, available_toolsets: set[str] | None,
-    session_platform: str | None,
+    session_platform: str | None, veto=None,
 ) -> list[tuple[str, str]]:
     """``(qualified_name, description)`` for every skill registered by an ENABLED plugin
     (``ctx.register_skill``), filtered through the same offer-time gates as on-disk skills.
+    A registered ``filter_skill_visible`` callback (``veto=``) can then hide any row.
     Plugin skills live in the plugin-manager registry — never under the profile skills tree —
     so the disk scans above cannot see them; this is their one path into ``<available_skills>``.
     The qualified ``plugin:skill`` name is exactly what ``skill_view`` resolves, and disabling
@@ -1269,7 +1271,7 @@ def _plugin_skill_prompt_rows(
                     and skill_matches_apps(frontmatter)):
                 continue
             if not _skill_should_show(extract_skill_conditions(frontmatter), available_tools,
-                                      available_toolsets, session_platform):
+                                      available_toolsets, session_platform) or (veto is not None and veto(name, frontmatter)):
                 continue
             desc = clip_skill_description(str(meta.get("description") or "").strip()) or extract_skill_description(frontmatter)
             rows.append((name, desc))
@@ -1520,7 +1522,9 @@ def _build_skills_system_prompt_inner(
     disabled = get_disabled_skill_names(_platform_hint or None)
     # Plugin-registered skills (ctx.register_skill) are registry state, not files under any scanned
     # root — the snapshot manifest can't see them change, so they participate in the cache key.
-    plugin_rows = _plugin_skill_prompt_rows(disabled, available_tools, available_toolsets, _platform_hint or None)
+    veto = skill_visibility_veto()  # one listener per index build; None when no filter_skill_visible callback is registered
+    plugin_rows = _plugin_skill_prompt_rows(disabled, available_tools, available_toolsets,
+                                            _platform_hint or None, veto=veto)
     # Managed gateway guides follow the cached token's flags claim, which a refresh changes, so they key the LRU too.
     from tools.gateway_skills import cached_gateway_skill_rows
     gateway_rows = cached_gateway_skill_rows(disabled) if include_gateway_guides else []
@@ -1554,7 +1558,8 @@ def _build_skills_system_prompt_inner(
         _BOOT_HEADERS.clear()
         cached = _SKILLS_PROMPT_CACHE.get(cache_key)
     # Detectors run outside the lock (the kanban one reads config).
-    if cached is not None and not cached[1] and all(
+    # A filter_skill_visible callback is re-applied per build (it changes/unloads with no file change): reuse only without one.
+    if cached is not None and not cached[1] and veto is None and all(
             skill_matches_environment({"environments": list(tags)}) == verdict for tags, verdict in cached[2]):
         with _SKILLS_PROMPT_CACHE_LOCK:
             if cache_key in _SKILLS_PROMPT_CACHE:
@@ -1623,7 +1628,8 @@ def _build_skills_system_prompt_inner(
          "visible": ok and matches_environment(entry) and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
         for entry, ok in rows], skills_dir.parent)
     visible_entries = [e for e in resolve_skill_catalog(loadable)
-                       if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
+                       if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)
+                       and not (veto and veto(e["name"], e.get("frontmatter") or {}))]
     # skill_view's root order: its lookup keeps the first path that reaches a file.
     roots = sorted([*extra_roots, (TIER_LOCAL, skills_dir)], key=lambda root: root[0])
     used_fallback = _label_visible_entries(visible_entries, skills_by_category, roots)
@@ -1654,7 +1660,7 @@ def _build_skills_system_prompt_inner(
         forget_skills_walk()
         return result
     with _SKILLS_PROMPT_CACHE_LOCK:
-        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated or used_fallback, tuple(verdicts.items()))
+        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated or used_fallback or veto is not None, tuple(verdicts.items()))
         _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
         while len(_SKILLS_PROMPT_CACHE) > _SKILLS_PROMPT_CACHE_MAX:
             _SKILLS_PROMPT_CACHE.popitem(last=False)

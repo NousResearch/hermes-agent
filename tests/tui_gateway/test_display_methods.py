@@ -190,11 +190,11 @@ def test_stop_cannot_kill_the_screen_under_a_human_without_force(monkeypatch, _f
     # Simulate it by making the release transition itself see a human (a write raced in under the lock).
     real_transition = _fresh_lease._transition
 
-    def transition_after_takeover(profile_key, mutate):
+    def transition_after_takeover(profile_key, mutate, **options):
         def mutate_seeing_human(lease_now):
             lease_now.holder, lease_now.viewer_id = _fresh_lease.HUMAN, "late-viewer"
             return mutate(lease_now)
-        return real_transition(profile_key, mutate_seeing_human)
+        return real_transition(profile_key, mutate_seeing_human, **options)
 
     monkeypatch.setattr(_fresh_lease, "_transition", transition_after_takeover)
     stops.clear()

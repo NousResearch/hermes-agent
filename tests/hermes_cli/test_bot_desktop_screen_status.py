@@ -29,6 +29,14 @@ def running_screen(monkeypatch):
     reset_lease()
 
 
+def test_status_names_the_blocker_of_an_unavailable_provider(monkeypatch, capsys):
+    """A plugin screen that cannot answer is not "Linux hosts only": the person needs the real reason."""
+    monkeypatch.setattr(runtime, "status", lambda profile=None: runtime._unavailable("bot-a", "Fake VM is unreachable"))
+    assert computer_use_screen.SCREEN_ACTIONS["status"](_parse(["screen", "status"])) == 1
+    out = capsys.readouterr().out
+    assert "Fake VM is unreachable" in out and "Linux" not in out
+
+
 def test_status_never_prints_the_holders_raw_viewer_id(running_screen, capsys):
     from tui_gateway import methods_display
 

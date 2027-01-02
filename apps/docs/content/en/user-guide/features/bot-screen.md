@@ -17,10 +17,12 @@ the screen lives **inside that sandbox** instead, alongside the shell, so the
 agent's `computer_use` and browser never act outside the boundary you drew (see
 [Where the screen runs](#where-the-screen-runs)).
 
-Every Hermes agent has its own screen, its own browser profile and
-its own cookies. Screens are work surfaces, not security boundaries: the agents
-share the host's user account, files and network (the same model as other
-hosted-agent products).
+Every Hermes agent has its own screen by default, its own browser profile and
+its own cookies. A screen provider may deliberately map multiple profiles to
+one physical screen; those profiles then share control, as described under
+[shared provider screens](#shared-provider-screens). Screens are work surfaces,
+not security boundaries: the agents share the host's user account, files and
+network (the same model as other hosted-agent products).
 
 **Threat model.** The screen's RFB socket, the X display, the browser profile
 and the control-lease file all belong to the gateway's OS user. Any process
@@ -157,6 +159,8 @@ Every agent's computer is one click away in three places of Hermes Desktop:
    headed browser use (`browser.headed: true`) — off so that installing
    TigerVNC never yields a screen nobody asked for. A headed browser opens on
    the screen once it is running.
+   The exception is a profile whose terminal runs in a sandbox: its tools
+   start the sandbox's own screen when they first need one.
 2. The pane streams the agent's desktop. The chip in the header says who is in
    control: **Agent is in control** by default.
 3. Click **Take over**. The border turns red, your keyboard and mouse now drive
@@ -186,6 +190,56 @@ waiting for you.
 
 Two viewers on one screen: the most recent **Take over** wins; the previous
 controller drops back to watching.
+
+## Shared provider screens
+
+A provider can map more than one profile to the same screen. Those profiles use
+one lease, so **Take over** from any profile pauses every agent on that screen;
+profiles on other screens keep working. The shared record serializes control
+across gateway processes too.
+
+| Profiles | Screen | What happens when a person takes over |
+|---|---|---|
+| `vm-east-a`, `vm-east-b` | same VM screen | Both agents pause together. |
+| `vm-west` | another VM screen | Its agent continues working. |
+
+A provider's `screen_id` of `None` means a private screen. `"host"` is reserved
+by core for the machine Hermes runs on; a provider showing that real desktop
+must return exactly `"host"`. A takeover of the host screen also pauses every
+other profile whose agent drives that desktop (`computer_use`, or a browser
+window visible on it), even one with no provider. Without such a provider,
+Bot Screen is core's own headless desktop, not a takeover path to the host's
+real desktop.
+
+A provider changes the screen you see, not where the agent's tools run.
+`computer_use` and the browser follow the profile's terminal backend. With `ssh`
+or `docker` they run inside that machine or container, on a separate headless
+screen that Hermes starts there, not on the desktop the provider shows. **Take
+over** on the provider's screen still pauses them, but a sign-in you make there
+does not reach the agent's browser in the sandbox.
+
+**Stop** is refused while a person holds the shared screen. When allowed, Stop
+ends that screen for every profile using it, so providers should detach a
+profile instead of stopping a machine that other profiles still need. Core's
+idle cleanup never stops a provider screen or hands back its takeover. A
+provider-screen takeover left behind after a dropped connection or crash has no
+idle expiry, and a reboot of the Hermes machine or a new core screen does not
+end it either. To recover, choose **Take over** and then **Hand back** from any
+profile sharing the screen.
+
+If Hermes crashed while moving a private takeover to a shared screen, reopen
+**the profile that was being moved** and choose **Take over**, then **Hand back**
+there. Using another profile can leave the private takeover in place and pause
+the screen again when the original profile reconnects.
+
+When several profiles share a screen, stop every older Hermes process before
+the first new version starts. An older process may leave a takeover in only its
+own private profile record: that profile stays paused, but other profiles on
+the same screen can continue until the new version binds the first profile and
+carries the takeover to the shared record.
+
+A provider starting or stopping its own screen outside Hermes is not announced
+to agents and does not update the Screen pane.
 
 ## Browser sessions that survive the handoff
 
@@ -389,6 +443,13 @@ Xauthority, launcher log, per-agent xfconf).
 - **Display binding.** The launcher publishes `DISPLAY`, `XAUTHORITY` and the
   D-Bus address; every cua-driver and headed-browser spawn for that agent
   inherits them, so the agent never acts on a display a human is sitting at.
+- **Pluggable screens.** A plugin can serve an agent's screen itself instead of
+  core's Linux desktop — another host, another OS, a remote machine — through
+  `ctx.register_screen_provider()`; the pane, `/api/display/ws`, the ticket and
+  the control lease are unchanged. Such a provider is asked per agent and only
+  answers for the agents it opts into; see [Bot Screen Provider
+  Plugins](../../developer-guide/screen-provider-plugin.md). Without one, nothing
+  above changes.
 
 ## Troubleshooting
 

@@ -66,6 +66,9 @@ _PRIVATE_BROWSER_SENTINEL = "_HERMES_BU_PRIVATE_BROWSER"
 # Internal route provenance: this exec resolved to a browser on the Bot Desktop display and must use
 # the same human-control lease fence as the built-in browser tools. Popped before launching the CLI.
 _BOT_DESKTOP_BROWSER_SENTINEL = "_HERMES_BU_BOT_DESKTOP_BROWSER"
+# "real_profile" or "sandbox" when the local browser has a window whatever ``browser.headed`` says: the fence
+# needs to know on a shared screen. Popped before launch.
+_ALWAYS_VISIBLE_SENTINEL = "_HERMES_BU_ALWAYS_VISIBLE"
 # The note when the consented real profile could not load (the route fell back). Popped before launch.
 _REAL_PROFILE_FALLBACK_SENTINEL = "_HERMES_BU_REAL_PROFILE_FALLBACK"
 # local=True whose real profile could not load: run on the local sidecar browser. Popped before launch.
@@ -402,12 +405,20 @@ def _export_real_profile_note(env: dict, key: str) -> None:
         env.setdefault(_REAL_PROFILE_FALLBACK_SENTINEL, note)
 
 
+def _fence_session(local_engine: str, always_visible: Optional[str]) -> dict:
+    """The record ``run_fenced`` judges a browser_exec call by: what kind of local browser it drove."""
+    kind = always_visible or ("lightpanda" if local_engine == "lightpanda" else None)
+    return {"features": {"local": True, **({kind: True} if kind else {})}}
+
+
 def _mark_local_browser(env: dict, session: dict, key: str) -> None:
     """Flags for a LOCAL session browser: it runs on the Bot Desktop display (lease fence), and unless a
     persistent profile / the real-profile browser is shared by every key, it is exclusive to this key (no
     own-tab preamble: nothing to share a tab with)."""
     features = session.get("features") or {}
     env[_BOT_DESKTOP_BROWSER_SENTINEL] = "lightpanda" if features.get("lightpanda") else "local"
+    if kind := next((kind for kind in ("real_profile", "sandbox") if features.get(kind)), None):
+        env[_ALWAYS_VISIBLE_SENTINEL] = kind
     if not session.get("shared_profile") and not features.get("real_profile"):
         env[_PRIVATE_BROWSER_SENTINEL] = "1"
     if session.get("bot_desktop"):  # recorded at launch: a screen that came up later moves no open browser onto it
@@ -564,6 +575,7 @@ def _resolve_real_profile_cdp(env: dict, force_local: bool, cache_key: str = "")
     if cdp and not err:
         _set_cdp_env(env, cdp)
         env[_BOT_DESKTOP_BROWSER_SENTINEL] = "local"  # the user's real Chromium, whatever browser.engine says
+        env[_ALWAYS_VISIBLE_SENTINEL] = "real_profile"
         if cache_key:  # a session record, so teardown and the janitor close this route's tabs
             rp_key = f"{cache_key}{REAL_PROFILE_SUFFIX}" if cloud else cache_key
             session_lifecycle.start_cleanup_thread()
@@ -1127,19 +1139,20 @@ def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
         env["BH_OWNER"] = hashlib.sha256(conversation.encode()).hexdigest()[:20]
 
 
-def _dispatch_pinned(task_id: Optional[str], session_cache_key: str, bot_desktop_browser: bool, dispatch):
+def _dispatch_pinned(task_id: Optional[str], session_cache_key: str, fence_session: Optional[dict], dispatch):
     """Run ``dispatch`` under a pin for the task AND its session-cache key: a 180 s run outlives the idle
     timeout, and the supervisor must not be reaped between the CLI finishing and ``_record_driven_tab``.
     Named sessions records live under their own key (``bu-named-<session>``), which ``owner_task_id`` cannot
-    map to the task, so that key is pinned as well."""
+    map to the task, so that key is pinned as well. ``fence_session`` is the record ``run_fenced`` judges a
+    local browser by; None runs unfenced."""
     pin_keys = tuple(dict.fromkeys((task_id or "default", session_cache_key)))
     with contextlib.ExitStack() as pin:
         for pin_key in pin_keys:
             pin.enter_context(session_lifecycle.pin_session_activity(pin_key))
-        if bot_desktop_browser:
+        if fence_session is not None:
             # health: allow PLC0415 -- only the Bot Desktop fenced route needs the session module here
             from browser.session import run_fenced
-            return run_fenced({"features": {"local": True}}, dispatch)
+            return run_fenced(fence_session, dispatch)
         return dispatch()
 
 
@@ -1186,6 +1199,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         env["BU_NAME"] = sidecar_daemon_name(session)
     _exec_route_is_sidecar[route_key] = local_sidecar
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
+    always_visible = env.pop(_ALWAYS_VISIBLE_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)
     _exec_local_engine.set(local_engine)  # only local browsers carry the sentinel
 
@@ -1268,7 +1282,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             harness_lease.release(lease)
 
     # The command and the driven-tab record live under one pin (task + session-cache key).
-    dispatched = _dispatch_pinned(task_id, session_cache_key, bot_desktop_browser, dispatch)
+    fence_session = _fence_session(local_engine, always_visible) if bot_desktop_browser else None
+    dispatched = _dispatch_pinned(task_id, session_cache_key, fence_session, dispatch)
     _reload_if_republished(env, generation)
     _own_harness_daemon(env)
     if "proc" not in dispatched:

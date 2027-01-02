@@ -152,7 +152,7 @@ def test_no_bridge_task_or_socket_outlives_the_bridge():
         try:
             await display._bridge(_Ws(1000), {"hermes_home": home, "viewer_id": "desk-1"})
             leftover = {t for t in asyncio.all_tasks()
-                        if not t.done() and t.get_coro().__qualname__.startswith("_bridge.")}
+                        if not t.done() and t.get_coro().__qualname__.startswith("_pump.")}
             await asyncio.wait_for(xvnc_saw_eof.wait(), 2)
             return leftover
         finally:

@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import os
 import threading
 from typing import Optional
 
 from bots.desktop import runtime
+
+logger = logging.getLogger(__name__)
 
 THUMB_MAX = (960, 600)
 _grab_lock = threading.Lock()
@@ -20,6 +23,22 @@ _grab_lock = threading.Lock()
 
 def thumbnail_data_url(max_size: tuple[int, int] = THUMB_MAX, quality: int = 72) -> Optional[str]:
     """``data:image/jpeg;base64,...`` of the running screen, or ``None`` when no screen is up."""
+    try:
+        screen = runtime.screen_provider()
+    except runtime.ScreenUnavailable as exc:
+        logger.warning("Bot Screen provider failed thumbnail(): %s", exc)
+        return None
+    if screen is not None:
+        # A plugin serves this profile's screen. No preview is a quiet None, and so is a broken provider:
+        # core's own screen is never shown in its place.
+        provider, profile_key = screen
+        try:
+            if provider.status(profile_key).get("running"):
+                return provider.thumbnail(max_size, quality)
+            return None
+        except Exception as exc:
+            logger.warning("Bot Screen provider '%s' failed thumbnail(): %s", provider.name, exc, exc_info=True)
+            return None
     env = runtime.published_env()
     display = env.get("DISPLAY")
     if not display:

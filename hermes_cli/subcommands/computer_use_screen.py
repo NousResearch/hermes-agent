@@ -16,7 +16,8 @@ def _screen_status(args) -> int:
         print(json.dumps({**st.as_dict(), "lease": lease.public_view(lease.get())}, indent=2, sort_keys=True))
         return 0 if st.running else 1
     if not st.supported:
-        print("Bot Desktop screens run on Linux gateway hosts only (this host keeps its real display).")
+        print(f"Bot Desktop [{st.profile}]: {st.blocker}" if st.blocker else
+              "Bot Desktop screens run on Linux gateway hosts only (this host keeps its real display).")
         return 1
     if not st.installed:
         print("Bot Desktop: packages missing → " + ", ".join(st.missing))
@@ -48,15 +49,20 @@ def _screen_start(args) -> int:
 
 
 def _screen_stop(args) -> int:
-    from bots.desktop import runtime
-    if runtime.is_supported_host():
-        # Same door as display.stop: a human mid-takeover is never yanked by a runbook or a stray
-        # `screen stop`; the decision is taken under the lease lock so a takeover cannot race it.
-        from bots.desktop import lease
-        if lease.release(unless_human=not bool(getattr(args, "force", False))).holder == lease.HUMAN:
+    from bots.desktop import lease, runtime
+    force = bool(getattr(args, "force", False))
+    try:
+        # Same door as display.stop, on every host and for every kind of screen: bind the profile first, so
+        # the lease judged is its screen's, then refuse while a human holds it.
+        runtime.screen_provider()
+        if lease.release(unless_human=not force).holder == lease.HUMAN:
             print("Bot Desktop: a human holds this screen; re-run with --force to take it down anyway.")
             return 1
-    print("Bot Desktop: stopped" if runtime.stop() else "Bot Desktop: was not running")
+        stopped = runtime.stop()
+    except Exception as exc:  # health: allow BLE001 -- CLI boundary: a provider may raise anything; the reason is printed and the command exits 1
+        print(f"Bot Desktop: {exc}")
+        return 1
+    print("Bot Desktop: stopped" if stopped else "Bot Desktop: was not running")
     return 0
 
 
@@ -123,6 +129,9 @@ def build_screen_parser(computer_use_sub, add_json_flag) -> None:
     def _cmd(args):
         handler = SCREEN_ACTIONS.get(str(getattr(args, "computer_use_screen_action", None) or ""))
         if handler is not None:
+            # A plugin may serve this profile's screen, and nothing else in this process loads plugins.
+            from hermes_cli.plugins import discover_plugins
+            discover_plugins()
             return handler(args)
         screen.print_help()
     screen.set_defaults(screen_func=_cmd)

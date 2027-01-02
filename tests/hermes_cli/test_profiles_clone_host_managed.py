@@ -69,6 +69,19 @@ def test_clone_all_leaves_excluded_root_junctions_behind(profile_env):
     assert (clone / "skills" / "foo").resolve() == (external / "skill-foo").resolve()
 
 
+def test_clone_all_does_not_join_the_sources_bot_screen(profile_env):
+    """The screen binding is the source's runtime identity: copied, the clone would share its takeover."""
+    from bots.desktop import lease
+    (profile_env / ".hermes" / "config.yaml").write_text("model: test", encoding="utf-8")
+    source = create_profile("work", no_alias=True)
+    lease.bind_screen("fake", None, profile_key=str(source))
+
+    clone = create_profile("coder", clone_from="work", clone_all=True, no_alias=True)
+
+    assert lease.binding(str(source)) is not None
+    assert lease.binding(str(clone)) is None
+
+
 def test_clone_all_from_a_named_profile_keeps_its_portal_recovery_dir(profile_env):
     """Only the Hermes root's portal-recovery/ is the host's; in a named profile it is user data."""
     (profile_env / ".hermes" / "config.yaml").write_text("model: test", encoding="utf-8")

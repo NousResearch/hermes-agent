@@ -64,6 +64,28 @@ def wire_usage_windows(snapshot: Any) -> list[dict[str, Any]]:
     return rows
 
 
+# Free-text `usage.details` rows are display lines a plugin/provider sends (e.g. "AI Gateway credits:
+# $4.60"). Bounded so a provider payload can never bloat the catalog: each line and the list.
+WIRE_DETAIL_MAX_CHARS = 200
+WIRE_DETAIL_MAX_ROWS = 10
+
+
+def wire_usage_details(snapshot: Any) -> list[str]:
+    """*snapshot*'s ``details`` as ``usage.details`` wire rows: trimmed non-empty strings, de-duplicated
+    in order, each capped at :data:`WIRE_DETAIL_MAX_CHARS` chars and the list at
+    :data:`WIRE_DETAIL_MAX_ROWS`. Non-strings are dropped, never coerced."""
+    rows: list[str] = []
+    for detail in (getattr(snapshot, "details", None) or ()) if snapshot else ():
+        if not isinstance(detail, str):
+            continue
+        text = detail.strip()[:WIRE_DETAIL_MAX_CHARS].strip()
+        if text and text not in rows:
+            rows.append(text)
+        if len(rows) >= WIRE_DETAIL_MAX_ROWS:
+            break
+    return rows
+
+
 def wire_last_known(last_known: Any) -> Optional[dict[str, Any]]:
     """``usage.last_known`` for an ``account_usage_cache.LastKnownUsage``: its windows whose reset
     has not passed, when it was read, why the refresh after it failed, when it may retry and when
@@ -101,7 +123,9 @@ def persistent_background_usage(policy: dict[str, Any], snapshot: Any, *, fresh:
         return {**usage, "unavailable": True} if policy.get("show_unavailable") else None
     if not (windows and fresh):
         return None
-    return {**usage, "windows": windows, "model_shares": wire_model_shares(snapshot)}
+    details = wire_usage_details(snapshot)
+    return {**usage, "windows": windows, "model_shares": wire_model_shares(snapshot),
+            **({"details": details} if details else {})}
 
 
 def on_demand_usage_providers() -> dict[str, str]:
@@ -164,8 +188,11 @@ def on_demand_usage_payload(*, skip: Callable[[str], bool] = lambda _slug: False
         snapshot = fetch_account_usage(slug)
         usage: dict[str, Any] = {"on_demand": True, **usage_display_config(policy), "unavailable": True}
         windows = wire_usage_windows(snapshot) if snapshot and snapshot.available else []
-        if windows:
+        details = wire_usage_details(snapshot) if snapshot and snapshot.available else []
+        if windows or details:
             usage.update(unavailable=False, windows=windows, model_shares=wire_model_shares(snapshot))
+            if details:
+                usage["details"] = details
         providers.append({"slug": slug, "name": name, "models": [], "usage": usage})
     return {"providers": providers}
 

@@ -963,7 +963,7 @@ def fetch_account_usage(
             # Rate-limited, not credential-less: record the deadline so the background
             # refresh does not re-poll before it (each 429 would restart the penalty),
             # and report it honestly instead of "no credential is configured". The last
-            # good snapshot stays cached — a windowless snapshot is never stored.
+            # good snapshot stays cached — an unavailable or empty snapshot is never stored.
             from agent.account_usage_cache import note_rate_limited
 
             if not opaque:

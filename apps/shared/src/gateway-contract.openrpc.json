@@ -40527,6 +40527,21 @@
             "title": "Windows",
             "type": "array"
           },
+          "details": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Details"
+          },
           "accounts": {
             "anyOf": [
               {

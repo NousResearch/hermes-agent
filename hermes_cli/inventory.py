@@ -364,7 +364,7 @@ def _apply_limits(rows: list[dict]) -> None:
 def _session_usage(row: dict, route: SessionUsageRoute, requests: list[dict]) -> None:
     """Never fall back to a profile login when the session's route is missing or unsupported."""
     from agent.account_usage_cache import _token_identity, cached_account_usage, last_known_account_usage, snapshot_is_stale
-    from hermes_cli.model_picker_usage import wire_last_known, wire_usage_windows
+    from hermes_cli.model_picker_usage import wire_last_known, wire_usage_details, wire_usage_windows
 
     if not route.proven():
         row.pop("usage", None)
@@ -382,7 +382,8 @@ def _session_usage(row: dict, route: SessionUsageRoute, requests: list[dict]) ->
     if known:
         row["usage"] = {"windows": [], "last_known": known}
     elif snapshot and not snapshot_is_stale(snapshot):
-        row["usage"] = {"windows": wire_usage_windows(snapshot)}
+        details = wire_usage_details(snapshot)
+        row["usage"] = {"windows": wire_usage_windows(snapshot), **({"details": details} if details else {})}
     else:
         row["usage_pending"] = True
 
@@ -421,7 +422,8 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
     )
     from hermes_cli.auth import read_credential_pool
     from hermes_cli.model_picker_usage import (
-        persistent_background_usage, usage_display_config, wire_last_known, wire_usage_windows as _wire_windows,
+        persistent_background_usage, usage_display_config, wire_last_known,
+        wire_usage_details as _wire_details, wire_usage_windows as _wire_windows,
     )
 
     def _account_resets_at(snapshot, live_cooldown_until: float | None) -> str | None:
@@ -494,10 +496,11 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
                 row["usage"] = {"windows": [], "last_known": last_known}
                 continue
             windows = _wire_windows(snapshot)
+            details = _wire_details(snapshot)
             if snapshot is None or snapshot_is_stale(snapshot):
                 row["usage_pending"] = True
-            elif windows:
-                row["usage"] = {"windows": windows}
+            elif windows or details:
+                row["usage"] = {"windows": windows, **({"details": details} if details else {})}
             continue
         # Only the per-entry workers know which account they read. A second provider-wide
         # fetch would duplicate the selected account and bypass its own cooldown.

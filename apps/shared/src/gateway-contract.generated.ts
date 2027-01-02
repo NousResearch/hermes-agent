@@ -1004,6 +1004,7 @@ export interface ProviderLimit {
 /** ``hermes_cli/inventory.py::_apply_usage`` — the provider's subscription usage, from cache. Multi-entry credential pools carry ``accounts`` (one row per account; the legacy ``windows`` stays EMPTY there — a provider-wide percentage across different logins would be fabricated). Single-account providers keep the legacy ``windows`` gauge. */
 export interface ProviderUsage {
   windows?: ProviderUsageWindow[]
+  details?: string[] | null
   accounts?: ProviderUsageAccount[] | null
   last_known?: ProviderUsageLastKnown | null
   on_demand?: boolean | null

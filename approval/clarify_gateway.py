@@ -13,6 +13,8 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional
 
+from approval.clarify_scope import ClarifyWaitScope, _wait_scope, check_wait_scope, owner_abandoned
+
 logger = logging.getLogger(__name__)
 
 
@@ -35,6 +37,7 @@ class _ClarifyEntry:
     wait_window: Optional[tuple[float, Optional[float]]] = None
     timeout: Optional[float] = None  # the running wait's seconds (None: unlimited, or not waiting yet)
     renewed_at: Optional[float] = None  # monotonic time a card for it was last touched (``renew``)
+    owner: Optional[ClarifyWaitScope] = None
 
 
 _lock = threading.RLock()
@@ -52,6 +55,48 @@ SKIPPED = "\x00skipped"
 CANCELLED = "\x00cancelled"
 
 
+def _remove_entry(entry):
+    if _entries.get(entry.clarify_id) is not entry:
+        return
+    _entries.pop(entry.clarify_id, None)
+    ids = _session_index.get(entry.session_key) or []
+    if entry.clarify_id in ids:
+        ids.remove(entry.clarify_id)
+        if not ids:
+            _session_index.pop(entry.session_key, None)
+
+
+def run_if_pending(clarify_id: str, callback):
+    """Atomically admit a short, nonblocking delivery action for this prompt only.
+
+    The action may enqueue a send, never wait for it. Cancellation, resolution and
+    admission share the lock; late gateway callbacks do not rely on ContextVars.
+    """
+    with _lock:
+        entry = get_pending(clarify_id)
+        if entry is None or owner_abandoned(entry):
+            return None
+        return callback()
+
+
+def answer_waiting(clarify_id: str) -> bool:
+    """True when ``clarify_id`` was answered and its waiter has not collected the answer yet."""
+    with _lock:
+        entry = _entries.get(clarify_id)
+        return entry is not None and entry.event.is_set() and entry.response != CANCELLED
+
+
+def cancel_prompt(clarify_id: str) -> bool:
+    """Release one undeliverable prompt, without affecting its session's other calls."""
+    def cancel():
+        entry = _entries[clarify_id]  # admitted as pending under the lock by run_if_pending
+        entry.response = CANCELLED
+        _remove_entry(entry)
+        entry.event.set()
+        return True
+    return bool(run_if_pending(clarify_id, cancel))
+
+
 def register(clarify_id: str, session_key: str, question: str, choices: Optional[list[str]],
              multi_select: bool = False, authority: Optional[dict] = None) -> _ClarifyEntry:
     """Register a pending clarify request; caller then blocks on ``wait_for_response``.
@@ -63,6 +108,8 @@ def register(clarify_id: str, session_key: str, question: str, choices: Optional
     entry = _ClarifyEntry(clarify_id, session_key, question, list(choices) if choices else None,
                           bool(multi_select) and bool(choices), awaiting_text=not bool(choices), authority=authority)
     with _lock:
+        check_wait_scope()
+        entry.owner = _wait_scope.get()
         _entries[clarify_id] = entry
         _session_index.setdefault(session_key, []).append(clarify_id)
     return entry
@@ -73,6 +120,9 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
     timeout/unknown id. Polls in 1s slices so the inactivity heartbeat keeps firing (a
     single long ``Event.wait`` would let the gateway watchdog kill a live prompt)."""
     with _lock:
+        scope = _wait_scope.get()
+        if scope is not None and scope.cancelled:
+            return CANCELLED
         entry = _entries.get(clarify_id)
     if entry is None:
         return None
@@ -105,13 +155,12 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
         if touch_activity_if_due is not None:
             touch_activity_if_due(activity_state, "waiting for user clarify response")
     with _lock:
-        _entries.pop(clarify_id, None)  # regardless of outcome
+        _remove_entry(entry)  # regardless of outcome
         entry.event.set()  # Timeout also retires shared projections of this waiter.
-        ids = _session_index.get(entry.session_key) or []
-        if clarify_id in ids:
-            ids.remove(clarify_id)
-            if not ids:
-                _session_index.pop(entry.session_key, None)
+        if owner_abandoned(entry):
+            # Let the platform callback retire its card / disarm delivery watchers.
+            # clarify_tool checks the scope again before returning to plugin code.
+            return CANCELLED
     return entry.response
 
 

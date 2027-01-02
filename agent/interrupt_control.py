@@ -494,13 +494,12 @@ def _ic_signal_tool_workers(agent, active: bool, **kw) -> None:
     tracker_lock = getattr(agent, "_tool_worker_threads_lock", None)
     if tracker is None or tracker_lock is None:
         return
-    with tracker_lock:
-        worker_tids = list(tracker)
-    for tid in worker_tids:
-        try:
-            _set_interrupt(active, tid, **kw)
-        except Exception:
-            pass
+    with tracker_lock:  # a worker leaves under this lock, then clears its bit: none may be set after that
+        for tid in tracker:
+            try:
+                _set_interrupt(active, tid, **kw)
+            except Exception:
+                pass
 
 
 def _reset_interrupt_flags(agent, *, preserve_redirect: bool) -> None:

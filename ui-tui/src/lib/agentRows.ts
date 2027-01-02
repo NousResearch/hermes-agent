@@ -3,6 +3,8 @@ import type { AsyncDelegationRecord } from '@hermes/shared/gateway-types'
 import { t } from '../i18n/runtime.js'
 import type { SubagentProgress } from '../types.js'
 
+import { compactPreview } from './text.js'
+
 // Pure merge + layout logic for the docked agents panel. Kept ink-free so it is
 // unit testable on its own; agentsPanel.tsx owns only the presentation.
 
@@ -18,7 +20,26 @@ export interface AgentRow {
   key: string
   name: string
   resultReady: boolean
+  /** `claude-haiku-5-5 · low` — what a live subagent runs on; '' when the event named no model. */
+  route: string
   status: string
+}
+
+/** Compact `model · effort` label for a live subagent (vendor prefix dropped). The provider is left to
+ * the `/agents` detail pane — the dock row has no room for it. */
+export const agentRouteLabel = (item: Pick<SubagentProgress, 'model' | 'reasoningEffort'>): string =>
+  item.model ? [item.model.split('/').pop(), item.reasoningEffort].filter(Boolean).join(' · ') : ''
+
+/** `route` in the columns left beside a task name that gets `budget`: clipped, or '' when too little is left to
+ * read. The route label always gives way before the task name does. */
+export const fitRoute = (route: string, goal: string, budget: number): string => {
+  const room = budget - goal.length - 3
+
+  if (route.length <= room) {
+    return route
+  }
+
+  return route && room >= 12 ? compactPreview(route, room) : ''
 }
 
 export interface AgentRows {
@@ -128,6 +149,7 @@ export const buildAgentRows = (
       key: `live:${s.id}`,
       name: '',
       resultReady: false,
+      route: agentRouteLabel(s),
       status: s.status
     }
 
@@ -156,6 +178,7 @@ export const buildAgentRows = (
       key: `async:${d.delegation_id}`,
       name: d.role ?? t('libText.agentRows.agent'),
       resultReady,
+      route: '',
       status
     }
 

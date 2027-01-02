@@ -43,6 +43,8 @@ class Tiers(DelegationProvider):
 
     def task_parameters(self, config):
         tiers = self.settings(config).get("tiers") or []  # delegation.backends.tiers.tiers
+        if not tiers:
+            return {}
         return {"tier": {
             "type": "string",
             "enum": [t["name"] for t in tiers],
@@ -55,7 +57,8 @@ class Tiers(DelegationProvider):
     def route_task(self, task, config):
         for t in self.settings(config).get("tiers") or []:
             if t["name"] == task.get("tier"):
-                return {"provider": t["provider"], "model": t["model"], "label": t["name"]}
+                route = {k: v for k, v in t.items() if k not in ("name", "description")}
+                return {**route, "label": t["name"]}
         if task.get("tier"):
             raise DelegationRouteError(f"Unknown tier {task['tier']!r}.")
         return dict(config)                 # no tier: the default route
@@ -79,12 +82,22 @@ delegation:
   backends:
     tiers:                                  # == the backend name
       tiers:
-        - {name: quick, description: Lookups and summaries., provider: openrouter, model: google/gemini-3-flash-preview}
+        - {name: quick, description: Lookups and summaries., provider: openrouter, model: google/gemini-3-flash-preview, reasoning_effort: low}
+        - {name: deep, description: Reviews and design., provider: anthropic, model: claude-sonnet-4-6, reasoning_effort: high}
 ```
 
 ```bash
 hermes plugins enable delegation-tiers
 ```
+
+### Per-task model choice
+
+Core `delegate_task` has no per-task `model`, `provider` or `reasoning_effort`. A backend like the one
+above is how you opt into choosing them per subagent: each entry is a route you declare, the schema gets
+only the entry names, and a task outside that list is refused while its siblings run. Which routes
+exist, and when the agent should pick one (say so in `description()`, or enforce it in `route_task`), is
+the backend's decision. Without `delegation.backend` set to it, `delegate_task` is unchanged. For a
+packaged version with a settings editor, see the `advanced-delegation` catalog plugin (`model_map`).
 
 ## The interface
 

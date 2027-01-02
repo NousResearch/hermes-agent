@@ -251,6 +251,524 @@ class TestOwnershipIsolation(RemoteKernelBase):
         self.assertEqual(remaining_owner, "owner-b")
 
 
+class TestConcurrentCellsSerialize(RemoteKernelBase):
+    """Cells on one remote kernel must serialize exactly like the local path
+    (SessionKernel.lock): concurrent execute_code calls in one turn attach to
+    the same kernel, and without a per-kernel lock they race cell_seq minting
+    (same cell_req_NNNNNN.json, one request clobbered, both pollers on one
+    cell_res file -> loser times out and the kernel is killed) and let one
+    cell's `rm -f req_* res_*` cleanup delete a sibling's in-flight tool RPC."""
+
+    def _kernel_dir_of(self, command):
+        import re
+        match = re.search(r"hermes_rkernel_\w+", command)
+        return match.group(0) if match else None
+
+    def _spy_cell_ships(self, dispatched):
+        """Record every path the kernel module writes through _remote_write."""
+        def ship_spy(_env, path, _content, *args, **kwargs):
+            dispatched.append(path)
+        self._kernel_ship.stop()
+        self._kernel_ship = patch(
+            "tools.code_kernel_remote._remote_write", side_effect=ship_spy,
+        )
+        self._kernel_ship.start()
+
+    def _signal_lock_waits(self, waited):
+        """Wrap the live kernel's cell lock so a waiter signals before blocking.
+        Lets a test know deterministically that the second call reached the
+        lock instead of guessing with a delay."""
+        kernel = next(iter(_REMOTE_KERNELS.values()))
+
+        class _SignalingLock:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def acquire(self, *args, **kwargs):
+                waited.set()
+                return self._inner.acquire(*args, **kwargs)
+
+            def release(self):
+                return self._inner.release()
+
+        kernel.lock = _SignalingLock(kernel.lock)
+        return kernel
+
+    def _await_poll(self, env, needle="cell_res_"):
+        """Spin until the env sees a cell_res poll command; fail rather than
+        hang the suite if a regression stops the first cell from polling."""
+        deadline = time.monotonic() + 10
+        while not any(needle in c for c in env.commands):
+            self.assertLess(time.monotonic(), deadline, "first cell never polled")
+            time.sleep(0.005)
+
+    def test_second_cell_waits_for_first_to_settle(self):
+        import threading
+
+        gate = threading.Event()
+        dispatched = []  # cell seqs whose request ship started
+        finished = []
+
+        def cat_handler(command):
+            # Cell 1's poll stalls until released; cell 2 returns at once.
+            if "cell_res_000001" in command:
+                gate.wait(10)
+            return {"output": json.dumps(_cell()), "returncode": 0}
+
+        env = ScriptedEnv([
+            ("nohup", lambda c: {"output": "PID:4242\n", "returncode": 0}),
+            ("kill -0", lambda c: {"output": "ALIVE\n", "returncode": 0}),
+            ("cat ", cat_handler),
+        ])
+
+        self._spy_cell_ships(dispatched)
+
+        t1 = threading.Thread(target=lambda: finished.append(_run(env)))
+        t1.start()
+        # Wait until cell 1 is mid-flight: its res_000001 poll is parked on the gate.
+        self._await_poll(env)
+        second_waiting = threading.Event()
+        self._signal_lock_waits(second_waiting)
+        t2 = threading.Thread(target=lambda: finished.append(_run(env)))
+        t2.start()
+        # Serialization: while cell 1 is still blocked, cell 2 must wait on the
+        # kernel lock and not ship its request file (or finish) yet.
+        self.assertTrue(second_waiting.wait(10), "second cell never waited on the kernel lock")
+        self.assertTrue(t2.is_alive(), "second cell ran concurrently with the first")
+        self.assertEqual(
+            len([p for p in dispatched if "cell_req_" in p]), 1,
+            "queued cell shipped its request while the first was still running")
+        gate.set()
+        t1.join(10)
+        t2.join(10)
+        self.assertFalse(t1.is_alive() or t2.is_alive())
+        # BOTH cells ran on the kernel, with DISTINCT request seqs — a queued
+        # cell that wrongly fell open would ship nothing and pass a mere
+        # distinctness check.
+        self.assertEqual(len(finished), 2)
+        for result in finished:
+            self.assertEqual(result["status"], "success", result)
+        reqs = [p for p in dispatched if "cell_req_" in p]
+        self.assertEqual(len(reqs), 2)
+        self.assertEqual(len(set(reqs)), 2)
+
+    def test_concurrent_first_calls_spawn_one_kernel(self):
+        """Two calls racing on a cold key must share ONE spawned runner.
+
+        The per-key acquisition lock closes the check-then-spawn gap in
+        _acquire_remote_kernel: previously both calls saw no registry entry and
+        both spawned, and the second registration overwrote the first, leaving
+        the first runner alive but unreachable (and unkillable by its owner)."""
+        import threading
+        from tools import code_kernel_remote
+
+        spawn_started, release_spawn = threading.Event(), threading.Event()
+        second_queued = threading.Event()
+        finished = []
+
+        real_acquire_lock = code_kernel_remote._acquire_lock
+        acquisitions = []
+
+        def spy_acquire_lock(key):
+            lock = real_acquire_lock(key)
+            acquisitions.append(threading.get_ident())
+            if len(acquisitions) == 2:
+                second_queued.set()
+            return lock
+
+        def spawn_handler(command):
+            spawn_started.set()
+            release_spawn.wait(10)
+            return {"output": "PID:4242\n", "returncode": 0}
+
+        env = ScriptedEnv([
+            ("nohup", spawn_handler),
+            ("kill -0", lambda c: {"output": "ALIVE\n", "returncode": 0}),
+            ("cat ", lambda c: {"output": json.dumps(_cell()), "returncode": 0}),
+        ])
+
+        with patch("tools.code_kernel_remote._acquire_lock", side_effect=spy_acquire_lock):
+            t1 = threading.Thread(target=lambda: finished.append(_run(env)))
+            t1.start()
+            self.assertTrue(spawn_started.wait(10), "first call never started spawning")
+            t2 = threading.Thread(target=lambda: finished.append(_run(env)))
+            t2.start()
+            self.assertTrue(second_queued.wait(10), "second call never reached acquisition")
+            release_spawn.set()
+            t1.join(10)
+            t2.join(10)
+        self.assertFalse(t1.is_alive() or t2.is_alive())
+        self.assertEqual(sum(1 for c in env.commands if "nohup" in c), 1,
+                         "two cold calls spawned two remote runners")
+        self.assertEqual(len(_REMOTE_KERNELS), 1, "two cold calls registered two kernels")
+        self.assertEqual([r["status"] for r in finished], ["success", "success"])
+        self.assertEqual(sorted(r["kernel"]["reused"] for r in finished), [False, True])
+
+    def test_cell_queued_on_discarded_kernel_respawns(self):
+        """A cell that queued behind one which timed out must not run on the
+        discarded (killed) kernel and must not silently degrade to stateless
+        per-call either — it re-acquires, respawns a fresh kernel, and runs
+        there (the "next call starts a fresh kernel" note made true early)."""
+        import threading
+
+        dispatched = []
+        dirs = []  # kernel dirs in first-seen order; dir 0 is the kernel under test
+
+        def cat_handler(command):
+            d = self._kernel_dir_of(command)
+            if d and d not in dirs:
+                dirs.append(d)
+            # Kernel 1's cell never gets a result (times out and kills it); a
+            # respawned kernel's res answers instantly.
+            if dirs and d == dirs[0]:
+                return {"output": "", "returncode": 0}
+            return {"output": json.dumps(_cell()), "returncode": 0}
+
+        env = ScriptedEnv([
+            ("nohup", lambda c: {"output": "PID:4242\n", "returncode": 0}),
+            ("kill -0", lambda c: {"output": "ALIVE\n", "returncode": 0}),
+            ("cat ", cat_handler),
+        ])
+
+        self._spy_cell_ships(dispatched)
+
+        done = {}
+        t1 = threading.Thread(
+            target=lambda: done.__setitem__(1, _run(env, timeout=2)))
+        t1.start()
+        self._await_poll(env)
+        t2 = threading.Thread(
+            target=lambda: done.__setitem__(2, _run(env)))
+        t2.start()
+        t1.join(15)
+        t2.join(15)
+        self.assertFalse(t1.is_alive() or t2.is_alive())
+        self.assertEqual(done[1]["status"], "timeout", done[1])
+        # The queued cell saw the dead registry entry, respawned, and ran on a
+        # FRESH kernel — not the dead dir, not a stateless per-call run.
+        self.assertEqual(done[2]["status"], "success", done[2])
+        self.assertFalse(done[2]["kernel"]["reused"])
+        self.assertEqual(sum(1 for c in env.commands if "nohup" in c), 2)
+        reqs = [p for p in dispatched if "cell_req_" in p]
+        self.assertEqual(len(reqs), 2)
+        self.assertNotEqual(
+            self._kernel_dir_of(reqs[0]), self._kernel_dir_of(reqs[1]),
+            "queued cell must not ship a request to a discarded kernel")
+
+    def test_queued_cell_on_remote_dead_kernel_respawns(self):
+        """A kernel that dies remote-side while still registered (OOM,
+        container restart, runner self-exit) passes the registry-membership
+        check — the post-lock liveness re-probe must catch it, pop the corpse,
+        and respawn rather than burn the full cell timeout on a dead dir."""
+        import threading
+
+        gate = threading.Event()
+        dispatched, dirs = [], []
+        dead = {"v": False}
+        pids = iter(("4242", "5555"))
+
+        def cat_handler(command):
+            d = self._kernel_dir_of(command)
+            if d and d not in dirs:
+                dirs.append(d)
+            if dirs and d == dirs[0]:
+                gate.wait(10)
+            return {"output": json.dumps(_cell()), "returncode": 0}
+
+        def liveness(command):
+            if "4242" in command and dead["v"]:
+                return {"output": "", "returncode": 1}
+            return {"output": "ALIVE\n", "returncode": 0}
+
+        env = ScriptedEnv([
+            ("nohup", lambda c: {"output": f"PID:{next(pids)}\n", "returncode": 0}),
+            ("kill -0", liveness),
+            ("cat ", cat_handler),
+        ])
+
+        self._spy_cell_ships(dispatched)
+
+        done = {}
+        t1 = threading.Thread(target=lambda: done.__setitem__(1, _run(env)))
+        t1.start()
+        self._await_poll(env)
+        kernel1 = next(iter(_REMOTE_KERNELS.values()))
+        t2 = threading.Thread(target=lambda: done.__setitem__(2, _run(env)))
+        t2.start()
+        # Wait until t2 is attached and queued on kernel.lock, then mark the
+        # runner dead remote-side and let cell 1 finish.
+        deadline = time.monotonic() + 10
+        while kernel1.attached < 2:
+            self.assertLess(time.monotonic(), deadline, "second cell never queued")
+            time.sleep(0.005)
+        dead["v"] = True
+        gate.set()
+        t1.join(15)
+        t2.join(15)
+        self.assertFalse(t1.is_alive() or t2.is_alive())
+        self.assertEqual(done[1]["status"], "success", done[1])
+        # The queued cell re-probed, found the corpse, popped it, and respawned.
+        self.assertEqual(done[2]["status"], "success", done[2])
+        self.assertFalse(done[2]["kernel"]["reused"])
+        self.assertEqual(sum(1 for c in env.commands if "nohup" in c), 2)
+        reqs = [p for p in dispatched if "cell_req_" in p]
+        self.assertEqual(len(reqs), 2)
+        self.assertNotEqual(
+            self._kernel_dir_of(reqs[0]), self._kernel_dir_of(reqs[1]))
+        # The dead kernel's dir was cleaned up by the last attached cell out.
+        self.assertTrue(
+            any("rm -rf" in c and dirs[0] in c for c in env.commands))
+
+    def test_reset_during_running_cell_defers_teardown(self):
+        """A concurrent reset must not kill a kernel under a running cell: the
+        entry is popped (so the reset spawns fresh) but teardown defers to the
+        last attached cell out — the local-kernel rule (hermes-agent#101861),
+        missing remotely until now."""
+        import threading
+
+        gate = threading.Event()
+        dirs = []
+
+        def cat_handler(command):
+            d = self._kernel_dir_of(command)
+            if d and d not in dirs:
+                dirs.append(d)
+            if dirs and d == dirs[0] and "cell_res_" in command:
+                gate.wait(10)
+            return {"output": json.dumps(_cell()), "returncode": 0}
+
+        env = ScriptedEnv([
+            ("nohup", lambda c: {"output": "PID:4242\n", "returncode": 0}),
+            ("kill -0", lambda c: {"output": "ALIVE\n", "returncode": 0}),
+            ("cat ", cat_handler),
+        ])
+
+        done = {}
+        t1 = threading.Thread(target=lambda: done.__setitem__(1, _run(env)))
+        t1.start()
+        self._await_poll(env)
+
+        # reset=True pops the live kernel and runs on a fresh one, but must not
+        # kill the old dir while cell 1 still polls it.
+        result = _run(env, reset=True)
+        self.assertEqual(result["status"], "success", result)
+        self.assertTrue(result["kernel"].get("state_reset"))
+        self.assertFalse(
+            any("rm -rf" in c and dirs[0] in c for c in env.commands),
+            "reset killed the kernel dir under a running cell")
+        self.assertFalse(
+            any("pkill -TERM -P" in c for c in env.commands),
+            "reset killed the runner under a running cell")
+
+        gate.set()
+        t1.join(10)
+        self.assertFalse(t1.is_alive())
+        self.assertEqual(done[1]["status"], "success", done[1])
+        # The last attached cell out owns the teardown: dir 1 is removed now.
+        self.assertTrue(
+            any("rm -rf" in c and dirs[0] in c for c in env.commands),
+            "orphaned kernel was never torn down")
+
+    def test_queue_wait_beyond_own_timeout_returns_timeout_and_keeps_kernel(self):
+        """A queued cell waits on kernel.lock only up to its own cell budget; past
+        that it gets an explicit timeout result and the busy kernel is kept (not
+        killed, not discarded) so its state survives for the next call."""
+        env = ScriptedEnv(_spawn_ok_handlers(
+            [_cell(stdout="one\n"), _cell(stdout="two\n", execution_count=2)]))
+        self.assertEqual(_run(env)["status"], "success")
+        kernel = next(iter(_REMOTE_KERNELS.values()))
+        kernel.lock.acquire()
+        try:
+            started = time.monotonic()
+            result = _run(env, timeout=1)
+            self.assertLess(time.monotonic() - started, 5)
+        finally:
+            kernel.lock.release()
+        self.assertIsNotNone(result)
+        self.assertEqual(result["status"], "timeout", result)
+        self.assertTrue(result.get("queue_timeout"))
+        self.assertNotIn("state_lost", result["kernel"])
+        # The busy kernel was kept: still registered, never killed.
+        self.assertTrue(any(k is kernel for k in _REMOTE_KERNELS.values()))
+        self.assertFalse(any("pkill -TERM -P" in c or "rm -rf" in c for c in env.commands))
+        # And the next call still runs on it, with its state intact.
+        after = _run(env)
+        self.assertEqual(after["status"], "success", after)
+        self.assertTrue(after["kernel"]["reused"])
+        self.assertEqual(sum(1 for c in env.commands if "nohup" in c), 1)
+
+    def test_queue_timeout_through_execute_remote_keeps_kernel_state_e2e(self):
+        """One layer above the fail-open test: hold A mid-poll, let B exhaust its
+        budget via _execute_remote. B must get an explicit timeout (never a
+        per-call launch alongside A), and A's state must still be available to C."""
+        import threading
+        from tools.code_execution_tool import _execute_remote
+
+        gate = threading.Event()
+        dispatched, results = [], {}
+
+        def cat_handler(command):
+            if "cell_res_" not in command:
+                return {"output": "", "returncode": 0}
+            if "cell_res_000001" in command:
+                gate.wait(10)
+                return {"output": json.dumps(_cell(stdout="a-state\n")), "returncode": 0}
+            return {"output": json.dumps(_cell(stdout="c-sees-a\n", execution_count=2)),
+                    "returncode": 0}
+
+        env = ScriptedEnv([
+            ("command -v python3", lambda c: {"output": "OK\n", "returncode": 0}),
+            ("nohup", lambda c: {"output": "PID:4242\n", "returncode": 0}),
+            ("kill -0", lambda c: {"output": "ALIVE\n", "returncode": 0}),
+            ("cat ", cat_handler),
+        ])
+        self._spy_cell_ships(dispatched)
+        cfg = {"timeout": 30, "max_tool_calls": 5}
+
+        with patch("tools.code_execution_tool._load_config", side_effect=lambda: dict(cfg)), \
+             patch("tools.code_execution_tool._get_or_create_env",
+                   return_value=(env, "ssh")):
+            t1 = threading.Thread(
+                target=lambda: results.__setitem__(
+                    "A", _execute_remote("a = 1", "t1", ["read_file"])))
+            t1.start()
+            # A is mid-poll and holds the kernel's cell lock.
+            self._await_poll(env)
+
+            # B has the same 1s budget as any caller, but A holds the kernel.
+            cfg["timeout"] = 1
+            b_result = json.loads(_execute_remote("b = 1", "t1", ["read_file"]))
+
+            # No per-call fallback ran alongside A: no per-call sandbox, no script ship.
+            self.assertFalse(
+                any("hermes_exec_" in c or "script.py" in c for c in env.commands),
+                "B fell open to the per-call path while A held the kernel")
+            self.assertEqual(
+                len([p for p in dispatched if "cell_req_" in p]), 1,
+                "B shipped a cell request while A held the kernel")
+
+            gate.set()
+            t1.join(10)
+            self.assertFalse(t1.is_alive())
+
+            cfg["timeout"] = 30
+            c_result = json.loads(_execute_remote("c = 1", "t1", ["read_file"]))
+
+        self.assertEqual(b_result["status"], "timeout", b_result)
+        self.assertIn("kept", b_result["error"])
+        a_result = json.loads(results["A"])
+        self.assertEqual(a_result["status"], "success", a_result)
+        self.assertIn("a-state", a_result["output"])
+        # C ran on A's kernel (same dir, reused, second execution) — A's state survived B.
+        self.assertEqual(c_result["status"], "success", c_result)
+        self.assertTrue(c_result["kernel"]["reused"])
+        self.assertEqual(c_result["kernel"]["execution_count"], 2)
+        reqs = [p for p in dispatched if "cell_req_" in p]
+        self.assertEqual(len(reqs), 2)
+        self.assertEqual(self._kernel_dir_of(reqs[0]), self._kernel_dir_of(reqs[1]))
+        self.assertEqual(sum(1 for c in env.commands if "nohup" in c), 1)
+
+    def test_queue_wait_spends_the_cell_budget(self):
+        """The queue wait and the cell share one deadline: a cell that gets the
+        kernel near its deadline is not handed a fresh full timeout."""
+        env = ScriptedEnv(_spawn_ok_handlers([_cell()]))
+        self.assertEqual(_run(env)["status"], "success")
+        kernel = next(iter(_REMOTE_KERNELS.values()))
+        # Deterministic clock: the lock wait consumes half the budget, then every
+        # poll-sleep advances the clock. A bug that restarted the deadline after the
+        # wait would spend the full budget again (8 sleeps instead of 4).
+        clock = type("_Clock", (), {})()
+
+        class _HalfBudgetLock:
+            def __init__(self, clock):
+                self._clock, self.waited, self.held = clock, None, False
+
+            def acquire(self, timeout=None):
+                self.waited = timeout
+                self._clock.now += timeout / 2
+                self.held = True
+                return True
+
+            def release(self):
+                self.held = False
+
+        clock.now = 100.0
+        clock.sleeps = []
+
+        def monotonic():
+            return clock.now
+
+        def sleep(seconds):
+            clock.sleeps.append(seconds)
+            clock.now += seconds
+
+        kernel.lock = _HalfBudgetLock(clock)
+        fake_time = type("_Time", (), {
+            "monotonic": staticmethod(monotonic), "sleep": staticmethod(sleep),
+        })()
+        with patch("tools.code_kernel_remote.time", fake_time):
+            result = _run(env, timeout=4)
+        self.assertEqual(kernel.lock.waited, 4)
+        self.assertEqual(result["status"], "timeout", result)
+        # The cell got only the 2s left after queueing, not another full 4s.
+        self.assertAlmostEqual(sum(clock.sleeps), 2.0)
+        self.assertAlmostEqual(clock.now, 104.0)
+
+    def test_parallel_execute_remote_calls_serialize_e2e(self):
+        """End-to-end through _execute_remote: two concurrent calls resolve one
+        kernel and must serialize on it, not interleave cell dispatch."""
+        import threading
+        from tools.code_execution_tool import _execute_remote
+
+        gate = threading.Event()
+        dispatched, results = [], []
+
+        def cat_handler(command):
+            if "cell_res_000001" in command:
+                gate.wait(10)
+            return {"output": json.dumps(_cell()), "returncode": 0}
+
+        env = ScriptedEnv([
+            ("command -v python3", lambda c: {"output": "OK\n", "returncode": 0}),
+            ("nohup", lambda c: {"output": "PID:4242\n", "returncode": 0}),
+            ("kill -0", lambda c: {"output": "ALIVE\n", "returncode": 0}),
+            ("cat ", cat_handler),
+        ])
+
+        self._spy_cell_ships(dispatched)
+
+        with patch("tools.code_execution_tool._load_config",
+                   return_value={"timeout": 30, "max_tool_calls": 5}), \
+             patch("tools.code_execution_tool._get_or_create_env",
+                   return_value=(env, "ssh")):
+            t1 = threading.Thread(
+                target=lambda: results.append(_execute_remote("print(1)", "t1", ["read_file"])))
+            t1.start()
+            self._await_poll(env)
+            second_waiting = threading.Event()
+            self._signal_lock_waits(second_waiting)
+            t2 = threading.Thread(
+                target=lambda: results.append(_execute_remote("print(2)", "t1", ["read_file"])))
+            t2.start()
+            self.assertTrue(second_waiting.wait(10), "second execute_code never waited on the kernel lock")
+            self.assertTrue(t2.is_alive(),
+                            "second execute_code ran concurrently on one kernel")
+            gate.set()
+            t1.join(10)
+            t2.join(10)
+        self.assertFalse(t1.is_alive() or t2.is_alive())
+        # Both calls ran ON THE KERNEL (kernel provenance in the result), not
+        # silently on the stateless per-call path.
+        self.assertEqual(len(results), 2)
+        for r in results:
+            parsed = json.loads(r)
+            self.assertEqual(parsed["status"], "success", r)
+            self.assertTrue(parsed.get("kernel"), r)
+        reqs = [p for p in dispatched if "cell_req_" in p]
+        self.assertEqual(len(reqs), 2)
+        self.assertEqual(len(set(reqs)), 2)
+
+
 class TestIdleReapAndCapEviction(RemoteKernelBase):
     """Unlike local session kernels, remote kernels had no idle-reap or
     process-wide cap: _REMOTE_KERNELS grew one entry per distinct
@@ -404,8 +922,30 @@ class TestDispatchIntegration(unittest.TestCase):
              patch("tools.code_execution_tool.threading.Thread",
                    return_value=MagicMock()):
             result = json.loads(_execute_remote("print()", "t", ["read_file"]))
-        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["status"], "success", result)
         self.assertIn("per-call ran", result["output"])
+
+    def test_execute_remote_falls_open_when_no_kernel_can_be_spawned(self):
+        """The cold-spawn-unavailable control for the queue-timeout test: when no
+        kernel can be spawned at all, _execute_remote still runs the code per-call."""
+        from tools.code_execution_tool import _execute_remote
+
+        env = ScriptedEnv([
+            ("command -v python3", lambda c: {"output": "OK\n", "returncode": 0}),
+            ("nohup", lambda c: {"output": "sh: cannot fork\n", "returncode": 1}),
+            ("python3 script.py", lambda c: {"output": "per-call ran\n", "returncode": 0}),
+        ])
+        with patch("tools.code_execution_tool._load_config",
+                   return_value={"timeout": 30, "max_tool_calls": 5}), \
+             patch("tools.code_execution_tool._get_or_create_env",
+                   return_value=(env, "ssh")), \
+             patch("tools.code_execution_tool._remote_write"), \
+             patch("tools.code_kernel_remote._remote_write"), \
+             patch("tools.code_execution_tool._rpc_poll_loop"):
+            result = json.loads(_execute_remote("print()", "t", ["read_file"]))
+        self.assertEqual(result["status"], "success", result)
+        self.assertIn("per-call ran", result["output"])
+        self.assertNotIn("kernel", result)
 
 
 class TestSharedHostLockdown(RemoteKernelBase):

@@ -26,6 +26,7 @@ import shlex
 import threading
 import time
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -131,6 +132,11 @@ class RemoteKernel:
     attached: int = 0
     # Owned by a live delegate_task child: exempt from LRU eviction (the child's teardown disposes it).
     pinned: bool = False
+    # Serializes cells, mirroring SessionKernel.lock: cell_seq minting, the
+    # rpc-dir sweep, and the poll loop are all per-cell state. ``attached`` only
+    # guards reap/evict; without it, parallel execute_code calls on one
+    # kernel mint the same cell_req_NNNNNN.json and clobber each other.
+    lock: threading.Lock = field(default_factory=threading.Lock)
     # The bound hosted scope at spawn (None outside a hosted scope): kernel maintenance (reap,
     # eviction kill, session-boundary shutdown) may run on another agent's thread or none at all,
     # and its commands reach the sandbox only under the scope that owns it.
@@ -207,6 +213,20 @@ def _kernel_key(owner: str, env_type: str, task_env_id: str, sandbox_tools: froz
 # Registry + lock shared-shape with code_kernel; teardown runs outside the lock.
 _REGISTRY = KernelRegistry(lambda kernel: kernel.kill())
 _REMOTE_KERNELS: dict[tuple, RemoteKernel] = _REGISTRY.kernels
+# One short-lived acquisition lock per kernel key. Without it two concurrent
+# first calls for the same key both see no entry, both spawn a runner, and the
+# second registration overwrites the first, orphaning its runner. Weak values so
+# finished keys leave nothing behind (a waiter holds a strong ref while queued).
+_ACQUIRE_LOCKS: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+
+
+def _acquire_lock(key: tuple) -> threading.Lock:
+    with _REGISTRY.lock:
+        lock = _ACQUIRE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _ACQUIRE_LOCKS[key] = lock
+        return lock
 
 
 def shutdown_all_remote_kernels() -> None:
@@ -336,55 +356,77 @@ def _acquire_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
     owner_scope = hosted_scope()
     key = _kernel_key(owner, env_type, task_env_id, sandbox_tools)
     state_reset = False
-    with _REGISTRY.lock:
-        expired = _reap_unlocked(idle_exit)
-        kernel = _REMOTE_KERNELS.get(key)
-        lost_why = _REGISTRY.take_lost(key)
-    if reset:
-        lost_why = ""
-    for doomed in expired:
-        doomed.kill()
-    if kernel is not None and reset:
-        _REGISTRY.discard(key, kernel)
-        kernel, state_reset = None, True
-    if kernel is not None and is_retired_env(kernel.env):
-        stop_idle_kernels_in(kernel.env)
-        kernel, lost_why = None, "gone"
-    if kernel is not None and not kernel.is_alive():
-        # Transport drop, container restart, self-reaped on idle, OOM — all
-        # the same answer: report the loss, respawn fresh (kill is then only
-        # best-effort dir cleanup; the process is already gone).
-        _REGISTRY.discard(key, kernel)
-        kernel, lost_why = None, "gone"
-    reused = kernel is not None
-    if reused:
-        # A marker only describes the kernel a NEW one replaces; one left by a race with this
-        # live kernel already registered reports nothing.
-        lost_why = ""
-    else:
-        kernel = _spawn_remote_kernel(env, env_type, owner, task_env_id, sandbox_tools, idle_exit=idle_exit)
-        if kernel is not None:
-            from agent.delegation_context import is_delegated_child_context
-            kernel.pinned = is_delegated_child_context()
-            kernel.owner_scope = owner_scope
+    with _acquire_lock(key):
         with _REGISTRY.lock:
+            expired = _reap_unlocked(idle_exit)
+            kernel = _REMOTE_KERNELS.get(key)
+            lost_why = _REGISTRY.take_lost(key)
             if kernel is not None:
-                _REMOTE_KERNELS[key] = kernel
-            elif lost_why:
-                # Fail-open runs per-call, whose result has no kernel report: keep it for the next call.
-                _REGISTRY.mark_lost(key, lost_why)
+                # Attach under the same lock as the fetch so no drop below can
+                # slip between lookup and attach; the caller owns the decrement.
+                kernel.attached += 1
+        if reset:
+            lost_why = ""
+        for doomed in expired:
+            doomed.kill()
+
+        def _drop(doomed: RemoteKernel) -> None:
+            """Unregister and detach. Kill immediately only when no cell is running
+            or queued on it — otherwise the last attached cell's ``finally`` owns the
+            teardown (code_kernel.py:678-681 parity). Without the deferral a
+            concurrent reset or a transiently-failed is_alive probe rm -rf's the
+            kernel dir out from under a serialized mid-poll cell."""
+            with _REGISTRY.lock:
+                if _REMOTE_KERNELS.get(key) is doomed:
+                    _REMOTE_KERNELS.pop(key)
+                doomed.attached -= 1
+                orphan = doomed.attached == 0
+            if orphan:
+                doomed.kill()
+
+        if kernel is not None and reset:
+            _drop(kernel)
+            kernel, state_reset = None, True
+        if kernel is not None and is_retired_env(kernel.env):
+            stop_idle_kernels_in(kernel.env)
+            _drop(kernel)
+            kernel, lost_why = None, "gone"
+        if kernel is not None and not kernel.is_alive():
+            # Transport drop, container restart, self-reaped on idle, OOM — all
+            # the same answer: report the loss, respawn fresh (kill is then only
+            # best-effort dir cleanup; the process is already gone).
+            _drop(kernel)
+            kernel, lost_why = None, "gone"
+        reused = kernel is not None
+        if reused:
+            # A marker only describes the kernel a NEW one replaces; one left by a race with this
+            # live kernel already registered reports nothing.
+            lost_why = ""
+        else:
+            kernel = _spawn_remote_kernel(env, env_type, owner, task_env_id, sandbox_tools, idle_exit=idle_exit)
+            if kernel is not None:
+                from agent.delegation_context import is_delegated_child_context
+                kernel.pinned = is_delegated_child_context()
+                kernel.owner_scope = owner_scope
+            with _REGISTRY.lock:
+                if kernel is not None:
+                    _REMOTE_KERNELS[key] = kernel
+                    kernel.attached += 1
+                elif lost_why:
+                    # Fail-open runs per-call, whose result has no kernel report: keep it for the next call.
+                    _REGISTRY.mark_lost(key, lost_why)
     return kernel, reused, state_reset, lost_why
 
 
-def _run_remote_cell(kernel: RemoteKernel, code: str, timeout: int) -> tuple[str, dict[str, Any]]:
-    """Ship one cell request and poll for its result: (cell status, payload)."""
+def _run_remote_cell(kernel: RemoteKernel, code: str, deadline: float) -> tuple[str, dict[str, Any]]:
+    """Ship one cell request and poll for its result until *deadline* (time.monotonic):
+    (cell status, payload)."""
     kernel.cell_seq += 1
     seq = f"{kernel.cell_seq:06d}"
     q_cells, q_res = shlex.quote(f"{kernel.kernel_dir}/cells"), shlex.quote(f"cell_res_{seq}.json")
     # One round-trip: tmp write + rename publishes the request atomically.
     _remote_write(kernel.env, f"{kernel.kernel_dir}/cells/cell_req_{seq}.json",
                   json.dumps({"id": seq, "code": code}, ensure_ascii=False), atomic=True, check=True)
-    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             body = kernel.sh(f"cat {q_cells}/{q_res} 2>/dev/null", timeout=20).strip()
@@ -409,42 +451,118 @@ def _run_remote_cell(kernel: RemoteKernel, code: str, timeout: int) -> tuple[str
     return "timeout", {}
 
 
+def _kernel_info(reused: bool, state_reset: bool, lost_why: str) -> dict[str, Any]:
+    """The ``kernel`` sub-dict every remote-kernel result carries."""
+    info: dict[str, Any] = {"reused": reused, "remote": True}
+    if state_reset:
+        info["state_reset"] = True
+    if lost_why:
+        info.update(state_lost=True, note=(
+            "The previous remote kernel was gone (transport drop, container "
+            "restart, or idle self-exit); state from earlier calls was lost and a fresh kernel was started."
+            if lost_why == "gone" else lost_state_note(lost_why)))
+    return info
+
+
+def _queue_timeout_result(*, reused: bool, state_reset: bool, lost_why: str) -> dict[str, Any]:
+    """Result for a cell that never got its turn within its own timeout because another cell
+    still holds the kernel: a busy kernel is not an unavailable one. Unlike a cell timeout the
+    kernel is kept — not killed, not discarded — so the running cell's state survives; the queued
+    code did not run."""
+    return {
+        "status": "timeout", "stdout": "", "stderr": "", "traceback": "",
+        "tool_calls_made": 0, "kernel": _kernel_info(reused, state_reset, lost_why),
+        "tool_errors": [],
+        "queue_timeout": True,
+    }
+
+
 def execute_in_remote_kernel(
     code: str, *, env, env_type: str, task_env_id: str, sandbox_tools: frozenset,
     timeout: int, max_tool_calls: int, reset: bool, idle_exit: int = 1800,
     session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
 ) -> Optional[dict[str, Any]]:
     """Run one cell in the owner's remote kernel. Returns the raw cell result dict (caller
-    post-processes output), or ``None`` when no kernel could be spawned (caller falls open to
-    per-call). ``state_lost``/``state_reset``/``reused`` ride in the ``kernel`` sub-dict."""
+    post-processes output), or ``None`` only when no kernel could be spawned (the caller falls
+    open to per-call). A cell that cannot get its turn within its own timeout because another cell
+    is still running on the kernel gets an explicit timeout result instead: the busy kernel is
+    kept, not killed, so its state stays available to later calls.
+    ``state_lost``/``state_reset``/``reused`` ride in the ``kernel`` sub-dict."""
     from tools.code_kernel import _resolve_owner
     owner = _resolve_owner(task_env_id)
-    kernel, reused, state_reset, lost_why = _acquire_remote_kernel(
-        env, env_type, owner, task_env_id, sandbox_tools, reset=reset, idle_exit=idle_exit)
-    if kernel is None:
-        return None  # fail open to per-call
     key = _kernel_key(owner, env_type, task_env_id, sandbox_tools)
-    kernel.last_used = time.monotonic()
-    with _REGISTRY.lock:
-        kernel.attached += 1
-        evicted = _evict_over_cap_unlocked(keep=key)
-    for doomed in evicted:
-        doomed.kill()
-    try:
-        return _run_attached_cell(kernel, key, code, env=env, task_env_id=task_env_id,
-                                  sandbox_tools=sandbox_tools, timeout=timeout, max_tool_calls=max_tool_calls,
-                                  reused=reused, state_reset=state_reset, lost_why=lost_why,
-                                  session_id=session_id, turn_id=turn_id, conversation_id=conversation_id)
-    finally:
+    # One deadline for the whole call: queueing for a busy kernel spends the cell's own budget,
+    # so neither re-acquisition nor the lock wait hands out a fresh full timeout.
+    deadline = time.monotonic() + timeout
+    for _attempt in range(2):
+        kernel, reused, state_reset, lost_why = _acquire_remote_kernel(
+            env, env_type, owner, task_env_id, sandbox_tools, reset=reset, idle_exit=idle_exit)
+        if kernel is None:
+            return None  # fail open to per-call: no kernel could be spawned
+        kernel.last_used = time.monotonic()
         with _REGISTRY.lock:
-            kernel.attached -= 1
-            kernel.last_used = time.monotonic()
-        if not kernel.attached and is_retired_env(kernel.env):
-            _REGISTRY.discard(key, kernel, lost="gone")
+            evicted = _evict_over_cap_unlocked(keep=key)
+        for doomed in evicted:
+            doomed.kill()
+        try:
+            # One cell at a time per kernel (SessionKernel.lock parity): concurrent
+            # cells race cell_seq minting and let one cell's rpc-dir sweep delete a
+            # sibling's in-flight tool-RPC requests. The wait is bounded by what is
+            # left of this call's own cell budget.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not kernel.lock.acquire(timeout=remaining):
+                # Busy kernel, not an unavailable one: report an explicit timeout
+                # and keep the kernel so the running cell's state survives. Failing
+                # open to per-call here would run this code alongside the busy cell,
+                # without the session variables it was queued to use.
+                return _queue_timeout_result(reused=reused, state_reset=state_reset, lost_why=lost_why)
+            try:
+                with _REGISTRY.lock:
+                    registered = _REMOTE_KERNELS.get(key) is kernel
+                if not registered:
+                    # Popped while queued on the lock (a sibling cell timed out
+                    # or exited, a reset/shutdown dropped it): re-acquire once —
+                    # the retry respawns a fresh kernel instead of degrading
+                    # this call to stateless per-call.
+                    continue
+                if not kernel.is_alive():
+                    # Registered but dead remote-side (OOM, container restart,
+                    # runner self-exit): pop so the retry respawns, rather than
+                    # burning the cell timeout polling a dead kernel dir.
+                    with _REGISTRY.lock:
+                        if _REMOTE_KERNELS.get(key) is kernel:
+                            _REGISTRY.pop_lost(key, "gone")
+                    continue
+                if deadline - time.monotonic() <= 0:
+                    # The lock came free at the deadline: do not ship a cell the
+                    # remaining budget cannot cover (that would time out and kill
+                    # the kernel the busy cell just finished on).
+                    return _queue_timeout_result(reused=reused, state_reset=state_reset, lost_why=lost_why)
+                return _run_attached_cell(kernel, key, code, env=env, task_env_id=task_env_id,
+                                          sandbox_tools=sandbox_tools, deadline=deadline,
+                                          max_tool_calls=max_tool_calls,
+                                          reused=reused, state_reset=state_reset, lost_why=lost_why,
+                                          session_id=session_id, turn_id=turn_id,
+                                          conversation_id=conversation_id)
+            finally:
+                kernel.lock.release()
+        finally:
+            with _REGISTRY.lock:
+                kernel.attached -= 1
+                kernel.last_used = time.monotonic()
+                # Popped while cells were still attached (reset, dead-probe,
+                # shutdown): the last one out owns the teardown, mirroring
+                # code_kernel.py's orphaned-kernel rule.
+                orphaned = kernel.attached == 0 and _REMOTE_KERNELS.get(key) is not kernel
+            if orphaned:
+                kernel.kill()
+            elif not kernel.attached and is_retired_env(kernel.env):
+                _REGISTRY.discard(key, kernel, lost="gone")
+    return None  # re-acquire raced another teardown; fail open to per-call
 
 
 def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task_env_id: str,
-                       sandbox_tools: frozenset, timeout: int, max_tool_calls: int,
+                       sandbox_tools: frozenset, deadline: float, max_tool_calls: int,
                        reused: bool, state_reset: bool, lost_why: str,
                        session_id: str | None = None, turn_id: str | None = None,
                        conversation_id: str | None = None) -> dict[str, Any]:
@@ -468,7 +586,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     rpc_thread.start()
     cell_status, cell_payload = "no-result", {}
     try:
-        cell_status, cell_payload = _run_remote_cell(kernel, code, timeout)
+        cell_status, cell_payload = _run_remote_cell(kernel, code, deadline)
     except Exception:
         # The atomic ship is the only remote call here that can raise (the poll
         # and result cleanup are best-effort), so the request never reached the runner and the
@@ -483,7 +601,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         if cell_status == "timeout":  # first: nothing may run past the limit while its output is read
             cell_payload = kernel.stop_and_read_output()
         rpc_thread.join(timeout=5)
-    kernel_info: dict[str, Any] = {"reused": reused, "remote": True}
+    kernel_info = _kernel_info(reused, state_reset, lost_why)
     result: dict[str, Any] = {
         "status": "error", "stdout": captured_stream(cell_payload, "stdout"), "stderr": captured_stream(cell_payload, "stderr"),
         "traceback": cell_payload.get("traceback", ""), "tool_calls_made": tool_call_counter[0], "kernel": kernel_info,
@@ -508,13 +626,6 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     if cell_status in ("ok", "exit"):
         result["status"] = "success"
     result["stderr_clipped"] = bool(cell_payload.get("stderr_clipped"))
-    if state_reset:
-        kernel_info["state_reset"] = True
-    if lost_why:
-        kernel_info.update(state_lost=True, note=(
-            "The previous remote kernel was gone (transport drop, container "
-            "restart, or idle self-exit); state from earlier calls was lost and a fresh kernel was started."
-            if lost_why == "gone" else lost_state_note(lost_why)))
     if cell_status == "error" and result["traceback"]:
         result["error"] = result["traceback"].strip().splitlines()[-1]
     stale_warning = stale_modules_warning(cell_payload)

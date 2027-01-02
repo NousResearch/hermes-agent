@@ -615,8 +615,15 @@ def _finish_remote_kernel_result(kernel_result: dict[str, Any], *,
         result["tool_errors"] = kernel_result["tool_errors"]
     result.update(kernel_result.get("in_flight") or {})
     if result["status"] == "timeout":
-        _apply_timeout(result, f"Cell timed out after {timeout}s; the remote session kernel was "
-                               "killed and its state was lost. The next call starts fresh.")
+        if kernel_result.get("queue_timeout"):
+            # Queued behind another cell on a busy kernel, never ran: the kernel was kept.
+            _apply_timeout(result, f"Cell timed out after {timeout}s waiting for the remote session "
+                                   "kernel to finish another cell; the queued code did not run. The "
+                                   "kernel was kept and its state is intact. The next call runs on "
+                                   "the same kernel.")
+        else:
+            _apply_timeout(result, f"Cell timed out after {timeout}s; the remote session kernel was "
+                                   "killed and its state was lost. The next call starts fresh.")
     elif result["status"] == "error" and kernel_result.get("error"):
         from agent.redact import redact_code_output
         result["error"] = redact_code_output(kernel_result["error"])  # raw last line of the remote traceback

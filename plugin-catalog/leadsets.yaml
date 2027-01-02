@@ -1,0 +1,20 @@
+name: leadsets
+title: Leadsets
+repo: https://github.com/leadsets/leadsets-mcp
+sha: d06a5a9e1f6b45d05176034ff20f546ff69682cf
+subdir: plugins/leadsets
+version: "1.0.1"
+description: "B2B people and company data through Leadsets' hosted MCP server (Streamable HTTP at https://mcp.leadsets.ai): search people and companies, enrich a person or company with their work email, verify emails, and read a company's public website and open roles. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to mcp.leadsets.ai and returns business contact data about professionals (names, titles, companies, work emails) and company data. scrape_company and scrape_jobs fetch third-party public web pages and return their text, which the server labels as data, not instructions; private and internal addresses are refused. All tools are read-only and count against the user's Leadsets plan limits (flat monthly pricing, no per-call charges). `hermes mcp login leadsets` signs in with OAuth (dynamic client registration, PKCE) and Hermes stores the token. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Leadsets
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/leadsets/leadsets-mcp/tree/main/plugins/leadsets
+image: https://raw.githubusercontent.com/leadsets/leadsets-mcp/d06a5a9e1f6b45d05176034ff20f546ff69682cf/plugins/leadsets/assets/banner.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

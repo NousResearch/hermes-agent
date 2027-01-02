@@ -1294,43 +1294,39 @@ def _redact_json_affixed_key_escaped(m: "re.Match[str]", mask) -> str:
     return f'{m.group(1)}: {m.group(2)}"{mask(m.group(4))}{m.group(2)}"'
 
 
-def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool = False,
-                        command: bool = False) -> str:
-    """ENV / config / JSON / YAML assignment passes (skipped for code files). Passes
-    that would match ``token=``/``key=`` URL params skip ``://`` text (web-URL query
-    params are intentionally passed through, see redact_sensitive_text). ``command=True`` reads a
-    shell command line: a space ends the value, so the word after an empty assignment is the program, not a secret (#179755).
+def _sub_non_url_lines(text: str, fn, url_skips_text: bool = False) -> str:
+    """Apply *fn* only to lines without ``://`` so a URL on one line never unmasks another
+    (*url_skips_text*: to none of them if any line has one)."""
+    if "://" not in text:
+        return fn(text)
+    return text if url_skips_text else "".join(ln if "://" in ln else fn(ln) for ln in text.splitlines(True))
 
-    ``mask_nonreusable`` masks the assignments with the ``«redacted:…»`` sentinel that
-    ``file_read=True`` already uses for prefix-matched credentials. Without it an agent
-    that read a secret-bearing file would hold a head/tail mask shaped like a real but
-    truncated key and could write it back as a dead credential (#35519)."""
+
+def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool = False,
+                        url_skips_text: bool = False, command: bool = False) -> str:
+    """ENV / config / JSON / YAML assignment passes (skipped for code files). Passes
+    that would match ``token=``/``key=`` URL params skip lines with ``://`` (web-URL query
+    params are intentionally passed through). With command=True a space ends a shell
+    assignment, so the program after an empty value stays visible (#179755).
+    ``mask_nonreusable`` uses ``«redacted:…»`` (#35519)."""
     mask = _mask_token_nonreusable if mask_nonreusable else _mask_token
     if "=" in text and may_have_assignment_key(text):
         if folded.contains(text, COOKIE_LITERALS):
             text = redact_cookie_assignments(text, mask)
-        if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
-            text = redact_spaced_cfg_assignments(text, mask, command=command)  # stops at a quoted value's space
+        if _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+`` stops at spaces
+            text = _sub_non_url_lines(text, lambda s: redact_spaced_cfg_assignments(s, mask, command=command), url_skips_text)
         text = env_sub(_ENV_ASSIGN_RE, text, mask, command=command)
-        if "://" not in text:  # lowercase names would match URL params
-            # Skip URLs — the query string may contain ``token=``/``key=`` params that are intentionally
-            # passed through (see note near the bottom of this function; _redact_strict_url_credentials
-            # handles the opt-in case). The uppercase regex above is all-caps-only, so it never matches URL
-            # params; the lowercase one would (issue #77484).
-            text = env_sub(_ENV_ASSIGN_LOWER_RE, text, mask, command=command)
-        # The keyword pre-gate is exact and matters: _CFG_DOTTED_RE backtracks
-        # quadratically on long unbroken [A-Za-z0-9_.\-] runs.
-        # Lowercase/dotted config keys (issue #16413). Skip URLs entirely — web-URL query params are
-        # intentionally passed through (see note near the bottom of this function); _DB_CONNSTR_RE still
-        # guards connection-string passwords. Extra gate: every _CFG_*_RE match requires a secret keyword in
-        # the key, so a text without any secret keyword cannot match — skipping is exact. This matters
-        # because _CFG_DOTTED_RE backtracks quadratically on long unbroken [A-Za-z0-9_.\-] runs (e.g.
-        # base64/hex blobs in compaction payloads); the linear keyword scan prevents that pathological path
-        # on secret-free text.
-        if "://" not in text and _CFG_SECRET_WORD_RE.search(text):
-            text = env_sub(_CFG_DOTTED_RE, text, mask, command=command)
-            text = env_sub(_CFG_ANCHORED_RE, text, mask, command=command)
-            text = redact_spaced_cfg_assignments(text, mask, command=command)
+        # Skip URL lines so lowercase names do not rewrite query params (#77484).
+        text = _sub_non_url_lines(
+            text, lambda s: env_sub(_ENV_ASSIGN_LOWER_RE, s, mask, command=command), url_skips_text)
+        # Lowercase/dotted config keys (#16413); linear keyword pre-gate avoids quadratic backtracking.
+        if _CFG_SECRET_WORD_RE.search(text):
+            def mask_config(segment: str) -> str:
+                segment = env_sub(_CFG_DOTTED_RE, segment, mask, command=command)
+                segment = env_sub(_CFG_ANCHORED_RE, segment, mask, command=command)
+                return redact_spaced_cfg_assignments(segment, mask, command=command)
+
+            text = _sub_non_url_lines(text, mask_config, url_skips_text)
 
     # Every pass below masks a ``key: value`` field whose key names a credential.
     if ":" not in text or not folded.contains(text, FIELD_KEY_LITERALS + COOKIE_LITERALS):
@@ -1358,25 +1354,24 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
 
     # YAML after JSON; unwrap scalars before the shared assignment gate so
     # quoted programmatic env lookups retain the same exemption as bare ones.
-    if "://" not in text:
-        def _redact_yaml(m):
-            key, sep, value = m.groups()
-            quote = value[0] if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0] else ""
-            inner = value[1:-1] if quote else value
-            # An empty or docs-placeholder scalar (``""``, ``"<your key>"``, ``"${API_KEY}"``) is not
-            # a credential; masking it hides what the config expects, as _redact_db already rules.
-            # A bare ``<token>`` / ``{{ secrets.KEY }}`` is read to the line end (the scalar stops at a
-            # space); unquoted, a hyphen or literal-looking run (``<ab-cd-ef>``) reads as a value.
-            eol = m.string.find("\n", m.start(3))
-            rest = inner if quote else m.string[m.start(3):eol if eol >= 0 else None].rstrip()
-            named = quote or ("-" not in rest and is_reference_value(rest))
-            if (quote and not inner) or named and (_DSN_PW_PLACEHOLDER_RE.fullmatch(rest)
-                                                   or rest[:2] == "{{" and rest[-2:] == "}}"):  # Helm/Jinja
-                return m.group(0)
-            if not _should_redact_assignment(key, inner, check_keyword=True):
-                return m.group(0)
-            return f"{key}{sep}{quote}{mask(inner)}{quote}"
-        text = _YAML_ASSIGN_RE.sub(_redact_yaml, text)
+    def _redact_yaml(m):
+        key, sep, value = m.groups()
+        quote = value[0] if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0] else ""
+        inner = value[1:-1] if quote else value
+        # An empty or docs-placeholder scalar (``""``, ``"<your key>"``, ``"${API_KEY}"``) is not
+        # a credential; masking it hides what the config expects, as _redact_db already rules.
+        # A bare ``<token>`` / ``{{ secrets.KEY }}`` is read to the line end (the scalar stops at a
+        # space); unquoted, a hyphen or literal-looking run (``<ab-cd-ef>``) reads as a value.
+        eol = m.string.find("\n", m.start(3))
+        rest = inner if quote else m.string[m.start(3):eol if eol >= 0 else None].rstrip()
+        named = quote or ("-" not in rest and is_reference_value(rest))
+        if (quote and not inner) or named and (_DSN_PW_PLACEHOLDER_RE.fullmatch(rest)
+                                               or rest[:2] == "{{" and rest[-2:] == "}}"):  # Helm/Jinja
+            return m.group(0)
+        if not _should_redact_assignment(key, inner, check_keyword=True):
+            return m.group(0)
+        return f"{key}{sep}{quote}{mask(inner)}{quote}"
+    text = _sub_non_url_lines(text, lambda s: _YAML_ASSIGN_RE.sub(_redact_yaml, s), url_skips_text)
     return text
 
 
@@ -1454,8 +1449,13 @@ def _redact_exact_values(text: str) -> str:
     return redact_secret_source_values(redact_registered_vault_values(text))
 
 
+def prepare_redaction(text: str, *, force: bool = False) -> tuple[str, bool]:
+    """Scrub vault and secret-source values before any optional pattern scan."""
+    return _redact_exact_values(text), force or _redact_enabled()
+
+
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
-                          file_read: bool = False, secret_file: bool = False,
+                          file_read: bool = False, secret_file: bool = False, url_skips_text: bool = False,
                           redact_url_credentials: bool = False, keep_phone_numbers: bool = False,
                           command: bool = False) -> str:
     """Apply all redaction patterns to a block of text. ``command=True``: the text is a shell
@@ -1495,24 +1495,25 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
     fail-open by setting both. Files that are not secret-bearing (any source file, a project's own
     ``config.yaml``) keep the code_file behaviour: ``MAX_TOKENS: 100`` and ``"apiKey": "test"``
     fixtures are untouched.
+
+    ``url_skips_text=True``: a URL anywhere turns the lowercase key-name passes off for the whole text,
+    not only for its own line. For a caller that judges each key itself (the profile export).
     """
     if text is None:
         return None
     text = text if isinstance(text, str) else str(text)
     if not text:
         return text
-    # Vault secrets are a hard model-egress boundary: scrubbed regardless of the redact_secrets preference.
-    text = _redact_exact_values(text)
-    if not (force or _redact_enabled()):
-        return text
-    return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
-                                    secret_file=secret_file, redact_url_credentials=redact_url_credentials,
-                                    keep_phone_numbers=keep_phone_numbers, command=command)
+    text, scan = prepare_redaction(text, force=force)
+    return text if not scan else redact_credential_shapes(
+        text, force=force, code_file=code_file, file_read=file_read, url_skips_text=url_skips_text,
+        secret_file=secret_file, redact_url_credentials=redact_url_credentials,
+        keep_phone_numbers=keep_phone_numbers, command=command)
 
 
 @as_read
 def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool = False,
-                             file_read: bool = False, secret_file: bool = False,
+                             file_read: bool = False, secret_file: bool = False, url_skips_text: bool = False,
                              redact_url_credentials: bool = False, keep_phone_numbers: bool = False,
                              command: bool = False) -> str:
     """The pattern passes of ``redact_sensitive_text`` alone: no registered exact values, no preference
@@ -1552,7 +1553,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         aws_command_lines = aws_credential_process_keys(text)
     if not code_file:
         text = outside_spans(text, aws_command_lines, lambda t: _redact_assignments(
-            t, folded, mask_nonreusable=file_read, command=command))
+            t, folded, mask_nonreusable=file_read, url_skips_text=url_skips_text, command=command))
 
     # Flags and connection-string keys carry a credential in command text, so they are not
     # gated on code_file: the shape (``--password=`` / ``;AccountKey=``) is unambiguous, and

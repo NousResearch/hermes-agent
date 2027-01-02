@@ -27,7 +27,7 @@ from terminal_backends.environment import FileFetchError, env_uses_host_filesyst
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
 from tools import results as _results
 from tools.user_device.routes import current_machine_shell
-from tools.builtin.files.binary import has_binary_extension, is_columnar_data
+from tools.builtin.files.binary import _MAGIC_SIGNATURES, describe_binary_file, has_binary_extension, is_columnar_data
 from agent.file_safety import get_write_denied_error
 from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
@@ -43,66 +43,6 @@ from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v
 from tools.builtin.files import native as _native_io
 
 logger = logging.getLogger(__name__)
-
-# --- Binary-content identification -------------------------------------------
-
-_MAGIC_SIGNATURES: tuple = (
-    # (prefix bytes, human name) — ordered, first match wins. Longest
-    # prefixes for a shared first byte come first.
-    (b"\x89PNG\r\n\x1a\n", "PNG image data"),
-    (b"\xff\xd8\xff", "JPEG image data"),
-    (b"GIF87a", "GIF image data"),
-    (b"GIF89a", "GIF image data"),
-    (b"RIFF", "RIFF container (WAV/AVI/WebP family)"),
-    (b"%PDF-", "PDF document"),
-    (b"PK\x03\x04", "ZIP archive (also docx/xlsx/jar/apk)"),
-    (b"PK\x05\x06", "ZIP archive (empty)"),
-    (b"\x1f\x8b", "gzip compressed data"),
-    (b"BZh", "bzip2 compressed data"),
-    (b"\xfd7zXZ\x00", "xz compressed data"),
-    (b"7z\xbc\xaf\x27\x1c", "7-Zip archive"),
-    (b"\x7fELF", "ELF executable"),
-    (b"MZ", "Windows PE executable"),
-    (b"\xcf\xfa\xed\xfe", "Mach-O executable (64-bit)"),
-    (b"\xca\xfe\xba\xbe", "Mach-O universal binary / Java class"),
-    (b"SQLite format 3\x00", "SQLite database"),
-    (b"OggS", "Ogg container"),
-    (b"fLaC", "FLAC audio"),
-    (b"ID3", "MP3 audio (ID3 tag)"),
-    (b"\x00\x00\x00", "ISO media container (MP4/MOV family)"),  # ftyp at +4
-    (b"BM", "BMP image data"),
-    (b"PAR1", "Parquet data"),
-    (b"FEA1", "Feather data"),
-    (b"ARROW1", "Arrow data"),
-    (b"ORC", "ORC data"),
-    (b"II*\x00", "TIFF image data (little-endian)"),
-    (b"MM\x00*", "TIFF image data (big-endian)"),
-)
-
-
-def identify_binary_bytes(sample: bytes) -> str:
-    """Best-effort human name for binary content from its magic bytes; never raises.
-    The ISO-media entry additionally requires ``ftyp`` at offset 4 (three leading
-    NULs alone are too weak a signature)."""
-    for prefix, name in _MAGIC_SIGNATURES:
-        if sample.startswith(prefix):
-            if name.startswith("ISO media") and sample[4:8] != b"ftyp":
-                continue
-            return name
-    return "unknown binary"
-
-
-def describe_binary_file(sample: Optional[bytes], file_size: int) -> str:
-    """One-line binary-file refusal naming the TYPE ("PNG image data, 4.1 KB"), so the
-    model gets what-is-this in one read instead of hunting for tools it may lack."""
-    kind = identify_binary_bytes(sample or b"")
-    if file_size >= 1024 * 1024:
-        size = f"{file_size / (1024 * 1024):.1f} MB"
-    elif file_size >= 1024:
-        size = f"{file_size / 1024:.1f} KB"
-    else:
-        size = f"{file_size} bytes"
-    return f"Binary file ({kind}, {size}) — cannot display as text."
 
 
 @dataclass
@@ -1528,6 +1468,43 @@ class ShellFileOperations(FileOperations):
         raw_content = utf16[0] if utf16 else _strip_bom(data.decode("utf-8", "surrogateescape"))[0]
         return ReadResult(content=raw_content, file_size=file_size,
                           _content_sha256=hashlib.sha256(data).hexdigest())
+
+    def _native_column_path(self, path: str) -> str | None:
+        if sys.platform != "win32":
+            return self._native_path(path) if self._native_read_enabled() else None
+        # Host reads arrive resolved. Never open a sandbox path on this machine.
+        return _native_io.windows_host_path(path) if self.shell.host_fs else None
+
+    def read_text_for_continuation(self, path: str, max_bytes: int) -> tuple[bytes | None, str | None]:
+        """Read a bounded regular text file through the same backend as normal reads."""
+        path = self._expand_path(path)
+        too_large = f"Column pagination supports files up to {max_bytes:,} bytes."
+        full = self._native_column_path(path)
+        if full is not None:
+            try:
+                fd = _native_io._open_regular(full)
+                if fd is None:
+                    return None, "File not found for column pagination."
+                with os.fdopen(fd, "rb") as stream:
+                    data = stream.read(max_bytes + 1)
+            except OSError:
+                return None, "Could not read a regular file for column pagination."
+            if len(data) > max_bytes:
+                return None, too_large
+        else:
+            size, status = self._probe_regular_file(path)
+            if status != "ok":
+                return None, "Could not open the file as regular text for column pagination."
+            if size > max_bytes:
+                return None, too_large
+            data, failure = self._read_exact_bytes(path, max_bytes)
+            if data is None:
+                if isinstance(failure, _TooLarge):
+                    return None, too_large
+                return None, "The backend could not return a complete column-pagination snapshot."
+        if b"\x00" in data or data.startswith(tuple(prefix for prefix, _ in _MAGIC_SIGNATURES)):
+            return None, "Column pagination requires a plain-text UTF-8 file."
+        return data, None
 
     def read_file_bytes(self, path: str, max_bytes: Optional[int] = None) -> ReadResult:
         """Read binary-safe bytes (as base64) from any shell-backed environment."""

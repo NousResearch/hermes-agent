@@ -513,7 +513,10 @@ def _sanitize_message(
                     copied_tool_calls[tc_idx]["id"] = mapped
         if copied_tool_calls is not None:
             out_msg["tool_calls"] = copied_tool_calls
-    return out_msg if strip_keys or remapped or copied_tool_calls is not None else None
+    null_result = msg.get("role") == "tool" and msg.get("content") is None
+    if null_result:  # a stored result with no output: strict providers answer 400/422 to null (#181283)
+        out_msg["content"] = ""
+    return out_msg if strip_keys or remapped or copied_tool_calls is not None or null_result else None
 
 
 def _reconcile_chat_tool_ids(sanitized_pairs, *, mistral_tool_ids: bool = False):

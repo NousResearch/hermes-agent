@@ -175,6 +175,9 @@ class TestMakeToolResultMessage:
         assert SAMPLE_LONG_TEXT in msg["content"]
         assert "_tool_output_risk" not in msg
 
+    @pytest.mark.parametrize("name", ["terminal", "mcp__server__tool"])
+    def test_a_tool_that_returns_nothing_gets_empty_text(self, name):
+        assert make_tool_result_message(name, None, "call_none")["content"] == ""
 
 
 class TestFileMutationTargets:

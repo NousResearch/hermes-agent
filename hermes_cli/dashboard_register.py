@@ -76,7 +76,7 @@ def _register_self_hosted_client(
                  "Accept": "application/json"})
     try:
         with open_credentialed_url(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode())
+            body = resp.read()
     except urllib.error.HTTPError as exc:
         try:  # structured JSON errors: {error, error_description}
             err_body = json.loads(exc.read().decode())
@@ -93,6 +93,10 @@ def _register_self_hosted_client(
         raise RuntimeError(message) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Could not reach Nous Portal at {portal_base_url}: {exc.reason}") from exc
+    try:
+        payload = json.loads(body.decode())
+    except ValueError as exc:  # Invalid UTF-8 or malformed JSON.
+        raise RuntimeError("Portal returned an unexpected response (invalid JSON).") from exc
     if not isinstance(payload, dict) or not payload.get("client_id"):
         raise RuntimeError("Portal returned an unexpected response (no client_id).")
     return payload

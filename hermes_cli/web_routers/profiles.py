@@ -40,7 +40,7 @@ from hermes_cli.session_listing import hide_internal_sources, subagent_listing_s
 from hermes_cli.web_deps import late
 from hermes_cli.web_routers import market_setup
 from hermes_cli.config import get_process_hermes_home
-from hermes_cli.isolated_scope import scope_to_launch_profile
+from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
 from hermes_cli.managed_scope import get_managed_dir
 from hermes_cli.profiles import ProfileIdentitySettlementPending
 from hermes_cli.profiles_run_elsewhere import ProfileRunsElsewhere
@@ -1308,6 +1308,7 @@ def _read_profiles():
         _log.exception("GET /api/profiles failed; falling back to profile directory scan")
         profiles = _fallback_profile_dicts(profiles_mod)
     return {"profiles": scope_to_launch_profile(profiles, lambda row: row.get("name")),
+            "isolated_profile": isolated_launch_profile(),
             "locate_sessions": True,  # a client asks ``sessions/locate`` only of a gateway that says so
             "unfinished_deletes": scope_to_launch_profile(_unfinished_delete_rows(), lambda row: row["name"])}
 

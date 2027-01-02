@@ -1,0 +1,20 @@
+name: quran
+title: Quran
+repo: https://github.com/xxTaha/hermes-quran
+sha: "416fd092b73564081c469315b796b8756f050615"
+version: "1.0.4"
+maintainer: xxTaha
+tier: community
+category: desktop
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/xxTaha/hermes-quran#readme
+readme: true
+screenshots:
+  - https://raw.githubusercontent.com/xxTaha/hermes-quran/416fd092b73564081c469315b796b8756f050615/docs/images/player.jpg
+  - https://raw.githubusercontent.com/xxTaha/hermes-quran/416fd092b73564081c469315b796b8756f050615/docs/images/mushaf.jpg
+description: "Read all 114 surahs offline, listen to six reciters and loop ayahs for memorization. Includes Arabic and English controls, synchronized reading, a sleep timer and a status bar mini player. Rebindable shortcuts control playback and the mini player while typing in chat. Desktop only. MP3Quran receives catalogue, timing and audio requests, which can reveal IP address and listening selections. Positions and preferences stay in local Hermes storage. No credentials, agent tools, shell commands or telemetry."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

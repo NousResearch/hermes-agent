@@ -1,4 +1,6 @@
+import { gatewayFailureKind } from '@hermes/shared'
 import { atom } from 'nanostores'
+import { useEffect, useRef } from 'react'
 
 import { isRedialingError } from '@/store/gateway-dial-failures'
 import { clearNotifications, notifyError } from '@/store/notifications'
@@ -35,6 +37,38 @@ const RESUME_RETRY_MAX_MS = 8_000
 
 export function resumeRetryDelayMs(attempt: number): number {
   return Math.min(RESUME_RETRY_MAX_MS, RESUME_RETRY_BASE_MS * 2 ** attempt)
+}
+
+/** False once the hook has unmounted. Setup sets it again because StrictMode
+ *  replays every effect: setup, cleanup, setup. */
+export function useMountedRef(): { readonly current: boolean } {
+  const mountedRef = useRef(true)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- lifecycle guard drops stale async completions; it does not mirror an atom
+  useEffect(() => {
+    mountedRef.current = true
+
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  return mountedRef
+}
+
+// A timeout can leave the socket open, so another reconnect may never
+// trigger the history refresh that follows a successful attachment.
+export async function activateForResume<T>(activate: () => Promise<T>, canRetry: () => boolean): Promise<T> {
+  try {
+    return await activate()
+  } catch (error) {
+    if (gatewayFailureKind(error) !== 'no_reply' || !canRetry()) { throw error }
+
+    await new Promise(resolve => setTimeout(resolve, resumeRetryDelayMs(0)))
+    if (!canRetry()) { throw error }
+
+    return activate()
+  }
 }
 
 export const resumeFailedToastId = (storedSessionId: string) => `resume-failed:${storedSessionId}`

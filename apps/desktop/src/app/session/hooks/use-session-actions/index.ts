@@ -190,7 +190,7 @@ import {
   rereadPageAfterResumeBarrier
 } from './resume-barrier-reread'
 import { recoverGoneResume } from './resume-gone'
-import { clearResumeLatches, clearResumeToasts, notifyResumeFailed, type ResumeAttemptOptions } from './resume-latches'
+import { activateForResume, clearResumeLatches, clearResumeToasts, notifyResumeFailed, type ResumeAttemptOptions, useMountedRef } from './resume-latches'
 import {
   ambientResumeConnectionId,
   closeSettingsRoute,
@@ -271,6 +271,7 @@ export function useSessionActions({
 }: SessionActionsOptions) {
   const { t } = useI18n()
   const copy = t.desktop
+  const mountedRef = useMountedRef()
   const resumeRequestRef = useRef(0)
   const createIntentRef = useRef<string | null>(null)
   const transcriptHydrationByRuntimeRef = useRef(new Map<string, symbol>())
@@ -1319,10 +1320,17 @@ export function useSessionActions({
             releaseHeldTranscriptView = undefined
           }
 
+          const currentWarmState = () => sessionStateByRuntimeIdRef.current.get(cachedRuntimeId) ?? cachedViewState
+
           const publishDegradedWarmCache = () => {
             releaseTranscriptView()
-            syncSessionStateToView(cachedRuntimeId, cachedViewState)
+            syncSessionStateToView(cachedRuntimeId, currentWarmState())
           }
+
+          const canRetry = () =>
+            mountedRef.current && resumedSameSelectedSession && isCurrentResume() && !isSessionRemovalPending(storedSessionId) &&
+            activeSessionIdRef.current === cachedRuntimeId &&
+            runtimeIdByStoredSessionIdRef.current.get(storedSessionId) === cachedRuntimeId
 
           setFreshDraftReady(false)
           clearResumeToasts(options)
@@ -1332,22 +1340,16 @@ export function useSessionActions({
           activeSessionIdRef.current = cachedRuntimeId
           syncSessionStateToView(cachedRuntimeId, cachedViewState)
           setCurrentCwdTransient(cachedViewState.cwd)
-          // The warm cache IS this conversation's own workspace truth, so the
-          // switch is already re-homed here. This claim cannot wait for
-          // `session.activate`: its missing-RPC compat branch returns before
-          // `applyRuntimeInfo` runs, which would leave the workspace marked
-          // un-owned for the life of the session (#71254).
+          // Claim the cached workspace now. Backends without session.activate
+          // return before applyRuntimeInfo can set its owner (#71254).
           setWorkspaceCwdOwner(storedSessionId)
           publishWarmSessionRuntime(cachedViewState, stored)
 
           try {
             const replay = pendingSessionReplay(cachedRuntimeId)
 
-            // Only ordering matters here. A lost socket (false) still goes on
-            // to session.activate so its existing branches own the outcome:
-            // degraded warm cache on a transport error, cold resume when the
-            // runtime is gone, or a normal rebind on a redialed socket (whose
-            // history publication is re-gated after the REST read below).
+            // Even a failed replay can be followed by a successful activation
+            // on the replacement socket. The REST read below rechecks replay.
             if (replay) {
               await replay
 
@@ -1356,22 +1358,22 @@ export function useSessionActions({
               }
             }
 
-            let activated: SessionResumeResult | null = null
-            const activateStartedAt = Date.now() / 1000
-            const activateBaselineState = sessionStateByRuntimeIdRef.current.get(cachedRuntimeId) ?? cachedViewState
-            const clarifyRequestIdAtActivateStart = $clarifyRequests.get()[cachedRuntimeId]?.requestId
-            const connectionOpIdAtActivateStart = $connectionRequests.get()[cachedRuntimeId]?.opId
+            let activation
 
             try {
-              activated = noteSnapshotShown(await requestForSession<SessionResumeResult>('session.activate', {
-                session_id: cachedRuntimeId,
-                cols: 96,
-                omit_messages: true
-              }))
+              // Compare live changes with the start of the attempt that actually answered.
+              activation = await activateForResume(async () => ({
+                activateStartedAt: Date.now() / 1000,
+                activateBaselineState: currentWarmState(),
+                clarifyRequestId: $clarifyRequests.get()[cachedRuntimeId]?.requestId,
+                connectionOpId: $connectionRequests.get()[cachedRuntimeId]?.opId,
+                activated: noteSnapshotShown(await requestForSession<SessionResumeResult>('session.activate', {
+                  session_id: cachedRuntimeId, cols: 96, omit_messages: true
+                }))
+              }), canRetry)
             } catch (error) {
-              // Compatibility for older backends. Modern backends require
-              // session.activate here because it rebinds the live session's
-              // event transport to this newly-opened WebSocket.
+              // Only older backends lack session.activate. Modern ones need it
+              // to bind live events to the replacement socket.
               if (!isMissingRpcMethod(error)) {
                 throw error
               }
@@ -1395,6 +1397,8 @@ export function useSessionActions({
               return
             }
 
+            const { activated, activateBaselineState, activateStartedAt } = activation
+
             if (activated.session_key && activated.session_key !== storedSessionId) {
               runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)
               sessionStateByRuntimeIdRef.current.delete(cachedRuntimeId)
@@ -1406,7 +1410,7 @@ export function useSessionActions({
                 activated,
                 cachedRuntimeId,
                 activateStartedAt,
-                clarifyRequestIdAtActivateStart
+                activation.clarifyRequestId
               )
 
               const pendingClarify = pendingClarifyState.request
@@ -1415,7 +1419,7 @@ export function useSessionActions({
                 activated,
                 cachedRuntimeId,
                 activateStartedAt,
-                connectionOpIdAtActivateStart
+                activation.connectionOpId
               ).request
 
               const clarifyAuthoritativelyAbsent =
@@ -1742,13 +1746,8 @@ export function useSessionActions({
               return
             }
           } catch (error) {
-            // The cached runtime id was minted by a prior backend instance. A
-            // pooled profile backend that gets idle-reaped (pruneSecondaryGateways)
-            // and respawned across a profile swap mints fresh ids, so this mapping
-            // now 404s ("session not found"). Drop it and fall through to a full
-            // resume that rebinds a live runtime id. A transient timeout or
-            // transport error is NOT proof that the session is dead: keep the
-            // cache and optimistic turn intact for the next reconnect attempt.
+            // An idle-reaped backend respawns with new runtime ids, so the cached one
+            // 404s. Resume cold then, but keep the cached turn on transport errors.
             if (!isCurrentResume()) {
               return
             }
@@ -2287,6 +2286,7 @@ export function useSessionActions({
       copy,
       getRouteToken,
       holdSessionTranscriptView,
+      mountedRef,
       requestGateway,
       resetViewSync,
       runtimeIdByStoredSessionIdRef,

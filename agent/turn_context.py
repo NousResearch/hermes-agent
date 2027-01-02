@@ -1714,7 +1714,7 @@ def build_turn_context(
     from agent.swarm import bind_turn_swarm_state
 
     apply_requested_tool_rebuild(agent)
-    bind_turn_swarm_state(agent)
+    bind_turn_swarm_state(agent, user_message=original_user_message, display_kind=persist_user_display_kind)
     bind_turn_tools(agent)
 
     # Bot Mode DM tool — injected ONLY into a bot's canonical "Bot Chat" session (same

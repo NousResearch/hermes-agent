@@ -219,3 +219,34 @@ def test_shared_turn_settlement_and_command_validation(tmp_path) -> None:
         err_outcome = settle_conversation_turn(agent, None)
         assert err_outcome is not None and err_outcome.schedule_nudge is False
         assert active_turn_snapshot(agent) is None
+
+
+def test_standard_turn_skips_worker_sidecar_write_and_key_registered() -> None:
+    """Regression for P1: standard turns never write sidecars; swarm_mode is in SIDECAR_KEYS."""
+    from persistence.workers.vocabulary import SIDECAR_KEYS
+
+    assert "swarm_mode" in SIDECAR_KEYS
+    writes: list[str] = []
+
+    class _WriteSpyDB:
+        def get_session_model_config_value(self, sid: str, key: str):
+            return None
+
+        def update_conversation_model_config_value(self, sid: str, key: str, fn):
+            writes.append(f"{sid}:{key}")
+            return fn(None)
+
+    agent = SimpleNamespace(
+        _session_db=_WriteSpyDB(),
+        persistence=None,
+        session_id="sess_worker_std",
+        _delegate_depth=0,
+        context_compressor=SimpleNamespace(compression_count=0),
+    )
+    snap = bind_turn_swarm_state(agent, user_message="hello", display_kind=None)
+    assert snap is not None and not snap.is_swarm
+    assert writes == []  # zero owner writes on standard turns!
+
+    # Display-kind derivation works across every surface without requiring tui_gateway hints.
+    wake_snap = bind_turn_swarm_state(agent, user_message="worker done", display_kind="process_complete")
+    assert wake_snap is not None and wake_snap.turn_kind == "worker_wake"

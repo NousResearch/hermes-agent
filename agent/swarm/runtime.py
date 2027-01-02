@@ -103,6 +103,9 @@ def _mutate_state(
     try:
         store = _store_interface(db, persistence)
         tip = _resolve_tip(store, db, session_id)
+        current = load_state(db, tip, persistence=persistence)
+        if fn(current) == current:
+            return current, True
         holder: dict[str, SwarmState] = {}
 
         def _update(raw: Any) -> Any:
@@ -114,10 +117,7 @@ def _mutate_state(
             db.update_conversation_model_config_value(tip, KEY, _update)
             target = holder.get("next", SwarmState())
         else:
-            current = load_state(db, tip, persistence=persistence)
             target = fn(current)
-            if target == current:
-                return current, True
             patch = {KEY: target.to_stored()}
             if store is not None:
                 writer = getattr(store.sessions, "patch_model_config_at_tip", store.sessions.patch_model_config)
@@ -191,7 +191,32 @@ def is_swarm_session_active(agent: Any) -> bool:
     return load_state(db, session_id, persistence=persistence).role == "swarm"
 
 
-def bind_turn_swarm_state(agent: Any, *, turn_kind: SwarmTurnKind | None = None) -> SwarmTurnSnapshot | None:
+def _derive_turn_kind(
+    agent: Any,
+    turn_kind: SwarmTurnKind | None,
+    user_message: Any,
+    display_kind: str | None,
+) -> SwarmTurnKind:
+    pending = getattr(agent, "_swarm_pending_turn_kind", None)
+    agent._swarm_pending_turn_kind = None
+    if turn_kind in ("user", "worker_wake", "nudge"):
+        return turn_kind
+    if pending in ("user", "worker_wake", "nudge"):
+        return pending
+    if isinstance(user_message, str) and user_message == SWARM_NUDGE_PROMPT:
+        return "nudge"
+    if display_kind is not None:
+        return "worker_wake"
+    return "user"
+
+
+def bind_turn_swarm_state(
+    agent: Any,
+    *,
+    turn_kind: SwarmTurnKind | None = None,
+    user_message: Any = None,
+    display_kind: str | None = None,
+) -> SwarmTurnSnapshot | None:
     """Freeze swarm mode for one turn at the turn prologue. Skips delegated children."""
     if agent is None:
         return None
@@ -199,13 +224,7 @@ def bind_turn_swarm_state(agent: Any, *, turn_kind: SwarmTurnKind | None = None)
         agent._swarm_turn_snapshot = None
         return None
 
-    pending = getattr(agent, "_swarm_pending_turn_kind", "user")
-    agent._swarm_pending_turn_kind = "user"
-    resolved: SwarmTurnKind = (
-        turn_kind
-        if turn_kind in ("user", "worker_wake", "nudge")
-        else (pending if pending in ("user", "worker_wake", "nudge") else "user")
-    )
+    resolved = _derive_turn_kind(agent, turn_kind, user_message, display_kind)
     db, persistence, session_id = _agent_persistence(agent)
     compaction_gen = getattr(getattr(agent, "context_compressor", None), "compression_count", 0) or 0
     snap_box: list[SwarmTurnSnapshot] = []
@@ -278,6 +297,7 @@ def settle_conversation_turn(agent: Any, result: Any) -> SwarmTurnOutcome | None
     visible = bool(isinstance(raw, str) and raw.strip() and not is_intentional_silence_response(raw))
     outcome = finish_turn_swarm_state(agent, user_visible_sent=visible, interrupted_or_failed=failed)
     if outcome is not None:
+        result["swarm_turn"] = True
         result["swarm_quiet"] = outcome.quiet
         result["swarm_schedule_nudge"] = outcome.schedule_nudge
     return outcome

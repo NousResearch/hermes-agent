@@ -22,6 +22,16 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 
+def _json_dict(raw) -> dict:
+    if not isinstance(raw, str):
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 class LocalSessionAdapter(BasePlatformAdapter):
     """Delivery stays in the canonical event stream; no second local transport."""
 
@@ -489,8 +499,7 @@ def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_sec
             raise AuthorityRefusal('invalid_params', field='request_id',
                                    detail=refused_retry_detail(saved.policy, policy.request_json, params))
         import hmac
-        import json
-        if 'model_requested' in json.loads(original.request_json):
+        if 'model_requested' in _json_dict(original.request_json):
             # An owner-resolved alias: its key came from the profile (a `.env` rotation is not a changed
             # request) and the client sent none, so one it sends now is a different request.
             if client_key is not None:
@@ -565,7 +574,7 @@ def _lazy_model(authority, policy):
     config, model = policy.effective(authority, secrets=False)
     route = config.get('model') or {}
     provider = str(route.get('provider') or '').strip().lower()
-    if json.loads(policy.request_json).get('base_url') or uses_local_endpoint(route) or provider not in {'', 'auto', 'nous'}:
+    if _json_dict(policy.request_json).get('base_url') or uses_local_endpoint(route) or provider not in {'', 'auto', 'nous'}:
         return model
     from gateway.session_authorities import owner_scope
     from hermes_cli.anon_auth import GUEST_MODEL
@@ -764,7 +773,8 @@ def local_session_info(authority, ref):
     if policy:
         # The creation request the route was frozen with (secrets already extracted), so a
         # resuming client can tell "same flags again" from a real override attempt.
-        info['launch_request'] = json.loads(policy.request_json)
+        launch_request = _json_dict(policy.request_json)
+        info['launch_request'] = launch_request
         from gateway.session_client import policy_client
         if (client := policy_client(policy)) is not None:  # only a client that named itself
             info['client'] = client
@@ -772,7 +782,7 @@ def local_session_info(authority, ref):
         # Session-start notices main's TUI already renders as ``config_warning``.
         notices = [project_plugins_warning(policy), NOT_LOCAL_WARNING if policy.client_env_remote else None]
         from hermes_cli.anon_auth import GUEST_MODEL
-        requested = info['launch_request'].get('model')
+        requested = launch_request.get('model')
         if info['lazy'] and info['model'] == GUEST_MODEL and requested and requested != GUEST_MODEL:
             from agent.i18n import t
             info['provider'] = 'nous'

@@ -259,7 +259,7 @@ class LocalSessionPolicy:
                 target[path[-1]] = value
             disable_dropped_secrets(config, getattr(recovered, 'dropped', ()), getattr(recovered, 'session', None),
                                     getattr(recovered, 'reported_as', None))
-        model, request = self.model, json.loads(self.request_json)
+        model, request = self.model, self._json_object(self.request_json) or {}
         chose = picks_own_route(self, config, request)
         if live is not None:
             frozen = config.get('model') or {}
@@ -310,20 +310,34 @@ class LocalSessionPolicy:
             config['model']['api_key'] = value
         return config, model
 
+    @staticmethod
+    def _json_object(raw):
+        if not isinstance(raw, str):
+            return None
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
     @cached_property
     def follows_profile(self):
         # Read ~8-10 times a turn on the event loop, and a frozen policy's config is a whole profile:
         # parse once per (immutable) policy; ``replace()`` builds a fresh instance with its own cache.
         # Explicit config bypass wins even for a restored RPC request that also asked to follow.
-        return not self.ignore_user_config and (json.loads(self.request_json).get('follow_profile_config') is True
-                                                or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
+        if self.ignore_user_config:
+            return False
+        request = self._json_object(self.request_json)
+        return ((request is not None and request.get('follow_profile_config') is True)
+                or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
 
     @cached_property
     def follows_mcp(self):
         """Whether this session re-reads the profile's live toolsets and ``mcp_servers`` each turn:
         a following local-surface session without editor MCP servers or an explicit toolset pick."""
+        request = self._json_object(self.request_json)
         return (self.follows_profile and self.source in SURFACES and self.editor_mcp_json is None
-                and 'toolsets' not in json.loads(self.request_json))
+                and request is not None and 'toolsets' not in request)
 
     @property
     def followed_sections(self):
@@ -403,7 +417,7 @@ class LocalSessionPolicy:
     def yolo(self):
         """`hermes chat --yolo`: this session's dangerous-command approvals are bypassed, exactly the
         scope `/yolo` gives a messaging chat; never the process-wide HERMES_YOLO_MODE."""
-        return json.loads(self.request_json).get('yolo', False)
+        return (self._json_object(self.request_json) or {}).get('yolo', False)
 
     @property
     def pass_session_id(self):

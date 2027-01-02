@@ -403,3 +403,79 @@ async def test_session_info_names_the_model_the_next_turn_starts_on_after_a_fall
     assert shown() == ('picked', 'anthropic')
     agent._rate_limited_until = hermes_time.deadline_clock() + 60
     assert shown() == ('backup', 'openrouter')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad_request_json', ['{bad', '[]', 'null'])
+async def test_local_session_info_tolerates_corrupt_or_non_dict_request_json(
+    tmp_path, monkeypatch, bad_request_json,
+):
+    """#181729: session.info degrades cleanly when a stored policy has corrupt request_json."""
+    import dataclasses
+
+    from gateway.session_contract import SessionRef
+    from gateway.session_local import local_session_info
+    from hermes_cli import anon_auth
+    from tests.gateway.test_session_create_tier_cwd import _owner
+    from tui_gateway.contracts.registry import CANONICAL_METHODS
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: False)
+    store, runner, authority, owner = _owner(
+        tmp_path / 'owner', monkeypatch, {'model': {'default': 'm', 'provider': 'auto'}},
+    )
+    try:
+        created = await owner.dispatch({'id': 'c1', 'method': 'session.create', 'params': {
+            'request_id': 'c1', 'source': 'gui', 'cwd': str(tmp_path), 'toolsets': [],
+        }})
+        ref = SessionRef(authority.profile_id, created['result']['session_id'])
+        policies = runner.adapters[Platform.LOCAL].policies
+        chat_id = authority.sessions[ref.session_id].source.chat_id
+        policies[chat_id] = dataclasses.replace(policies[chat_id], request_json=bad_request_json)
+
+        info = local_session_info(authority, ref)
+        assert info['model'] == 'm'
+        assert info['lazy'] is True
+        assert info['launch_request'] == {}
+        assert info['yolo'] is False
+        CANONICAL_METHODS['session.info'].result.model_validate({**info, 'profile_name': 'default'})
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad_request_json', ['{bad', '[]', 'null'])
+async def test_begin_staging_retry_tolerates_corrupt_original_request_json(
+    tmp_path, monkeypatch, bad_request_json,
+):
+    """#181729: sibling original.request_json check in _begin_staging never leaks JSONDecodeError."""
+    from gateway import session_local, session_policy
+    from gateway.session_contract import SessionRef
+    from session_rules import local_create
+    from tests.gateway.test_session_create_tier_cwd import _owner
+
+    monkeypatch.chdir(tmp_path)
+    store, _runner, authority, owner = _owner(
+        tmp_path / 'owner', monkeypatch, {'model': {'default': 'm', 'provider': 'auto'}},
+    )
+    try:
+        params = {'request_id': 'c1', 'source': 'gui', 'cwd': str(tmp_path), 'toolsets': []}
+        created = await owner.dispatch({'id': 'c1', 'method': 'session.create', 'params': params})
+        sid = created['result']['session_id']
+        expected_ref = SessionRef(authority.profile_id, sid)
+
+        import dataclasses
+        real_restore = session_policy.restore_policy
+        monkeypatch.setattr(local_create, 'same_create_retry', lambda *_a, **_kw: True)
+        monkeypatch.setattr(
+            session_policy,
+            'restore_policy',
+            lambda raw: dataclasses.replace(real_restore(raw), request_json=bad_request_json),
+        )
+
+        resumed = session_local._begin_staging(authority, owner.actor, params)
+        assert resumed == expected_ref
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

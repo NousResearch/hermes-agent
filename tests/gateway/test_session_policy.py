@@ -540,3 +540,36 @@ def test_lazy_nous_pick_reflects_the_selected_endpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime_provider, 'choose_pool_key', lambda *a, **kw: SimpleNamespace(entry=paid))
     for policy in policies:
         assert _lazy_model(authority, policy) == 'pick'
+
+
+@pytest.mark.parametrize('bad_request_json', ['{bad', '[]', 'null', None])
+def test_lazy_model_tolerates_corrupt_or_non_dict_request_json(tmp_path, monkeypatch, bad_request_json):
+    """#181729: corrupt or non-object request_json must not leak JSONDecodeError / AttributeError."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from gateway.session_local import _lazy_model
+    from gateway.session_policy import build_policy
+    from hermes_cli import anon_auth
+
+    authority = SimpleNamespace(runner=None, profile_id='fixture')
+    real_policy = replace(
+        build_policy({'cwd': str(tmp_path)}, {'model': {'default': 'cfg-model', 'provider': 'auto'}}),
+        model='cfg-model',
+        request_json=bad_request_json,
+    )
+    stub_policy = SimpleNamespace(
+        effective=lambda a, secrets=False: ({'model': {'provider': 'auto'}}, 'm'),
+        request_json=bad_request_json,
+    )
+
+    monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: False)
+    assert _lazy_model(authority, real_policy) == 'cfg-model'
+    assert _lazy_model(authority, stub_policy) == 'm'
+
+    monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: True)
+    assert _lazy_model(authority, real_policy) == anon_auth.GUEST_MODEL
+    assert _lazy_model(authority, stub_policy) == anon_auth.GUEST_MODEL
+
+    # Control: a valid launch base_url still prevents free-tier pinning.
+    with_base_url = replace(real_policy, request_json='{"base_url": "https://example.test/v1"}')
+    assert _lazy_model(authority, with_base_url) == 'cfg-model'

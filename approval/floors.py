@@ -20,15 +20,31 @@ from utils import unlink_files_older_than
 from approval.detection.deny_projection import _deny_projection_variants
 from approval.detection.git_discard import (
     CHECKOUT_DESCRIPTION, FORCE_PUSH_DESCRIPTIONS, MIRROR_DESCRIPTION, SWITCH_DESCRIPTION, git_discard_findings)
+from approval.detection.home_fold import home_fold_mode
 from approval.detection.patterns import (
     _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _command_detection_variants,
     detect_content_rule_keys)
 from approval.detection.remote_vcs import GIT_PUSH_ALL_DESCRIPTION, detect_remote_writes
 from hermes_cli.config_read_errors import FailedConfigRead
+from hermes_platform.host import facts
 
 logger = logging.getLogger("approval.gate")
 
 _POLICY_UNVERIFIED_DESCRIPTION = "approvals.deny rules could not be read (config.yaml is unreadable or invalid)"
+
+
+def _first_matching_glob(command: str, globs: list[str], capped: list[str]) -> str | None:
+    """The glob that matches *command* in one of the two reads of :func:`_match_user_deny_rule`, or None."""
+    walks = (lambda: _command_detection_variants(command, floors=True, capped=capped),
+             lambda: _deny_projection_variants(command, capped))
+    for walk in walks:
+        with _parser_budget.parser_budget(command):
+            for command_variant in walk():
+                candidate = command_variant.lower().strip()
+                for pattern in globs:
+                    if fnmatch.fnmatchcase(candidate, pattern.lower()):
+                        return pattern
+    return None
 
 
 def _match_user_deny_rule(command: str) -> str | None:
@@ -54,16 +70,15 @@ def _match_user_deny_rule(command: str) -> str | None:
     # only what the first read had not spent, refusing benign commands the hardline scan reads in full.
     # Code a read did not inspect (eval nested past the limit, a spent budget) refuses, not "no rule matched".
     capped: list[str] = []
-    walks = (lambda: _command_detection_variants(command, floors=True, capped=capped),
-             lambda: _deny_projection_variants(command, capped))
     try:
-        for walk in walks:
-            with _parser_budget.parser_budget(command):
-                for command_variant in walk():
-                    candidate = command_variant.lower().strip()
-                    for pattern in globs:
-                        if fnmatch.fnmatchcase(candidate, pattern.lower()):
-                            return pattern
+        # Windows ignores case in a path, so a `~/` rule needs a home in any case folded to `~`. That hides a folder
+        # below the home from a rule that spells it out, so the rules also read the command with only the profile's
+        # own case folded (a rule may name both spellings) and as written.
+        for mode in ("any case", "exact case", "off") if facts.os_family() == "win32" else ("any case",):
+            with home_fold_mode(mode):
+                pattern = _first_matching_glob(command, globs, capped)
+            if pattern is not None:
+                return pattern
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
         return _PARSER_LIMIT_DESCRIPTION
     return _PARSER_LIMIT_DESCRIPTION if capped else None

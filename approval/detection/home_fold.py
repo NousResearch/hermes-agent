@@ -6,11 +6,35 @@ uses for the resolved homes (native, Git Bash ``/c/…``, ``~``, ``$HOME``, ``$L
 rewritten into those forms first.
 """
 
+import contextlib
+import contextvars
 import functools
 import os
 import re
+from typing import Literal
 
 from hermes_platform.host import facts
+
+
+_mode: contextvars.ContextVar[Literal["any case", "exact case", "off"]] = contextvars.ContextVar(
+    "approval_home_fold", default="any case")
+
+
+@contextlib.contextmanager
+def home_fold_mode(mode: Literal["any case", "exact case", "off"]):
+    """How a home is folded on Windows while a command is read (elsewhere case always counts)."""
+    token = _mode.set(mode)
+    try:
+        yield
+    finally:
+        _mode.reset(token)
+
+
+def dangerous_rule_modes() -> tuple[Literal["any case", "exact case"], ...]:
+    """The folds the dangerous-command rules read a command with, one scan each. Some Windows rules need the path as
+    written (a drive letter, ``users/<name>/.ssh``), so folding a home in any case hides it from them. The profile's
+    own case goes first: what it matches keeps the rule name that a saved approval holds."""
+    return ("exact case", "any case") if facts.os_family() == "win32" else ("any case",)
 
 
 # Shell metacharacters, quotes, and whitespace that terminate a path token.
@@ -26,6 +50,13 @@ def _spell_component(component: str) -> str:
     contains one never folded and a ``sed -i`` of its config.yaml passed as safe.
     """
     return re.escape(component).replace(r"\ ", r"\\? ")
+
+
+def _path_case_flags() -> int:
+    """Windows compares paths case-insensitively. Without this flag a command that spells the
+    resolved home in another case (c:\\users\\admin\\.bashrc) never folds to ~/, so the
+    home-relative shell-rc and credential rules cannot match it."""
+    return re.IGNORECASE if facts.os_family() == "win32" and _mode.get() == "any case" else 0
 
 
 def _fold_matches(pattern, command: str, replace) -> str:
@@ -61,7 +92,7 @@ def _fold_matches(pattern, command: str, replace) -> str:
 
 
 @functools.lru_cache(maxsize=64)
-def _home_prefix_fold_regex(path: str):
+def _home_prefix_fold_regex(path: str, flags: int):
     """Compile a regex matching *path* as an absolute directory prefix.
     Components match with either separator so native Windows, forward-slash, and mixed forms all
     fold; the caller normalizes the tail's backslashes to ``/``. A non-empty tail is required, so a
@@ -73,7 +104,10 @@ def _home_prefix_fold_regex(path: str):
     ``/root/.ssh/authorized_keys`` unfolded — hence "safe" — while the identical command spelled
     under ``/home/alice`` folded to ``~/.ssh/authorized_keys`` and was denied. A single-component
     home must therefore match a mandatory leading separator, so a relative same-named path
-    (``root/file``) is still left alone."""
+    (``root/file``) is still left alone.
+
+    *flags* comes from :func:`_path_case_flags`: Windows ignores case in a path. Elsewhere the prefix
+    stays case-sensitive, so a different-cased sibling is not treated as the same directory."""
     components = [c for c in re.split(r"[/\\]+", path) if c] if path else []
     if not components or (len(components) == 1 and re.fullmatch(r"[A-Za-z]:", components[0])):
         return None
@@ -83,14 +117,14 @@ def _home_prefix_fold_regex(path: str):
     sep = r"(?:\\?/)" if len(components) == 1 and facts.os_family() != "win32" and path.startswith("/") else r"[/\\]"
     lead = r"(?<![\w.~$}/\\-])" + sep + "+" if len(components) == 1 else sep + "*"
     tail = _PATH_TAIL if sep == r"[/\\]" else r"(?P<tail>(?:\\?/[^/\\" + _PATH_TOKEN_STOP + r"]*)+)"
-    return re.compile(lead + (sep + "+").join(_spell_component(c) for c in components) + tail)
+    return re.compile(lead + (sep + "+").join(_spell_component(c) for c in components) + tail, flags)
 
 
 def _fold_home_prefixes(command: str, paths, replacement: str) -> str:
     """Fold each resolved home prefix in *command* to *replacement* (no trailing separator; the tail
     supplies it). Longest first so a deeper home folds before a shorter overlapping one that would clobber it."""
     for path in dict.fromkeys(sorted((p for p in paths if p), key=len, reverse=True)):
-        pattern = _home_prefix_fold_regex(path)
+        pattern = _home_prefix_fold_regex(path, _path_case_flags())
         if pattern is not None:
             command = _fold_matches(
                 pattern, command, lambda m: replacement + m.group("tail").replace("\\/", "/").replace("\\", "/"))
@@ -152,6 +186,8 @@ def _home_spellings(paths, command: str) -> list[str]:
 
 def _rewrite_resolved_user_home(command: str) -> str:
     """User home (expanduser / realpath / $HOME) -> ``~/``; no-op when unset, degenerate, or unresolvable."""
+    if _mode.get() == "off":
+        return command
     try:
         # expanduser, realpath, and an explicit HOME — Windows expanduser uses USERPROFILE, not HOME.
         home = os.path.expanduser("~")
@@ -166,6 +202,8 @@ def _rewrite_resolved_hermes_home(command: str) -> str:
     """Resolved HERMES_HOME -> ``~/.hermes/`` so the _HERMES_CONFIG_PATH / _HERMES_ENV_PATH rules
     match Docker/gateway deployments and the platform default in every spelling a shell uses for it
     (native, Git Bash ``/c/…``, ``~/AppData/Local/hermes``, ``$LOCALAPPDATA/hermes``)."""
+    if _mode.get() == "off":
+        return command
     try:
         from hermes_constants import get_hermes_home
         home = get_hermes_home().expanduser()
@@ -176,18 +214,18 @@ def _rewrite_resolved_hermes_home(command: str) -> str:
     # The prefix fold needs a child tail; fold the bare home word too (`mv /opt/data /tmp/x`) so the
     # Hermes-home rules see it.
     for path in dict.fromkeys(sorted((p for p in paths if p), key=len, reverse=True)):
-        pattern = _bare_home_fold_regex(path)
+        pattern = _bare_home_fold_regex(path, _path_case_flags())
         if pattern is not None:
             command = _fold_matches(pattern, command, lambda _m: "~/.hermes")
     return command
 
 
 @functools.lru_cache(maxsize=64)
-def _bare_home_fold_regex(path: str):
+def _bare_home_fold_regex(path: str, flags: int):
     """*path* as a whole shell word (optional trailing separator); ``None`` when degenerate."""
     components = [c for c in re.split(r"[/\\]+", path) if c] if path else []
     if len(components) < 2:
         return None
     return re.compile(
         r"(?<![^\s'\"`=;|&<>(])[/\\]*" + r"[/\\]+".join(_spell_component(c) for c in components)
-        + r"[/\\]?(?=[" + _PATH_TOKEN_STOP + r"*]|$)")
+        + r"[/\\]?(?=[" + _PATH_TOKEN_STOP + r"*]|$)", flags)

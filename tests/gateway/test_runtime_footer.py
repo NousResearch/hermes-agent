@@ -283,3 +283,21 @@ def test_a_local_reply_shows_the_footer_its_stored_row_keeps(tmp_path, monkeypat
     assert row["content"] == "answer" and metadata["runtime_footer"] == "m · 5%"
     assert complete["runtime_footer"] == "m · 5%"
     assert complete["text"] == "answer\n\nm · 5%"  # an app that predates the field reads it here
+
+
+# trailing_footer_metadata — the streamed path's trailing footer send (run_turn_persistence)
+
+def test_trailing_footer_metadata_marks_send_and_keeps_thread_fields():
+    """The streamed trailing footer is a send of its own: thread metadata is preserved and the
+    send is marked, so an adapter that renders footers differently (a card footer slot) can key
+    off the flag instead of pattern-matching the text."""
+    from gateway.runtime_footer import RUNTIME_FOOTER_METADATA_KEY, trailing_footer_metadata
+
+    base = {"thread_id": "t-1", "notify": "important"}
+    marked = trailing_footer_metadata(base)
+    assert marked == {"thread_id": "t-1", "notify": "important", RUNTIME_FOOTER_METADATA_KEY: True}
+    assert RUNTIME_FOOTER_METADATA_KEY == "_runtime_footer"
+    # No thread metadata (DM): the mark alone still goes out.
+    assert trailing_footer_metadata(None) == {RUNTIME_FOOTER_METADATA_KEY: True}
+    # The caller's dict is never mutated (the same metadata is reused for other sends).
+    assert base == {"thread_id": "t-1", "notify": "important"}

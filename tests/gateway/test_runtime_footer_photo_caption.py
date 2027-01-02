@@ -12,7 +12,7 @@ import pytest
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType, SessionSource
-from gateway.runtime_footer import FooteredReply
+from gateway.runtime_footer import FooteredReply, RUNTIME_FOOTER_METADATA_KEY
 from tests.gateway.test_run_progress_topics import _make_runner
 
 FOOTER = "model-x · 29%"
@@ -23,7 +23,7 @@ class _Adapter(BasePlatformAdapter):
 
     def __init__(self):
         super().__init__(PlatformConfig(enabled=True, token="***"), Platform.TELEGRAM)
-        self.sent, self.batches = [], []
+        self.sent, self.batches, self.sent_meta = [], [], []
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         return True
@@ -33,6 +33,7 @@ class _Adapter(BasePlatformAdapter):
 
     async def send(self, chat_id, content, reply_to=None, metadata=None) -> SendResult:
         self.sent.append(content)
+        self.sent_meta.append((reply_to, metadata))  # what the adapter is handed, not just the text
         return SendResult(success=True, message_id="m1")
 
     async def send_multiple_images(self, chat_id, images, metadata=None, human_delay=0.0) -> SendResult:
@@ -130,12 +131,40 @@ async def test_streamed_reply_without_a_photo_keeps_the_trailing_footer(tmp_path
     adapter = _Adapter()
     await _streamed_turn(adapter, "just text", FOOTER)
     assert adapter.sent == [FOOTER] and adapter.batches == []
+    # The footer is a send of its own, so it reaches the adapter marked (an adapter that renders
+    # footers differently keys off the flag, not the text). A DM turn has no thread routing, so
+    # the mark is the whole metadata.
+    assert adapter.sent_meta == [(None, {RUNTIME_FOOTER_METADATA_KEY: True})]
 
     adapter.sent.clear()
     adapter.media_caption_limit = 0
     photo = _photo(tmp_path, monkeypatch)
     await _streamed_turn(adapter, f"Here it is\nMEDIA:{photo}", FOOTER)
     assert adapter.sent == [FOOTER] and adapter.batches[-1][-1][1] == ""
+
+
+@pytest.mark.asyncio
+async def test_streamed_trailing_footer_keeps_the_turns_thread_routing_alongside_the_mark():
+    """On a thread-routed turn the trailing footer must still land in the thread: the adapter gets
+    the ``_runtime_footer`` mark *together with* the turn's thread metadata, in one send."""
+    adapter = _Adapter()
+    runner = _make_runner(adapter)
+    # A Telegram DM topic lane: routed by topic metadata, anchored to the triggering message.
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm", thread_id="77")
+    event = MessageEvent(text="hi", message_type=MessageType.TEXT, source=source, message_id="1")
+
+    await runner._hmwa_deliver_turn_response(
+        event, source, SimpleNamespace(session_id="s1"), "k", None,
+        {"already_sent": True}, [], "just text", FOOTER, False)
+
+    assert adapter.sent == [FOOTER]
+    reply_to, metadata = adapter.sent_meta[-1]
+    assert reply_to is None
+    assert metadata[RUNTIME_FOOTER_METADATA_KEY] is True
+    assert metadata["thread_id"] == "77"
+    assert metadata["telegram_reply_to_message_id"] == "1"
+    # Everything else the turn would have routed with is still there — only the mark is added.
+    assert metadata == {**(runner._event_thread_metadata(event, source) or {}), RUNTIME_FOOTER_METADATA_KEY: True}
 
 
 @pytest.mark.asyncio

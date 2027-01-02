@@ -19,6 +19,8 @@ from typing import cast
 import pytest
 
 from gateway import systemd_scope
+from agent.deadline import poll_until
+from hermes_cli import update_lock
 from hermes_cli._subprocess_compat import agent_job_prefix
 from terminal_backends import process_registry
 from terminal_backends import local as local_env
@@ -240,3 +242,31 @@ def test_real_systemd_scope_keeps_the_secret_handoff(real_systemd_gateway):
                        for path in glob.glob(env._snapshot_path[:-3] + "*.sh"))
     assert 'KEEP_ME="ordinary"' in snapshot
     assert "SYNTH" not in snapshot
+
+
+@pytest.mark.live_system_guard_bypass  # stops only the hermes-fg-<this pid>-* scopes it created
+def test_real_systemd_scope_of_the_live_update_outlives_its_gateway(real_systemd_gateway, monkeypatch):
+    """`hermes update` run from a chat restarts the gateway whose terminal scope it runs in (#176746).
+    Neither the gateway's own shutdown nor the ExecStopPost sweep after it may stop that scope; both
+    still stop every other one."""
+    env, _ = real_systemd_gateway
+
+    def start():
+        proc = env._run_bash("sleep 60")  # systemd-run joins its scope a moment after the spawn
+        assert poll_until(lambda: proc._hermes_scope_unit in Path(f"/proc/{proc.pid}/cgroup").read_text("utf-8"), 15, 0.05)
+        return proc
+
+    update, unrelated = start(), start()
+    monkeypatch.setattr(local_env.update_lock, "read_live_update",
+                        lambda: update_lock.UpdateHolder(pid=update.pid, age_seconds=1.0))
+
+    local_env.stop_foreground_scopes()
+    unrelated.wait(timeout=20)
+    unrelated = start()
+    list_units = systemd_scope.list_systemd_user_scope_units
+    monkeypatch.setattr(systemd_scope, "list_systemd_user_scope_units",  # this host's other scopes stay out of it
+                        lambda _: list_units(f"hermes-fg-{os.getpid()}-*.scope"))
+    monkeypatch.setattr(local_env, "_pid_exists", lambda pid: False)
+    assert local_env.sweep_dead_foreground_scopes() >= 1
+    unrelated.wait(timeout=20)
+    assert update.poll() is None

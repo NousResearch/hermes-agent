@@ -137,7 +137,9 @@ class TestForegroundScopeSweep:
             "hermes-fg-4242-c0ffee03.scope",  # the dead gateway's second command
             "hermes-fg-c0ffee04.scope",  # no PID in the name: never touched
             "hermes-pty-99.scope",  # another scope family entirely
+            "hermes-fg-4242-c0ffee05.scope",  # the update that restarted the dead gateway (#176746)
         ]
+        monkeypatch.setattr(local, "_live_update_scope", lambda: units[-1])
         # Real `systemctl --user list-units --plain --no-legend` rows: the parser keeps column 1.
         listing = "".join(f"{u} loaded active running Scope for a command\n" for u in units).encode()
         stops: list[list[str]] = []

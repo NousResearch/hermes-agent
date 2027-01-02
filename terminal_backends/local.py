@@ -28,6 +28,7 @@ from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
+from hermes_cli import update_lock
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from hermes_cli.plugins_session_env import session_env_names
 from hermes_cli.process_identity import own_process_groups, release_process_groups
@@ -1527,6 +1528,24 @@ def foreground_scope_pid(unit_name: str) -> int | None:
     return int(head) if head.isdigit() else None
 
 
+def _live_update_scope() -> str | None:
+    """The foreground scope running the live ``hermes update``, which the scope sweeps below spare.
+
+    An update started from a chat keeps the scope of its terminal command, and its last step is the
+    restart of the gateway that issued the scope (#176746). Read from the update lock and the
+    holder's cgroup: the ExecStopPost sweep is another process, with no job registry to ask.
+    """
+    holder = update_lock.read_live_update()
+    if holder is None or holder.pid <= 0:
+        return None
+    try:
+        text = Path(f"/proc/{holder.pid}/cgroup").read_text(encoding="utf-8", errors="surrogateescape")
+    except OSError:
+        return None
+    match = re.search(rf"/({_FOREGROUND_SCOPE_PREFIX}-[^/\n]+\.scope)(?:/|$)", text, re.MULTILINE)
+    return match.group(1) if match else None
+
+
 def sweep_dead_foreground_scopes() -> int:
     """Stop every loaded foreground scope whose gateway PID is gone; returns how many.
 
@@ -1539,9 +1558,10 @@ def sweep_dead_foreground_scopes() -> int:
     stop is not proof the scope is gone.
     """
     swept = 0
+    spared = _live_update_scope()
     for unit in systemd_scope.list_systemd_user_scope_units(f"{_FOREGROUND_SCOPE_PREFIX}-*.scope"):
         pid = foreground_scope_pid(unit)
-        if pid is None or _pid_exists(pid):
+        if unit == spared or pid is None or _pid_exists(pid):
             continue
         if systemd_scope._stop_systemd_unit(unit, no_block=True):
             swept += 1
@@ -1559,7 +1579,12 @@ def stop_foreground_scopes() -> None:
     """
     if not _foreground_scope_issued:
         return
-    systemd_scope._stop_systemd_unit(f"{_FOREGROUND_SCOPE_PREFIX}-{os.getpid()}-*.scope", no_block=True)
+    own = f"{_FOREGROUND_SCOPE_PREFIX}-{os.getpid()}-*.scope"
+    spared = _live_update_scope()
+    # A glob cannot leave one unit out, so the units are only enumerated while an update runs in one.
+    units = [own] if spared is None else [u for u in systemd_scope.list_systemd_user_scope_units(own) if u != spared]
+    for unit in units:
+        systemd_scope._stop_systemd_unit(unit, no_block=True)
 
 
 class HostEnvShell(BaseEnvironment):

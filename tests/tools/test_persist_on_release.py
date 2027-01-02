@@ -6,6 +6,9 @@ Background processes are killed from three agent-lifecycle paths — the release
 all three, while an operator-driven stop still reaches it.
 """
 
+import time
+
+import psutil
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -105,6 +108,46 @@ def test_explicit_operator_stop_still_reaches_persisted_sessions(registry):
 
     assert registry.kill_all("session-a", source="process.kill") == 1
     assert [c[0] for c in calls] == ["proc_persisted"]
+
+
+@pytest.mark.live_system_guard_bypass
+@pytest.mark.parametrize("updater", ["the job", "its child"])
+def test_cleanup_sweeps_spare_the_job_running_the_live_update(registry, monkeypatch, tmp_path, updater):
+    """The end of the turn that launched `hermes update`, or the gateway restart the update asked for,
+    killed the updater halfway (#176746). A deliberate stop still reaches it, other jobs still die.
+    Nothing above the job is readable here, as pid 1 is not in a hardened container."""
+    from hermes_cli import update_lock
+
+    update = registry.spawn_local("sleep 60 & echo $! > child; wait", cwd=str(tmp_path), task_id="turn-1")
+    other = registry.spawn_local("sleep 60", cwd=str(tmp_path), task_id="turn-1")
+    real_parent = psutil.Process.parent
+    deadline = time.monotonic() + 20
+    child = tmp_path / "child"
+    while not (child.exists() and child.read_text(encoding="utf-8").strip()) and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    def unreadable_above_the_job(self):
+        if self.pid == update.pid:
+            raise psutil.AccessDenied(self.pid)
+        return real_parent(self)
+
+    def whole_chain(self):
+        raise psutil.AccessDenied(1)
+
+    monkeypatch.setattr(psutil.Process, "parent", unreadable_above_the_job)
+    monkeypatch.setattr(psutil.Process, "parents", whole_chain)
+    holder = update.pid if updater == "the job" else int(child.read_text(encoding="utf-8"))
+    monkeypatch.setattr(update_lock, "read_live_update",
+                        lambda **_: update_lock.UpdateHolder(pid=holder, age_seconds=1.0))
+    try:
+        for source in ("kill_all", "gateway_turn_timeout", "agent_close", "gateway_shutdown"):
+            registry.kill_all(source=source)
+            assert registry.poll(update.id)["status"] == "running", source
+        assert registry.outlives_agent(registry.get(update.id))  # what agent close asks for its own jobs
+        assert registry.poll(other.id)["status"] != "running"
+    finally:
+        registry.kill_all(source="process.kill")
+    assert registry.poll(update.id)["status"] != "running"
 
 
 def test_list_sessions_flags_persist_on_release(registry):

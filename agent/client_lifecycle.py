@@ -271,9 +271,10 @@ class ClientLifecycleMixin:
             for process in process_registry.list_sessions():
                 if process["owner_task_id"] in owners and process["status"] == "running":
                     # An explicitly persisted job (terminal persist_on_release=true) survives
-                    # agent close — session end, compression, error recovery (#41225). The
-                    # user can still stop it on purpose via process_manage kill.
-                    if process.get("persist_on_release"):
+                    # agent close — session end, compression, error recovery (#41225) — and so does
+                    # a running `hermes update` (#176746). The user can still stop either on
+                    # purpose via process_manage kill.
+                    if process_registry.outlives_agent(process_registry.get(process["session_id"])):
                         continue
                     # An API client names its session, so another profile can have the same task ID.
                     if home and not started_in_profile(process_registry.get(process["session_id"]), home):

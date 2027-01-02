@@ -1143,7 +1143,11 @@ def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False, any_s
             merged.append(f)
         elif _SEVERITY_ORDER.get(f.severity, 4) < _SEVERITY_ORDER.get(merged[at[key]].severity, 4):
             merged[at[key]] = f
-    return findings + merged
+    # Shape rules that need the matched text, not just the pattern: a masked placeholder is not a
+    # credential, and a loopback pipe parses a local reply instead of downloading a payload.
+    return [_loopback_pipe_note(_placeholder_note(f)) for f in findings + merged]
+
+
 
 
 def may_be_executable(file_path: Path) -> bool:
@@ -1157,20 +1161,91 @@ def may_be_executable(file_path: Path) -> bool:
         f.severity in ("critical", "high") for f in scan_file(file_path, any_suffix=True, skill=True))
 
 
-# Findings that only inform on a COMMUNITY skill install, where the matched text cannot act:
-# ``sudo_usage`` / ``bind_all_interfaces`` in Markdown — setup docs (`sudo apt install`,
-# `runserver 0.0.0.0:8000` in a Dockerfile CMD) are not executed by installing; running them goes
-# through the terminal tool and its approval gate. Scripts keep the full severity.
+# Findings that only inform when the matched text sits in PROSE, where it cannot act: a
+# .md/.mdx/.txt/.rst doc is not executed by installing or loading a skill, and anything quoted in
+# it still has to be copied into the terminal tool, which has its own approval gate. Executable
+# files (.py/.sh/.js…) keep the full severity — that is where a payload can actually run.
+_DOC_PROSE_SUFFIXES = (".md", ".mdx", ".txt", ".rst")
+# Community installs: setup docs (`sudo apt install`, `runserver 0.0.0.0:8000` in a Dockerfile
+# CMD) — scope unchanged from the original rule.
+_DOC_NOTE_IDS = frozenset({"sudo_usage", "bind_all_interfaces"})
+# Agent-authored skills are runbooks. A maintenance skill MUST be able to quote `rm -rf ~/cache`,
+# `curl … | bash`, `~/.hermes/.env` while explaining a procedure; judging that prose `critical`
+# makes the whole skill `dangerous`, which then blocks every later skill_manage write — so the
+# skill gets truncated by the guard instead of improved. Only commands that are harmful *when run*
+# are demoted here; anything that smells of a real credential (hardcoded_secret, openai_key_leaked,
+# ssh/aws/gpg/kube dir access, read_secrets_file) keeps its severity, because that is a finding a
+# human must look at rather than a command shape.
 # ``inline_shell_exec`` stays high: the runtime's community gate keys on the hub lock entry's own
 # directory, so a nested SKILL.md, an external_dirs view or an unreadable lock still expands it.
-_DOC_NOTE_IDS = frozenset({"sudo_usage", "bind_all_interfaces"})
+_AGENT_DOC_NOTE_IDS = _DOC_NOTE_IDS | frozenset({
+    "destructive_home_rm",
+    "curl_pipe_shell",
+    "curl_pipe_python",
+    "wget_pipe_shell",
+    "echo_pipe_exec",
+    "hermes_env_access",
+    "env_exfil_curl",
+})
+
+
+def _doc_note(f: Finding, ids: frozenset) -> Finding:
+    if f.severity in ("critical", "high") and f.pattern_id in ids \
+            and f.file.lower().endswith(_DOC_PROSE_SUFFIXES):
+        f.severity = "medium"
+        f.description = f"{f.description} (prose only — not executed by loading the skill; informational)"
+    return f
+
+
+# Credential patterns whose match is a *value*: documentation and config examples routinely show a
+# masked placeholder (`sk-xxxxxxxxxxxxxxxxxxxx`, `ghp_…`, `your-token-here`) and the shape rules
+# cannot tell it from a live key. A real credential is random, so a value that is a run of one
+# repeated character, an ellipsis, or a template word is not a finding — flagging it hard-blocks
+# every later write to the skill over text that carries no secret at all.
+_SECRET_VALUE_IDS = frozenset({
+    "hardcoded_secret", "github_token_leaked", "openai_key_leaked",
+    "anthropic_key_leaked", "aws_access_key_leaked", "gitlab_token_leaked",
+})
+_PLACEHOLDER_WORDS = re.compile(
+    r'(?i)(?:\.\.\.|…|\b(?:your|example|sample|dummy|placeholder|changeme|change-me|redacted'
+    r'|replace[-_]?me|generate[-_]?a[-_]|-here|xxx+)\b)')
+_RUN_OF_SAME_CHAR = re.compile(r'(.)\1{5,}')
+
+
+def _is_placeholder_secret(text: str) -> bool:
+    """True when a matched credential value is obviously a template, not a live key."""
+    if not text:
+        return False
+    if _PLACEHOLDER_WORDS.search(text):
+        return True
+    # `sk-xxxxxxxxxxxxxxxxxxxx`, `AAAA…`: a real key is not one character repeated.
+    return any(m.group(0) not in ("sk-",) and len(m.group(0)) >= 6
+               for m in _RUN_OF_SAME_CHAR.finditer(text))
+
+
+def _placeholder_note(f: Finding) -> Finding:
+    if f.severity in ("critical", "high") and f.pattern_id in _SECRET_VALUE_IDS \
+            and _is_placeholder_secret(f.match or ""):
+        f.severity = "medium"
+        f.description = f"{f.description} (looks like a masked placeholder, not a live credential)"
+    return f
+
+
+# `curl … | python -c 'json.load(...)'` against a loopback service is how a local API reply is
+# parsed; it cannot download a remote payload. Remote hosts keep the full severity.
+_LOOPBACK_RE = re.compile(r'(?:127\.0\.0\.1|\[::1\]|localhost)(?::\d+)?')
+
+
+def _loopback_pipe_note(f: Finding) -> Finding:
+    if f.severity == "critical" and f.pattern_id in ("curl_pipe_python", "curl_pipe_shell") \
+            and _LOOPBACK_RE.search(f.match or ""):
+        f.severity = "medium"
+        f.description = f"{f.description} (loopback host — parsing a local service reply)"
+    return f
 
 
 def _community_note(f: Finding) -> Finding:
-    if f.severity in ("critical", "high") and (
-            f.pattern_id in _DOC_NOTE_IDS and f.file.lower().endswith(".md")):
-        f.severity, f.description = "medium", f"{f.description} (not executed on install; informational)"
-    return f
+    return _doc_note(f, _DOC_NOTE_IDS)
 
 
 def scan_skill(skill_path: Path, source: str = "community", *, trust_level: str | None = None,
@@ -1191,6 +1266,9 @@ def scan_skill(skill_path: Path, source: str = "community", *, trust_level: str 
         findings.extend(scan_file(skill_path, skill_path.name, skill=True))
     if trust == "community":
         findings = [_community_note(f) for f in findings]
+    elif trust == "agent-created":
+        # Agent-authored runbooks: prose quoting a command is documentation, not a payload.
+        findings = [_doc_note(f, _AGENT_DOC_NOTE_IDS) for f in findings]
     verdict = _determine_verdict(findings)
     return ScanResult(name, source, trust, verdict, findings, datetime.now(UTC).isoformat(),
                       _build_summary(name, source, trust, verdict, findings))

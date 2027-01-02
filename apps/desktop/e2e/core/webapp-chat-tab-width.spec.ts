@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, expect, type Page, test } from '@playwright/test'
+import { type Browser, type BrowserContextOptions, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
 
 import { launchCoreChromium } from './harness'
@@ -60,8 +60,8 @@ test.afterAll(async () => {
 const settle = (page: Page) =>
   page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 
-async function open(width: number, query: Record<string, number | string>) {
-  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 600, width } })
+async function open(width: number, query: Record<string, number | string>, options?: BrowserContextOptions) {
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 600, width }, ...options })
   const search = new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)]))
   // A network change on the host drops the page's modules (ERR_NETWORK_CHANGED): load it again.
   await expect(async () => {
@@ -334,4 +334,174 @@ test('no tab of a split row moves when a plugin tab is picked', async () => {
       await page.close()
     }
   }
+})
+
+/** Scrolls the row until `shown` pixels of the tab show at its far end. Answers what showed before. */
+const showPart = (page: Page, id: string, shown: number, behavior: ScrollBehavior = 'instant') =>
+  tab(page, id).evaluate(
+    (el, wanted) => {
+      const strip = el.closest('[role="tablist"]')!
+      const [box, view] = [el.getBoundingClientRect(), strip.getBoundingClientRect()]
+      const rtl = getComputedStyle(strip).direction === 'rtl'
+      const now = rtl ? box.right - view.left : view.right - box.left
+      strip.scrollBy({ behavior: wanted.behavior, left: (wanted.shown - now) * (rtl ? -1 : 1) })
+
+      return Math.round(now)
+    },
+    { behavior, shown }
+  )
+
+/** Notes the tab under every press and click from here on in `data-hits` on the body: `none` beside the tabs,
+ *  and a `*` behind a tab that is selected by then. `data-pressed` is when the last press came, `data-gap` how
+ *  long after the one before. */
+const noteHits = (page: Page) =>
+  page.evaluate(() => {
+    const note = ({ target, timeStamp, type }: Event) => {
+      const hit = (target as Element).closest('[data-tree-tab]')
+      const id = hit ? `${hit.getAttribute('data-tree-tab')}${hit.matches('[aria-selected="true"]') ? '*' : ''}` : 'none'
+      document.body.dataset.hits = [document.body.dataset.hits, id].filter(Boolean).join(' ')
+
+      if (type === 'pointerdown') {
+        document.body.dataset.gap = `${timeStamp - Number(document.body.dataset.pressed)}`
+        document.body.dataset.pressed = `${timeStamp}`
+      }
+    }
+
+    window.addEventListener('pointerdown', note, true)
+    window.addEventListener('click', note, true)
+  })
+
+/** Presses twice, and once more from the start if a slow machine took longer than a double-click may. */
+const pressTwice = (page: Page, presses: () => Promise<void>) =>
+  expect(async () => {
+    await tab(page, FRONT).focus()
+    await page.keyboard.press('Enter')
+    await expect(tab(page, FRONT)).toHaveAttribute('aria-selected', 'true')
+    await page.evaluate(() => delete document.body.dataset.hits)
+    await presses()
+    expect(Number(await page.locator('body').getAttribute('data-gap')), 'ms between the presses').toBeLessThan(450)
+  }).toPass()
+
+for (const [locale, dir] of [
+  ['en', 'ltr'],
+  ['ar', 'rtl']
+]) {
+  test(`both presses of a double-click land on a cut-off tab, and then the row shows all of it (${dir})`, async () => {
+    const query = { chats: 3, extra: 'plugin', front: FRONT, locale, side: 310 }
+
+    for (const press of ['tap', 'click']) {
+      // A touchscreen turns off what only shows under a mouse, such as a tab's close button.
+      const page = await open(1000, query, { hasTouch: press === 'tap' })
+      await expect(page.locator('html')).toHaveAttribute('dir', dir)
+      await noteHits(page)
+
+      for (const shown of [24, 48]) {
+        const where = `${press}, ${shown}px showing`
+
+        await pressTwice(page, async () => {
+          await expect.poll(() => showPart(page, PLUGIN, shown), where).toBe(shown)
+          const strip = (await page.locator('[data-zone-tabstrip] [role="tablist"]').boundingBox())!
+          const x = dir === 'rtl' ? strip.x + shown / 2 : strip.x + strip.width - shown / 2
+          const y = strip.y + strip.height / 2
+
+          // The row used to move under the click that ends a tap, so the first tap already opened a chat.
+          if (press === 'tap') {
+            await page.touchscreen.tap(x, y)
+            await page.touchscreen.tap(x, y)
+          } else {
+            await page.mouse.dblclick(x, y, { delay: 60 })
+            await page.mouse.move(x, 400)
+          }
+        })
+
+        const hits = `${PLUGIN} ${PLUGIN}* ${PLUGIN}* ${PLUGIN}*`
+        await expect(page.locator('body'), where).toHaveAttribute('data-hits', hits)
+        await expect(tab(page, PLUGIN), where).toHaveAttribute('aria-selected', 'true')
+        await expect(tab(page, PLUGIN), where).toBeInViewport({ ratio: 1 })
+      }
+
+      await page.close()
+    }
+  })
+}
+
+test('a trackpad that trembles between two presses does not move the row', async () => {
+  const page = await open(1140, { chats: 6, front: FRONT, side: 310 })
+  const id = 'session-tile:chat-3'
+  const row = page.locator('[data-zone-tabstrip] [role="tablist"]')
+  await noteHits(page)
+
+  await pressTwice(page, async () => {
+    await row.evaluate(el => (el.scrollLeft = 0))
+    await expect(page.locator('[data-slot="pane-tab-scroll-left"]')).toBeHidden()
+    const strip = (await row.boundingBox())!
+    const [x, y] = [strip.x + strip.width - 12, strip.y + strip.height / 2]
+
+    await page.mouse.click(x, y)
+    // Enough to bring up the scroll arrow, which would push the close button of the tab before under the pointer.
+    await page.mouse.wheel(0, 3)
+    await settle(page)
+    await page.mouse.click(x, y)
+    await page.mouse.move(x, 400)
+  })
+
+  await expect(page.locator('body')).toHaveAttribute('data-hits', `${id} ${id}* ${id}* ${id}*`)
+  await expect(page.locator('[data-tree-tab]')).toHaveCount(6)
+  await expect(tab(page, id)).toBeInViewport({ ratio: 1 })
+  await page.close()
+})
+
+test('the row does not move while the pointer rests on another tab or a scroll arrow after a click', async () => {
+  const page = await open(1000, { chats: 6, front: FRONT, side: 310 })
+  const [opened, next] = ['session-tile:chat-3', 'session-tile:chat-2']
+
+  for (const rest of [tab(page, next), page.locator('[data-slot="pane-tab-scroll-right"]')]) {
+    await tab(page, FRONT).focus()
+    await page.keyboard.press('Enter')
+    await expect.poll(() => showPart(page, opened, 40)).toBe(40)
+    const strip = (await page.locator('[data-zone-tabstrip] [role="tablist"]').boundingBox())!
+    await page.mouse.click(strip.x + strip.width - 20, strip.y + strip.height / 2)
+    await expect(tab(page, opened)).toHaveAttribute('aria-selected', 'true')
+    const before = await tab(page, opened).boundingBox()
+    await rest.hover()
+    await page.waitForTimeout(1200)
+    expect(await tab(page, opened).boundingBox()).toEqual(before)
+
+    await page.mouse.move(strip.x, 400)
+    await expect(tab(page, opened)).toBeInViewport({ ratio: 1 })
+  }
+
+  await page.close()
+})
+
+test('a double-click while the row still scrolls stays on one tab, which ends up whole', async () => {
+  const page = await open(1000, { chats: 6, front: FRONT, side: 310 }, { reducedMotion: 'no-preference' })
+  const id = 'session-tile:chat-4'
+  await expect.poll(() => showPart(page, id, 140)).toBe(140)
+  const row = page.locator('[data-zone-tabstrip] [role="tablist"]')
+  const strip = (await row.boundingBox())!
+  await noteHits(page)
+
+  // As a press on a scroll arrow does: the tab is on its way out of the row. Once more if a slow
+  // machine let the row come to rest before the press.
+  await expect(async () => {
+    await tab(page, FRONT).focus()
+    await page.keyboard.press('Enter')
+    await expect.poll(() => showPart(page, id, 140)).toBe(140)
+    await row.evaluate(el => {
+      const end = Math.min(el.scrollLeft + 340, el.scrollWidth - el.clientWidth)
+      delete document.body.dataset.hits
+      el.addEventListener('pointerdown', () => (document.body.dataset.left = `${end - el.scrollLeft}`), { once: true })
+    })
+    await showPart(page, id, -200, 'smooth')
+    await page.mouse.dblclick(strip.x + strip.width - 10, strip.y + strip.height / 2, { delay: 120 })
+    expect(Number(await page.locator('body').getAttribute('data-left')), 'pixels left to scroll').toBeGreaterThan(5)
+  }).toPass()
+
+  await page.mouse.move(strip.x, 400)
+  const [first, ...later] = (await page.locator('body').getAttribute('data-hits'))!.split(' ')
+  expect(later).toEqual([`${first}*`, `${first}*`, `${first}*`])
+  await expect(tab(page, first)).toHaveAttribute('aria-selected', 'true')
+  await expect(tab(page, first)).toBeInViewport({ ratio: 1 })
+  await page.close()
 })

@@ -8,7 +8,9 @@
  * the other direction.
  */
 
-import { type RefObject, useLayoutEffect } from 'react'
+import { type PointerEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+
+import { DOUBLE_CLICK_MS } from './use-tab-clipped'
 
 export interface TabStripGeometry {
   /** Visible width of the strip. */
@@ -64,28 +66,152 @@ function tabInViewOffset({ clientWidth, last, scrollLeft, scrollWidth, tabEnd, t
   return Math.min(scrollLeft, max)
 }
 
+/** Less than this is a finger that rests on a trackpad, not a scroll. */
+const WHEEL_JITTER_PX = 8
+
+interface TabPress {
+  /** The tab the press opened. */
+  id: string
+  /** The user has moved the row since. */
+  scrolled: boolean
+  /** Where the wheel has got to since, back and forth. */
+  wheel: number
+}
+
+/** The press that opened a tab, until it is over: a double-click's length after its last release, and
+ *  not while the pointer is on another tab, "+" or a scroll arrow. A row that moves sooner puts something
+ *  else under the click a tap ends with, or under the next press. */
+function useTabPress(
+  scrollerRef: RefObject<HTMLDivElement | null>,
+  settle: RefObject<((press: TabPress) => void) | undefined>
+) {
+  const press = useRef<null | TabPress>(null)
+  /** 0 while a press on the bar is down. */
+  const timer = useRef(0)
+
+  const finish = useCallback(() => {
+    const over = press.current
+    press.current = null
+
+    if (over) {
+      settle.current?.(over)
+    }
+  }, [settle])
+
+  const wait = useCallback(() => {
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => {
+      const bar = scrollerRef.current?.parentElement
+      const id = CSS.escape(press.current?.id ?? '')
+      const onRow = bar?.querySelector('[role="tablist"]:hover, [data-slot^="pane-tab-scroll"]:hover')
+
+      // The next press is about to land on what the pointer rests on.
+      if (press.current && onRow && !bar?.querySelector(`[data-tree-tab="${id}"]:hover`)) {
+        wait()
+      } else {
+        finish()
+      }
+    }, DOUBLE_CLICK_MS)
+  }, [finish, scrollerRef])
+
+  // On the window: a press on the bar can end anywhere, and the focus can come from anywhere.
+  useEffect(() => {
+    const onKey = ({ key }: KeyboardEvent) => {
+      // The keyboard takes over, unless the key goes with the next press.
+      if (timer.current && !/^(Alt|Control|Meta|Shift)/.test(key)) {
+        finish()
+      }
+    }
+
+    const onRelease = (event: Event) => {
+      // The browser cancels a finger that starts to pan, but it is still down: `touchend` follows.
+      const panning = event.type === 'pointercancel' && (event as globalThis.PointerEvent).pointerType === 'touch'
+
+      if (press.current && !timer.current && !panning) {
+        wait()
+      }
+    }
+
+    const releases = ['pointerup', 'pointercancel', 'touchend', 'touchcancel']
+    releases.forEach(type => window.addEventListener(type, onRelease, true))
+    window.addEventListener('keydown', onKey, true)
+
+    return () => {
+      releases.forEach(type => window.removeEventListener(type, onRelease, true))
+      window.removeEventListener('keydown', onKey, true)
+      window.clearTimeout(timer.current)
+    }
+  }, [finish, wait])
+
+  const scrolled = () => {
+    if (press.current) {
+      press.current.scrolled = true
+    }
+  }
+
+  const barProps = {
+    onPointerCancel: scrolled,
+    onPointerDownCapture: ({ target }: PointerEvent) => {
+      // Nothing moves between a press and its release.
+      window.clearTimeout(timer.current)
+      timer.current = 0
+
+      if (!(target as Element).closest('[data-tree-tab]')) {
+        scrolled()
+      } else if (scrollerRef.current) {
+        // Writing the offset ends a scroll that still runs, such as a scroll arrow's.
+        scrollerRef.current.scrollLeft += 0
+      }
+    }
+  }
+
+  const holdTab = (id: string) => {
+    press.current = { id, scrolled: false, wheel: 0 }
+    wait()
+  }
+
+  return { barProps, holdTab, press }
+}
+
 /** Scroll `activeId`'s tab into view whenever the activation or the tab set
- *  changes, and keep it there while tabs or the strip change width. `last`
- *  drives the "+"-follows-the-final-tab case. */
+ *  changes, and keep it there while tabs or the strip change width. The final
+ *  tab brings the "+" along.
+ *
+ *  Spread `barProps` on the bar, and call `holdTab` when a press opens a tab:
+ *  the row then waits until the press is over. A tab opened any other way shows
+ *  at once. */
 export function useActiveTabVisible(
   scrollerRef: RefObject<HTMLDivElement | null>,
   activeId: string,
-  { enabled, last, tabCount }: { enabled: boolean; last: boolean; tabCount: number }
-): void {
+  { enabled, shown }: { enabled: boolean; shown: readonly string[] }
+) {
+  const last = shown.at(-1) === activeId
+  const tabCount = shown.length
+  const settle = useRef<(press: TabPress) => void>(undefined)
+  const { barProps, holdTab, press } = useTabPress(scrollerRef, settle)
+
   // Layout effect: the scroll write lands in the same frame as the tab's
   // insertion, so a new tab never paints off-screen first.
   useLayoutEffect(() => {
+    // Another tab took over, so coming back to the pressed one is no longer its press.
+    if (press.current?.id !== activeId) {
+      press.current = null
+    }
+
     const scroller = scrollerRef.current
 
     if (!enabled || !scroller) {
       return
     }
 
-    const tab = scroller.querySelector<HTMLElement>(`[data-tree-tab="${CSS.escape(activeId)}"]`)
+    const find = () => scroller.querySelector<HTMLElement>(`[data-tree-tab="${CSS.escape(activeId)}"]`)
+    const found = find()
 
-    if (!tab) {
+    if (!found) {
       return
     }
+
+    let tab = found
 
     const target = () => {
       // Right-to-left strips start at the right edge, and Chromium counts their
@@ -128,7 +254,7 @@ export function useActiveTabVisible(
     const inView = () => Math.abs(target() - scroller.scrollLeft) < 2
 
     const reveal = () => {
-      if (!inView()) {
+      if (tab.isConnected && press.current?.id !== activeId && !inView()) {
         scroller.scrollLeft = target()
       }
     }
@@ -147,7 +273,18 @@ export function useActiveTabVisible(
     let following = true
     let direction = getComputedStyle(scroller).direction
 
+    // A draft that becomes a saved chat gets a new node for its tab.
+    const findAgain = () => {
+      const now = tab.isConnected ? null : find()
+
+      if (now) {
+        tab = now
+        observeTabs()
+      }
+    }
+
     const onScroll = () => {
+      findAgain()
       const now = getComputedStyle(scroller).direction
 
       // A direction switch (a right-to-left language turned on or off) makes the
@@ -165,24 +302,60 @@ export function useActiveTabVisible(
       following = inView()
     }
     const observer = new ResizeObserver(() => {
+      findAgain()
+
       if (following) {
         reveal()
       }
     })
 
-    observer.observe(scroller)
-
     // The tabs themselves: their session wrappers are display: contents and
     // never report a size of their own.
-    for (const child of [...scroller.children, ...scroller.querySelectorAll('[data-tree-tab]')]) {
-      observer.observe(child)
+    const observeTabs = () => {
+      for (const child of [...scroller.children, ...scroller.querySelectorAll('[data-tree-tab]')]) {
+        observer.observe(child)
+      }
+    }
+
+    observer.observe(scroller)
+    observeTabs()
+
+    // Ahead of the strip's own wheel handler. A few pixels already bring up the scroll arrow, which
+    // pushes every tab aside.
+    const onWheel = (event: WheelEvent) => {
+      const held = press.current
+
+      if (!held || held.scrolled) {
+        return
+      }
+
+      held.wheel += Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+      held.scrolled = Math.abs(held.wheel) >= WHEEL_JITTER_PX
+
+      if (!held.scrolled) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      }
     }
 
     scroller.addEventListener('scroll', onScroll, { passive: true })
+    scroller.addEventListener('wheel', onWheel, { capture: true, passive: false })
+
+    settle.current = ({ id, scrolled }) => {
+      following ||= id === activeId && !scrolled
+
+      if (following) {
+        reveal()
+      }
+    }
 
     return () => {
+      settle.current = undefined
       observer.disconnect()
       scroller.removeEventListener('scroll', onScroll)
+      scroller.removeEventListener('wheel', onWheel, true)
     }
-  }, [activeId, enabled, last, scrollerRef, tabCount])
+  }, [activeId, enabled, last, press, scrollerRef, tabCount])
+
+  return { barProps, holdTab }
 }

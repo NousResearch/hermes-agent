@@ -101,8 +101,9 @@ const place = query.get('beside')
 
 $layoutTree.set(place ? split('row', place === 'start' ? [beside, row] : [row, beside]) : row)
 
+// `locale=ar` in the address turns the row around.
 createRoot(document.getElementById('root')!).render(
-  <I18nProvider>
+  <I18nProvider configClient={null} initialLocale={query.get('locale') ?? 'en'}>
     <ThemeProvider>
       <RootTooltipProvider>
         <MemoryRouter initialEntries={['/']}>

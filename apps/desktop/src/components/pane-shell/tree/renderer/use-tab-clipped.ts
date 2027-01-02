@@ -13,7 +13,7 @@ export function isTabClipped(shown: number, tab: number, strip: number): boolean
 
 /** The longest pause inside a double-click. The pointer can leave between its presses: a finger lifts,
  *  and a press that may become a drag is captured. */
-const DOUBLE_CLICK_MS = 500
+export const DOUBLE_CLICK_MS = 500
 
 /** Follows scrolling, resizes and neighbours coming and going, without reading layout itself.
  *  Give the returned ref to the tab. It follows the element, not the component: a chat's tab gets a

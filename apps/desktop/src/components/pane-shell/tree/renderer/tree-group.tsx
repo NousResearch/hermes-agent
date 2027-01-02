@@ -996,12 +996,7 @@ export function TreeGroup({
   const headerDrag = zoneDragSlot(topEdge, portal, conversationBar, headerVisible, pageHeader, stripShown, compactTabs)
   const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
   const showNewTab = canShowNewTab(newTab, hideNewTab)
-  // left both the new tab and the button that made it out of view.
-  useActiveTabVisible(tabsRef, activeId, {
-    enabled: headerVisible && !compactTabs,
-    last: shown[shown.length - 1] === activeId,
-    tabCount: shown.length
-  })
+  const { barProps, holdTab } = useActiveTabVisible(tabsRef, activeId, { enabled: headerVisible && !compactTabs, shown })
 
   // Zone-menu close targets read the layout tree, but this component must NOT
   // subscribe to it: `useStore($layoutTree)` here wires every zone — and
@@ -1058,6 +1053,7 @@ export function TreeGroup({
     // One routing for every tab kind, the same one the zone menu's Close and ⌘W use.
     closeTab: closeTabPane,
     groupId: node.id,
+    holdTab,
     keyboardProps: tabKeyboardProps,
     paneFor,
     pinnedId: pinFirstPaneId,
@@ -1189,6 +1185,7 @@ export function TreeGroup({
             ) : headerVisible && stripShown ? (
               <ZoneMenu {...zoneMenu}>
                 <PaneTabStrip
+                  {...barProps}
                   className={cn('flex-1', tabsBelowControls && 'absolute inset-x-0 bottom-0')}
                   // data-zone-tabstrip: a drop over here STACKS (drag-session reads it).
                   data-zone-tabstrip={node.id}

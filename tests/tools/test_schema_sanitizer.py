@@ -801,3 +801,27 @@ def test_a_recursive_tool_keeps_parameters_named_like_schema_keywords_through_bo
         "type": {"type": "string"}, "format": {"type": "string", "enum": ["pdf", "csv"]},
         "pattern": {"type": "string"}, "$ref": {"type": "string"}, "tree": {"$ref": "#/$defs/n"},
         "opts": {"type": "object", "default": {"$ref": "#", "format": "x"}}}
+
+
+def test_draft07_tuple_items_become_prefix_items():
+    """Anthropic (direct or via OpenRouter) and Moonshot 400 the whole request on ``items: [...]``."""
+    params = {"type": "object", "properties": {
+        "size": {"type": "array", "items": [{"type": "integer"}, {"type": "integer"}],
+                 "additionalItems": {"type": "string"}},
+        "empty": {"type": "array", "items": []},
+        "tagged": {"type": "array", "prefixItems": [{"type": "string"}], "items": [{"type": "integer"}]},
+    }}
+    props = sanitize_tool_schemas([_tool("t", params)])[0]["function"]["parameters"]["properties"]
+    assert props["size"] == {"type": "array", "prefixItems": [{"type": "integer"}, {"type": "integer"}],
+                             "items": {"type": "string"}}
+    assert "items" not in props["empty"] and "prefixItems" not in props["empty"]
+    assert props["tagged"]["prefixItems"] == [{"type": "string"}] and "items" not in props["tagged"]
+
+
+def test_tuple_conversion_leaves_literal_data_alone():
+    default = {"items": [1, 2], "additionalItems": True}
+    params = {"type": "object", "properties": {"cfg": {"type": "object", "properties": {}, "default": default,
+                                                         "examples": [{"items": ["a"]}]}}}
+    cfg = sanitize_tool_schemas([_tool("t", params)])[0]["function"]["parameters"]["properties"]["cfg"]
+    assert cfg["default"] == default
+    assert cfg["examples"] == [{"items": ["a"]}]

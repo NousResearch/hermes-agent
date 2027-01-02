@@ -25,6 +25,7 @@ import urllib.request
 from pathlib import Path
 
 from hermes_cli.local_runtime.binaries import runtimes_root
+from hermes_cli.local_runtime.card_preflight import pinned_server_env
 from hermes_cli.local_runtime.endpoint import child_query
 from hermes_cli.local_runtime.processes import server_child_env, spawn_server
 from hermes_cli.process_identity import release_process_group_once_empty, stop_owned_group_survivors
@@ -257,8 +258,11 @@ class LlamaServerSupervisor:
         self._log_handle.flush()
         # list-args, never a shell: spaced paths (user homes) must survive. owned: the router
         # tree dies with this process on every OS, however this process dies (#126631).
+        # pinned_server_env pins CUDA_VISIBLE_DEVICES to the empirically verified cards when the
+        # user has not pinned them (a mixed-arch install otherwise hard-aborts on the dead card);
+        # server_child_env then scrubs credentials. User pin wins — see card_preflight.
         self.proc, self._job = spawn_server(cmd, owned=True, stdout=self._log_handle, stderr=subprocess.STDOUT,
-                                             cwd=str(exe.parent), env=server_child_env(os.environ))
+                                             cwd=str(exe.parent), env=server_child_env(pinned_server_env(exe, os.environ)))
         logger.info("llama-server router spawned pid=%s port=%s", self.proc.pid, self.port)
         # State goes down at SPAWN, not after health: endpoint resolution treats a
         # live-pid-but-not-yet-healthy server as "starting" rather than "unconfigured", so a

@@ -16,9 +16,15 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+
+# Per-thread re-entrancy guard for _cuda_visible_rows (see that function): resolving the
+# configured engine on an "auto" backend queries nvidia-smi for vendor detection, which calls
+# back into _cuda_visible_rows — the thread-local flag breaks that cycle.
+_tls = threading.local()
 
 from hermes_cli.local_runtime.devices import GGML_DEVICE_GPU
 from hermes_cli.local_runtime.estimator import HardwareBudget
@@ -218,21 +224,70 @@ def _nvidia_smi_path() -> str | None:
     return found
 
 
-def _nvidia_vram() -> tuple[int, int, str, int | None] | None:
-    """(total bytes, free bytes, name, optional packed PCI ID) from the shared nvidia-smi query, or None."""
+def _nvidia_vram() -> tuple[int, int, str, int | None, int] | None:
+    """(total bytes, free bytes, name, optional packed PCI ID, eligible adapter count) from the
+    shared nvidia-smi query, or None. The count is how many CUDA-visible cards the probe summed
+    — the budget only counts adapters the managed server can actually use."""
     query = _cached_nvidia_gpu_query()
     if query is None:
         return None
-    return query["total_bytes"], query["free_bytes"], query["gpu_name"], query.get("gpu_pci_id")
+    return query["total_bytes"], query["free_bytes"], query["gpu_name"], query.get("gpu_pci_id"), query["gpu_count"]
 
 
 _gpu_query_cache: tuple[float, list[dict | None]] | None = None
-# The statusbar polls /api/local-models/hardware every 5s and the endpoint needs
-# name/util/vram; the budget probe needs total/free. One shared query (with a TTL
-# shorter than the poll) serves both, so one poll = one nvidia-smi spawn (#120262)
-# instead of two, and the spawn carries CREATE_NO_WINDOW so a console-less backend
-# never flashes a window (#101895).
+# The statusbar polls /api/local-models/hardware every 5s and the endpoint needs name/util/vram;
+# the budget probe needs total/free. One shared per-card read (TTL shorter than the poll) serves
+# both, so one poll = one nvidia-smi spawn (#120262) instead of two, and the spawn carries
+# CREATE_NO_WINDOW so a console-less backend never flashes a window (#101895). The cache holds the
+# unfiltered per-card dicts, not the budget aggregate: the CUDA_VISIBLE_DEVICES/preflight
+# eligibility filter is applied per call, so a nested caller can never poison the budget with a
+# stale all-cards total.
 _GPU_QUERY_TTL_S = 4.0
+
+
+def _cuda_visible_rows() -> set[int] | None:
+    """Row indices of ``nvidia-smi`` output the managed server may use.
+
+    Two sources, one owner. If the user pinned ``CUDA_VISIBLE_DEVICES`` this
+    process's visibility is the server's and those rows are used verbatim.
+    Otherwise the empirical card preflight decides which visible cards the pinned
+    engine build can actually run on — so on a mixed-architecture install the
+    dead card's memory is excluded from the budget and the display shows the
+    combined VRAM of the usable GPUs with zero user configuration. Device indices
+    map straight onto ``nvidia-smi`` rows, which enumerate in the same PCI order
+    CUDA numbers devices. ``None`` (nothing to exclude) -> every row is eligible;
+    an explicitly empty string -> none; numeric entries select those rows. UUID
+    and PCI bus-id entries can't be resolved from smi's device_id column and are
+    skipped rather than inflating the budget with a card the server cannot use.
+
+    Re-entrancy: the preflight resolves the configured engine, and on an ``auto`` backend that
+    queries nvidia-smi for vendor detection — which calls back into this very function. The
+    thread-local guard returns ``None`` (all rows) for the nested call so detection completes;
+    the outer call then re-filters with the verified set.
+    """
+    raw = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if raw is not None:
+        raw = raw.strip()
+        if not raw:
+            return set()
+        return {int(part) for part in raw.split(",") if part.strip().isdigit()}
+    if getattr(_tls, "in_preflight", False):
+        return None
+    _tls.in_preflight = True
+    try:
+        from hermes_cli.local_runtime import card_preflight
+
+        usable = card_preflight.usable_cuda_cards(_configured_engine())
+        if usable is None:
+            return None
+        return set(usable)
+    except Exception:
+        # Eligibility is best-effort: if the preflight or engine resolution fails (broken env,
+        # partial driver state, an isolated test harness), degrade to "all rows eligible" — the
+        # pre-feature behaviour — rather than crashing the budget probe.
+        return None
+    finally:
+        _tls.in_preflight = False
 
 
 def _nvidia_card(index: int, row: list[str]) -> dict | None:
@@ -285,16 +340,48 @@ def nvidia_cards(ttl_s: float = _GPU_QUERY_TTL_S) -> list[dict | None]:
 
 
 def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S, *, cards: list[dict | None] | None = None) -> dict | None:
-    """The FIRST card, which the budget probe and the hardware endpoint's flat fields describe.
+    """The eligible adapters' summed budget, described by their first card.
+
+    ``nvidia_cards()`` yields one per-card dict per nvidia-smi row (a figure a card does not
+    report is None). We budget only the adapters the managed server can actually use -
+    ``_cuda_visible_rows`` - and sum their memory, so a two-card box is not priced off one card.
+    A card that cannot report its memory or load is excluded, never discarding the other valid
+    cards. Identity (name, PCI ID) and utilization come from the first eligible card: never
+    another card's peak attributed to the named adapter beside its name
+    (web_routers/local_models.py). ``cards`` is a read the caller already holds (the shared
+    cache), so the web router's per-card view and this budget share one nvidia-smi spawn.
 
     Returns ``dict(gpu_name=, total_bytes=, free_bytes=, used_bytes=, gpu_util_percent=,
-    gpu_pci_id=)`` or None when nvidia-smi is absent, fails, is not an NVIDIA card, or does not
-    report that card's memory and load. ``cards`` is a read the caller already holds.
+    gpu_pci_id=, gpu_count=)`` or None when nvidia-smi is absent, fails, or no eligible card
+    reports memory and load.
     """
-    card = next(iter(nvidia_cards(ttl_s) if cards is None else cards), None)
-    if card is None or any(card[key] is None for key in ("total_bytes", "free_bytes", "used_bytes", "gpu_util_percent")):
+    if cards is None:
+        cards = nvidia_cards(ttl_s)
+    if not cards:
+        return None  # nvidia-smi absent or failed: no card to budget (do not touch visibility).
+    visible = _cuda_visible_rows()
+    usable = [
+        card
+        for card in cards
+        if card is not None
+        and (visible is None or card.get("index") in visible)
+        and all(card.get(key) is not None
+                for key in ("total_bytes", "free_bytes", "used_bytes", "gpu_util_percent"))
+    ]
+    if not usable:
         return None
-    return {key: value for key, value in card.items() if key != "index"}
+    first = usable[0]
+    return {
+        "gpu_name": first["gpu_name"],
+        "total_bytes": sum(card["total_bytes"] for card in usable),
+        "free_bytes": sum(card["free_bytes"] for card in usable),
+        "used_bytes": sum(card["used_bytes"] for card in usable),
+        # Utilization of the named (first eligible) adapter: never another card's peak
+        # attributed to it beside that adapter's name (web_routers/local_models.py).
+        "gpu_util_percent": first["gpu_util_percent"],
+        "gpu_pci_id": first.get("gpu_pci_id"),
+        "gpu_count": len(usable),
+    }
 
 
 def _cuda_driver_pool() -> tuple[int, bool | None] | None:
@@ -573,12 +660,16 @@ def probe_budget(*, planning: bool = False) -> HardwareBudget:
         return _uma_budget(pool if planning else min(pool, ram_avail), pool,
                            lazy_reads=on_cpu or gpu_class() not in ("amd", "intel"), cpu_engine=on_cpu)
 
-    total, free, gpu_name, gpu_pci_id = vram
+    total, free, gpu_name, gpu_pci_id = vram[0], vram[1], vram[2], vram[3]
+    # gpu_count is optional in the vram tuple (the probe supplies it; a caller that injects a plain
+    # 4-tuple means a single adapter).
+    gpu_count = vram[4] if len(vram) > 4 else 1
     margin = max(_MARGIN_FLOOR, int(total * _MARGIN_FRACTION))
     return HardwareBudget(usable_vram_bytes=max(0, (total if planning else free) - margin),
                           total_device_bytes=total,
                           ram_available_bytes=ram_total if planning else ram_avail,
-                          uma=False, gpu_name=gpu_name, platform=sys.platform, gpu_pci_id=gpu_pci_id)
+                          uma=False, gpu_name=gpu_name, platform=sys.platform,
+                          gpu_pci_id=gpu_pci_id, gpu_count=gpu_count)
 
 
 def launch_budget(capacity: HardwareBudget, *, own_bytes: int = 0) -> HardwareBudget | None:

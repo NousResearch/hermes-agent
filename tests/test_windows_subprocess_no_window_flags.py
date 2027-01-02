@@ -602,12 +602,13 @@ def test_cached_nvidia_gpu_query_hides_console_window_and_caches(monkeypatch):
         return _Completed(stdout="8192, 4096, NVIDIA GeForce RTX 4060 Ti, 0x250410DE, 4096, 12\n", returncode=0)
 
     monkeypatch.setattr(hardware, "_gpu_query_cache", None)
+    monkeypatch.setattr(hardware, "_cuda_visible_rows", lambda: None)  # visibility filter is not under test here
     monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: r"C:\Windows\System32\nvidia-smi.exe")
     _patch_hide_flags(monkeypatch)
     monkeypatch.setattr(hardware.subprocess, "run", fake_run)
 
     vram = hardware._nvidia_vram()
-    assert vram == (8192 << 20, 4096 << 20, "NVIDIA GeForce RTX 4060 Ti", 0x250410DE)
+    assert vram == (8192 << 20, 4096 << 20, "NVIDIA GeForce RTX 4060 Ti", 0x250410DE, 1)
     facts = local_models._nvidia_smi_facts()
     assert facts == dict(gpu_name="NVIDIA GeForce RTX 4060 Ti", gpu_util_percent=12, vram_used_bytes=4096 << 20)
     vendor = bootstrap._detect_gpu_vendor()
@@ -636,3 +637,89 @@ def test_cached_nvidia_gpu_query_failure_is_cached(monkeypatch):
     assert hardware._nvidia_vram() is None
     assert hardware._cached_nvidia_gpu_query() is None  # TTL hit, no second spawn
     assert len(captured) == 1, captured
+
+
+def test_gpu_query_budgets_only_cuda_visible_rows(monkeypatch):
+    """Three physical cards with CUDA_VISIBLE_DEVICES=0,1: the probe sums only the two
+    adapters the managed server can use — the idle third card never inflates the budget.
+    The supervisor preserves the setting in the child (test_local_runtime_child_env.py)."""
+    from hermes_cli.local_runtime import hardware
+
+    captured = []
+
+    def fake_run(cmd, **kwargs):
+        captured.append((list(cmd), kwargs))
+        return _Completed(stdout=(
+            "16311, 15824, NVIDIA GeForce RTX 5060 Ti, 0x2D0410DE, 227, 0\n"
+            "16311, 16050, NVIDIA GeForce RTX 5060 Ti, 0x2D0410DE, 0, 0\n"
+            "8192, 2261, NVIDIA GeForce RTX 2070, 0x1F0210DE, 5746, 0\n"
+        ), returncode=0)
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    monkeypatch.setattr(hardware, "_gpu_query_cache", None)
+    monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: "/usr/bin/nvidia-smi")
+    _patch_hide_flags(monkeypatch)
+    monkeypatch.setattr(hardware.subprocess, "run", fake_run)
+
+    query = hardware._cached_nvidia_gpu_query()
+    assert query is not None
+    assert query["total_bytes"] == (16311 + 16311) << 20
+    assert query["free_bytes"] == (15824 + 16050) << 20
+    assert query["used_bytes"] == (227 + 0) << 20
+    assert query["gpu_name"] == "NVIDIA GeForce RTX 5060 Ti"
+    assert query["gpu_util_percent"] == 0
+    assert query["gpu_count"] == 2
+    spawns = _spawns(captured, "nvidia-smi")
+    assert len(spawns) == 1
+
+
+def test_gpu_query_ignores_a_malformed_secondary_row(monkeypatch):
+    """N/A memory on a secondary card loses only that card; the valid cards still budget."""
+    from hermes_cli.local_runtime import hardware
+
+    def fake_run(cmd, **kwargs):
+        return _Completed(stdout=(
+            "16311, 15824, NVIDIA GeForce RTX 5060 Ti, 0x2D0410DE, 227, 0\n"
+            "N/A, N/A, NVIDIA GeForce RTX 2070, N/A, N/A, N/A\n"
+        ), returncode=0)
+
+    monkeypatch.setattr(hardware, "_gpu_query_cache", None)
+    monkeypatch.setattr(hardware, "_cuda_visible_rows", lambda: None)  # visibility filter is not under test here
+    monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: "/usr/bin/nvidia-smi")
+    _patch_hide_flags(monkeypatch)
+    monkeypatch.setattr(hardware.subprocess, "run", fake_run)
+
+    query = hardware._cached_nvidia_gpu_query()
+    assert query is not None
+    assert query["total_bytes"] == 16311 << 20
+    assert query["free_bytes"] == 15824 << 20
+    assert query["gpu_count"] == 1
+
+
+def test_gpu_query_takes_name_and_util_from_first_usable_row(monkeypatch):
+    """A malformed first row must not poison identity: name and utilization come from
+    the first row that actually parses, keeping the endpoint metric honest."""
+    from hermes_cli.local_runtime import hardware
+
+    def fake_run(cmd, **kwargs):
+        return _Completed(stdout=(
+            "N/A, N/A, Broken Card, N/A, N/A, N/A\n"
+            "16311, 15824, NVIDIA GeForce RTX 5060 Ti, 0x2D0410DE, 227, 42\n"
+        ), returncode=0)
+
+    monkeypatch.setattr(hardware, "_gpu_query_cache", None)
+    monkeypatch.setattr(hardware, "_cuda_visible_rows", lambda: None)  # visibility filter is not under test here
+    monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: "/usr/bin/nvidia-smi")
+    _patch_hide_flags(monkeypatch)
+    monkeypatch.setattr(hardware.subprocess, "run", fake_run)
+
+    query = hardware._cached_nvidia_gpu_query()
+    assert query == {
+        "gpu_name": "NVIDIA GeForce RTX 5060 Ti",
+        "total_bytes": 16311 << 20,
+        "free_bytes": 15824 << 20,
+        "used_bytes": 227 << 20,
+        "gpu_util_percent": 42,
+        "gpu_pci_id": 0x2D0410DE,
+        "gpu_count": 1,
+    }

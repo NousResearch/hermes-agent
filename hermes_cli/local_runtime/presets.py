@@ -244,7 +244,9 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
     keys = _args_to_keys(launch_args(
         profile, decision, mtp_capable=is_mtp and dflash is None, uma=budget.uma,
         prefill=plan.prefill,
-        mtp_draft_depth=entry.mtp_draft_depth if entry is not None else 3))
+        mtp_draft_depth=entry.mtp_draft_depth if entry is not None else 3,
+        gpu_count=budget.gpu_count,
+    ))
     keys["model"] = str(gguf)
     from hermes_cli.local_runtime.hardware import prompt_cache_bytes
     cache = prompt_cache_bytes(live, footprint_bytes(plan.profile, decision.window,

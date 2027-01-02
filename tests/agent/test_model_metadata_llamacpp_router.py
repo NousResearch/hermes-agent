@@ -35,7 +35,7 @@ def _router_models(state: str, ctx_args: list[str], trained: int = 262144):
 
 @pytest.mark.parametrize("ctx_args, planned", [
     (["--ctx-size", "65536", "--cache-ram", "0"], 65536),
-    (["--ctx-size", "524288"], 262144),  # llama-server caps a slot at the trained window
+    (["--ctx-size", "524288"], 524288),  # the launch args are the allocation — the listed window is never the basis
 ])
 def test_resolver_plans_an_unloaded_router_model_at_its_launch_window(request, ctx_args, planned):
     from agent.model_metadata import get_model_context_length
@@ -75,8 +75,9 @@ def test_loaded_router_child_reports_its_allocated_window(request, bare_props):
     assert child_reads and all(r.url.params.get("autoload") == "false" for r in child_reads)
 
 
-@pytest.mark.parametrize("trained, planned", [(-1, 65536), (True, 65536), (None, 65536), (32768, 32768)])
-def test_local_probe_caps_launch_args_only_by_a_real_trained_window(trained, planned):
+@pytest.mark.parametrize("trained, planned", [(-1, 65536), (True, 65536), (None, 65536), (32768, 65536)])
+def test_local_probe_uses_launch_args_as_the_allocation(trained, planned):
+    """The launch args are the allocation — the model's listed window never caps them."""
     from agent.model_metadata_llamacpp import llamacpp_context
 
     entry = {"id": "qwen", "status": {"value": "unloaded", "args": ["llama-server", "--ctx-size", "65536"]}}

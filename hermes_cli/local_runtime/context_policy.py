@@ -32,6 +32,16 @@ TARGET_WINDOW = 144 * 1024
 # past this constant). Callers add mmproj bytes on top.
 RUNTIME_OVERHEAD_BYTES = int(1.5 * (1 << 30))
 
+# llama.cpp compute buffers are per-device. They do not split with the weights.
+# Measured on two 16 GiB RTX 5060 Ti cards, llama.cpp b12969, Qwen3.8-27B UD-Q4,
+# ubatch 2048: the aggregate budget said 144K + DFlash was resident, then cudaMalloc of a
+# 3360 MiB buffer on device 1 failed (and 2196 MiB still failed after the
+# pipeline-parallelism retry). One card must keep room for that buffer on top
+# of its layer share. Charged once per extra device so a single card keeps the
+# measured 1.5 GiB overhead and a summed multi-GPU budget cannot spend the
+# slack that only exists on the other card.
+_PER_DEVICE_COMPUTE_RESERVE = 4 << 30
+
 # llama.cpp's default microbatch, and the larger one launch_args passes for faster prefill.
 DEFAULT_UBATCH = 512
 PREFILL_UBATCH = 2048
@@ -129,6 +139,14 @@ def posture_profile(profile: ModelProfile, *, mtp_capable: bool, prefill: bool) 
     return replace(profile, window_compute_per_token=profile.window_compute_bytes * ubatch * contexts)
 
 
+def _unsplittable_compute_reserve(budget: HardwareBudget) -> int:
+    """Bytes a multi-GPU launch must leave on one card for compute buffers."""
+    count = getattr(budget, "gpu_count", 0) or 0
+    if budget.uma or count <= 1:
+        return 0
+    return (count - 1) * _PER_DEVICE_COMPUTE_RESERVE
+
+
 def plan_launch(profile: ModelProfile, budget: HardwareBudget, *, mtp_capable: bool = False,
                 fixed_overhead: int = RUNTIME_OVERHEAD_BYTES,
                 requested_window: int | None = None, prefill_only: bool = False) -> LaunchPlan:
@@ -142,6 +160,7 @@ def plan_launch(profile: ModelProfile, budget: HardwareBudget, *, mtp_capable: b
     ``prefill_only`` is for a launch measured at the larger microbatch alone (a DFlash draft
     beside its target).
     """
+    fixed_overhead += _unsplittable_compute_reserve(budget)
     if mtp_capable and profile.kv_scale == 1.0:
         profile = replace(profile, kv_scale=1.2)
 
@@ -281,46 +300,14 @@ def growth_decision(profile: ModelProfile, budget: HardwareBudget, *,
                           reason=f"rung {current_window // 1024}K -> {next_rung // 1024}K")
 
 
-def recurrent_spill_blocks(profile: ModelProfile, spill_bytes: int | None = None) -> list[int]:
-    """Recurrent (n_head_kv==0) block indices whose FFN weights cover ``spill_bytes``.
-
-    Takes the fewest blocks, lowest index first (llama.cpp's -ngl also keeps the front blocks on
-    the host). Every recurrent block when ``spill_bytes`` is None, when any recurrent block's FFN
-    size is unknown, or when all of them together still fall short (fit spills the rest).
-    """
-    recurrent = [i for i, (kind, _) in enumerate(profile.layers) if kind == LayerKind.RECURRENT]
-    if spill_bytes is None or any(i not in profile.ffn_block_bytes for i in recurrent):
-        return recurrent
-    chosen: list[int] = []
-    covered = 0
-    for i in recurrent:
-        if covered >= spill_bytes:
-            break
-        chosen.append(i)
-        covered += profile.ffn_block_bytes[i]
-    return chosen
-
-
-def spill_overrides(profile: ModelProfile, spill_bytes: int | None = None) -> list[str]:
-    """-ot placement for spilled configs: expert/FFN weights to host so attention + KV stay
-    GPU-resident. MoE gets the expert pattern; hybrids push the FFNs of just enough recurrent
-    blocks to cover ``spill_bytes`` (their n_head_kv==0 layers carry no KV worth protecting, and
-    full-attention FFNs stay on the GPU)."""
-    if profile.moe:
-        return ["-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
-    blocks = recurrent_spill_blocks(profile, spill_bytes)
-    if blocks:
-        return ["-ot", r"blk\.({})\.ffn_.*\.weight=CPU".format("|".join(map(str, blocks)))]
-    return []  # dense: fit's back-to-front layer cut is the only axis
-
-
 def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attention: bool = True,
                 mtp_capable: bool = False, mtp_draft_depth: int = 3, uma: bool = False,
-                prefill: bool = False) -> list[str]:
+                prefill: bool = False, gpu_count: int = 0) -> list[str]:
     """Per-model launch flags from a window decision. Explicit -c puts fit into
-    spill-weights-and-hold-ctx; q8 KV cache wherever flash attention exists; -ot placement on
-    spilled configs — DISCRETE cards only. Without ``prefill`` the engine keeps its own batch
-    sizes."""
+    spill-weights-and-hold-ctx; q8 KV cache wherever flash attention exists. Placement is
+    left to the engine's fit (num_gpu 999 style: offload as much as the GPU holds, back to
+    front, with the engine's own headroom) — Hermes never pins expert/FFN weights to CPU.
+    Without ``prefill`` the engine keeps its own batch sizes."""
     args = ["-c", str(decision.window)]
     if mtp_capable:
         args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(mtp_draft_depth),
@@ -331,8 +318,6 @@ def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attent
         # q8_0 blocks are 32 elements and cannot serve head dims that 32 does not divide.
         kv_type = "q8_0" if profile.kv_q8_ok else "f16"
         args += ["-ctk", kv_type, "-ctv", kv_type, "-fa", "on"]
-    if decision.spilled and not uma:
-        args += spill_overrides(profile, decision.spill_bytes)
     return args
 
 

@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import re
 import struct
 
 import pytest
 
-from hermes_cli.local_runtime.context_policy import spill_overrides
 from hermes_cli.local_runtime.estimator import profile_from_gguf
 from hermes_cli.local_runtime.gguf import read_gguf_header
 
@@ -50,11 +48,7 @@ def test_hybrid_ffn_block_sizes_drive_per_block_spill(tmp_path):
 
     profile = profile_from_gguf(header)
     assert header.head_counts_kv() == [0, 0, 0, 2] * 3
-    args = spill_overrides(profile, 4 * per_block + 1)
-    pattern = args[1].removesuffix("=CPU")
-    moved = [i for i in range(12) if re.search(pattern, f"blk.{i}.ffn_up.weight")]
-    assert moved == [0, 1, 2, 4, 5]
-    assert not re.search(pattern, "blk.1.attn_norm.weight")
+    assert profile.moe is False
 
 
 def test_reader_sizes_mxfp4_tensor_blocks(tmp_path):

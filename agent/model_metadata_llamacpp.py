@@ -72,7 +72,7 @@ def router_launch_ctx(client, server_url: str, model: str) -> Optional[int]:
         if not isinstance(entry, dict) or not _model_id_matches(str(entry.get("id", "")), model):
             continue
         status = entry.get("status")
-        ctx = launch_ctx_from_args(status.get("args") if isinstance(status, dict) else None, entry.get("context_length"))
+        ctx = launch_ctx_from_args(status.get("args") if isinstance(status, dict) else None)
         if ctx:
             return ctx
     return None
@@ -115,6 +115,24 @@ def _apply_llamacpp_props(cache: dict[str, dict[str, Any]], request_candidate: s
             probes += 1
             with contextlib.suppress(httpx.HTTPError, DeadlineExpired):  # it may have unloaded or hung since /models
                 child_ctx = _n_ctx(_json_object(_props({"model": child_id, "autoload": "false"})))
-        child_ctx = child_ctx or launch_ctx_from_args(status.get("args"), cache[child_id].get("context_length"))
+        child_ctx = child_ctx or launch_ctx_from_args(status.get("args"))
         if child_ctx:
             cache[child_id]["context_length"] = child_ctx
+
+
+def _llamacpp_launch_ctx(model: dict[str, Any]) -> Optional[int]:
+    """Allocated ``--ctx-size`` from a llama.cpp ``/models`` ``status.args`` list, used as-is: the
+    launch args are the allocation — the model's listed window is never the basis."""
+    status = model.get("status") if isinstance(model, dict) else None
+    raw = status.get("args") if isinstance(status, dict) else None
+    return launch_ctx_from_args(raw)
+
+
+def _listed_model_context_length(model: dict[str, Any]) -> Optional[int]:
+    """Runtime allocation when the server published one, else the listed window."""
+    from agent.model_metadata import _CONTEXT_LENGTH_KEYS, _extract_first_int
+
+    launch = _llamacpp_launch_ctx(model)
+    if launch is not None:
+        return launch
+    return _extract_first_int(model, _CONTEXT_LENGTH_KEYS)

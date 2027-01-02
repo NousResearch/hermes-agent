@@ -22,7 +22,7 @@ from agent.model_metadata_cache import (
     _write_context_cache, context_cache_key as _context_cache_key, context_cache_rows as _context_cache_rows, locked_context_cache, parse_context_limit_from_error, validate_cached_context_length,
 )
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
-from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
+from agent.model_metadata_llamacpp import _apply_llamacpp_props, _listed_model_context_length, _llamacpp_launch_ctx, llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models, remember_local_probe
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import local_probe_memo_key, probe_api_key, probe_headers, probe_memo_key
@@ -991,7 +991,7 @@ def _parse_models_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     for model in payload.get("data", []):
         model_id = model.get("id") if isinstance(model, dict) else None
         if model_id:
-            _add_model_aliases(cache, model_id, _endpoint_model_entry(model, model_id, _extract_first_int(model, _CONTEXT_LENGTH_KEYS)))
+            _add_model_aliases(cache, model_id, _endpoint_model_entry(model, model_id, _listed_model_context_length(model)))
     return cache
 
 
@@ -1524,9 +1524,9 @@ def _openai_models_list_context(client, server_url: str, model: str) -> Optional
         matched = models_list[0]
     if matched is None:
         return None
-    # Runtime n_ctx (llama.cpp nests it under meta) beats n_ctx_train, which can exceed what the server allocates.
+    # meta.n_ctx wins; else the allocated --ctx-size; else the payload's window (never the GGUF training max).
     sources = [s for s in (matched, matched.get("meta") or {}) if isinstance(s, dict)]
-    for reader in (lambda src: _positive_int(src.get("n_ctx")), _context_length_from_model_payload):
+    for reader in (lambda src: _positive_int(src.get("n_ctx")), lambda src: _llamacpp_launch_ctx(matched), _context_length_from_model_payload):
         for source in sources:
             ctx = reader(source)
             if ctx is not None:

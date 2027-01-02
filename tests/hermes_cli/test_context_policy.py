@@ -8,7 +8,6 @@ constants with tolerance bands, not change-detecting catalog snapshots).
 
 from __future__ import annotations
 
-import re
 from dataclasses import replace
 
 import pytest
@@ -21,8 +20,6 @@ from hermes_cli.local_runtime.context_policy import (
     initial_window,
     ladder,
     launch_args,
-    recurrent_spill_blocks,
-    spill_overrides,
     ub_logits_bytes,
 )
 from hermes_cli.local_runtime.estimator import (
@@ -285,60 +282,16 @@ def test_growth_refits_against_live_budget():
     assert "physics" in d.reason
 
 
-# ── spill placement + launch args ────────────────────────────
+# ── launch args ─────────────────────────────────────────────
 
 
-def test_spill_overrides_prefer_expert_and_recurrent_ffn():
-    assert "exps" in " ".join(spill_overrides(moe()))
-    assert "ffn" in " ".join(spill_overrides(hybrid()))
-    assert spill_overrides(dense()) == []
-
-
-def _ot_pattern(args: list[str]) -> str:
-    assert args[0] == "-ot" and args[1].endswith("=CPU")
-    return args[1].removesuffix("=CPU")
-
-
-def _moved(pattern: str, n_layers: int) -> list[int]:
-    # llama.cpp matches -ot patterns with std::regex_search against tensor names.
-    return [i for i in range(n_layers) if re.search(pattern, f"blk.{i}.ffn_down.weight")]
-
-
-def test_hybrid_spill_moves_only_recurrent_blocks_needed_for_spill_bytes():
-    """#113329: a hybrid spill must not move every block's FFN. Interleaved qwen35-style
-    layout (every 4th block full attention), 100 MiB of FFN per block."""
-    kinds = [LayerKind.FULL if i % 4 == 3 else LayerKind.RECURRENT for i in range(16)]
-    profile = ModelProfile(
-        name="interleaved-hybrid", weights_bytes=8 * GIB, embd_table_bytes=0, n_ctx_train=FLOOR,
-        layers=[(k, 4096 if k == LayerKind.FULL else 0) for k in kinds],
-        ffn_block_bytes={i: 100 * MIB for i in range(16)})
-
-    assert recurrent_spill_blocks(profile, 250 * MIB) == [0, 1, 2]
-    assert recurrent_spill_blocks(profile, 300 * MIB) == [0, 1, 2]
-    assert recurrent_spill_blocks(profile, 301 * MIB) == [0, 1, 2, 4]
-    assert _moved(_ot_pattern(spill_overrides(profile, 250 * MIB)), 16) == [0, 1, 2]
-    # Not "blk.1" matching blk.10..blk.15.
-    assert _moved(_ot_pattern(spill_overrides(profile, 150 * MIB)), 16) == [0, 1]
-
-    # More spill than all recurrent FFNs hold: every recurrent block, never a full-attention one.
-    recurrent = [i for i, k in enumerate(kinds) if k == LayerKind.RECURRENT]
-    assert _moved(_ot_pattern(spill_overrides(profile, 20 * GIB)), 16) == recurrent
-    assert not re.search(_ot_pattern(spill_overrides(profile, 20 * GIB)), "blk.3.ffn_up.weight")
-
-
-def test_hybrid_spill_without_ffn_sizes_moves_every_recurrent_block_only():
-    profile = hybrid(full_layers=16, recurrent_layers=48)   # no tensor-table sizes
-    assert _moved(_ot_pattern(spill_overrides(profile, GIB)), 64) == list(range(16, 64))
-    partial = replace(profile, ffn_block_bytes={i: GIB for i in range(16, 63)})  # block 63 unknown
-    assert recurrent_spill_blocks(partial, GIB) == list(range(16, 64))
-
-
-def test_launch_args_sizes_hybrid_spill_from_decision():
+def test_launch_args_never_pins_cpu_placement():
+    """num_gpu 999 style (Ollama's PARAMETER num_gpu 999): the engine fits as much as the GPU
+    holds, back to front — Hermes never pins expert/FFN weights to the CPU."""
     profile = replace(hybrid(full_layers=2, recurrent_layers=6),
                       ffn_block_bytes={i: GIB for i in range(8)})
     spilled = WindowDecision(window=FLOOR, spill_bytes=int(1.5 * GIB), kv_on_gpu=True)
-    args = launch_args(profile, spilled)
-    assert _moved(_ot_pattern(args[args.index("-ot"):args.index("-ot") + 2]), 8) == [2, 3]
+    assert "-ot" not in launch_args(profile, spilled)
     assert "-ot" not in launch_args(profile, spilled, uma=True)
 
 
@@ -350,12 +303,12 @@ def test_launch_args_contract():
     a = launch_args(p, spilled, mtp_capable=True)
     assert a[:2] == ["-c", str(FLOOR)]           # explicit window, always
     assert "q8_0" in a                            # q8 KV under flash attn
-    assert "-ot" in a                             # spill placement
+    assert "-ot" not in a                         # the engine fits to the GPU (num_gpu 999)
     assert "--spec-type" in a                     # MTP on spilled
 
     # MTP is not gated on spill: resident decode measured +16% at depth 2.
     b = launch_args(p, resident, mtp_capable=True, mtp_draft_depth=2)
-    assert "-ot" not in b, "placement is spill-only"
+    assert "-ot" not in b, "placement is always the engine's fit"
     assert "--spec-type" in b, "MTP must run on resident configs too"
     assert b[b.index("--spec-draft-n-max") + 1] == "2"
     assert "--backend-sampling" in b
@@ -388,24 +341,23 @@ def test_launch_args_contract():
     assert "q8_0" not in d                        # f16 on non-FA fallback
 
 
-def test_launch_args_uma_never_pins_tensors():
-    """On unified memory, -ot pinning is off even for spilled decisions:
-    "CPU" and "GPU" are the same silicon, and forcing FFN weights down
-    the host compute path measures far slower than letting the
-    allocator place everything. The discrete ~1.75x -ot win does not
-    transfer. Everything else about the launch shape is identical to
-    discrete."""
+def test_launch_args_never_pins_tensors():
+    """num_gpu 999 style: placement is always the engine's back-to-front fit, UMA or
+    discrete. "CPU" and "GPU" are the same silicon on unified memory, and forcing FFN
+    weights down the host compute path measures far slower than letting the allocator
+    place everything; the discrete ~1.75x -ot win does not justify pinning experts off
+    the CUDA path. Everything about the launch shape is identical across topologies."""
     p = moe()
     spilled = WindowDecision(window=FLOOR, spill_bytes=4 * GIB, kv_on_gpu=True)
 
     u = launch_args(p, spilled, mtp_capable=False, uma=True)
-    assert "-ot" not in u, "UMA must never pin tensors to the host path"
+    assert "-ot" not in u, "placement is always the engine's fit (num_gpu 999)"
     assert u[:2] == ["-c", str(FLOOR)]            # window contract unchanged
     assert "q8_0" in u                            # KV policy unchanged
 
-    # Same call on discrete keeps the pinning — the flag is the ONLY delta.
+    # Same call on discrete: no pinning either — the engine fits back to front.
     disc = launch_args(p, spilled, mtp_capable=False, uma=False)
-    assert "-ot" in disc
+    assert "-ot" not in disc
     assert [x for x in disc if x != "-ot" and not x.startswith("blk")] == \
         [x for x in u if x != "-ot" and not x.startswith("blk")]
 
@@ -437,3 +389,34 @@ def test_kv_scale_prices_mtp_draft_context():
     # The safety direction: the estimate must never be BELOW measured.
     # (Calibration receipts: predicted-measured was +233..+1400 MiB.)
     assert scaled > base
+
+
+def test_launch_args_placement_is_always_the_engines_fit():
+    """num_gpu 999 style: small, large or unknown topology, UMA or discrete — the engine
+    decides the back-to-front layer cut; Hermes never emits -ot pins."""
+    p = moe()
+    small = WindowDecision(window=FLOOR, spill_bytes=int(0.05 * GIB), kv_on_gpu=True)
+    assert "-ot" not in launch_args(p, small, gpu_count=2)
+    assert "-ot" not in launch_args(p, small, gpu_count=1)
+    assert "-ot" not in launch_args(p, small)
+
+    large = WindowDecision(window=FLOOR, spill_bytes=int(0.5 * p.weights_bytes), kv_on_gpu=True)
+    assert "-ot" not in launch_args(p, large, gpu_count=2)
+    assert "-ot" not in launch_args(p, large, uma=True, gpu_count=2)
+
+
+def test_multi_gpu_sum_reserves_an_unsplittable_compute_buffer():
+    """A summed two-card budget must not spend the other card's slack on compute buffers.
+
+    llama.cpp allocates those buffers on one device. Treating the sum as one pool
+    plans a window that cudaMalloc-fails on the fuller card.
+    """
+    from hermes_cli.local_runtime.context_policy import plan_launch
+
+    profile = dense(weights_gib=16, native=256 * 1024)
+    solo = plan_launch(profile, card(28))
+    split = plan_launch(profile, replace(card(28), gpu_count=2))
+    assert isinstance(solo.decision, WindowDecision)
+    assert isinstance(split.decision, WindowDecision)
+    assert split.decision.window <= solo.decision.window
+    assert split.overhead_bytes >= solo.overhead_bytes + 4 * GIB

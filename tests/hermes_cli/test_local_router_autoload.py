@@ -78,3 +78,57 @@ def test_an_unloaded_model_counts_as_idle(monkeypatch):
 
     monkeypatch.setattr(sup, "_request", request, raising=False)
     assert sup._probe_idle("qwen") is True
+
+
+def test_router_props_200_does_not_keep_the_training_context():
+    """b12969 routers answer bare /props with 200, role=router, n_ctx=0.
+
+    That must not freeze context_length at the GGUF training max. The allocated
+    --ctx-size (and a loaded child's /props n_ctx) is the compression window.
+    Advertising 262144 against a 65536 slot is what filled the cache and turned
+    Qwen3.8 thinking into a slash loop.
+    """
+    from types import SimpleNamespace
+
+    from agent.model_metadata import _parse_models_payload
+    from agent.model_metadata_llamacpp import _apply_llamacpp_props
+
+    listed = {
+        "data": [{
+            "id": "Qwen3.8-27B-UD-Q4_K_M",
+            "owned_by": "llamacpp",
+            "context_length": 262144,
+            "status": {
+                "value": "loaded",
+                "args": ["llama-server", "--ctx-size", "65536", "--model", "qwen.gguf"],
+            },
+        }]
+    }
+    cache = _parse_models_payload(listed)
+    assert cache["Qwen3.8-27B-UD-Q4_K_M"]["context_length"] == 65536
+
+    def get(url, params=None, headers=None, timeout=5, verify=None):
+        if url.endswith("/props") and not params:
+            return SimpleNamespace(is_error=False, json=lambda: {
+                "role": "router",
+                "model_alias": "llama-server",
+                "default_generation_settings": {"n_ctx": 0},
+            })
+        if url.endswith("/models"):
+            return SimpleNamespace(is_error=False, json=lambda: listed)
+        if params and params.get("model") == "Qwen3.8-27B-UD-Q4_K_M":
+            return SimpleNamespace(is_error=False, json=lambda: {
+                "model_alias": "Qwen3.8-27B-UD-Q4_K_M",
+                "default_generation_settings": {"n_ctx": 65536},
+            })
+        return SimpleNamespace(is_error=True, json=dict)
+
+    import agent.model_metadata_http as http
+    original = http.get
+    http.get = get
+    try:
+        poisoned = {"Qwen3.8-27B-UD-Q4_K_M": {"context_length": 262144}}
+        _apply_llamacpp_props(poisoned, "http://127.0.0.1:18434/v1", {}, None)
+    finally:
+        http.get = original
+    assert poisoned["Qwen3.8-27B-UD-Q4_K_M"]["context_length"] == 65536

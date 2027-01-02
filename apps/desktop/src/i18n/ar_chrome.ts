@@ -274,6 +274,7 @@ export const arChrome = {
       menu: 'إجراءات',
       menuRename: 'إعادة تسمية…',
       menuAppearance: 'المظهر',
+      menuAutoPull: 'سحب تلقائي',
       noColor: 'بلا لون',
       defaultIcon: 'الأيقونة الافتراضية',
       menuAddFolder: 'إضافة مجلد',

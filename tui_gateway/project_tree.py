@@ -397,7 +397,7 @@ def _project_node(
     rows = sessions or []
     node = {
         "id": pid, "label": label, "path": path, "color": None, "icon": None,
-        "isAuto": False, "isNoProject": False,
+        "isAuto": False, "isNoProject": False, "auto_pull": False,
         "sessionCount": session_count, "lastActive": last_active,
         # Totals over the same sessions `sessionCount` counts (billed cost, else estimated).
         "totalTokens": sum(
@@ -553,7 +553,7 @@ def build_tree(
         result.append(_project_node(
             project["id"], project.get("name") or project["id"], project.get("primary_path"), repos,
             len(psessions), _last_active(psessions), _previews(psessions), psessions,
-            color=project.get("color"), icon=project.get("icon"),
+            color=project.get("color"), icon=project.get("icon"), auto_pull=bool(project.get("auto_pull")),
             folders=[path for folder in project.get("folders") or [] if (path := _field(folder, "path"))],
             **_linked_cwds(project["id"], "", psessions)))
     # Auto projects never change an explicit project's node (Home's id is reserved).

@@ -148,6 +148,7 @@ export const zhHantChrome = {
       menu: '動作',
       menuRename: '重新命名…',
       menuAppearance: '外觀',
+      menuAutoPull: '自動拉取',
       noColor: '無顏色',
       defaultIcon: '預設圖示',
       menuAddFolder: '新增資料夾',

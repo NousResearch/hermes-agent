@@ -25,6 +25,7 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menu: 'Aktionen',
   menuRename: 'Umbenennen…',
   menuAppearance: 'Aussehen',
+  menuAutoPull: 'Automatisch pullen',
   noColor: 'Keine Farbe',
   defaultIcon: 'Standardsymbol',
   menuAddFolder: 'Ordner hinzufügen',

@@ -155,7 +155,7 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
             if conn.execute("SELECT 1 FROM projects WHERE id = ?", (pid,)).fetchone() is None:
                 conn.execute(
                     "INSERT INTO projects (id, slug, name, description, icon, color, board_slug, "
-                    "primary_path, created_at, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "primary_path, created_at, archived, auto_pull) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         pid, _migration_slug(conn, str(_legacy_value(row, "slug") or "project"), profile),
                         row["name"] or pid,
@@ -164,6 +164,7 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
                         _legacy_value(row, "primary_path"),
                         int(_legacy_value(row, "created_at") or now),
                         int(_legacy_value(row, "archived") or 0),
+                        int(_legacy_value(row, "auto_pull") or 0),
                     ),
                 )
             conn.execute(
@@ -224,7 +225,8 @@ CREATE TABLE IF NOT EXISTS projects (
     board_slug    TEXT,
     primary_path  TEXT,
     created_at    INTEGER NOT NULL,
-    archived      INTEGER NOT NULL DEFAULT 0
+    archived      INTEGER NOT NULL DEFAULT 0,
+    auto_pull     INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS project_folders (
@@ -359,6 +361,8 @@ def connect(
             for col in _OPTIONAL_PROJECT_COLUMNS:
                 if col not in cols:
                     _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
+            if "auto_pull" not in cols:
+                _add_column_if_missing(conn, "projects", "auto_pull", "auto_pull INTEGER NOT NULL DEFAULT 0")
             _INITIALIZED_PATHS.add(resolved)
         _backfill_legacy_rows(conn)
         if migrate:
@@ -404,12 +408,13 @@ class Project:
     board_slug: Optional[str] = None
     primary_path: Optional[str] = None
     archived: bool = False
+    auto_pull: bool = False
     folders: list[ProjectFolder] = field(default_factory=list)
     agents: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "slug", "name", *_OPTIONAL_ROW_FIELDS)}
-        return {**d, "archived": bool(self.archived), "created_at": self.created_at,
+        return {**d, "auto_pull": bool(self.auto_pull), "archived": bool(self.archived), "created_at": self.created_at,
                 "folders": [f.to_dict() for f in self.folders], "agents": list(self.agents)}
 
 
@@ -431,6 +436,7 @@ def _load_project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
     ).fetchall()
     return Project(
         id=row["id"], slug=row["slug"], name=row["name"], created_at=row["created_at"],
+        auto_pull=bool(row["auto_pull"]) if "auto_pull" in keys else False,
         archived=bool(row["archived"]) if "archived" in keys else False,
         folders=[ProjectFolder(r["path"], r["label"], bool(r["is_primary"]), r["added_at"]) for r in folders],
         agents=_project_agents(conn, row["id"]),
@@ -729,7 +735,7 @@ def get_profile_project(profile: str, id_or_slug: str) -> Optional[Project]:
 def update_project(
     conn: sqlite3.Connection, project_id: str, *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, board_slug: Optional[str] = None,
-    profile: Optional[str] = None,
+    auto_pull: Optional[bool] = None, profile: Optional[str] = None,
 ) -> bool:
     """Patch top-level project fields; only provided (non-None) fields change. ``icon``, ``color`` and
     ``board_slug`` take ``""`` to clear (store NULL) — ``None`` leaves the field untouched."""
@@ -745,6 +751,7 @@ def update_project(
     fields = [
         (col, given, stored) for col, given, stored in (
             ("name", name, name), ("description", description, description), ("icon", icon, icon or None),
+            ("auto_pull", auto_pull, int(bool(auto_pull))),
             ("color", color, color or None), ("board_slug", board_slug, board_slug or None),
         ) if given is not None
     ]
@@ -942,9 +949,10 @@ def clone_profile_projects(source: Path, staging: Path, *, keep_ids: bool = Fals
             pid = project.id if keep_ids else "p_" + secrets.token_hex(4)
             dst.execute(
                 "INSERT INTO projects (id, slug, name, description, icon, color, board_slug, "
-                "primary_path, created_at, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "primary_path, created_at, archived, auto_pull) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (pid, project.slug, project.name, project.description, project.icon, project.color,
-                 project.board_slug, project.primary_path, project.created_at, project.archived),
+                 project.board_slug, project.primary_path, project.created_at, project.archived,
+                 project.auto_pull),
             )
             dst.executemany(
                 "INSERT INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (?, ?, ?, ?, ?)",

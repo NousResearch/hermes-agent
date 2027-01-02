@@ -58,6 +58,7 @@ import {
 } from '@/lib/keybinds/composer-focus-keys'
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
+import { handleSidePaneEscape } from '@/lib/keybinds/side-pane-escape'
 import { openForTyping } from '@/lib/open-for-typing'
 import { $appQuestion } from '@/store/app-question'
 import { $archiveUndoPending } from '@/store/archive-undo'
@@ -939,6 +940,11 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // ⌘/Ctrl+L moves focus to the composer. Bubble phase so capture-phase
     // claimants run first; the priority ladder lives in focus-chord.ts.
     window.addEventListener('keydown', handleComposerFocusChord)
+    // Escape in a side pane puts it away before the chat's Esc-to-cancel sees the
+    // key. Bubble phase on `document`: React handlers inside the pane (rename
+    // inputs, pickers) claim Escape first, and `document` still runs ahead of
+    // the composer's window-level listener.
+    document.addEventListener('keydown', handleSidePaneEscape)
 
     return () => {
       window.removeEventListener('keydown', onKeyDown, { capture: true })
@@ -947,6 +953,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       window.removeEventListener('contextmenu', onContextMenu, { capture: true })
       window.removeEventListener('paste', handleWindowPaste)
       window.removeEventListener('keydown', handleComposerFocusChord)
+      document.removeEventListener('keydown', handleSidePaneEscape)
     }
   }, [])
 }

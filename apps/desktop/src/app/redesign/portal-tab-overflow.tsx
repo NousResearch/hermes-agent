@@ -54,6 +54,7 @@ export function PortalTabOverflowChip({
   searchable = false,
   tabs
 }: PortalTabOverflowChipProps) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState(0)
@@ -190,7 +191,7 @@ export function PortalTabOverflowChip({
               }}
               type="button"
             >
-              Close all
+              {t.zones.closeAll}
             </button>
           </>
         )}
@@ -335,10 +336,10 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
 
   return (
     <DropdownMenu>
-      <Tip label="Open in this panel" placement="toolbar">
+      <Tip label={t.zones.openInThisPanel} placement="toolbar">
         <DropdownMenuTrigger asChild>
           <Button
-            aria-label="Open in this panel"
+            aria-label={t.zones.openInThisPanel}
             className={cn('portal-panel-add-tool [-webkit-app-region:no-drag]', PANEL_TOOL_HIT_TARGET)}
             data-slot="portal-panel-add-tool"
             onPointerDown={event => event.stopPropagation()}
@@ -351,7 +352,7 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
         </DropdownMenuTrigger>
       </Tip>
       <DropdownMenuContent align="end" className="portal-panel-add-menu" sideOffset={6}>
-        <DropdownMenuLabel className="normal-case tracking-normal">Open in this panel</DropdownMenuLabel>
+        <DropdownMenuLabel className="normal-case tracking-normal">{t.zones.openInThisPanel}</DropdownMenuLabel>
         {tools.map(tool => (
           <DropdownMenuItem key={tool.id} onSelect={tool.onSelect}>
             <Codicon name={tool.icon} size="0.875rem" />
@@ -414,12 +415,13 @@ const PANEL_TOOL_HIT_TARGET = "relative after:absolute after:-inset-1 after:cont
 
 /** Engineer-mode `⋮` More menu right next to `+` in the side panel tab row (Figma 2366:20758). */
 export function PortalPanelMoreMenu({ shownPanes }: { shownPanes: readonly string[] }) {
+  const { t } = useI18n()
   const items = usePortalPanelMoreItems(shownPanes)
 
   return (
-    <ActionsMenu ariaLabel="More panel actions" contentClassName="portal-panel-add-menu" items={items}>
+    <ActionsMenu ariaLabel={t.zones.morePanelActions} contentClassName="portal-panel-add-menu" items={items}>
       <Button
-        aria-label="More panel actions"
+        aria-label={t.zones.morePanelActions}
         className={cn('portal-panel-more-tool [-webkit-app-region:no-drag]', PANEL_TOOL_HIT_TARGET)}
         data-slot="portal-panel-more-tool"
         onPointerDown={event => event.stopPropagation()}
@@ -445,10 +447,11 @@ export function PortalPanelMoreContextMenu({
   children: ReactNode
   shownPanes: readonly string[]
 }) {
+  const { t } = useI18n()
   const items = usePortalPanelMoreItems(shownPanes)
 
   return (
-    <ActionsContextMenu ariaLabel="More panel actions" contentClassName="w-max min-w-40" items={items}>
+    <ActionsContextMenu ariaLabel={t.zones.morePanelActions} contentClassName="w-max min-w-40" items={items}>
       {children}
     </ActionsContextMenu>
   )

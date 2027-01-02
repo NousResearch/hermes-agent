@@ -36,6 +36,7 @@ export type BotsMessages = {
     nameHint: string
     title: string
     titleHint: string
+    titlePlaceholder: string
     description: string
     createOn: string
     general: string
@@ -153,6 +154,9 @@ export type BotsMessages = {
     newTitle: string
     editTitle: string
     editMenu: string
+    openInNewTab: string
+    openRecentSession: string
+    activityNotifications: string
     helpPromptPlaceholder: string
     descriptionHint: string
     newChatWith: string
@@ -186,6 +190,12 @@ export type BotsMessages = {
     duplicate: string
     duplicateFailed: string
     deleteTitle: string
+    deleteBusy: string
+    deleteDescPrefix: string
+    deleteDescMid: string
+    deleteDescSuffix: string
+    deleteDone: string
+    profileDeleted: (name: string) => string
     removeFromAllGroups: string
     createFirstHint: string
     createFailed: string
@@ -232,6 +242,8 @@ export type BotsMessages = {
     matchTheName: string
     pickPet: string
     petLoadFailed: string
+    noPetsInGallery: string
+    noPetsMatch: string
     imageTooLarge: string
     generationFailed: string
     savedLocally: string

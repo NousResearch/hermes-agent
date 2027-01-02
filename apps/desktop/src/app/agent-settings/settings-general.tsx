@@ -541,7 +541,7 @@ export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
                 type="button"
                 variant="ghost"
               >
-                Remove photo
+                {t.profiles.removePhoto}
               </Button>
             ) : null}
             <input
@@ -554,8 +554,8 @@ export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
             />
           </div>
         }
-        description="Pick one of 256 cyanotype artworks and mask mode for this agent."
-        title="Artwork"
+        description={t.profiles.artworkDescription}
+        title={t.profiles.artwork}
       />
       {picker === 'artwork' ? (
         <div className="agent-avatar-picker-panel">

@@ -327,6 +327,7 @@ function PortalMoveToProjectItems({
   sessionId: string
   title: string
 }) {
+  const { t } = useI18n()
   const allProjects = useStore($portalAgentProjects)
   const backendSupport = useStore($portalProjectBackendSupport)
   const optimisticMap = useStore($portalOptimisticSessionProject)
@@ -365,7 +366,7 @@ function PortalMoveToProjectItems({
 
   return (
     <>
-      <div className="portal-project-submenu-heading">{agentLabel} projects</div>
+      <div className="portal-project-submenu-heading">{t.sidebar.agentProjects(agentLabel)}</div>
       {activeProjects.map(project => {
         const active = project.id === currentProjectId
 
@@ -448,7 +449,7 @@ function PortalMoveToProjectItems({
           }}
         >
           <Codicon aria-hidden name="close" size="0.875rem" />
-          <span>Remove from project</span>
+          <span>{t.sidebar.removeFromProject}</span>
         </kit.Item>
       ) : null}
       {activeProjects.length > 0 && <kit.Separator />}
@@ -464,7 +465,7 @@ function PortalMoveToProjectItems({
         }}
       >
         <Codicon aria-hidden name="add" size="0.875rem" />
-        <span>New project…</span>
+        <span>{t.sidebar.projects.newButton}…</span>
       </kit.Item>
     </>
   )

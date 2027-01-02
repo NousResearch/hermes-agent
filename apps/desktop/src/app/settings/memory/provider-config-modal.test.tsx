@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { I18nProvider } from '@/i18n'
 import { providePortalPresentation } from '@/store/shell-presentation'
 import type { MemoryProviderConfig, MemoryProviderField } from '@/types/hermes'
 
@@ -76,13 +77,15 @@ function renderModal(open = true) {
   const onSaved = vi.fn().mockResolvedValue(undefined)
 
   const result = render(
-    <ProviderConfigModal
-      config={schema()}
-      onOpenChange={onOpenChange}
-      onSaved={onSaved}
-      open={open}
-      provider="honcho"
-    />
+    <I18nProvider>
+      <ProviderConfigModal
+        config={schema()}
+        onOpenChange={onOpenChange}
+        onSaved={onSaved}
+        open={open}
+        provider="honcho"
+      />
+    </I18nProvider>
   )
 
   return { ...result, onOpenChange, onSaved }
@@ -119,14 +122,16 @@ describe('ProviderConfigModal', () => {
   ])('names the scope in each shell’s vocabulary (redesign=%s)', (redesign, noun) => {
     providePortalPresentation(atom(redesign))
     render(
-      <ProviderConfigModal
-        config={schema()}
-        onOpenChange={vi.fn()}
-        onSaved={vi.fn()}
-        open
-        profile="work"
-        provider="honcho"
-      />
+      <I18nProvider>
+        <ProviderConfigModal
+          config={schema()}
+          onOpenChange={vi.fn()}
+          onSaved={vi.fn()}
+          open
+          profile="work"
+          provider="honcho"
+        />
+      </I18nProvider>
     )
 
     expect(screen.getByText(/^Every Honcho option for the/).textContent).toBe(

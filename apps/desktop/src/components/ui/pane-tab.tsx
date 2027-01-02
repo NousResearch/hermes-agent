@@ -537,7 +537,7 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
     >
       {overflow.left ? (
         <button
-          aria-label="Scroll tabs left"
+          aria-label={translateNow('common.scrollTabsLeft')}
           className="grid size-6 shrink-0 place-items-center self-center rounded-md text-(--ui-text-secondary) [-webkit-app-region:no-drag] hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ui-accent)"
           data-slot="pane-tab-scroll-left"
           onClick={() => scrollByDirection(-1)}
@@ -559,7 +559,7 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
       </div>
       {overflow.right ? (
         <button
-          aria-label="Scroll tabs right"
+          aria-label={translateNow('common.scrollTabsRight')}
           className="grid size-6 shrink-0 place-items-center self-center rounded-md text-(--ui-text-secondary) [-webkit-app-region:no-drag] hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ui-accent)"
           data-slot="pane-tab-scroll-right"
           onClick={() => scrollByDirection(1)}

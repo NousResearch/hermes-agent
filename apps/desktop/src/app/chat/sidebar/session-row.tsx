@@ -120,7 +120,7 @@ const TAIL_HIDES = 'session-row-tail min-w-5 transition-opacity'
 const KEBAB_YIELDS = 'session-row-kebab'
 
 /** A chat with no date (an older gateway's) has no age to show, and `toISOString` throws on it. */
-function rowAge(session: SessionInfo, t: Translations): null | { absolute: string; iso: string; text: string } {
+function rowAge(session: SessionInfo, t: Translations, locale?: string): null | { absolute: string; iso: string; text: string } {
   const date = new Date((session.last_active || session.started_at) * 1000)
 
   if (Number.isNaN(date.getTime())) {
@@ -131,7 +131,7 @@ function rowAge(session: SessionInfo, t: Translations): null | { absolute: strin
   const { unit, value } = coarseElapsed(Date.now() - date.getTime())
 
   return {
-    absolute: formatMessageTimestamp(date, t.assistant.thread),
+    absolute: formatMessageTimestamp(date, t.assistant.thread, locale),
     iso: date.toISOString(),
     // Under a minute reads as "now" — the sidebar never shows a seconds tick.
     text: unit === 'second' ? r.ageNow : `${value}${r[AGE_KEY[unit]]}`
@@ -160,7 +160,7 @@ function SidebarSessionRowImpl({
   ref,
   ...rest
 }: SidebarSessionRowProps) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const r = t.sidebar.row
   const { cancelPrewarm, notePointerMove, startPrewarm } = useProfilePrewarm(session.profile)
   const title = sessionTitle(session)
@@ -216,7 +216,7 @@ function SidebarSessionRowImpl({
     trailing.push({ key: 'pr', node: <PrTag pr={pr} /> })
   }
 
-  const age = pinnedAge || card ? rowAge(session, t) : null
+  const age = pinnedAge || card ? rowAge(session, t, locale) : null
 
   if (figures.length || age) {
     // The card's meta lines separate by spacing alone, so its header figures

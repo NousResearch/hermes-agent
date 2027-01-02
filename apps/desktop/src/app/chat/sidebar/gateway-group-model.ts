@@ -6,7 +6,7 @@ import { $apiRequestScope } from '@/api/client'
 import type { DesktopConnectionsRegistry } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import type { Translations } from '@/i18n'
-import { connectionMachineName } from '@/lib/machine-label'
+import { connectionMachineName, isLocalMachineLabel } from '@/lib/machine-label'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { resolveProfileColor } from '@/lib/profile-color'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -32,7 +32,11 @@ export function gatewayLabel(
 ): string {
   const registered = registry?.connections.find(connection => connection.id === connectionId)?.label
 
-  return registered || (connectionId === LOCAL_CONNECTION_ID ? localLabel : connectionId)
+  if (registered && !(connectionId === LOCAL_CONNECTION_ID && isLocalMachineLabel(registered))) {
+    return registered
+  }
+
+  return connectionId === LOCAL_CONNECTION_ID ? localLabel : registered || connectionId
 }
 
 /** Whether a profile group header shows the profile-keyed usage totals. Those totals are keyed only

@@ -241,7 +241,7 @@ function CronJobSidebarRow({
   onTogglePeek: () => void
   onTrigger: () => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const c = t.cron
   const state = jobState(job)
   const next = nextRunMs(job)
@@ -253,7 +253,7 @@ function CronJobSidebarRow({
   const meta = INACTIVE_STATES.has(state)
     ? (c.states[state] ?? state)
     : next !== null
-      ? `${overdue ? `${c.overdueSince.replace(/:$/, '')} ` : ''}${relativeTime(next, nowMs)}`
+      ? `${overdue ? `${c.overdueSince.replace(/:$/, '')} ` : ''}${relativeTime(next, nowMs, locale)}`
       : '—'
 
   // Pause/resume and delete aren't threaded through the sidebar's prop chain, so

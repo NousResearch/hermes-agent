@@ -36,6 +36,7 @@ import { ErrorBoundary } from '@/components/error-boundary'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
+import { useI18n } from '@/i18n'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { firstStrongDirection, markBidiIsolated } from '@/lib/bidi'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
@@ -502,6 +503,7 @@ function MarkdownImageContent({
   style,
   ...props
 }: ComponentProps<'img'>) {
+  const { t } = useI18n()
   const rawSrc = typeof src === 'string' ? src : ''
   const image = useMediaImage(rawSrc, COLD_IMAGE_RATIO, validImageDimensions(width, height))
   const { open, openFailed } = useOpenMediaFile(rawSrc)
@@ -516,9 +518,9 @@ function MarkdownImageContent({
   if (image.failed) {
     return (
       <span className="my-2 block text-sm text-muted-foreground" data-slot="aui_markdown-image">
-        Couldn&apos;t load {name}.{' '}
+        {t.desktop.couldnLoadImage(name)}{' '}
         <button className="ref font-medium text-foreground" onClick={open} type="button">
-          Open image
+          {t.desktop.openImage}
         </button>{' '}
         <ShowInFolder className="inline-grid align-middle" path={rawSrc} />
         {openFailed && <OpenMediaFailedNote name={name} />}
@@ -575,7 +577,7 @@ function MarkdownImageContent({
         />
       ) : (
         <span className={cn('block overflow-hidden text-sm text-muted-foreground', framed && 'absolute inset-0')}>
-          Loading {name}...
+          {t.desktop.loadingImage(name)}
         </span>
       )}
     </span>

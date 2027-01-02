@@ -122,6 +122,7 @@ function AgentScopeSearchList({
   profiles: readonly ProfileInfo[]
   selected: string
 }) {
+  const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [highlighted, setHighlighted] = useState(0)
   const needle = query.trim().toLowerCase()
@@ -180,7 +181,7 @@ function AgentScopeSearchList({
       </div>
       <div aria-label={listboxLabel} className="portal-scope-options" id={listId} role="listbox">
         {filtered.length === 0 ? (
-          <p className="portal-scope-empty">No matching agents</p>
+          <p className="portal-scope-empty">{t.settings.noMatchingAgents}</p>
         ) : (
           filtered.map((profile, index) => {
             const isActive = normalizeProfileKey(profile.name) === selected

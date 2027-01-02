@@ -291,7 +291,7 @@ export function VoicePlaybackActivity() {
         variant="ghost"
       >
         <VolumeX className={iconSize.xs} />
-        Stop
+        {t.composer.stop}
       </Button>
     </div>
   )

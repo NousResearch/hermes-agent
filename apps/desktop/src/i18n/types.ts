@@ -381,7 +381,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     importError: string
   }
   common: {
+    moreActions: string
     apply: string
+    invert: string
+    randomArtwork: string
+    scrollTabsLeft: string
+    scrollTabsRight: string
+    zoomIn: string
+    zoomOut: string
     back: string
     save: string
     saving: string
@@ -441,6 +448,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     download: string
     downloadSaved: string
     downloadFailed: string
+    openAudioFile: string
+    openVideoFile: string
+    openName: (name: string) => string
+    couldntFetch: (name: string) => string
     rename: string
     delete: string
     renameTitle: string
@@ -698,6 +709,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   settings: {
     subpages: Record<string, string>
     closeSettings: string
+    noMatchingAgents: string
     exportConfig: string
     importConfig: string
     resetToDefaults: string
@@ -731,6 +743,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       notifications: string
       vault: string
       plugins: string
+      backupDescription: string
+      apiKeysDescription: string
+      pluginsDescription: string
     }
     plugins: {
       title: string
@@ -892,6 +907,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         introSplashTitle: string
         embedsTitle: string
       }
+      fromVSCodeMarketplace: string
+      noThemesMatch: (query: string) => string
+      noBackground: string
+      scrollBackgroundsLeft: string
+      scrollBackgroundsRight: string
       title: string
       intro: string
       colorMode: string
@@ -1048,6 +1068,22 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     uninstallSection: UninstallSectionTranslations
     backup: BackupTransferTranslations
     memoryLayers: MemoryLayersTranslations
+    memoryProvider: {
+      waitingForConsent: string
+      leaveBlank: string
+      set: string
+      loadFailed: (error: string) => string
+      loadingSettings: string
+      settingsFor: (label: string) => string
+      fullConfig: string
+      savedTitle: (label: string) => string
+      savedMessage: string
+      saveFailed: (label: string) => string
+      configTitle: (label: string) => string
+      configDesc: (label: string, profile: string) => string
+      configReference: (label: string) => string
+      saveChanges: string
+    }
     personalities: PersonalitiesTranslations
     customEndpoints: {
       active: string
@@ -1094,6 +1130,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       accessibility: string
       screenRecording: string
       driverHealth: string
+      checkingStatus: string
+      unsupportedOnPlatform: (platform: string) => string
+      installBackend: string
+      grantsNote: string
+      recheck: string
+      readyNote: string
     }
     about: {
       updates: string
@@ -2254,10 +2296,18 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   starmap: {
     title: string
+    playTimeline: string
+    timelineScrubber: string
     subtitle: (nodes: number, clusters: number) => string
     close: string
     refresh: string
     memory: string
+    skill: string
+    legendHint: string
+    editMemory: string
+    editSkill: string
+    editNode: (label: string) => string
+    deleteMemoryDesc: string
     filterAll: string
     filterUsed: string
     filterLearned: string
@@ -2328,6 +2378,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   commandCenter: {
     close: string
     paletteTitle: string
+    noPageAt: (path: string) => string
     back: string
     searchPlaceholder: string
     goTo: string
@@ -2399,6 +2450,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       referenceImageInvalid: string
       adopt: string
       startOver: string
+      addImageBackend: string
+      hatchingNeedsProvider: string
+      setUpImageGeneration: string
+      grabKeyFrom: string
+      addReference: string
+      hatchingProgress: string
     }
     installTheme: {
       title: string
@@ -2517,6 +2574,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       running: string
       viewLog: string
     }
+  }
+
+  petOverlay: {
+    openInHermes: string
   }
 
   messaging: {
@@ -2648,6 +2709,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     telegramQr: {
       title: string
+      qrAlt: string
       subtitle: string
       quickSetup: string
       recommended: string
@@ -2741,6 +2803,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   profiles: {
     close: string
+    removePhoto: string
+    artworkDescription: string
+    artwork: string
     nameHint: string
     title: string
     count: (count: number) => string
@@ -2761,6 +2826,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     exportNeedsHost: (name: string) => string
     allProfiles: string
     showAllProfiles: string
+    yourAgents: string
+    aiAccountsKeys: string
+    sharedAccountsDesc: string
+    openInSettings: string
     notServedHere: string
     switchToProfile: (name: string) => string
     switchToConnection: (name: string) => string
@@ -2904,6 +2973,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   cron: {
     close: string
     control: CronControlCopy
+    needsYou: string
+    review: string
+    filesFromChat: string
     title: string
     count: (count: number) => string
     search: string
@@ -3060,6 +3132,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   }
 
   sidebar: {
+    expandSidebar: string
+    collapseSidebar: string
+    releaseToCollapse: string
+    resizeOrCollapseSidebar: string
+    removeFromProject: string
+    agentProjects: (name: string) => string
     filter: {
       grouping: string
       ordering: string
@@ -3982,6 +4060,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   shell: {
     windowControls: string
+    minimizeWindow: string
+    restoreWindow: string
+    maximizeWindow: string
+    closeWindow: string
     paneControls: string
     appControls: string
     modelMenu: ModelMenuTranslations
@@ -4418,6 +4500,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   zones: {
     showTabStrip: string
+    openInThisPanel: string
+    morePanelActions: string
     hideTabStrip: string
     showStripTab: (title: string) => string
     hideStripTab: (title: string) => string
@@ -4499,6 +4583,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     thread: DataPolicyErrorCopy & {
       loadingSession: string
       showEarlier: string
+      conversationTimeline: string
       showNewer: string
       loadingResponse: string
       loadingLocalModel: (model: string) => string
@@ -4733,6 +4818,25 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       reloadFailed: string
       gatewayDisconnected: string
     }
+    reactions: {
+      loading: string
+      empty: string
+      more: string
+      reactedByHermes: string
+    }
+    embeds: {
+      spotify: string
+      youtube: string
+      openDiagram: string
+      holdToZoom: string
+      failedToLoad: (label: string) => string
+    }
+    interAgent: {
+      messageFrom: (name: string) => string
+      repliedTo: (name: string) => string
+      showMessage: string
+      showReply: string
+    }
     tool: {
       copyCode: string
       renderingImage: string
@@ -4744,6 +4848,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyQuery: string
       copyFile: string
       copyPath: string
+      payload: string
+      steps: (count: number) => string
       failedCalls: (count: number) => string
       notRecordedCalls: (count: number) => string
       drafting: {
@@ -4993,11 +5099,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sessionExported: string
     sessionExportFailed: string
     imageSaved: string
+    generatedImage: string
     downloadStarted: string
     restartToUseSaveImage: string
     restartToSaveImages: string
     imageDownloadFailed: string
     openImage: string
+    removeReference: string
     downloadImage: string
     savingImage: string
     previousImage: string
@@ -5006,6 +5114,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     zoomOut: string
     resetZoom: string
     imagePreviewFailed: string
+    couldnLoadImage: (name: string) => string
+    loadingImage: (name: string) => string
     imageAttach: string
     imageWriteFailed: string
     imageAttachFailed: string

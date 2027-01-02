@@ -524,7 +524,7 @@ function MainModelDefaults({
               </SelectContent>
             </Select>
           }
-          description={unifiedLayout ? 'How hard the main model thinks before responding.' : undefined}
+          description={unifiedLayout ? t.settings.subpages.reasoningDescription : undefined}
           title={m.reasoning}
         />
       )}

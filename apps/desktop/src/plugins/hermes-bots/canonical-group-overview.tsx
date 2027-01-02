@@ -487,7 +487,7 @@ function GroupOverviewItemsSection({ itemRows, loading }: { itemRows: readonly G
         {loading ? (
           <p className="portal-overview-empty" role="status">{t.common.loading}</p>
         ) : visibleItems.length === 0 ? (
-          <p className="portal-overview-empty">Files from this chat show up here</p>
+          <p className="portal-overview-empty">{t.cron.filesFromChat}</p>
         ) : (
           visibleItems.map(row => (
             <button className="portal-overview-row" key={row.key} onClick={row.onOpen} type="button">
@@ -505,6 +505,7 @@ function GroupOverviewItemsSection({ itemRows, loading }: { itemRows: readonly G
 /** Group chat Overview (Figma 3175:11109): renders inside the shared Overview side panel using the
  *  exact same `overview-pane.css` primitives, geometry, and tokens as the single-agent Overview. */
 export function CanonicalGroupOverview({ group }: { group: ActiveGroupOverview }) {
+  const { t } = sdk.useI18n()
   const labels = useCanonicalGroupLabels()
   const members = useShownMembers(group.binding.connectionId, group.room.members ?? EMPTY_MEMBERS)
   const statusLine = resolveGroupOverviewStatus({ ...group, room: { ...group.room, members } }, labels)
@@ -538,7 +539,7 @@ export function CanonicalGroupOverview({ group }: { group: ActiveGroupOverview }
 
         {pendingActions.length > 0 && (
           <section className="portal-overview-section" data-section="needs">
-            <h3 className="portal-overview-section-label">Needs you</h3>
+            <h3 className="portal-overview-section-label">{t.cron.needsYou}</h3>
             <div className="portal-overview-needs">
               {pendingActions.map(action => (
                 <div
@@ -552,7 +553,7 @@ export function CanonicalGroupOverview({ group }: { group: ActiveGroupOverview }
                     onClick={() => group.onReviewAction?.(action)}
                     type="button"
                   >
-                    Review
+                    {t.cron.review}
                   </button>
                 </div>
               ))}

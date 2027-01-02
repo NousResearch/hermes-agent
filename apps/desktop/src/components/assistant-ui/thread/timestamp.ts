@@ -1,4 +1,4 @@
-import { fmtClock, fmtDayTime } from '@/lib/time'
+import { formatClock, formatDayTime } from '@/lib/time'
 
 const fmtTimelineClock = new Intl.DateTimeFormat(undefined, {
   fractionalSecondDigits: 3,
@@ -42,7 +42,8 @@ function startOfDay(d: Date): number {
 
 export function formatMessageTimestamp(
   value: Date | string | number | undefined,
-  labels: { today: (time: string) => string; yesterday: (time: string) => string }
+  labels: { today: (time: string) => string; yesterday: (time: string) => string },
+  locale?: string
 ): string {
   if (!value) {
     return ''
@@ -57,12 +58,12 @@ export function formatMessageTimestamp(
   const dayDelta = Math.round((startOfDay(new Date()) - startOfDay(date)) / 86_400_000)
 
   if (dayDelta === 0) {
-    return labels.today(fmtClock.format(date))
+    return labels.today(formatClock(date, locale))
   }
 
   if (dayDelta === 1) {
-    return labels.yesterday(fmtClock.format(date))
+    return labels.yesterday(formatClock(date, locale))
   }
 
-  return fmtDayTime.format(date)
+  return formatDayTime(date, locale)
 }

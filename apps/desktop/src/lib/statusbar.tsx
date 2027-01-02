@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 
 import { StableText } from '@/components/chat/stable-text'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
+import { formatClock } from '@/lib/time'
 import type { UsageStats } from '@/types/hermes'
 
 export function formatDuration(elapsedMs: number): string {
@@ -134,6 +135,6 @@ export function usePromptCacheState(warmUntil: number | undefined): { live?: boo
 }
 
 /** `14:32`: when a live prompt cache goes cold, in the viewer's own clock. */
-export function promptCacheUntilLabel(warmUntil: number): string {
-  return new Date(warmUntil * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+export function promptCacheUntilLabel(warmUntil: number, locale?: string): string {
+  return formatClock(new Date(warmUntil * 1000), locale)
 }

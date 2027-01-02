@@ -9,8 +9,8 @@ import { $desktopBoot } from '@/store/boot'
 
 type Busy = 'quit' | 'recheck' | 'start' | null
 
-const formatTime = (ms: number) =>
-  new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+const formatTime = (ms: number, locale?: string) =>
+  new Date(ms).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
 /**
  * The blocked boot screen (review R8 D3). While an earlier update's leftover
@@ -22,7 +22,7 @@ const formatTime = (ms: number) =>
  */
 export function UpdateHoldOverlay() {
   const boot = useStore($desktopBoot)
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const titleId = useId()
   const [busy, setBusy] = useState<Busy>(null)
   const [confirming, setConfirming] = useState(false)
@@ -111,7 +111,7 @@ export function UpdateHoldOverlay() {
           >
             <p>{unverified ? copy.unverified : hold.ownerPid ? copy.heldByProcess(hold.ownerPid) : copy.heldUnknown}</p>
             <p className="mt-1 text-muted-foreground">
-              {copy.since(formatTime(hold.since))} · {copy.lastChecked(formatTime(hold.checkedAt))}
+              {copy.since(formatTime(hold.since, locale))} · {copy.lastChecked(formatTime(hold.checkedAt, locale))}
             </p>
           </div>
 

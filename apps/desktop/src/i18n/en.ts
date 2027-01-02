@@ -335,7 +335,14 @@ export const en: Translations = {
     importError: 'Could not import this conversation.'
   },
   common: {
+    moreActions: 'More actions',
     apply: 'Apply',
+    invert: 'Invert',
+    randomArtwork: 'Random artwork',
+    scrollTabsLeft: 'Scroll tabs left',
+    scrollTabsRight: 'Scroll tabs right',
+    zoomIn: 'Zoom in',
+    zoomOut: 'Zoom out',
     back: 'Back',
     save: 'Save',
     saving: 'Saving…',
@@ -393,6 +400,10 @@ export const en: Translations = {
     download: 'Download',
     downloadSaved: 'Saved',
     downloadFailed: 'Download failed',
+    openAudioFile: 'Open audio file',
+    openVideoFile: 'Open video file',
+    openName: (name: string) => `Open ${name}`,
+    couldntFetch: (name: string) => `Couldn't fetch ${name} from the gateway (missing, unreadable, or too large).`,
     rename: 'Rename…',
     delete: 'Delete',
     renameTitle: 'Rename',
@@ -795,6 +806,10 @@ export const en: Translations = {
       modelMain: 'Main model',
       modelAuxiliary: 'Auxiliary models',
       modelMoa: 'Mixture of Agents',
+      modelAuxiliaryDescription: 'Vision, compression, web extraction, and background tasks',
+      advancedDelegationDescription: 'Model, provider, and routing rules for delegated subagents',
+      modelMoaDescription: 'Combine multiple reference models and an aggregator preset',
+      reasoningDescription: 'How hard the main model thinks before responding.',
       modelFallbacks: 'Fallback models',
       chatBehavior: 'Behavior',
       chatAttachments: 'Attachments',
@@ -837,6 +852,7 @@ export const en: Translations = {
       billingPlans: 'Plans'
     },
     closeSettings: 'Close settings',
+    noMatchingAgents: 'No matching agents',
     exportConfig: 'Export config',
     importConfig: 'Import config',
     resetToDefaults: 'Reset to defaults',
@@ -874,7 +890,10 @@ export const en: Translations = {
       billing: 'Billing',
       notifications: 'Notifications',
       vault: 'Passwords & Logins',
-      plugins: 'Plugins'
+      plugins: 'Plugins',
+      backupDescription: 'Back up or transfer your Hermes setup and agents',
+      apiKeysDescription: 'Tool credentials, provider keys, and custom environment variables',
+      pluginsDescription: 'Configure installed desktop and agent plugins'
     },
     plugins: {
       title: 'Desktop plugins',
@@ -1052,7 +1071,11 @@ export const en: Translations = {
       safety: 'Safety',
       memory: 'Memory & Context',
       voice: 'Voice',
-      advanced: 'Advanced'
+      advanced: 'Advanced',
+      moreModelSettings: 'More model settings',
+      moreModelSettingsDescription: 'Specialized models for background tasks, delegation, and synthesis.',
+      moreSettings: 'More settings',
+      moreSettingsDescription: 'Additional workspace-wide tools and plugin configuration.'
     },
     searchPlaceholder: {
       about: 'About Hermes Desktop',
@@ -1075,6 +1098,11 @@ export const en: Translations = {
         introSplashTitle: 'Welcome screen',
         embedsTitle: 'Link previews'
       },
+      fromVSCodeMarketplace: 'From the VS Code Marketplace',
+      noThemesMatch: (query: string) => `No installed themes match "${query}".`,
+      noBackground: 'No background',
+      scrollBackgroundsLeft: 'Scroll backgrounds left',
+      scrollBackgroundsRight: 'Scroll backgrounds right',
       chatTextScaleTitle: 'Chat Text Size',
       chatTextScaleDesc:
         'Scales conversation text and the message editor relative to UI Scale. Sidebars and controls stay the same size.',
@@ -1249,6 +1277,23 @@ export const en: Translations = {
     uninstallSection: enUninstallSection,
     backup: enBackupTransfer,
     memoryLayers: enMemoryLayers,
+    memoryProvider: {
+      waitingForConsent: 'Waiting for browser consent…',
+      leaveBlank: 'Leave blank to keep current value',
+      set: 'set',
+      loadFailed: (error: string) => `Memory provider settings failed to load: ${error}`,
+      loadingSettings: 'Loading memory provider settings...',
+      settingsFor: (label: string) => `${label} settings`,
+      fullConfig: 'Full config…',
+      savedTitle: (label: string) => `${label} saved`,
+      savedMessage: 'Memory provider configuration updated.',
+      saveFailed: (label: string) => `Failed to save ${label} settings`,
+      configTitle: (label: string) => `${label} — full configuration`,
+      configDesc: (label: string, profile: string) =>
+        `Every ${label} option for the ${profile} profile. Blank fields fall back to the resolved host or built-in default.`,
+      configReference: (label: string) => `${label} configuration reference`,
+      saveChanges: 'Save changes'
+    },
     personalities: enPersonalities,
     customEndpoints: {
       active: 'Active',
@@ -1294,7 +1339,13 @@ export const en: Translations = {
     computerUse: {
       accessibility: 'Accessibility',
       screenRecording: 'Screen Recording',
-      driverHealth: 'Driver health'
+      driverHealth: 'Driver health',
+      checkingStatus: 'Checking Computer Use status…',
+      unsupportedOnPlatform: (platform: string) => `Computer Use isn't supported on this platform (${platform}).`,
+      installBackend: 'Install the cua-driver backend below to drive this machine.',
+      grantsNote: "Grants attach to CuaDriver's own identity (com.trycua.driver), not Hermes — so the dialog is attributed to the process that drives your Mac.",
+      recheck: 'Recheck',
+      readyNote: 'Computer Use is ready. Ask the agent to capture an app and click around.'
     },
     about: {
       updates: 'Updates',
@@ -2488,10 +2539,18 @@ export const en: Translations = {
 
   starmap: {
     title: 'Memory Graph',
+    playTimeline: 'Play timeline',
+    timelineScrubber: 'Timeline scrubber',
     subtitle: (nodes, clusters) => `${nodes} skills across ${clusters} categories`,
     close: 'Close memory graph',
     refresh: 'Refresh',
     memory: 'Memory',
+    skill: 'Skill',
+    legendHint: 'core = oldest · outer = newer',
+    editMemory: 'Edit memory…',
+    editSkill: 'Edit skill…',
+    editNode: (label: string) => `Edit ${label}`,
+    deleteMemoryDesc: 'This memory is removed permanently.',
     filterAll: 'All',
     filterUsed: 'Used',
     filterLearned: 'Learned',
@@ -2564,6 +2623,7 @@ export const en: Translations = {
   commandCenter: {
     close: 'Close command center',
     paletteTitle: 'Command palette',
+    noPageAt: (path: string) => `no page at ${path}`,
     back: 'Back',
     searchPlaceholder: 'Search sessions, views, and actions',
     goTo: 'Go to',
@@ -2635,7 +2695,13 @@ export const en: Translations = {
       referenceImageTooLarge: 'Reference image is too large. Use one under 16 MB.',
       referenceImageInvalid: 'Could not read that reference image. Try a PNG, JPG, WebP, or GIF.',
       adopt: 'Adopt',
-      startOver: 'Start over'
+      startOver: 'Start over',
+      addImageBackend: 'Add an image backend to generate',
+      hatchingNeedsProvider: 'Hatching a custom pet needs a provider that can ground on a reference image.',
+      setUpImageGeneration: 'Set up image generation',
+      grabKeyFrom: 'Grab a key from',
+      addReference: 'Add a reference',
+      hatchingProgress: 'Hatching progress'
     },
     installTheme: {
       title: 'Install theme…',
@@ -2768,6 +2834,10 @@ export const en: Translations = {
       running: 'Running...',
       viewLog: 'Action log'
     }
+  },
+
+  petOverlay: {
+    openInHermes: 'Open in Hermes'
   },
 
   messaging: {
@@ -2918,6 +2988,7 @@ export const en: Translations = {
     },
     telegramQr: {
       title: 'Choose how to connect your Telegram bot',
+      qrAlt: 'Telegram setup QR code',
       subtitle: 'Both options connect a bot you control and save its credentials only to this Hermes installation.',
       quickSetup: 'Quick setup',
       recommended: 'Recommended',
@@ -3124,6 +3195,10 @@ export const en: Translations = {
       `The browser can't save a profile archive. On the Hermes host, run: hermes profile export ${name}`,
     allProfiles: 'All profiles',
     showAllProfiles: 'Show all profiles',
+    yourAgents: 'Your agents',
+    aiAccountsKeys: 'AI accounts & keys',
+    sharedAccountsDesc: 'Shared by all your agents. Managed in Settings.',
+    openInSettings: 'Open in Settings',
     notServedHere: 'Not served here',
     switchToProfile: name => `Switch to ${name}`,
     switchToConnection: name => `Switch to ${name}`,
@@ -3224,6 +3299,10 @@ export const en: Translations = {
     emptySoul: 'Empty SOUL.md — start writing the persona...',
     saving: 'Saving...',
     saveSoul: 'Save SOUL.md',
+    removePhoto: 'Remove photo',
+    artworkDescription:
+      'Pick one of 256 cyanotype artworks and mask mode for this agent.',
+    artwork: 'Artwork',
     deleteTitle: 'Delete profile?',
     deleteDescPrefix: 'This will delete ',
     deleteDescMid: ' and remove its ',
@@ -3278,6 +3357,9 @@ export const en: Translations = {
     count: count => `${count} ${count === 1 ? 'job' : 'jobs'}`,
     search: 'Search cron jobs...',
     loading: 'Loading cron jobs...',
+    needsYou: 'Needs you',
+    review: 'Review',
+    filesFromChat: 'Files from this chat show up here',
     states: {
       enabled: 'enabled',
       scheduled: 'scheduled',
@@ -3473,6 +3555,12 @@ export const en: Translations = {
   },
 
   sidebar: {
+    expandSidebar: 'Expand sidebar',
+    collapseSidebar: 'Collapse sidebar',
+    releaseToCollapse: 'Release to collapse',
+    resizeOrCollapseSidebar: 'Resize or collapse sidebar',
+    removeFromProject: 'Remove from project',
+    agentProjects: name => `${name} projects`,
     filter: {
       grouping: 'Grouping',
       ordering: 'Ordering',
@@ -4568,6 +4656,10 @@ export const en: Translations = {
 
   shell: {
     windowControls: 'Window controls',
+    minimizeWindow: 'Minimize window',
+    restoreWindow: 'Restore window',
+    maximizeWindow: 'Maximize window',
+    closeWindow: 'Close window',
     paneControls: 'Pane controls',
     appControls: 'App controls',
     modelMenu: enModelMenu,
@@ -4962,6 +5054,8 @@ export const en: Translations = {
     closeOthers: 'Close others',
     closeToRight: 'Close to the right',
     closeAll: 'Close all',
+    openInThisPanel: 'Open in this panel',
+    morePanelActions: 'More panel actions',
     newSessionTab: 'New session tab',
     newTab: 'New tab',
     pluginDisabled: pluginId => `Plugin "${pluginId}" disabled`,
@@ -5024,6 +5118,7 @@ export const en: Translations = {
     thread: {
       loadingSession: 'Loading session',
       showEarlier: 'Show earlier messages',
+      conversationTimeline: 'Conversation timeline',
       showNewer: 'Show newer messages',
       loadingResponse: 'Hermes is loading a response',
       loadingLocalModel: model => `Loading ${model} into memory`,
@@ -5218,6 +5313,25 @@ export const en: Translations = {
       reloadFailed: 'Server saved, but reloading MCP tools failed — they load next session',
       gatewayDisconnected: 'Hermes is offline right now. Reconnect, then send it again.'
     },
+    reactions: {
+      loading: 'Loading emoji…',
+      empty: 'No emoji found.',
+      more: 'More emoji',
+      reactedByHermes: 'Reacted by Hermes'
+    },
+    embeds: {
+      spotify: 'Spotify embed',
+      youtube: 'YouTube embed',
+      openDiagram: 'Open diagram',
+      holdToZoom: 'Hold ⌘ to zoom',
+      failedToLoad: (label: string) => `Failed to load ${label} embed`
+    },
+    interAgent: {
+      messageFrom: (name: string) => `Message from ${name}`,
+      repliedTo: (name: string) => `Replied to ${name}`,
+      showMessage: 'show message',
+      showReply: 'show reply'
+    },
     tool: {
       copyCode: 'Copy code',
       renderingImage: 'Rendering image',
@@ -5229,6 +5343,8 @@ export const en: Translations = {
       copyQuery: 'Copy query',
       copyFile: 'Copy file',
       copyPath: 'Copy path',
+      payload: 'Tool payload',
+      steps: (count: number) => `${count} ${count === 1 ? 'step' : 'steps'}`,
       failedCalls: (count: number) => `${count} tool call${count === 1 ? '' : 's'} failed`,
       notRecordedCalls: (count: number) => `${count} more tool call${count === 1 ? '' : 's'} not recorded`,
       drafting: {
@@ -5535,11 +5651,13 @@ export const en: Translations = {
     sessionExported: 'Session exported',
     sessionExportFailed: 'Could not export session',
     imageSaved: 'Image saved',
+    generatedImage: 'Generated image',
     downloadStarted: 'Download started',
     restartToUseSaveImage: 'Restart Hermes Desktop to use Save Image.',
     restartToSaveImages: 'Restart Hermes Desktop to save images',
     imageDownloadFailed: 'Image download failed',
     openImage: 'Open image',
+    removeReference: 'Remove reference',
     downloadImage: 'Download image',
     savingImage: 'Saving image',
     previousImage: 'Previous image',
@@ -5548,6 +5666,8 @@ export const en: Translations = {
     zoomOut: 'Zoom out',
     resetZoom: 'Reset zoom',
     imagePreviewFailed: 'Image preview failed',
+    couldnLoadImage: (name: string) => `Couldn't load ${name}.`,
+    loadingImage: (name: string) => `Loading ${name}…`,
     imageAttach: 'Image attach',
     imageWriteFailed: 'Failed to write image to disk.',
     imageAttachFailed: 'Image attach failed',

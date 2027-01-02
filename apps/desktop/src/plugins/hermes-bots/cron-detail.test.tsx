@@ -157,8 +157,10 @@ describe('the row is reachable', () => {
 
     // The card and the inspector make the same call: the stored slot sitting
     // hours in the past is the only visible trace of a scheduler that stopped
-    // ticking, so it must not be promised as an upcoming run.
-    expect(screen.getByText(/^Overdue since:.*ago$/)).toBeTruthy()
+    // ticking, so it must not be promised as an upcoming run. The relative-time
+    // tail follows the active locale, so match the overdue label plus any tail
+    // rather than an English-only one.
+    expect(screen.getByText(/^Overdue since:.+$/)).toBeTruthy()
     expect(screen.queryByText(/^Next:/)).toBeNull()
     expect(valueOf(routineDetailRows(overdue), 'Overdue since')).toBeTruthy()
     expect(valueOf(routineDetailRows(overdue), 'Next run')).toBeUndefined()

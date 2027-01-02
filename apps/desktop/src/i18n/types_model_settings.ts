@@ -51,6 +51,20 @@ export interface ModelSettingsTranslations {
   fallbackAdd: string
   fallbackEmpty: string
   notInCatalog: string
+  /** Summary values on the unified model card, plus the strings around its action controls. */
+  auxiliaryAuto: string
+  auxiliaryCustomCount: (count: number) => string
+  inheritsMain: string
+  fallbackBadge: (count: number) => string
+  fallbackBadgeNone: string
+  fallbackConfiguredCount: (count: number) => string
+  fallbackNone: string
+  activate: string
+  activating: string
+  apiKeyFallback: string
+  pasteApiKey: (keyEnv: string) => string
+  needsApiKeyNote: (name: string) => string
+  browserSignInNote: (name: string) => string
   moaTitle: string
   moaPreset: string
   moaDescription: string

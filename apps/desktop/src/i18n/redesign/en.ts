@@ -216,6 +216,10 @@ export const enRedesign: RedesignOverlay = {
       gateway: 'Machines',
       sessions: 'Chats'
     },
+    memoryProvider: {
+      configDesc: (label: string, profile: string) =>
+        `Every ${label} option for the ${profile} agent. Blank fields fall back to the resolved host or built-in default.`
+    },
     plugins: {
       installModal: {
         profileLabel: 'Install for agent',

@@ -403,7 +403,7 @@ function OverviewRoutinesSection({
     <section className="portal-overview-section" data-section="routines">
       <h3 className="portal-overview-section-label portal-overview-routines-label">
         <button className="portal-overview-heading-link" onClick={onOpenPage} type="button">
-          Routines
+          {t.cron.title}
           <span aria-hidden className="portal-overview-chevron">
             ›
           </span>
@@ -470,6 +470,7 @@ function OverviewRoutinesSection({
 }
 
 function OverviewPaneContent() {
+  const { t } = useI18n()
   const advancedChrome = useStore($showsAdvancedChrome)
   const copy = useChatItemsCopy()
   const navigate = useNavigate()
@@ -570,14 +571,14 @@ function OverviewPaneContent() {
 
         {needs.length > 0 && (
           <section className="portal-overview-section" data-section="needs">
-            <h3 className="portal-overview-section-label">Needs you</h3>
+            <h3 className="portal-overview-section-label">{t.cron.needsYou}</h3>
             <div className="portal-overview-needs">
               {needs.map(item => (
                 <div className="portal-overview-need" key={item.key}>
                   <PixelIcon className="portal-overview-need-icon" name="warning-diamond" />
                   <span className="portal-overview-need-label">{item.label}</span>
                   <button className="portal-overview-review" onClick={focusReviewTarget} type="button">
-                    Review
+                    {t.cron.review}
                   </button>
                 </div>
               ))}
@@ -632,7 +633,7 @@ function OverviewPaneContent() {
           )}
           <div className="portal-overview-card">
             {visibleItems.length === 0 ? (
-              <p className="portal-overview-empty">Files from this chat show up here</p>
+              <p className="portal-overview-empty">{t.cron.filesFromChat}</p>
             ) : (
               visibleItems.map(row => (
                 <div className="flex items-center" key={row.key}>

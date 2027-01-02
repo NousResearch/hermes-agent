@@ -74,7 +74,14 @@ export const ruOverrides = {
   firstRun: ruFirstRun,
   sessionImport: ruConnectors.sessionImport,
   common: {
+    moreActions: 'Ещё действия',
     apply: 'Применить',
+    invert: 'Инвертировать',
+    randomArtwork: 'Случайная иллюстрация',
+    scrollTabsLeft: 'Прокрутить вкладки влево',
+    scrollTabsRight: 'Прокрутить вкладки вправо',
+    zoomIn: 'Увеличить',
+    zoomOut: 'Уменьшить',
     back: 'Назад',
     save: 'Сохранить',
     saving: 'Сохранение…',
@@ -131,6 +138,10 @@ export const ruOverrides = {
     download: 'Скачать',
     downloadSaved: 'Сохранено',
     downloadFailed: 'Не удалось скачать',
+    openAudioFile: 'Открыть аудиофайл',
+    openVideoFile: 'Открыть видеофайл',
+    openName: (name: string) => `Открыть ${name}`,
+    couldntFetch: (name: string) => `Не удалось получить ${name} со шлюза (файл отсутствует, не читается или слишком большой).`,
     rename: 'Переименовать…',
     delete: 'Удалить',
     renameTitle: 'Переименование',
@@ -470,6 +481,76 @@ export const ruOverrides = {
   },
   settings: {
     memoryLayers: ruMemoryLayers,
+    memoryProvider: {
+      waitingForConsent: 'Ожидание согласия в браузере…',
+      leaveBlank: 'Оставьте пустым, чтобы сохранить текущее значение',
+      set: 'задано',
+      loadFailed: (error: string) => `Не удалось загрузить настройки провайдера памяти: ${error}`,
+      loadingSettings: 'Загрузка настроек провайдера памяти…',
+      settingsFor: (label: string) => `Настройки ${label}`,
+      fullConfig: 'Полная конфигурация…',
+      savedTitle: (label: string) => `${label} — сохранено`,
+      savedMessage: 'Конфигурация провайдера памяти обновлена.',
+      saveFailed: (label: string) => `Не удалось сохранить настройки ${label}`,
+      configTitle: (label: string) => `${label} — полная конфигурация`,
+      configDesc: (label: string, profile: string) =>
+        `Каждая настройка ${label} для профиля ${profile}. Пустые поля используют разрешённый хост или встроенное значение по умолчанию.`,
+      configReference: (label: string) => `Справочник конфигурации ${label}`,
+      saveChanges: 'Сохранить изменения'
+    },
+    customEndpoints: {
+      active: 'Активна',
+      apiKeySet: 'API-ключ задан',
+      use: 'Использовать',
+      editTitle: 'Изменить эндпоинт',
+      addTitle: 'Добавить эндпоинт',
+      fields: {
+        name: 'Название',
+        providerId: 'ID провайдера',
+        endpointUrl: 'URL эндпоинта',
+        defaultModel: 'Модель по умолчанию',
+        context: 'Контекст',
+        apiKey: 'API-ключ',
+        apiKeyNewPlaceholder: 'Оставьте пустым, чтобы сохранить текущий ключ',
+        apiKeyPlaceholder: 'Необязательно',
+        useNewChats: 'Использовать для новых чатов',
+        discoverModels: 'Обнаружить модели'
+      },
+      test: 'Проверить',
+      save: 'Сохранить',
+      newEndpoint: 'Новый эндпоинт',
+      apiMode: 'Режим API',
+      autoDetect: 'Определить автоматически',
+      couldNotLoad: 'Не удалось загрузить пользовательские эндпоинты',
+      endpointSaved: 'Пользовательский эндпоинт сохранён.',
+      saveFailed: 'Не удалось сохранить',
+      endpointReachable: 'Эндпоинт доступен.',
+      endpointReachableTransport: transport => `Эндпоинт доступен (маршрут ${transport} отвечает).`,
+      endpointReachableModels: (reachable, count) =>
+        `${reachable} ${RU_PLURAL(count, 'Найдена', 'Найдено', 'Найдено')} ${count} ${RU_NOUN(count, 'модель', 'модели', 'моделей')}.`,
+      endpointValidationFailed: 'Не удалось проверить эндпоинт.',
+      validationFailed: 'Проверка не удалась',
+      activationFailed: 'Не удалось активировать',
+      deleteConfirm: name => `Удалить «${name}»?`,
+      deleteFailed: 'Не удалось удалить',
+      title: 'Пользовательские эндпоинты',
+      deleteEndpoint: 'Удалить эндпоинт',
+      emptyDescription: 'У каждого агента свои эндпоинты. Добавьте ниже эндпоинт, совместимый с OpenAI.',
+      emptyTitle: 'Нет пользовательских эндпоинтов',
+      namePlaceholder: 'Axet Proxy',
+      contextPlaceholder: 'Авто'
+    },
+    computerUse: {
+      accessibility: 'Универсальный доступ',
+      screenRecording: 'Запись экрана',
+      driverHealth: 'Состояние драйвера',
+      checkingStatus: 'Проверяем статус Computer Use…',
+      unsupportedOnPlatform: (platform: string) => `Computer Use не поддерживается на этой платформе (${platform}).`,
+      installBackend: 'Установите бэкенд cua-driver ниже, чтобы управлять этой машиной.',
+      grantsNote: 'Разрешения привязаны к собственной учётной записи CuaDriver (com.trycua.driver), а не Hermes — поэтому диалог относится к процессу, который управляет вашим Mac.',
+      recheck: 'Проверить снова',
+      readyNote: 'Computer Use готов. Попросите агента захватить приложение и покликать по нему.'
+    },
     personalities: ruPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
     billing: {
@@ -512,6 +593,10 @@ export const ruOverrides = {
       modelMain: 'Основная модель',
       modelAuxiliary: 'Вспомогательные модели',
       modelMoa: 'Совместная работа агентов',
+      modelAuxiliaryDescription: 'Зрение, сжатие, веб-извлечение и фоновые задачи',
+      advancedDelegationDescription: 'Модели, провайдеры и правила маршрутизации для делегированных субагентов',
+      modelMoaDescription: 'Объединение нескольких опорных моделей с пресетом-агрегатором',
+      reasoningDescription: 'Насколько основательно основная модель думает перед ответом.',
       modelFallbacks: 'Резервные модели',
       chatBehavior: 'Поведение',
       chatAttachments: 'Вложения',
@@ -554,6 +639,7 @@ export const ruOverrides = {
       billingPlans: 'Тарифы'
     },
     closeSettings: 'Закрыть настройки',
+    noMatchingAgents: 'Нет подходящих агентов',
     exportConfig: 'Экспорт конфигурации',
     importConfig: 'Импорт конфигурации',
     resetToDefaults: 'Сбросить к значениям по умолчанию',
@@ -582,7 +668,11 @@ export const ruOverrides = {
       about: 'О программе',
       billing: 'Оплата',
       notifications: 'Уведомления',
-      plugins: 'Плагины'
+      vault: 'Пароли и входы',
+      plugins: 'Плагины',
+      backupDescription: 'Резервная копия или перенос настроек Hermes и агентов',
+      apiKeysDescription: 'Учётные данные инструментов, ключи провайдеров и пользовательские переменные окружения',
+      pluginsDescription: 'Настройка установленных десктопных и агентских плагинов'
     },
     plugins: ruPluginSettings.plugins,
     notifications: ruNotifications,
@@ -594,7 +684,11 @@ export const ruOverrides = {
       safety: 'Безопасность',
       memory: 'Память и контекст',
       voice: 'Голос',
-      advanced: 'Дополнительно'
+      advanced: 'Дополнительно',
+      moreModelSettings: 'Дополнительные настройки моделей',
+      moreModelSettingsDescription: 'Специализированные модели для фоновых задач, делегирования и синтеза.',
+      moreSettings: 'Другие настройки',
+      moreSettingsDescription: 'Дополнительные инструменты и конфигурация плагинов для всего рабочего пространства.'
     },
     searchPlaceholder: {
       about: 'О Hermes Desktop',
@@ -618,6 +712,11 @@ export const ruOverrides = {
         introSplashTitle: 'Экран приветствия',
         embedsTitle: 'Предпросмотр ссылок'
       },
+      fromVSCodeMarketplace: 'Из маркетплейса VS Code',
+      noThemesMatch: (query: string) => `По запросу «${query}» установленных тем не найдено.`,
+      noBackground: 'Без фона',
+      scrollBackgroundsLeft: 'Прокрутить фоны влево',
+      scrollBackgroundsRight: 'Прокрутить фоны вправо',
       chatTextScaleTitle: 'Размер текста чата',
       chatTextScaleDesc:
         'Масштабирует текст беседы и поле ввода относительно масштаба интерфейса. Размер боковых панелей и элементов управления не меняется.',
@@ -1500,9 +1599,6 @@ export const ruOverrides = {
       quickstartDetailReadyOn: (model, machine) =>
         `Один щелчок сделает ${model} моделью по умолчанию для новых чатов. Всё работает на ${machine}.`
     },
-    customEndpoints: {
-      emptyDescription: 'У каждого агента свои эндпоинты. Добавьте ниже эндпоинт, совместимый с OpenAI.'
-    },
     profileScope: {
       appliesTo: 'Применяется к',
       editsProfile: profile => `Изменения на этой странице применяются к профилю «${profile}».`
@@ -1909,11 +2005,18 @@ export const ruOverrides = {
   },
   starmap: {
     title: 'Граф памяти',
-    subtitle: (nodes, clusters) =>
-      `${nodes} ${RU_NOUN(nodes, 'навык', 'навыка', 'навыков')} в ${clusters} ${RU_NOUN(clusters, 'категория', 'категории', 'категорий')}`,
+    playTimeline: 'Воспроизвести таймлайн',
+    timelineScrubber: 'Ползунок таймлайна',
+    subtitle: (nodes, clusters) => `${nodes} ${RU_NOUN(nodes, 'навык', 'навыка', 'навыков')} в ${clusters} ${RU_NOUN(clusters, 'категории', 'категориях', 'категориях')}`,
     close: 'Закрыть граф памяти',
     refresh: 'Обновить',
     memory: 'Память',
+    skill: 'Навык',
+    legendHint: 'ядро — старше · внешний — новее',
+    editMemory: 'Изменить память…',
+    editSkill: 'Изменить навык…',
+    editNode: (label: string) => `Изменить ${label}`,
+    deleteMemoryDesc: 'Воспоминание будет удалено безвозвратно.',
     filterAll: 'Все',
     filterUsed: 'Использованные',
     filterLearned: 'Наученные',
@@ -1984,6 +2087,7 @@ export const ruOverrides = {
   commandCenter: {
     close: 'Закрыть командный центр',
     paletteTitle: 'Палитра команд',
+    noPageAt: (path: string) => `Нет страницы по пути ${path}`,
     back: 'Назад',
     searchPlaceholder: 'Поиск сеансов, представлений и действий',
     goTo: 'Перейти',
@@ -2055,7 +2159,13 @@ export const ruOverrides = {
       referenceImageTooLarge: 'Изображение-референс слишком большое. Используйте меньше 16 МБ.',
       referenceImageInvalid: 'Не удалось прочитать это изображение-референс. Попробуйте PNG, JPG, WebP или GIF.',
       adopt: 'Усыновить',
-      startOver: 'Начать заново'
+      startOver: 'Начать заново',
+      addImageBackend: 'Добавьте бэкенд изображений для генерации',
+      hatchingNeedsProvider: 'Для вылупления своего питомца нужен провайдер, умеющий опираться на изображение-референс.',
+      setUpImageGeneration: 'Настроить генерацию изображений',
+      grabKeyFrom: 'Получите ключ на',
+      addReference: 'Добавить референс',
+      hatchingProgress: 'Прогресс вылупления'
     },
     installTheme: {
       title: 'Установить тему…',
@@ -2188,6 +2298,9 @@ export const ruOverrides = {
       running: 'Выполняется...',
       viewLog: 'Журнал действия'
     }
+  },
+  petOverlay: {
+    openInHermes: 'Открыть в Hermes'
   },
   messaging: {
     sections: { setUp: 'Настроено', notSetUp: 'Не настроено' },
@@ -2336,6 +2449,7 @@ export const ruOverrides = {
     },
     telegramQr: {
       title: 'Выберите способ подключения Telegram-бота',
+      qrAlt: 'QR-код настройки Telegram',
       subtitle:
         'Оба способа подключают бота под вашим контролем и сохраняют его данные только в этой установке Hermes.',
       quickSetup: 'Быстрая настройка',
@@ -2551,6 +2665,10 @@ export const ruOverrides = {
       `Браузер не может сохранить архив профиля. На хосте Hermes выполните: hermes profile export ${name}`,
     allProfiles: 'Все профили',
     showAllProfiles: 'Показать все профили',
+    yourAgents: 'Ваши агенты',
+    aiAccountsKeys: 'Аккаунты ИИ и ключи',
+    sharedAccountsDesc: 'Общие для всех ваших агентов. Управляются в настройках.',
+    openInSettings: 'Открыть в настройках',
     notServedHere: 'Здесь не обслуживается',
     switchToProfile: name => `Переключиться на ${name}`,
     switchToConnection: name => `Переключиться на ${name}`,
@@ -2605,6 +2723,10 @@ export const ruOverrides = {
     emptySoul: 'Пустой SOUL.md — начните писать персону...',
     saving: 'Сохранение...',
     saveSoul: 'Сохранить SOUL.md',
+    removePhoto: 'Удалить фото',
+    artworkDescription:
+      'Выберите одну из 256 цианотипий и режим маски для этого агента.',
+    artwork: 'Артворк',
     deleteTitle: 'Удалить профиль?',
     deleteDescPrefix: 'Это удалит ',
     deleteDescMid: ' и сотрёт его ',
@@ -2653,8 +2775,11 @@ export const ruOverrides = {
     close: 'Закрыть cron',
     title: 'Запланированные задачи',
     count: count => `${count} ${RU_PLURAL(count, 'задача', 'задачи', 'задач')}`,
-    search: 'Поиск cron-задач...',
-    loading: 'Загрузка cron-задач...',
+    search: 'Поиск cron-задач…',
+    loading: 'Загрузка cron-задач…',
+    needsYou: 'Ждёт вас',
+    review: 'Проверить',
+    filesFromChat: 'Файлы из этого чата появятся здесь',
     states: {
       enabled: 'включено',
       scheduled: 'запланировано',
@@ -2843,6 +2968,12 @@ export const ruOverrides = {
     missingBody: 'Этот артефакт больше нет в локальном реестре.'
   },
   sidebar: {
+    expandSidebar: 'Развернуть боковую панель',
+    collapseSidebar: 'Свернуть боковую панель',
+    releaseToCollapse: 'Отпустите, чтобы свернуть',
+    resizeOrCollapseSidebar: 'Изменить размер или свернуть боковую панель',
+    removeFromProject: 'Убрать из проекта',
+    agentProjects: name => `Проекты ${name}`,
     profileRail: 'Панель профилей',
     filter: {
       grouping: 'Группировка',
@@ -3777,6 +3908,10 @@ export const ruOverrides = {
   },
   shell: {
     windowControls: 'Управление окном',
+    minimizeWindow: 'Свернуть окно',
+    restoreWindow: 'Восстановить окно',
+    maximizeWindow: 'Развернуть окно',
+    closeWindow: 'Закрыть окно',
     paneControls: 'Управление панелями',
     appControls: 'Управление приложением',
     modelMenu: ruModelMenu,
@@ -4147,6 +4282,8 @@ export const ruOverrides = {
     closeOthers: 'Закрыть другие',
     closeToRight: 'Закрыть справа',
     closeAll: 'Закрыть все',
+    openInThisPanel: 'Открыть в этой панели',
+    morePanelActions: 'Другие действия панели',
     newSessionTab: 'Вкладка нового сеанса',
     pluginDisabled: pluginId => `Плагин «${pluginId}» отключён`,
     pluginDisabledBody: 'Включите его снова в Возможности → Плагины, чтобы вернуть панель.',
@@ -4235,6 +4372,7 @@ export const ruOverrides = {
       errorResolvedNote: title => `${title} · Решено: следующий ответ прошёл.`,
       loadingSession: 'Загрузка сеанса',
       showEarlier: 'Показать ранние сообщения',
+      conversationTimeline: 'Таймлайн беседы',
       showNewer: 'Показать более новые сообщения',
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
@@ -4367,6 +4505,25 @@ export const ruOverrides = {
       reloadFailed: 'Сервер сохранён, но перезагрузка MCP-инструментов не удалась — они загрузятся в следующем сеансе',
       gatewayDisconnected: 'Шлюз Hermes не подключён'
     },
+    reactions: {
+      loading: 'Загрузка эмодзи…',
+      empty: 'Эмодзи не найдены.',
+      more: 'Ещё эмодзи',
+      reactedByHermes: 'Реакция от Hermes'
+    },
+    embeds: {
+      spotify: 'Встраивание Spotify',
+      youtube: 'Встраивание YouTube',
+      openDiagram: 'Открыть диаграмму',
+      holdToZoom: 'Удерживайте ⌘ для масштабирования',
+      failedToLoad: (label: string) => `Не удалось загрузить встраивание ${label}`
+    },
+    interAgent: {
+      messageFrom: (name: string) => `Сообщение от ${name}`,
+      repliedTo: (name: string) => `Ответ ${name}`,
+      showMessage: 'Показать сообщение',
+      showReply: 'Показать ответ'
+    },
     tool: {
       copyCode: 'Копировать код',
       renderingImage: 'Рендеринг изображения',
@@ -4378,6 +4535,8 @@ export const ruOverrides = {
       copyQuery: 'Копировать запрос',
       copyFile: 'Копировать файл',
       copyPath: 'Копировать путь',
+      payload: 'Данные инструмента',
+      steps: (count: number) => `${count} ${RU_NOUN(count, 'шаг', 'шага', 'шагов')}`,
       failedCalls: (count: number) => `Вызовов с ошибкой: ${count}`,
       notRecordedCalls: (count: number) => `Ещё вызовов без записи: ${count}`,
       drafting: {
@@ -4660,16 +4819,20 @@ export const ruOverrides = {
     sessionExported: 'Сеанс экспортирован',
     sessionExportFailed: 'Не удалось экспортировать сеанс',
     imageSaved: 'Изображение сохранено',
+    generatedImage: 'Сгенерированное изображение',
     downloadStarted: 'Загрузка началась',
     restartToUseSaveImage: 'Перезапустите Hermes Desktop, чтобы использовать «Сохранить изображение».',
     restartToSaveImages: 'Перезапустите Hermes Desktop, чтобы сохранять изображения',
     imageDownloadFailed: 'Загрузка изображения не удалась',
     openImage: 'Открыть изображение',
+    removeReference: 'Убрать референс',
     downloadImage: 'Скачать изображение',
     savingImage: 'Сохранение изображения',
     previousImage: 'Предыдущее изображение',
     nextImage: 'Следующее изображение',
     imagePreviewFailed: 'Предпросмотр изображения не удался',
+    couldnLoadImage: (name: string) => `Не удалось загрузить ${name}.`,
+    loadingImage: (name: string) => `Загрузка ${name}…`,
     imageAttach: 'Прикрепление изображения',
     imageWriteFailed: 'Не удалось записать изображение на диск.',
     imageAttachFailed: 'Прикрепление изображения не удалось',

@@ -455,7 +455,7 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
               </Link>
             }
             meta={visible.length}
-            title="Your agents"
+            title={t.profiles.yourAgents}
           >
             {visible.length === 0 ? (
               <PanelEmpty title={t.commandCenter.noResults} />
@@ -465,19 +465,19 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
               <AgentDirectoryGrid agents={visible} isDefault={isDefault} />
             )}
           </PageSection>
-          <PageSection title="All agents">
+          <PageSection title={t.profiles.allProfiles}>
             <PageCard>
               <div className="agent-directory-shared-row">
                 <div className="agent-directory-card-copy">
-                  <span className="agent-directory-card-name">AI accounts &amp; keys</span>
-                  <span className="agent-directory-card-meta">{copy.providersMeta}</span>
+                  <span className="agent-directory-card-name">{t.profiles.aiAccountsKeys}</span>
+                  <span className="agent-directory-card-meta">{t.profiles.sharedAccountsDesc}</span>
                 </div>
                 <button
                   className="agent-directory-settings-link"
                   onClick={() => navigate(`${SETTINGS_ROUTE}?tab=providers`)}
                   type="button"
                 >
-                  Open in Settings
+                  {t.profiles.openInSettings}
                 </button>
               </div>
             </PageCard>

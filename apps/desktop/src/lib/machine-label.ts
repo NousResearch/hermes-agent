@@ -1,6 +1,13 @@
 /** The generic title a saved connection carries until a real machine name is known. */
 export const LOCAL_MACHINE_LABEL = 'This device'
 
+/** Whether a machine label is the generic local placeholder rather than a real machine name. */
+export function isLocalMachineLabel(label: null | string | undefined): boolean {
+  const name = (label ?? '').trim()
+
+  return name.toLowerCase() === LOCAL_MACHINE_LABEL.toLowerCase()
+}
+
 /** What a machine's untitled `default` agent reads as when the machine has no real name. */
 export const DEFAULT_AGENT_NAME = 'Hermes'
 

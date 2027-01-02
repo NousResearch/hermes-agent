@@ -138,6 +138,7 @@ function RouteTileFrame({ children }: { children: ReactNode }) {
 }
 
 export function RouteTilePane({ path }: { path: string }) {
+  const { t } = useI18n()
   const builtin = BUILTIN_PAGES[path]
 
   // Subscribe so a plugin page tile appears the moment its route registers.
@@ -170,7 +171,7 @@ export function RouteTilePane({ path }: { path: string }) {
 
   return (
     <div className="grid h-full place-items-center font-mono text-[11px] text-(--ui-text-quaternary)">
-      no page at {path}
+      {t.commandCenter.noPageAt(path)}
     </div>
   )
 }

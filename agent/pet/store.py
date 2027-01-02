@@ -232,7 +232,7 @@ def thumbnail_png(slug: str, *, source_url: str = "", timeout: float = 30.0) -> 
     never fetches arbitrary client URLs). Server-side so it rides the authenticated
     gateway as a same-origin data URL, sidestepping CSP/hotlink limits.
     """
-    if not (slug := slug.strip()):
+    if not (slug := _safe_slug(slug)):
         return None
     if (cache := _thumb_path(slug)).is_file():
         with contextlib.suppress(OSError):

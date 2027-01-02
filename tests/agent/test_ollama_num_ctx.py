@@ -127,7 +127,7 @@ class TestQueryOllamaSupportsVision:
 
 
 def _build_agent(cfg, probed_ctx, base_url="http://localhost:11434/v1"):
-    import agent.context_compressor as cc_mod
+    import agent.compaction.context_compressor as cc_mod
     with (
         patch("tools.schemas.get_tool_definitions", return_value=[]),
         patch("tools.schemas.check_toolset_requirements", return_value={}),

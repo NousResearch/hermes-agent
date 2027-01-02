@@ -16,10 +16,10 @@ from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
 from agent.subagents.background import (
-    ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, record_unit_child,
+    ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, is_waiting, record_unit_child,
 )
 from agent.subagents.child_run import (
-    _attach_child, _close_child, _detach_child, _fabricated_entry, _register_child, _signal_child_stop,
+    ParentWorkspace, _attach_child, _close_child, _detach_child, _fabricated_entry, _register_child, _signal_child_stop,
 )
 from agent.subagents.config import _get_max_async_children
 from agent.subagents.live_log import show_transcript_paths
@@ -29,6 +29,7 @@ from agent.subagents.progress import (
 )
 from agent.subagents.registry import _capture_gateway_steer_authority, _forget_queued_subagent
 from agent.subagents.results import _finalize_child_results
+from agent.subagents.slot_queue import QUEUE_FULL
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -317,7 +318,7 @@ def _never_started_unit(batch: _Batch, why: str) -> dict:
         update_manifest_statuses(batch.live_deleg_id, results, home=batch.live_home)
     finish_delegation_unit(batch.task_list, results, background=True)
     combined: dict[str, Any] = {"results": results, "error": why,
-                                "total_duration_seconds": round(time.monotonic() - batch.overall_start, 2)}
+                                "total_duration_seconds": 0}
     if batch.live_deleg_id:
         combined["delegation_id"] = batch.live_deleg_id
     if batch.group is not None:
@@ -332,10 +333,9 @@ _SYNC_FALLBACK_NOTES = {
         "job, a Kanban worker, or a stateless HTTP endpoint). The subagent(s) ran SYNCHRONOUSLY and the result is included above."
     ),
     RETIRING: "The backend is retiring, so the subagent(s) ran SYNCHRONOUSLY instead of in the background.",
-    "at_capacity": (
-        "The background delegation pool was at capacity (delegation.max_concurrent_children), so the subagent(s) ran "
-        "SYNCHRONOUSLY and the result is included above. Raise "
-        "delegation.max_concurrent_children in config.yaml to allow more concurrent background delegations."
+    "not_scheduled": (
+        "The subagent(s) could not be scheduled in the background, so they ran SYNCHRONOUSLY and the result is "
+        "included above."
     ),
     REPORTS_FULL: (
         "This profile has reached its limit for outstanding background reports, including work still running "
@@ -373,7 +373,7 @@ def _resolve_async_wake_sid(
         # Finite sessions cannot route a detached subagent result back to the agent after their turn/process
         # ends. This includes stateless HTTP requests (#10760) and one-shot Kanban workers (#63169). Fall
         # back to SYNCHRONOUS execution so the result returns in this same turn instead of handing out a
-        # handle with no durable consumer. Mirrors the pool-at-capacity inline fallback below.
+        # handle with no durable consumer.
         from gateway.session_context import async_delivery_supported
         if async_delivery_supported():
             return ""
@@ -440,6 +440,12 @@ def _batch_progress_token(children: list[tuple[int, Any]]) -> tuple:
     return tuple(parts), in_tool
 
 _BACKGROUND_NOTES = {
+    "queued": (
+        "Every background subagent slot is in use (delegation.max_concurrent_children), so this call is QUEUED: it "
+        "starts by itself when a slot frees, oldest first, and its full result then re-enters the conversation as a "
+        "new message. Do not dispatch it again. Results are delivered only after you END YOUR TURN: do anything that "
+        "does not depend on it, then stop with a one-line status."
+    ),
     "one": (
         "Subagent is running in the background; its full result re-enters the conversation as a new message when it "
         "finishes. Results are delivered only after you END YOUR TURN: do anything that does not depend on it, then "
@@ -467,10 +473,12 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
     dispatched_indexes = {i for unit, _ in units for (i, _, _) in unit.children}
     running = [entry for entry in batch.children if entry[0] in dispatched_indexes]
     n = len(running)
+    queued = bool(units) and is_waiting(units[0][1])  # the call's units share one slot: they wait together
     payload = {
         "status": "dispatched", "mode": "background", "count": n,
         "delegation_id": batch.live_deleg_id or units[0][1], "goals": goals,
-        "note": _BACKGROUND_NOTES["one"] if n == 1 else _BACKGROUND_NOTES["many"].format(n=n, k=len(units)),
+        **({"queued": True} if queued else {}),
+        "note": _BACKGROUND_NOTES["queued" if queued else "one" if n == 1 else "many"].format(n=n, k=len(units)),
     }
     if len(units) > 1 or n < len(batch.children):
         payload["units"] = [
@@ -534,6 +542,7 @@ def _run_registered_unit(unit: _Batch) -> dict:
     # a unit that falls back inline never names (or promises a resume through) a row that was withdrawn.
     for _, _, child in unit.children:
         child._delegation_unit_id = unit.unit_id
+    unit.overall_start = time.monotonic()  # time spent waiting for a slot is not run time
     return _execute_and_aggregate(unit, honor_parent_interrupt=False)
 
 def _restore_parent_cancellation(unit: _Batch) -> None:
@@ -544,9 +553,9 @@ def _restore_parent_cancellation(unit: _Batch) -> None:
 
 def _dispatch_background(batch: _Batch) -> str:
     """Dispatch the call as independent async units (see ``_units_of``) and return the tool result JSON. Every unit
-    of one call shares ONE pool slot (``slot_key``), so grouping never changes capacity accounting. Falls back to
-    running synchronously (with an explanatory ``note``) when the session cannot receive detached completions or the
-    async pool is at capacity."""
+    of one call shares ONE pool slot (``slot_key``), so grouping never changes capacity accounting. At capacity the
+    call waits for a slot in the background, never in the parent's turn (#157518). Falls back to running synchronously
+    (with an explanatory ``note``) when the session cannot receive detached completions."""
     wake_sid = _resolve_async_wake_sid(
         batch.origin_wake_sid, batch.origin_session_history_delivery,
         oneshot_session=getattr(batch.parent_agent, "_oneshot_session", None) is True,  # agent_is_oneshot's pin
@@ -562,6 +571,9 @@ def _dispatch_background(batch: _Batch) -> str:
         parent_session_id=getattr(parent_agent, "session_id", None), max_async_children=_get_max_async_children(),
     )
 
+    workspace = ParentWorkspace.of(parent_agent, pin_head=True)
+    for _, _, child in batch.children:
+        child._delegate_parent_workspace = workspace
     units = [replace(unit, refused=[]) for unit in _units_of(batch)]
     # The tasks the call's units run, apart from the refused ones: the durable outcome read waits for these.
     expected = sorted(i for unit in units for (i, _, _) in unit.children)
@@ -576,7 +588,8 @@ def _dispatch_background(batch: _Batch) -> str:
     # Call-wide goals: completion formatting indexes them by task_index.
     call = dict(goals=[task["goal"] for task in batch.task_list], context=batch.context,
                 toolsets=None,  # metadata for the completion block only; subagents inherit the parent's toolsets
-                role=batch.top_role, slot_key=units[0].unit_id, **routing)
+                role=batch.top_role, slot_key=units[0].unit_id,
+                may_wait=not batch.detached_only, **routing)  # the auto-resume scheduler retries by itself
     fields = {unit.unit_id: _unit_fields(unit, unit.unit_id, call_task_indexes) for unit in units}
     dispatched: list[tuple[_Batch, str]] = []
     inline_results: list[dict] = []
@@ -649,7 +662,7 @@ def _submit_units(batch: _Batch, units: list[_Batch], start: int,
                   hand_off) -> tuple[list[tuple[_Batch, str]], Optional[int], Optional[dict]]:
     """Submit the registered units from ``start``: ``(dispatched, fallback, refusal)``. ``refusal`` is the first
     unit's, when nothing of the call was dispatched; ``fallback`` indexes a later unit that was refused (a scheduler
-    failure or, in a later registration round, a full pool, a retiring backend or a closed session), which the caller
+    failure or, in a later registration round, a retiring backend or a closed session), which the caller
     runs inline once this registration closed, before the units after it are offered."""
     dispatched: list[tuple[_Batch, str]] = []
     if len(units) > 1 and batch.admission is not None:
@@ -677,12 +690,11 @@ def _submit_units(batch: _Batch, units: list[_Batch], start: int,
             _restore_parent_cancellation(pending)
         if k == 0:
             return [], None, dispatch
-        if dispatch.get("reason") == ADMISSION_FAILED:
-            _refuse_unlaunched(batch, units[k:], dispatch["error"], completed=False)
+        if dispatch.get("reason") in (ADMISSION_FAILED, QUEUE_FULL):
+            _refuse_unlaunched(batch, units[k:], dispatch["error"], completed=False, reason=dispatch["reason"])
             return dispatched, None, None
         # A later unit of an admitted call shares its slot, so only a scheduler failure refuses it, or, in a later
-        # registration round, a full pool (the slot's first unit finished during an inline run), a retiring backend
-        # or a closed session: it runs inline so no task is silently dropped.
+        # registration round, a retiring backend or a closed session: it runs inline so no task is silently dropped.
         logger.warning("delegate_task: unit %d/%d not accepted (%s); running it inline.", k + 1, len(units), dispatch.get("error"))
         return dispatched, k, None
     return dispatched, None, None
@@ -690,13 +702,13 @@ def _submit_units(batch: _Batch, units: list[_Batch], start: int,
 
 def _refused_call(batch: _Batch, units: list[_Batch], refusal: dict) -> str:
     """Tool result for a call whose first unit was refused, so nothing of it was dispatched."""
-    if refusal.get("reason") == ADMISSION_FAILED:
+    reason = refusal.get("reason")
+    if reason in (ADMISSION_FAILED, QUEUE_FULL):
         from tools.registry import tool_error
         error = refusal["error"]
-        _refuse_unlaunched(batch, units, error, completed=True)
-        return tool_error(error, status="rejected", reason=ADMISSION_FAILED,
+        _refuse_unlaunched(batch, units, error, completed=True, reason=reason)
+        return tool_error(error, status="rejected", reason=reason,
                           **({} if batch.detached_only else {"refused": batch.refused}))
-    reason = refusal.get("reason")
     error = refusal.get("error", "rejected")
     if batch.detached_only:
         # Only a full pool is "at capacity": a retiring backend and a full report ledger say why themselves.
@@ -705,7 +717,7 @@ def _refused_call(batch: _Batch, units: list[_Batch], refusal: dict) -> str:
         logger.info("delegate_task: backend is retiring; running the whole batch synchronously instead.")
         return _run_sync_with_note(batch, RETIRING)
     # A full report ledger (``reports_full``) is not the pool: its note must not advise a bigger pool.
-    note = REPORTS_FULL if reason == REPORTS_FULL else "at_capacity"
+    note = REPORTS_FULL if reason == REPORTS_FULL else "not_scheduled"
     logger.info("delegate_task: async dispatch refused (%s: %s); running the whole batch synchronously instead.", note, error)
     return _run_sync_with_note(batch, note)
 
@@ -721,13 +733,14 @@ def _settle_refused_transcripts(refused: list[dict[str, Any]], live_deleg_id: Op
         update_manifest_statuses(live_deleg_id, refused, home=live_home, completed=completed)
 
 
-def _refuse_unlaunched(batch: _Batch, units: list[_Batch], error: str, *, completed: bool) -> None:
+def _refuse_unlaunched(batch: _Batch, units: list[_Batch], error: str, *, completed: bool,
+                       reason: str = ADMISSION_FAILED) -> None:
     entries: list[dict[str, Any]] = []
     for unit in units:
         for i, _, child in unit.children:
             entry = _fabricated_entry(i, "error", error, child)
             entry.pop("_child_role", None)
-            entry["reason"] = ADMISSION_FAILED
+            entry["reason"] = reason
             entries.append(entry)
             _release_refused_child(batch, child, error, admission_failed=True)
     _settle_refused_transcripts(entries, batch.live_deleg_id, batch.live_writers, batch.live_home, completed=completed)

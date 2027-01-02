@@ -17,7 +17,7 @@ vi.mock('@/hermes', () => ({
 import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { $messagingSessions, $sessions } from '@/store/session'
 
-import { $unreadWriteGuard, clearUnreadOnOpen, confirmUnreadWrites, markSessionUnread } from './session-unread-remote'
+import { $listedRows, $unreadWriteGuard, clearUnreadOnOpen, confirmUnreadWrites, markSessionUnread } from './session-unread-remote'
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
@@ -89,6 +89,18 @@ describe('markSessionUnread', () => {
 })
 
 describe('clearUnreadOnOpen', () => {
+  it('records the first read of a chat no device has opened, a project list\'s own row included (#171466)', async () => {
+    $sessions.set([row('a', { last_read_at: null, profile: 'p1', unread: false })])
+    $listedRows.setKey('list', [row('old', { last_read_at: null, unread: false })])
+
+    await clearUnreadOnOpen('a')
+    await clearUnreadOnOpen('a')
+    await clearUnreadOnOpen('old')
+
+    expect(patch.mock.calls.map(([id, unread]) => [id, unread])).toEqual([['a', false], ['old', false]])
+    $listedRows.setKey('list', undefined)
+  })
+
   it('no-ops for a session that is already read', async () => {
     $sessions.set([row('a', { unread: false })])
 

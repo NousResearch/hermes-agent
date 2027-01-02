@@ -213,7 +213,7 @@ it.each(['confirmed', 'offline', 'unconfirmed', 'stop pending'])('starts the gro
 
   if (confirmed) {expect($groupChats.get().Linked).toBeUndefined()} else {
     expect($groupChats.get().Linked).toEqual(original)
-    expect(notify).toHaveBeenCalledExactlyOnceWith({ kind: 'error', message: words.peerStartWithoutKept.replace('{reason}', words[failure?.detail ?? 'disbandUnconfirmed']) })
+    expect(notify).toHaveBeenCalledExactlyOnceWith({ kind: 'error', durationMs: 0, message: words.peerStartWithoutKept.replace('{reason}', words[failure?.detail ?? 'disbandUnconfirmed']) })
   }
 
   expect($groupChats.get()[create.name]?.engine).toEqual({ kind: 'gateway', ...binding, roomId: create.room_id })
@@ -304,7 +304,7 @@ it.each(['missing', 'refused'])('keeps A+B+C when removing B cannot seat C (%s),
   expect($groupChats.get()[original.name]).toEqual(before)
   expect($canonicalGroupBindings.get()[originalKey]).toMatchObject(own)
   const reason = (failure === 'missing' ? labels.peerJoinConnect : labels.peerJoinUnreachable).replace('{name}', 'C')
-  expect(notify).toHaveBeenCalledWith({ kind: 'error', message: labels.peerStartWithoutKept.replace('{reason}', reason + ' ' + labels.peerStartWithoutRetry) })
+  expect(notify).toHaveBeenCalledWith({ kind: 'error', durationMs: 0, message: labels.peerStartWithoutKept.replace('{reason}', reason + ' ' + labels.peerStartWithoutRetry) })
   expect(created.size).toBe(1)
   const next = [...created.values()][0]
   expect(next.members.map(member => member.member_id)).toEqual(['default', 'hermes-mac-mini'])
@@ -355,7 +355,7 @@ it.each(['ready', 'unreadable', 'another room'])('checks the new group after a l
   expect(calls('groups.disband')).toHaveLength(outcome === 'ready' ? 1 : 0)
 
   if (outcome === 'ready') {expect(notify).not.toHaveBeenCalled()} else {
-    expect(notify).toHaveBeenCalledWith({ kind: 'error', message: words.peerStartWithoutKept.replace('{reason}',
+    expect(notify).toHaveBeenCalledWith({ kind: 'error', durationMs: 0, message: words.peerStartWithoutKept.replace('{reason}',
       'Could not confirm whether C joined. Check the group chat when its computer is reachable.') })
   }
 })

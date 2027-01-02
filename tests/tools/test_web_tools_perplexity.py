@@ -98,3 +98,32 @@ def test_extract_dispatch_snippets_per_url_and_missing_key(public_dns):
         docs = p.extract(["https://example.com"])
         assert "PERPLEXITY_API_KEY" in docs[0]["error"]
         post.assert_not_called()
+
+
+def test_an_error_that_quotes_our_header_does_not_carry_the_key(monkeypatch, public_dns):
+    """Perplexity builds its error results by hand; a refused call and a per-URL error can both quote the key."""
+    import tools.web_tools as wt
+    from tools import web_tools_rescue
+
+    register_all_web_providers()
+    key = "pplx-" + "Q7" * 12
+    url = "https://docs.rs/smol"
+    quoted = f"Invalid credentials: Bearer {key}. See the API settings"
+    refused = MagicMock(status_code=401, text=quoted)
+    monkeypatch.setenv("PERPLEXITY_API_KEY", key)
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    monkeypatch.setattr(web_tools_rescue, "_keyless_rescue_enabled", lambda: False)
+    monkeypatch.setattr(wt, "_get_search_backend", lambda: "perplexity")
+    monkeypatch.setattr(wt, "_get_extract_backend", lambda: "perplexity")
+
+    errors = []
+    with patch("plugins.web.perplexity.provider.httpx.post", return_value=refused):
+        errors.append(json.loads(wt.web_search_tool("q"))["error"])
+        errors.append(json.loads(asyncio.run(wt.web_extract_tool([url])))["results"][0]["error"])
+    with patch("plugins.web.perplexity.provider.httpx.post", return_value=_ok({"results": [{"url": url, "error": quoted}]})):
+        errors.append(json.loads(asyncio.run(wt.web_extract_tool([url])))["results"][0]["error"])
+
+    for error in errors:
+        assert key not in error
+        assert error.startswith("Invalid credentials: Bearer ")
+        assert error.endswith("See the API settings")

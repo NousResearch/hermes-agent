@@ -35,10 +35,12 @@ export function Wordmark({
       )}
       style={{ '--fit-min': fitMin, width } as CSSProperties}
     >
-      <span>
+      <span className="fit-text-visible">
         <span>{text}</span>
       </span>
-      <span aria-hidden="true">{text}</span>
+      <span aria-hidden="true" className="fit-text-measure">
+        {text}
+      </span>
     </p>
   )
 }

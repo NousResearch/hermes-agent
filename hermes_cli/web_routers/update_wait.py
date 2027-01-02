@@ -13,6 +13,7 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -144,8 +145,10 @@ def _candidate_gateway_homes() -> list[Path]:
     return homes
 
 
-def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str, Any]]:
-    """Query live gateways over the control socket, falling back to verified live ``gateway_state.json``."""
+def _raw_active_work_units(homes: list[Path], root_home: Path, timeout: float = 1.5, *,
+                           skip_gateway: Callable[[int], bool] = lambda _pid: False) -> list[dict[str, Any]]:
+    """Query live gateways over the control socket, falling back to verified live ``gateway_state.json``.
+    *skip_gateway*: gateway PIDs whose work is left out."""
     from gateway.control_socket import query_gateway_control
     from gateway.status import (
         read_runtime_status,
@@ -159,10 +162,10 @@ def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str,
         fallback_profile = _profile_name_from_home(home, root_home)
         answer = None
         with contextlib.suppress(Exception):
-            answer = query_gateway_control(home, "active-work", timeout=1.5)
+            answer = query_gateway_control(home, "active-work", timeout=timeout)
         if isinstance(answer, dict) and isinstance(answer.get("active_work"), list):
             pid = answer.get("pid")
-            if isinstance(pid, int) and pid in seen_pids:
+            if isinstance(pid, int) and (pid in seen_pids or skip_gateway(pid)):
                 continue
             if isinstance(pid, int):
                 seen_pids.add(pid)
@@ -179,7 +182,7 @@ def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str,
             if not runtime_status_pid_is_live(record) or runtime_status_is_stale(record):
                 continue
             pid = record.get("pid")
-            if isinstance(pid, int) and pid in seen_pids:
+            if isinstance(pid, int) and (pid in seen_pids or skip_gateway(pid)):
                 continue
             work = record.get("active_work")
             if isinstance(work, list):
@@ -316,11 +319,24 @@ def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
     }
 
 
-def collect_update_active_work() -> list[dict[str, Any]]:
+def collect_update_active_work(
+    *, only_homes: Optional[set[Path]] = None, skip_gateway: Callable[[int], bool] = lambda _pid: False,
+) -> list[dict[str, Any]]:
     """Enriched active work units across the served gateway(s) for pre-flight and drain views."""
-    homes = _candidate_gateway_homes()
+    homes = [home for home in _candidate_gateway_homes() if only_homes is None or home in only_homes]
     root_home = homes[0] if homes else get_default_hermes_root(home=get_hermes_home())
-    raw_units = _raw_active_work_units(homes, root_home)
+    return _enriched_units(_raw_active_work_units(homes, root_home, skip_gateway=skip_gateway), root_home)
+
+
+def collect_gateway_active_work(homes: list[Path], *, timeout: float) -> list[dict[str, Any]]:
+    """The same for exactly the gateways of *homes*, asked at once: *timeout* seconds bound them all."""
+    root_home = get_default_hermes_root(home=get_hermes_home())
+    with ThreadPoolExecutor(max_workers=max(1, len(homes))) as pool:
+        answers = pool.map(lambda home: _raw_active_work_units([home], root_home, timeout), homes)
+        return _enriched_units([unit for units in answers for unit in units], root_home)
+
+
+def _enriched_units(raw_units: list[dict[str, Any]], root_home: Path) -> list[dict[str, Any]]:
     deduped: list[dict[str, Any]] = []
     seen_keys: set[tuple[Any, ...]] = set()
     for unit in raw_units:

@@ -22,6 +22,19 @@ TERMINAL_TASK_RETENTION_SECONDS = 30 * 24 * 60 * 60
 MAX_RETAINED_TERMINAL_TASKS = 2048
 MAX_TASK_PRUNE_BATCH = 1000
 
+# Why a turn was deferred: nothing was ever sent to its member, whose machine did not answer first. The member
+# has not seen the turn's messages, so its next turn carries them.
+NOT_REACHED_REASON = "member_not_reached"
+
+
+def seen_through(kind: str, payload: Mapping[str, Any]) -> int:
+    """The last message a member saw, from its turn's outcome row. Only a turn never sent about a room's first
+    messages carries that reason in the log: its member saw none, and the row cannot hold a zero (an older
+    Hermes reads it as having seen the first)."""
+    if kind == "turn.deferred" and payload.get("reason") == NOT_REACHED_REASON:
+        return 0
+    return int(payload.get("seen_through_seq") or 0)
+
 
 _TASK_PAYLOAD_REQUIRED_FIELDS = frozenset({"target_profile", "prompt", "source_event_seq"})
 _TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({"target_member_id", "input_context", "attachments", "lead_routing"})

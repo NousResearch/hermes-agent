@@ -22,6 +22,7 @@ function bound(over: Partial<PreviewActBinding>): PreviewActBinding {
     label: '',
     name: '',
     off: false,
+    options: '',
     path: 'root',
     ref: 'btn-x',
     role: 'button',

@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { type ComponentType, createContext, use, useEffect, useId } from 'react'
+import { type ComponentType, createContext, type ReactNode, use, useEffect, useId } from 'react'
 import { useNavigate } from 'react-router'
 
 import { FreeTierNoticePill } from '@/components/free-tier/notice-pill'
@@ -48,13 +48,14 @@ import { $backendUpdateApply, $updateOverlayOpen, openUpdateOverlayFor, startAct
 import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
 import { $signUpRequired, startSignUp } from '@/store/visitor-access'
 
-import { openMachinesSettings } from '../redesign/portal-update-row'
+import { machinesLabel, openMachinesSettings } from '../redesign/portal-update-row'
 import { CRON_ROUTE, NEW_CHAT_ROUTE } from '../routes'
 import { latestRoutineResult, routineTitle } from '../routines/routine-model'
 import { useAgentLabel } from '../routines/routine-parts'
 import { refOf, selectRoutine } from '../routines/routines-store'
 import { TRANSFER_SETTINGS_HREF } from '../settings/backup-palette'
 import { useBillingApi } from '../settings/billing/api'
+import { useMachineVersionCopy } from '../settings/machine-version-copy'
 
 import { useDiscoveryCopy } from './discovery-copy'
 import { useFirstTimeCopy } from './first-time-copy'
@@ -215,7 +216,18 @@ function TrayCardFoot({
 /** The tray's one card (HADESK-1076): a 32px pixel tile, the title and its lines, then the action
  *  at the bottom-left and the relative sent date at the bottom-right. Native notices and editorial
  *  notices compose it so every entry reads alike. */
-export function TrayCard({ data, onRead, unseen }: { data: TrayCardData; onRead?: () => void; unseen: boolean }) {
+export function TrayCard({
+  children,
+  data,
+  onRead,
+  unseen
+}: {
+  /** What only this card has, between its lines and its foot. */
+  children?: ReactNode
+  data: TrayCardData
+  onRead?: () => void
+  unseen: boolean
+}) {
   const copy = useDiscoveryCopy()
   const clearItem = use(TrayItemClearContext)
   const readFromContext = use(TrayItemReadContext)
@@ -244,6 +256,7 @@ export function TrayCard({ data, onRead, unseen }: { data: TrayCardData; onRead?
         <TrayCardHeading badge={data.badge} headline={data.headline} unseen={unseen} />
         <TrayCardLines sourceLabel={data.sourceLabel} summary={data.summary} />
         {data.qr && <TrayQrAttachment qr={data.qr} />}
+        {children}
         <TrayCardFoot
           cta={data.cta}
           emphasis={ctaEmphasis(data, unseen)}
@@ -324,19 +337,21 @@ function TrayCta({ cta, emphasis, onRun }: { cta: NonNullable<TrayCardData['cta'
 
 /** The waiting update (store/update-signal.ts), while nothing is installing it: the rail's update row
  *  carries the install itself. */
-const $pendingUpdate = computed($updateSignal, signal =>
-  signal && signal.phase !== 'installing' ? { news: signal.news, target: signal.target } : null
-)
+const $pendingUpdate = computed($updateSignal, signal => (signal && signal.phase !== 'installing' ? signal : null))
 
 function AppUpdateCard({ close, unseen }: TrayCardProps) {
   const copy = useDiscoveryCopy().updateItem
+  const { t } = useI18n()
+  const machineCopy = useMachineVersionCopy()
+  const update = useStore($pendingUpdate)
+  const machines = update?.target === 'machines' ? update.machines : null
 
   return (
     <TrayCard
       data={{
         category: 'update',
         cta: {
-          label: copy.action,
+          label: machines ? t.profiles.connectGateway : copy.action,
           run: () => {
             close()
             const target = $pendingUpdate.get()?.target
@@ -349,8 +364,8 @@ function AppUpdateCard({ close, unseen }: TrayCardProps) {
             }
           }
         },
-        headline: copy.title,
-        summary: copy.description
+        headline: machines ? machineCopy.machineUpdates : copy.title,
+        summary: machines ? machinesLabel(machines, machineCopy) : copy.description
       }}
       unseen={unseen}
     />

@@ -3,15 +3,6 @@ import { computed } from 'nanostores'
 import { useMemo } from 'react'
 
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
-import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
-import {
-  $activeTreeGroup,
-  $collapsedTreeSides,
-  $dismissedPanes,
-  $hiddenTreePanes,
-  $layoutTree,
-  isPaneVisible
-} from '@/components/pane-shell/tree/store'
 import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
@@ -21,18 +12,21 @@ import {
 import { $registryVersion, registry } from '@/contrib/registry'
 import type { PluginWorkspaceOptions } from '@/contrib/types'
 import { useI18n } from '@/i18n'
-import { Shield, ShieldOff } from '@/lib/icons'
+import { Shield, ShieldOff, Zap } from '@/lib/icons'
+import { $frontChatYolo } from '@/lib/yolo-session'
 import {
   $approvalModes,
+  $approvalModesManaged,
   type ApprovalMode,
   approvalModeIn,
+  approvalModeManagedIn,
   approvalModeRead,
-  type ApprovalOwner,
-  setApprovalModeForOwner
+  type ApprovalOwner
 } from '@/store/approval-mode'
-import { $lastApprovalContentPane, isApprovalContentPane } from '@/store/session-focus'
+import { $frontContentPane } from '@/store/session-focus'
 
-import { useApprovalOwnerRequester, useApprovalOwnerSync } from './approval-owner'
+import { ApprovalMenuNotes } from './approval-menu-notes'
+import { selectApprovalModeForOwner, useApprovalOwnerRequester, useApprovalOwnerSync } from './approval-owner'
 
 const declaresPerProfileApprovals = (paneId: string): boolean =>
   (registry.getArea('panes').find(c => c.id === paneId)?.data as Partial<PluginWorkspaceOptions> | undefined)
@@ -40,39 +34,8 @@ const declaresPerProfileApprovals = (paneId: string): boolean =>
 
 // A workspace that declares `approvalScope: 'per-profile'` (a group room) runs several
 // independently gated profiles, so the ambient profile's mode neither describes nor controls it.
-const $showsPerProfileWorkspace = computed(
-  [
-    $activeTreeGroup,
-    $layoutTree,
-    $lastApprovalContentPane,
-    $dismissedPanes,
-    $hiddenTreePanes,
-    $collapsedTreeSides,
-    $registryVersion
-  ],
-  (groupId, tree, remembered) => {
-    const active = tree && groupId ? findGroup(tree, groupId)?.active : undefined
-    const visible = (paneId?: null | string) => (paneId && isPaneVisible(paneId) ? paneId : undefined)
-
-    // A preview fronting the remembered pane's group covers it without leaving it.
-    const covered = (paneId: null | string) => {
-      if (!paneId || !tree || $hiddenTreePanes.get().has(paneId) || $dismissedPanes.get().has(paneId)) {
-        return undefined
-      }
-
-      const front = findGroupOfPane(tree, paneId)?.active
-
-      return front && !isApprovalContentPane(front) && visible(front) ? paneId : undefined
-    }
-
-    const content =
-      (isApprovalContentPane(active) && visible(active)) ||
-      visible(remembered) ||
-      covered(remembered) ||
-      visible(tree ? findGroupOfPane(tree, 'workspace')?.active : undefined)
-
-    return Boolean(content && declaresPerProfileApprovals(content))
-  }
+const $showsPerProfileWorkspace = computed([$frontContentPane, $registryVersion], pane =>
+  Boolean(pane && declaresPerProfileApprovals(pane))
 )
 
 export function useApprovalModeStatusbarItem(
@@ -86,7 +49,9 @@ export function useApprovalModeStatusbarItem(
   const { t } = useI18n()
   const copy = t.shell.approvalMode
   const modes = useStore($approvalModes)
+  const managedModes = useStore($approvalModesManaged)
   const mode = approvalModeIn(modes, owner)
+  const yolo = useStore($frontChatYolo)
   const requestGateway = useApprovalOwnerRequester(owner)
   const hasProfileTarget = !useStore($showsPerProfileWorkspace)
 
@@ -112,6 +77,9 @@ export function useApprovalModeStatusbarItem(
   // The safety indicator never shows a mode it has not read: while the owner's gateway is down, or
   // before its first read lands, it says so instead of a cached or assumed mode.
   const read = ownerOpen && approvalModeRead(modes, owner)
+  const managed = read && approvalModeManagedIn(managedModes, owner)
+  // A sidecar's session info also reports yolo for profile-wide Off, which names itself.
+  const showYolo = read && yolo && mode !== 'off'
 
   if (!hasProfileTarget) {
     return {
@@ -129,20 +97,16 @@ export function useApprovalModeStatusbarItem(
   const menu = (
     <>
       <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
-      {!read && (
-        <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
-          {copy.unreadDescription}
-        </DropdownMenuLabel>
-      )}
+      <ApprovalMenuNotes managed={managed} read={read} yolo={showYolo} />
       <DropdownMenuSeparator />
       <DropdownMenuRadioGroup
         onValueChange={value => {
-          void setApprovalModeForOwner(requestGateway, owner, value as ApprovalMode).catch(() => undefined)
+          void selectApprovalModeForOwner(requestGateway, owner, value as ApprovalMode, labels, copy)
         }}
         value={read ? mode : ''}
       >
         {(['manual', 'smart', 'off'] as const).map(value => (
-          <DropdownMenuRadioItem className="items-start gap-2" key={value} value={value}>
+          <DropdownMenuRadioItem className="items-start gap-2" disabled={managed} key={value} value={value}>
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="text-xs text-foreground">{labels[value]}</span>
               <span className="text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{descriptions[value]}</span>
@@ -166,16 +130,21 @@ export function useApprovalModeStatusbarItem(
     }
   }
 
+  // The menu stays bound to the profile's mode even when the chat in front overrides the label.
+  const bypass = mode === 'off' || showYolo
+  const BypassIcon = showYolo ? Zap : ShieldOff
+  const title = managed ? `${copy.ariaLabel(labels[mode])} — ${copy.managedDescription}` : copy.ariaLabel(labels[mode])
+
   return {
     // `approval-mode-off` is the redesign bar's hook: its chip rule restyles every chip alike (portal-status-bar.css).
-    className: mode === 'off' ? 'approval-mode-off bg-(--chrome-action-hover) text-foreground' : undefined,
-    icon: mode === 'off' ? <ShieldOff className="size-3.5" /> : <Shield className="size-3.5 opacity-70" />,
+    className: bypass ? 'approval-mode-off bg-(--chrome-action-hover) text-foreground' : undefined,
+    icon: bypass ? <BypassIcon className="size-3.5" /> : <Shield className="size-3.5 opacity-70" />,
     id: 'approval-mode',
-    label: labels[mode],
+    label: showYolo ? 'YOLO' : labels[mode],
     menuAlign: 'end',
     menuClassName: 'w-72 p-1',
     menuContent: menu,
-    title: copy.ariaLabel(labels[mode]),
+    title: showYolo ? `${t.desktop.yoloSystem(true)} · ${title}` : title,
     variant: 'menu'
   }
 }

@@ -73,6 +73,9 @@ function clipSuggestionCells(text: string, maxCells: number): string {
   return `${out.trimEnd()}…`
 }
 
+const inlineSuggestionSuffix = (input: string, voicePartial: string, suggestion?: null | string) =>
+  input && !voicePartial && suggestion ? suggestion : undefined
+
 /** Blank-input hint: live STT text while dictating (stt.streaming) always wins; then the gateway's
  *  next-prompt suggestion; else a rotating placeholder on a fresh transcript, or the busy hint. */
 export const composerHint = (
@@ -415,7 +418,7 @@ const ComposerPane = memo(function ComposerPane({
   const promptWidth = composerPromptWidth(promptText)
   const promptBlank = ' '.repeat(promptWidth)
   const inputColumns = stableComposerColumns(composer.cols, promptWidth, TERMUX_TUI_MODE)
-  // A paste expanded for editing can be taller than the screen: show a window
+  // A pasted or typed draft can be taller than the screen: show a window
   // of rows that follows the cursor instead of pushing it off the bottom.
   const inputSel = useStore($inputSelection)
 
@@ -423,7 +426,7 @@ const ComposerPane = memo(function ComposerPane({
     height: inputHeight,
     rows: inputRows,
     scroll: inputScroll
-  } = composerViewport(composer.input, inputSel, inputColumns, composer.pasteHint === 'collapse', composer.pagerPageSize)
+  } = composerViewport(composer.input, inputSel, inputColumns, composer.pagerPageSize)
 
   const inputMouseRef = useRef<null | TextInputMouseApi>(null)
 
@@ -444,7 +447,7 @@ const ComposerPane = memo(function ComposerPane({
     }
 
     e.stopImmediatePropagation?.()
-    inputMouseRef.current?.dragAt(e.localRow ?? 0, (e.localCol ?? 0) - promptWidth)
+    inputMouseRef.current?.dragAt((e.localRow ?? 0) + inputScroll, (e.localCol ?? 0) - promptWidth)
   }
 
   // Spacer rows live on a different vertical origin; only the column is
@@ -564,6 +567,8 @@ const ComposerPane = memo(function ComposerPane({
                   color={ui.theme.color.text}
                   columns={inputColumns}
                   cursorSnapshotRef={cursorSnapshotRef}
+                  ghostApiRef={composer.ghostApiRef}
+                  ghostSuffix={inlineSuggestionSuffix(composer.input, voicePartial, composer.suggestion)}
                   liveValueRef={composer.liveInputRef}
                   mouseApiRef={inputMouseRef}
                   onChange={composer.updateInput}

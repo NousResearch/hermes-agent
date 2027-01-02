@@ -21,6 +21,20 @@ _fuzzy_cache_lock = threading.Lock()
 _fuzzy_cache: dict[str, tuple[float, list[str]]] = {}
 
 
+def _nfc(text: str) -> str:
+    """Composed (NFC) form. macOS writes many names decomposed (NFD: ``e`` + combining accent,
+    Hangul as separate jamo) while keyboards type them composed, so a raw comparison never matches
+    an accented or Korean name. Imported here: rebound bodies see server.py's globals, not ours."""
+    import unicodedata
+
+    return unicodedata.normalize("NFC", text)
+
+
+def _name_key(text: str) -> str:
+    """Comparable form of a file name or typed query: NFC + lowercase."""
+    return _nfc(text).lower()
+
+
 def _git_repo_files(root: str):
     """Yield ``git ls-files`` paths (tracked + untracked) relative to ``root``; empty outside a
     repo or on git failure/timeout. Entries above ``root`` are skipped (Cmd-P workspace scope).
@@ -91,7 +105,8 @@ def _fuzzy_basename_rank(name: str, query: str) -> tuple[int, int] | None:
     · 3 substring · 4 subsequence (query chars appear in order)."""
     if not query:
         return (3, len(name))
-    nl, ql = name.lower(), query.lower()
+    name = _nfc(name)
+    nl, ql = _name_key(name), _name_key(query)
     if nl == ql:
         return (0, len(name))
     if nl.startswith(ql):

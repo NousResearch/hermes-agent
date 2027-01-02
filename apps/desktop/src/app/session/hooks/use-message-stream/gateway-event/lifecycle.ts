@@ -8,6 +8,7 @@ import {
 import type { HermesSkin } from '@hermes/shared/skin'
 
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
 import { clearClarifyRequest } from '@/store/clarify'
 import { $focusedWindowProfile } from '@/store/focused-agent'
@@ -19,12 +20,14 @@ import {
   notifyPairingChanged,
   notifyPetChanged,
   notifyPlatformsChanged,
+  notifyPluginsChanged,
   notifyProjectsChanged,
   notifySessionsChanged,
   notifySetupReady,
   type PetChangeMeta,
   setChangeEventsAvailable
 } from '@/store/live-sync'
+import { syncBackgroundProfileAvatars } from '@/store/portal-agent-avatar-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/provider-auth-health'
@@ -98,8 +101,13 @@ function onGatewayReady(
 
   // Backends with the change watcher broadcast pet/cron/sessions change
   // events; consumers demote their legacy polls to slow backstops.
-  setChangeEventsAvailable(Boolean(ready?.change_events))
+  setChangeEventsAvailable(Boolean(ready?.change_events), connectionId)
   noteChangeNoticeConnectionReady(connectionId, ready?.replay_epoch)
+
+  // useBackgroundSync only fetches avatars for the active gateway.
+  if (!activeConn && connectionId && isBrowserHostedDesktop()) {
+    void syncBackgroundProfileAvatars(connectionId, event.profile)
+  }
 
   if (activeSource) {
     noteGatewayReady() // the onboarding due check counts its way-out budget from here
@@ -186,6 +194,8 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
 }
 
 const DIRECT_LIFECYCLE_EVENTS: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
+  // The app has one copy of a plugin's page for all agents, so any of them may say it changed.
+  'plugins.changed': () => notifyPluginsChanged(),
   'provider.auth.changed': ({ event }) => handleProviderAuthChanged(event.payload, event.connectionId ?? null),
   'skin.changed': ({ event, fromActiveSource, payload }) => onSkinChanged(event, payload, fromActiveSource)
 }

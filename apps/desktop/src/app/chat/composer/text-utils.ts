@@ -84,7 +84,9 @@ export function blobDedupeKey(blob: Blob): string {
   return `blob:${blob.size}:${blob.type}`
 }
 
-export function extractClipboardImageBlobs(clipboard: DataTransfer): Blob[] {
+/** `plainText` is the clipboard's text when the caller already read it: every
+ *  `getData` copies the whole payload out of the clipboard again. */
+export function extractClipboardImageBlobs(clipboard: DataTransfer, plainText?: string): Blob[] {
   const blobs: Blob[] = []
   const seen = new Set<string>()
 
@@ -126,7 +128,7 @@ export function extractClipboardImageBlobs(clipboard: DataTransfer): Blob[] {
     return blobs
   }
 
-  const text = clipboard.getData('text/plain').trim()
+  const text = (plainText ?? clipboard.getData('text/plain')).trim()
 
   if (DATA_IMAGE_URL_RE.test(text)) {
     push(dataUrlToBlob(text))
@@ -173,6 +175,16 @@ export function textBeforeCaret(editor: HTMLDivElement): string | null {
   }
 
   return serializeTextBefore(editor, range.startContainer, range.startOffset)
+}
+
+/** The same text before the selection's start: what stays in front of a paste that replaces it. */
+export function textBeforeSelection(editor: HTMLDivElement): string | null {
+  const sel = window.getSelection()
+  const range = sel?.rangeCount ? sel.getRangeAt(0) : null
+
+  return range && editor.contains(range.commonAncestorContainer)
+    ? serializeTextBefore(editor, range.startContainer, range.startOffset)
+    : null
 }
 
 /** How many characters of directive scope the caret is sitting inside (`@url:`

@@ -5,7 +5,6 @@
  */
 
 import fs from 'node:fs'
-import path from 'node:path'
 
 import {
   createKeepAwake,
@@ -15,6 +14,7 @@ import {
   type PowerSaveBlockerLike,
   readKeepAwakeMode
 } from './power-save'
+import { writeSettingFileIfChanged } from './setting-file'
 
 /**
  * A sleep that starts after at least this long without input is a timed sleep, the kind
@@ -58,8 +58,7 @@ export function createKeepAwakeController(deps: KeepAwakeControllerDeps): KeepAw
 
   const persist = () => {
     try {
-      fs.mkdirSync(path.dirname(deps.configPath), { recursive: true })
-      fs.writeFileSync(deps.configPath, JSON.stringify({ mode, offered }, null, 2), 'utf8')
+      writeSettingFileIfChanged(deps.configPath, { mode, offered })
     } catch (error) {
       deps.log(`[keep-awake] write failed: ${(error as Error).message}`)
     }

@@ -162,6 +162,7 @@ function Harness({ pendingScope, suspend, onSubmit }: HarnessProps) {
     getRouteToken,
     handleSkinCommand: () => '',
     openMemoryGraph: () => {},
+    openPickedSession: () => {},
     refreshSessions: async () => {},
     requestGateway: request,
     resumeStoredSession: async () => {

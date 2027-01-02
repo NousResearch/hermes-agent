@@ -180,7 +180,7 @@ def _attempt_log_text(
         return ""
     try:
         log_mtime = _kb.worker_log_path(task_id, board=board).stat().st_mtime
-    except OSError:
+    except (OSError, ValueError):  # ValueError: the id names no log file
         return ""
     if log_mtime < run_started_at:
         return ""
@@ -280,7 +280,7 @@ def _record_rate_limit_reset(
         stored = math.ceil(resets_at) if resets_at > now else int(resets_at)
         dead.event_payload["quota_resets_at"] = stored
         if resets_at > now:
-            dead.error_text += f" — provider window reopens at {_iso_utc(resets_at)}"
+            dead.error_text += f" — estimated route recovery at {_iso_utc(resets_at)}"
 
 
 def _inspect_rate_limit_evidence(
@@ -312,6 +312,10 @@ def _inspect_rate_limit_evidence(
             failure_reason = payload.get("failure_reason")
             if _is_temporary_failure(failure_reason, []):
                 return None, True
+            if payload.get("failure_resets_at_cleared") is True:
+                # The worker cleared the reset on purpose (a local retry timer reopens first);
+                # the reset sentence in its text must not re-assert the dismissed window.
+                return None, False
             for key in ("failure_resets_at", "resets_at", "quota_resets_at"):
                 val = _finite_positive_float(payload.get(key))
                 if val is not None:
@@ -496,7 +500,8 @@ def check_respawn_guard(
 
     Called per ready/review row before any claim attempt. Priority order:
     ``"infrastructure_cooldown"`` (latest run is a ``spawn_failed`` the host
-    refused — no restart-safe scope — within the cooldown; never counted),
+    refused — no restart-safe scope — or a ``crashed`` one its gateway never
+    admitted, within the cooldown; counted only after too many stalls in a row),
     ``"rate_limit_cooldown"`` (latest run ``rate_limited`` within the cooldown;
     checked BEFORE ``blocker_auth`` because the run's own recorded error is
     quota-flavored and would otherwise park the task forever — that path never
@@ -534,8 +539,9 @@ def check_respawn_guard(
         "ORDER BY ended_at DESC, id DESC LIMIT 1",  # runs end on whole seconds: the later insert wins a tie
         (task_id,),
     ).fetchone()
-    infrastructure = (latest_run is not None and latest_run["outcome"] == "spawn_failed"
-                      and bool(_kb._json_dict(latest_run["metadata"]).get("infrastructure")))
+    infrastructure = (latest_run is not None and latest_run["outcome"] in ("spawn_failed", "crashed")
+                      and not {"infrastructure", "infrastructure_exhausted"}.isdisjoint(
+                          _kb._json_dict(latest_run["metadata"])))
     ended_at = _kb._to_epoch(latest_run["ended_at"]) if infrastructure else None
     if rl_cooldown > 0 and ended_at is not None and (now - ended_at) < rl_cooldown:
         return "infrastructure_cooldown"

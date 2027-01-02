@@ -67,6 +67,11 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   lowDiskRepo: 'Repository',
   lowDiskCreateAnyway: 'Trotzdem erstellen',
   lowDiskCreating: 'Wird erstellt…',
+  gitInitTitle: 'Git in diesem Ordner initialisieren?',
+  gitInitBody:
+    'Dieser Ordner ist noch kein Git-Repository. Hermes kann hier eines mit einem leeren ersten Commit anlegen, um den Worktree zu erstellen. Ihre Dateien bleiben unverändert und werden nicht committet. Der neue Worktree ist zunächst leer: Die Dateien, die jetzt in diesem Ordner liegen, sind darin nicht enthalten.',
+  gitInitFolder: 'Ordner',
+  gitInitConfirm: 'Git initialisieren',
   worktreeProjectLabel: 'Projekt',
   worktreeProjectPlaceholder: 'Projekte durchsuchen…',
   worktreeProjectNone: 'Keine Projekte mit Ordner',

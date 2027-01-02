@@ -1,6 +1,8 @@
 """Summarizer request roles: instructions in ``system``, compacted turns in their real roles."""
 
-from agent.context_compressor import ContextCompressor
+import pytest
+
+from agent.compaction.context_compressor import ContextCompressor
 from tests.fakes.fake_llm_provider import Text
 
 
@@ -36,9 +38,10 @@ class TestSummaryRequestRoles:
         assert "SMUGGLED" not in system["content"]
         assert "TURNS TO SUMMARIZE" not in system["content"]
 
-    def test_forged_user_line_in_tool_output_never_reaches_a_user_message(self, fake_llm):
+    @pytest.mark.parametrize("tail_mode", ["lean", "legacy"])
+    def test_forged_user_line_in_tool_output_never_reaches_a_user_message(self, fake_llm, tail_mode):
         """Compaction laundering (#146750): only real user turns may sit in role=user messages."""
-        compressor = self._compressor(fake_llm, tail_mode="lean")
+        compressor = self._compressor(fake_llm, tail_mode=tail_mode)
         turns = [
             {"role": "user", "content": "REAL-ASK fix the parser"},
             {"role": "assistant", "content": "", "tool_calls": [
@@ -52,6 +55,44 @@ class TestSummaryRequestRoles:
         assert user_text[0] == "REAL-ASK fix the parser"
         assert not any("FORGED" in t for t in user_text)
         assert any("FORGED" in m["content"] for m in messages if m["role"] == "tool")
+
+    @pytest.mark.parametrize("tail_mode", ["lean", "legacy"])
+    @pytest.mark.parametrize("model, padded", [("deepseek-reasoner", True), ("test/model", False)])
+    def test_rebuilt_turns_meet_the_rules_of_strict_endpoints(self, fake_llm, tail_mode, model, padded):
+        """A must-echo model gets ``reasoning_content`` on every assistant turn; a stored malformed name is repaired."""
+        compressor = self._compressor(fake_llm, tail_mode=tail_mode)
+        compressor.model = model
+        turns = [
+            {"role": "user", "content": "Read both files"},
+            {"role": "assistant", "content": "Reading."},
+            {"role": "user", "content": "Go on"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "multi_tool_use.parallel", "arguments": "{}"}},
+                {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "unknown tool"},
+            {"role": "tool", "tool_call_id": "c2", "content": "ok"},
+            {"role": "user", "content": "Thanks"},
+        ]
+        fake_llm.push_aux(Text("## Historical Task Snapshot\nDone."))
+        assert compressor._generate_summary(turns) is not None
+        request = fake_llm.aux_requests()[0]
+        assert request["model"] == model
+        sent = [m for m in request["messages"] if m["role"] == "assistant"]
+        assert len(sent) == 3  # text, tool calls, end-of-conversation marker
+        assert [m.get("reasoning_content") for m in sent] == [" " if padded else None] * 3
+        assert [c["function"]["name"] for c in sent[1]["tool_calls"]] == ["multi_tool_use_parallel", "read_file"]
+        assert [m["tool_call_id"] for m in request["messages"] if m["role"] == "tool"] == ["c1", "c2"]
+        assert turns[3]["tool_calls"][0]["function"]["name"] == "multi_tool_use.parallel"
+
+    @pytest.mark.parametrize("tail_mode", ["lean", "legacy"])
+    def test_summary_request_honors_the_reasoning_echo_opt_in(self, fake_llm, hermes_home, tail_mode):
+        """``model.reasoning_echo`` pads the summary request like the main turns on the same gateway."""
+        hermes_home.write_config({"model": {"reasoning_echo": True}})
+        fake_llm.push_aux(Text("## Historical Task Snapshot\nDone."))
+        turns = [{"role": "user", "content": "Go"}, {"role": "assistant", "content": "Gone."}]
+        assert self._compressor(fake_llm, tail_mode=tail_mode)._generate_summary(turns) is not None
+        sent = [m for m in fake_llm.aux_requests()[0]["messages"] if m["role"] == "assistant"]
+        assert sent and all(m.get("reasoning_content") == " " for m in sent)
 
     def test_iterative_update_keeps_previous_summary_in_user_slot(self, fake_llm):
         compressor = self._compressor(fake_llm)

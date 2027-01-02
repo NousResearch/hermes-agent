@@ -3,6 +3,8 @@ Vercel AI Gateway, Nous Portal) and vendors documenting it read it; strict schem
 Mistral, Cerebras, Fireworks direct) 400/422 on the field and never receive it (#70233).
 The Portal "replay budget" behind #118182 does not reproduce; it is back on the list."""
 
+import copy
+
 import pytest
 from openai import OpenAI
 
@@ -24,6 +26,60 @@ def test_auxiliary_wire_drops_reasoning_details_only_for_non_replaying_routes():
     with OpenAI(api_key="k", base_url="https://openrouter.ai/api/v1") as client:
         kwargs = prepare_chat_messages(client, {"model": "m", "messages": _HISTORY})
     assert any("reasoning_details" in m for m in kwargs["messages"])
+
+
+@pytest.mark.parametrize("base_url, model, padded", [
+    ("https://api.deepseek.com/v1", "deepseek-chat", True),
+    ("https://api.moonshot.ai/v1", "kimi-k2", True),
+    ("https://api.xiaomimimo.com/v1", "mimo-v2", True),
+    ("https://openrouter.ai/api/v1", "deepseek/deepseek-chat", True),
+    ("https://api.groq.com/openai/v1", "deepseek-r1", False),
+    ("https://api.mistral.ai/v1", "mistral-large", False),
+])
+def test_auxiliary_wire_pads_must_echo_routes_without_touching_the_caller(base_url, model, padded):
+    history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "plain"},
+        {"role": "assistant", "content": "thought", "reasoning": "why"},
+        {"role": "assistant", "content": "own", "reasoning_content": "kept"},
+    ]
+    before = copy.deepcopy(history)
+    with OpenAI(api_key="k", base_url=base_url) as client:
+        wire = prepare_chat_messages(client, {"model": model, "messages": history})["messages"]
+    assert [m.get("reasoning_content") for m in wire] == ([None, " ", "why", "kept"] if padded else [None] * 4)
+    assert "reasoning" not in wire[3]  # a row that has the field gets no second carrier
+    assert history == before
+
+
+_GATEWAY, _FALLBACK, _NAMED = "https://gw.example/v1", "https://fb.example/v1", "https://named.example/v1"
+
+
+@pytest.mark.parametrize("base_url, query, model, padded", [
+    (_GATEWAY, None, "my-reasoner", True),
+    (_GATEWAY + "/", None, "another-model", True),  # the main loop pads this endpoint after /model too
+    (_GATEWAY, None, "plain", False),  # custom/plain on the wire: a fallback on this endpoint has its own value
+    (_FALLBACK, {"tenant": "a"}, "fb-reasoner", True),  # the client keeps the URL's query apart
+    (_FALLBACK, {"tenant": "b"}, "fb-reasoner", False),
+    (_NAMED, None, "named-reasoner", True),  # the endpoint comes from the named entry
+    ("https://aux.example/v1", None, "my-reasoner", False),  # another endpoint inherits nothing
+    ("https://api.groq.com/openai/v1", None, "strict", False),  # a strict route never gets the field
+])
+def test_auxiliary_wire_honors_reasoning_echo_of_the_route(hermes_home, base_url, query, model, padded):
+    hermes_home.write_config({
+        "model": {"provider": "custom", "base_url": _GATEWAY, "default": "my-reasoner", "reasoning_echo": True},
+        "fallback_providers": [
+            {"provider": "broken", "model": "x"},
+            {"provider": "custom", "base_url": _GATEWAY, "model": "custom/plain"},
+            {"provider": "custom", "base_url": _FALLBACK + "?tenant=a", "model": "fb-reasoner", "reasoning_echo": True},
+            {"provider": "my-gw", "model": "named-reasoner", "reasoning_echo": True},
+            {"provider": "groq", "base_url": "https://api.groq.com/openai/v1", "model": "strict", "reasoning_echo": True},
+        ],
+        "providers": {"broken": {"base_url": 123}, "my-gw": {"base_url": _NAMED, "key_env": "MY_GW_KEY"}},
+    }, merge=False)
+    with OpenAI(api_key="k", base_url=base_url, default_query=query) as client:
+        request = {"model": model, "messages": [{"role": "assistant", "content": "ok"}]}
+        wire = prepare_chat_messages(client, request, provider="custom")["messages"]
+    assert (wire[0].get("reasoning_content") == " ") is padded
 
 
 def test_auxiliary_retry_uses_the_attempt_provider_for_both_signatures():

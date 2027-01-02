@@ -140,6 +140,8 @@ async def cancel_batch(controls, ref: SessionRef, input_ids: list[str], admissio
             persisted = await authority_persistence(authority).aio.admissions.get(admission_id=aid)
             if persisted is not None and persisted.status == 'started':
                 started_generations.append(receipt.execution_generation)
+            elif persisted is not None and persisted.status == 'queued':
+                queued_ids.append(aid)  # a gateway stop returned the claim in between
         else:
             final_receipts[aid] = receipt
 

@@ -416,6 +416,15 @@ uv_bootstrap_target() {
     esac
 }
 
+# curl has no idle timeout of its own: a transfer that stalls mid-body waits
+# forever and never reaches the mirror fallback in ensure_uv. Below 1 KiB/s
+# for 30s counts as a stall, so curl exits 28 (a fallback status) instead.
+fetch_uv_archive() { # $1 = url, $2 = destination
+    # The shell opens the output file, not curl: a confined curl (the snap Ubuntu
+    # suggests when curl is missing) has a private /tmp and cannot write `-o` paths.
+    curl -LsSf --connect-timeout 15 --speed-limit 1024 --speed-time 30 "$1" > "$2"
+}
+
 # Provision uv for this host from the pinned pm/lock.json artifact. Stages
 # the EXACT artifact pm itself uses into the same store slot
 # (<store>/uv-<version>-<target>/, the store pm's store_root() resolves),
@@ -444,7 +453,7 @@ ensure_uv() {
         mkdir -p "$_tmp"
         local _fetched_from="$UV_PIN_URL"
         # Only network availability failures permit trying identical mirrored bytes.
-        if curl -LsSf "$UV_PIN_URL" -o "$_tmp/uv.tar.gz"; then
+        if fetch_uv_archive "$UV_PIN_URL" "$_tmp/uv.tar.gz"; then
             :
         else
             local _curl_status=$?
@@ -452,7 +461,7 @@ ensure_uv() {
                 5|6|7|18|22|28|52|55|56) ;;
                 *) rm -rf "$_tmp"; fail "failed to download pinned uv from $UV_PIN_URL (curl $_curl_status)" download_failed ;;
             esac
-            if [ -n "${UV_PIN_MIRROR:-}" ] && curl -LsSf "$UV_PIN_MIRROR" -o "$_tmp/uv.tar.gz"; then
+            if [ -n "${UV_PIN_MIRROR:-}" ] && fetch_uv_archive "$UV_PIN_MIRROR" "$_tmp/uv.tar.gz"; then
                 _fetched_from="$UV_PIN_MIRROR"
             else
                 rm -rf "$_tmp"
@@ -465,6 +474,10 @@ ensure_uv() {
         else
             _digest="$(shasum -a 256 "$_tmp/uv.tar.gz" | cut -d' ' -f1)"
         fi
+        # GNU coreutils prefixes the output line with a backslash when it had to
+        # escape the file name (a backslash or newline in the path), so `cut`
+        # yields the marker glued to the digest; `shasum` never escapes.
+        _digest="${_digest#\\}"
         if [ "$_digest" != "$UV_PIN_SHA256" ]; then
             rm -rf "$_tmp"
             fail "uv download digest mismatch from $_fetched_from (expected $UV_PIN_SHA256, got $_digest)" download_digest_mismatch
@@ -472,7 +485,8 @@ ensure_uv() {
         # Release tarballs record the builder's uid (1001); as root, tar would
         # restore it and hand the uv that root runs to that local account. -o,
         # not --no-same-owner: busybox tar without long options takes only -o.
-        if ! tar -o -xzf "$_tmp/uv.tar.gz" -C "$_tmp"; then
+        # Run inside the folder: tar reads a backslash in a path argument as an escape.
+        if ! (cd "$_tmp" && tar -o -xzf uv.tar.gz); then
             rm -rf "$_tmp"
             fail "failed to extract pinned uv archive" uv_unusable
         fi
@@ -797,6 +811,49 @@ stable_unreachable() {
     fail "$1$(native_detail). Rerun the installer to retry, or pass --channel main to install main's tip" git_fetch_failed
 }
 
+# A blobless clone's checkout lazy-fetches the files from the promisor remote; some networks and
+# GitHub edges refuse that request (HTTP 400, #153258) while an ordinary clone works. Clone again
+# without a filter into the same unpublished staging dir ($1/tree), with full history: a shallow
+# checkout fails a pinned rerun's ancestry check, and `hermes update` deepens it with the same
+# filtered requests this network refuses. Keep it only when it resolves to the commit the partial
+# clone named for the pin or release tag.
+# Reads stage_repository's $release and $progress. Returns non-zero, tree removed, on any failure.
+unfiltered_clone_fallback() {
+    local tree="$1/tree" want="" target=HEAD got
+    if [ -n "$INSTALL_COMMIT$release" ]; then
+        target="${INSTALL_COMMIT:-$release}"
+        want="$(git -C "$tree" rev-parse --verify --quiet "$target^{commit}")" || want=""
+        [ -n "$want" ] || return 1
+    fi
+    log_warn "checkout of the partial clone failed; downloading ${INSTALL_COMMIT:-${release:-$BRANCH}} again without a filter"
+    rm -rf "$tree"
+    if ! run_logged --may-fail "Cloning $REPO_URL ($BRANCH) without a filter" git clone ${progress:+"$progress"} \
+        --no-checkout --branch "$BRANCH" "$REPO_URL" "$tree"; then
+        rm -rf "$tree"
+        return 1
+    fi
+    if [ -n "$release" ]; then
+        fetch_release "$tree" || { rm -rf "$tree"; return 1; }
+    elif [ -n "$INSTALL_COMMIT" ]; then
+        run_logged --may-fail "Fetching $INSTALL_COMMIT" \
+            git -C "$tree" fetch ${progress:+"$progress"} origin "$want" || { rm -rf "$tree"; return 1; }
+        target="$want"
+    fi
+    # Revalidate: the tag (or pin) must still name the commit the partial clone resolved.
+    got="$(git -C "$tree" rev-parse --verify --quiet "$target^{commit}")" || got=""
+    if [ -z "$got" ] || { [ -n "$want" ] && [ "$got" != "$want" ]; }; then
+        log_warn "the unfiltered clone resolves $target to ${got:-nothing}, not $want; not publishing it"
+        rm -rf "$tree"
+        return 1
+    fi
+    if [ "$target" = HEAD ]; then
+        run_logged --may-fail "Checking out files" git -C "$tree" reset --hard HEAD || { rm -rf "$tree"; return 1; }
+    else
+        run_logged --may-fail "Checking out $target" \
+            git -C "$tree" checkout ${progress:+"$progress"} --force --detach "$target" || { rm -rf "$tree"; return 1; }
+    fi
+}
+
 stage_repository() {
     local pinned=false channel="" release="" origin progress=""
     # Both display modes pipe Git's stderr. Request progress explicitly
@@ -1053,6 +1110,15 @@ stage_repository() {
                 [ "$attempt" = 2 ] || sleep 5
             done
             if [ "$cloned" = false ]; then
+                local checkout_error="$RUN_LOGGED_ERROR"
+                if unfiltered_clone_fallback "$staged"; then
+                    cloned=true
+                    [ -z "$INSTALL_COMMIT" ] || pinned=true
+                else
+                    RUN_LOGGED_ERROR="$checkout_error"
+                fi
+            fi
+            if [ "$cloned" = false ]; then
                 rm -rf "$staged"
                 fail "could not check out ${INSTALL_COMMIT:-the cloned tree}; no checkout published$(native_detail)" git_checkout_failed
             fi
@@ -1173,9 +1239,20 @@ append_shell_path() {
     if [ -f "$rc" ] && grep -E "$pattern" "$rc" >/dev/null 2>&1; then
         return 0
     fi
-    mkdir -p "$(dirname "$rc")"
-    printf '\n# Hermes Agent command\n%s\n' "$line" >> "$rc" || fail "cannot update PATH in $rc" filesystem_error
+    # A generated rc (Home Manager links it into a read-only store) must not end the install.
+    if ! { mkdir -p "$(dirname "$rc")" && printf '\n# Hermes Agent command\n%s\n' "$line" >> "$rc"; } 2>/dev/null; then
+        log_warn "could not write $rc; to use hermes in new terminals, add this line to your shell config: $line"
+        return 0
+    fi
     log_success "added ~/.local/bin to PATH in $rc"
+}
+
+fish_config_path() {
+    # fish reads config.fish under $XDG_CONFIG_HOME when set; the XDG spec ignores a relative value.
+    case "${XDG_CONFIG_HOME:-}" in
+        /*) printf '%s' "$XDG_CONFIG_HOME/fish/config.fish" ;;
+        *) printf '%s' "$HOME/.config/fish/config.fish" ;;
+    esac
 }
 
 wire_shell_path() {
@@ -1185,11 +1262,12 @@ wire_shell_path() {
     local login_shell="${SHELL:-/bin/bash}"
     case "${login_shell##*/}" in
         zsh)
-            append_shell_path "$HOME/.zshrc" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
-            append_shell_path "$HOME/.zprofile" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
+            # zsh reads its startup files from $ZDOTDIR when set (XDG setups), never ~/.zshrc then.
+            append_shell_path "${ZDOTDIR:-$HOME}/.zshrc" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
+            append_shell_path "${ZDOTDIR:-$HOME}/.zprofile" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
             ;;
         fish)
-            append_shell_path "$HOME/.config/fish/config.fish" 'fish_add_path "$HOME/.local/bin"' '^[[:space:]]*fish_add_path.*\.local/bin'
+            append_shell_path "$(fish_config_path)" 'fish_add_path "$HOME/.local/bin"' '^[[:space:]]*fish_add_path.*\.local/bin'
             ;;
         *)
             append_shell_path "$HOME/.bashrc" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
@@ -1318,14 +1396,22 @@ print_path_reload_hint() {
     # parent's PATH. The inherited PATH is the parent's, so it says whether
     # the user can run `hermes` right away.
     case ":$PATH:" in *":$HOME/.local/bin:"*|*":$HOME/.local/bin/:"*) return 0 ;; esac
-    local rc
+    local rc file=""
     local login_shell="${SHELL:-}"
     case "${login_shell##*/}" in
-        zsh) rc="source ~/.zshrc" ;;
-        fish) rc="source ~/.config/fish/config.fish" ;;
-        bash|"") rc="source ~/.bashrc" ;;
-        *) rc=". ~/.profile" ;;
+        zsh) file="${ZDOTDIR:-$HOME}/.zshrc"; rc="source ~/.zshrc"; [ -z "${ZDOTDIR:-}" ] || printf -v rc 'source %q' "$ZDOTDIR/.zshrc" ;;
+        fish)
+            file="$(fish_config_path)"
+            rc="source ~/.config/fish/config.fish"
+            [ -z "${XDG_CONFIG_HOME:-}" ] || printf -v rc 'source %q' "$(fish_config_path)"
+            ;;
+        bash|"") file="$HOME/.bashrc"; rc="source ~/.bashrc" ;;
+        *) file="$HOME/.profile"; rc=". ~/.profile" ;;
     esac
+    if ! grep -q '\.local/bin' "$file" 2>/dev/null; then
+        log "To use hermes, add ~/.local/bin to your PATH, then open a new terminal"
+        return 0
+    fi
     log "Reload your shell to use hermes: open a new terminal, or run: $rc"
 }
 

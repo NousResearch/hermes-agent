@@ -1602,7 +1602,7 @@ def _check_stable_page_state(
 
     A page that already describes a newer stable release stays as it is; a canary page at this
     key fails closed. Feed order is checked before promotion, so a newer stable page can only come
-    from render-builds-table's `complete` step rendering a newer release while this older advance
+    from an earlier render-builds-table that rendered a newer release while this older advance
     was pending; refusing would wedge the sequencer, which advances oldest first."""
     from hermes_cli.update_channel import published_canary_timestamp
     from scripts.releases.downloads_page import recorded_build, supersedes
@@ -1684,7 +1684,8 @@ class StableDownloads:
     def prepare(cls, manifest: dict, public_base: str) -> StableDownloads:
         from scripts.releases import r2
         from scripts.releases.channels import R2ChannelStore
-        from scripts.releases.downloads_page import DEFAULT_REPO, render_channel_page_from_manifest
+        from scripts.releases.channel_page import render_channel_page_from_manifest
+        from scripts.releases.downloads_page import DEFAULT_REPO
 
         source_dmg_key, dmg_item = _stable_darwin_dmg_item(manifest, public_base)
         repo = os.environ.get("GITHUB_REPOSITORY") or DEFAULT_REPO

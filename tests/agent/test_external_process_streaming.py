@@ -88,6 +88,7 @@ def test_discovered_process_provider_delivers_progress_before_completion(tmp_pat
     profile = get_provider_profile("streaming-fixture")
     assert profile is not None
     progress_seen = threading.Event()
+    started = threading.Event()
     closed = []
     requests = []
     carrier = [{"type": "streaming-fixture.native_assistant", "value": "fixture-signature"}]
@@ -100,6 +101,8 @@ def test_discovered_process_provider_delivers_progress_before_completion(tmp_pat
         )
 
     def chunks():
+        yield chunk({"reasoning_started": True})
+        assert started.wait(5), "Thinking was not announced before its text"
         yield chunk({"reasoning_content": "fixture reasoning"})
         assert progress_seen.wait(5), "Host buffered progress until completion"
         yield chunk({"tool_calls": [SimpleNamespace(
@@ -133,6 +136,7 @@ def test_discovered_process_provider_delivers_progress_before_completion(tmp_pat
         save_trajectories=False,
     )
     agent.reasoning_callback = lambda text: progress_seen.set()
+    agent.reasoning_started_callback = started.set
     kwargs = {"model": agent.model, "messages": [{"role": "user", "content": "fixture"}]}
     try:
         verdict = perform_api_call(

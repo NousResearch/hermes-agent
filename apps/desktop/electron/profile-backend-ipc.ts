@@ -10,8 +10,6 @@ import {
   profileHasRemoteConnection,
   profileLauncher
 } from './connection-config'
-import { backendScopeKey } from './connection-registry'
-import { primaryDialClaimKey } from './primary-boot-join'
 import {
   clearProfileBackendConfirm,
   type ProfileBackendConfirmCopy,
@@ -37,8 +35,8 @@ export interface ProfileBackendIpcDeps {
   assertCanMutateRouting: () => void
   cancelAndWait: (scope: string) => Promise<void>
   encryptToken: (token: string) => unknown
-  /** Drop the dial in flight under this claim key; its callers are told to ask again (BackendDialClaims.forget). */
-  forgetDial: (claimKey: string) => void
+  /** Drop the profile's dials in flight; their callers are told to ask again (BackendDialClaims.forget). */
+  forgetDials: (profile: string) => void
   mainWindow: () => BrowserWindow | null
   primaryProfile: () => string
   profileExists: (profile: string) => boolean
@@ -129,11 +127,8 @@ export function registerProfileBackendIpc(ipcMain: IpcMain, deps: ProfileBackend
   // of its profile. Left alone it answers the dials the windows make once they
   // are told the profile moved, and the profile has no backend for minutes.
   const retireDials = (profile: string) => {
-    const claimKey = backendScopeKey(null, profile)
-
     deps.stopPool(profile)
-    deps.forgetDial(claimKey)
-    deps.forgetDial(primaryDialClaimKey(claimKey, true))
+    deps.forgetDials(profile)
   }
 
   // Replace one profile's entry in connection.json as it is now; every other

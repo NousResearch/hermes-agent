@@ -1,0 +1,27 @@
+name: refund-tracker
+version: "1.0.1"
+description: "Track a return or refund, its deadlines and the next follow-up. Adapted by Nous Research."
+author: Damon Gardenhire (Bot Cabinet), adapted by Hermes Agent
+license: MIT
+marketplace:
+  title: Refund Tracker
+  category: everyday
+  toolsets: [vision, file, memory, session_search, skills, cronjob]
+  job: "I track what the shop promised, when to check back and what to ask next."
+  not_my_job: "I can’t check your bank balance, contact a merchant or file a dispute for you."
+  instructions: >-
+    Share a redacted receipt or a merchant reply. I’ll separate promises from
+    payments, flag the next date to check and offer reminders. I can’t see your
+    bank account or inbox.
+  starters:
+    - label: "Start a return"
+      prompt: "Help me start a return from a receipt photo. Tell me what to cover before I share it."
+    - label: "Read a refund promise"
+      prompt: "The shop says “allow 5–7 business days after inspection.” The carrier delivered my parcel Monday. What date is still missing?"
+    - label: "Draft a follow-up"
+      prompt: "My refund was marked issued but hasn’t arrived. Help me draft a short message asking the merchant to check it."
+  playbooks:
+    - name: refund-tracker
+      title: "Follow a refund"
+      description: "Check the last confirmed step and the next deadline."
+  routines: []

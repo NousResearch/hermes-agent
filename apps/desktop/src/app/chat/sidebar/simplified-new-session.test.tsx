@@ -9,6 +9,7 @@ import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $desktopBoot, completeDesktopBoot } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -33,6 +34,7 @@ import { rankNewSessionAgents } from './simplified-new-session-model'
 vi.mock('../new-session-drag', () => ({ startNewSessionDrag: vi.fn() }))
 
 beforeEach(() => {
+  completeDesktopBoot()
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
   $shellChoice.set(true)
@@ -462,6 +464,16 @@ describe('New chat while main holds a chat (#166424)', () => {
     expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
   })
 
+  it('takes main while Hermes is still starting: nothing can create a tab yet', () => {
+    $desktopBoot.set({ ...$desktopBoot.get(), running: true })
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(onSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+  })
+
   it('keeps replacing the main chat in Simple mode, where only a ⌘/⌃-click stacks', () => {
     previewInterfaceMode('simple')
     $selectedStoredSessionId.set('open-chat')
@@ -493,6 +505,17 @@ describe('New chat while main holds a chat (#166424)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'New session' }), { ctrlKey: true })
     expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
+  })
+
+  it('only advertises session.new when the plain click also takes main', () => {
+    const { container } = render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={vi.fn()} sessions={[]} />)
+    const shortcut = () => container.querySelector('[data-slot="new-session-shortcut"]')
+
+    expect(shortcut()).not.toBeNull()
+    act(() => $selectedStoredSessionId.set('open-chat'))
+    expect(shortcut()).toBeNull()
+    act(() => previewInterfaceMode('simple'))
+    expect(shortcut()).not.toBeNull()
   })
 
   it('leaves the session.new shortcut on the main chat', () => {

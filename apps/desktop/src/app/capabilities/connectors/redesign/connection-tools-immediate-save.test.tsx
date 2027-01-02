@@ -102,6 +102,7 @@ function hostedView({
     accounts: [WORK],
     accountsLoaded: true,
     accountsStatus: 'ready',
+    listPhase: 'ready',
     listSlugs: new Set(['gmail']),
     phase: 'ready',
     policy: {

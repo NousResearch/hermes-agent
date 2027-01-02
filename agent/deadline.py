@@ -331,11 +331,13 @@ def run_bounded_sync(
     label: str = "operation",
     on_timeout: Optional[Callable[[], None]] = None,
     backend: object | None = None,
+    excluded_s: Optional[Callable[[], float]] = None,
 ) -> BoundedResult:
     """Run ``fn`` in a daemon worker thread under a wall-clock deadline; exceptions re-raise in
     the caller. On expiry the worker is **abandoned** (every timeout leaks one daemon thread, so
     do NOT use per-item in hot loops) and ``on_timeout`` runs best-effort in the caller's thread.
     The worker runs under ``contextvars.copy_context()`` so secret scope / session id survive.
+    ``excluded_s`` is the time so far that does not count (a wait on a person), read when the deadline is due.
 
     See #94285.
     """
@@ -360,6 +362,8 @@ def run_bounded_sync(
     deadline = start + timeout_s
     while not done.is_set():
         remaining = deadline - time.monotonic()
+        if remaining <= 0 and excluded_s is not None:
+            remaining += excluded_s()
         if remaining <= 0:
             break
         done.wait(min(_BOUNDED_SYNC_WAIT_SLICE_S, remaining))
@@ -458,8 +462,13 @@ def kill_process_tree(pid: int, *, sig: Optional[int] = None) -> bool:
         except Exception:
             creationflags = 0
         try:
+            try:
+                from hermes_platform.resolver.windows_system import system_tool
+                taskkill = system_tool("taskkill")
+            except ImportError:  # partly updated install without the resolver: run it by name
+                taskkill = None
             proc = subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                ["taskkill", "/F", "/T", "/PID", str(pid)], executable=taskkill,
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False, creationflags=creationflags,
             )
             # taskkill exits non-zero for not-found / access-denied (False = nothing terminated).

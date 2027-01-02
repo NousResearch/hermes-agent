@@ -510,10 +510,8 @@ class TestConcurrentToolExecution:
         def execution_middleware(**kwargs):
             return '{"intercepted":true}'
 
-        manager = SimpleNamespace(_middleware={
-            "tool_request": [],
-            "tool_execution": [execution_middleware],
-        })
+        manager = SimpleNamespace(
+            middleware_callbacks=lambda kind: (execution_middleware,) if kind == "tool_execution" else ())
         monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: manager)
         monkeypatch.setattr(
             "hermes_cli.lifecycle.invoke_hook",
@@ -546,12 +544,15 @@ class TestConcurrentToolExecution:
             "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
             lambda *args, **kwargs: ("Blocked", None),
         )
+        messages = []
+        tool_call = _mock_tool_call(
+            name="memory", arguments=json.dumps({"action": "add", "target": "memory", "content": "x"}),
+            call_id="memory-1",
+        )
         with patch("tools.memory_tool.memory_tool", side_effect=AssertionError("should not run")):
-            result = agent._invoke_tool(
-                "memory", {"action": "add", "target": "memory", "content": "x"}, "task-1",
-            )
+            agent._execute_tool_calls_concurrent(_mock_assistant_msg(content="", tool_calls=[tool_call]), messages, "task-1")
 
-        assert json.loads(result) == {"error": "Blocked"}
+        assert json.loads(messages[-1]["content"])["error"] == "Blocked"
         assert agent._turns_since_memory == 5
 
 
@@ -752,11 +753,11 @@ class TestAgentRuntimePostHookOwnershipSync:
             "tools.calls.handle_function_call",
             side_effect=AssertionError("agent-runtime tools must stay inline"),
         ):
-            agent._invoke_tool(
-                tool_name,
-                dict(tool_args),
+            agent._execute_tool_calls_concurrent(
+                _mock_assistant_msg(content="", tool_calls=[_mock_tool_call(
+                    name=tool_name, arguments=json.dumps(tool_args), call_id=f"{tool_name}-concurrent")]),
+                [],
                 "task-concurrent",
-                tool_call_id=f"{tool_name}-concurrent",
             )
             tool_call = _mock_tool_call(
                 name=tool_name,
@@ -951,7 +952,7 @@ class TestHandleMaxIterations:
             worker.join(12)
 
     def test_interrupted_summary_ends_turn_interrupted_and_keeps_pending_message(self, agent, monkeypatch):
-        from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
+        from agent.compaction.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
         from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 
         agent._cached_system_prompt = "You are helpful."
@@ -1198,7 +1199,7 @@ class TestHandleMaxIterations:
         scaffolding. Strict gateways (Fireworks-backed OpenCode Go, Mistral,
         Kimi) reject these with 'Extra inputs are not permitted, field:
         messages[N].tool_name'. The transport's convert_messages() strips
-        them on the main loop; this hand-built summary path must mirror it."""
+        them for the loop and the summary alike (one wire projection)."""
         agent.client.chat.completions.create.return_value = _mock_response(content="Summary")
         agent._cached_system_prompt = "You are helpful."
         messages = [

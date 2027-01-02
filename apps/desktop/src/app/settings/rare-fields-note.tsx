@@ -1,0 +1,46 @@
+import { createContext, type ReactNode, useContext, useState } from 'react'
+import { createPortal } from 'react-dom'
+
+import { Button } from '@/components/ui/button'
+import { useI18n } from '@/i18n'
+
+import { rareFieldsCopy } from './rare-fields-copy'
+
+/** Where the line goes on a page that folds its config fields; undefined draws it in place. */
+const NoteSlotContext = createContext<HTMLElement | null | undefined>(undefined)
+
+/** Keeps the line at the end of the page, outside any fold its fields sit in. */
+export function RareFieldsNotePage({ children }: { children: ReactNode }) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+
+  return (
+    <NoteSlotContext.Provider value={slot}>
+      {children}
+      <div className="contents" data-rare-fields-slot="" ref={setSlot} />
+    </NoteSlotContext.Provider>
+  )
+}
+
+/** The page's last line: how many settings it leaves out, and the button that shows them. */
+export function RareFieldsNote({ count, onShow }: { count: number; onShow: () => void }) {
+  const copy = rareFieldsCopy(useI18n().locale)
+  const slot = useContext(NoteSlotContext)
+
+  if (count === 0 || slot === null) {
+    return null
+  }
+
+  const note = (
+    <p
+      className="mt-6 [.global-settings-overview>&]:mt-0 [.agent-settings-body>div>&]:mt-0 flex flex-wrap items-baseline gap-x-2 text-[length:var(--portal-type-meta-size)] text-(--ui-text-tertiary)"
+      data-slot="rare-fields-note"
+    >
+      {copy.notShown(count)}
+      <Button onClick={onShow} size="inline" type="button" variant="text">
+        {copy.show}
+      </Button>
+    </p>
+  )
+
+  return slot ? createPortal(note, slot) : note
+}

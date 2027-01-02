@@ -966,3 +966,29 @@ def test_prune_owner_lookup_survives_symlinked_scratch_and_drops_orphaned_mcp_he
             helper.kill()
             helper.wait(timeout=10)
 
+
+@pytest.mark.platforms("posix")
+def test_prune_keeps_a_background_job_only_a_named_profile_recorded(tmp_path, monkeypatch):
+    """A job that outlives its Hermes process is recorded only in its own profile's ``processes.json``,
+    while it can work in the root home's scratch, which the root home prunes."""
+    from terminal_backends.process_registry import ProcessRegistry
+
+    scratch = get_scratch_dir(tmp_path, prune=False)
+    entry = scratch / "profile-job"
+    entry.mkdir()
+    profile = tmp_path / "profiles" / "work"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    registry = ProcessRegistry()
+    job = registry.spawn_local(f"{shlex.quote(sys.executable)} -c 'import time; time.sleep(60)'", cwd=str(entry),
+                               persist_on_release=True)
+    try:
+        assert (profile / "processes.json").exists() and not (tmp_path / "processes.json").exists()
+        ancient = time.time() - 30 * 3600
+        os.utime(entry, (ancient, ancient))
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        assert prune_scratch_dir(scratch) == 0
+        assert entry.exists() and job.process.poll() is None
+    finally:
+        monkeypatch.setenv("HERMES_HOME", str(profile))
+        registry.kill_process(job.id)

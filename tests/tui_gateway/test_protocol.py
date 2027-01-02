@@ -74,9 +74,10 @@ def server():
 
 
 @pytest.fixture()
-def capture(server):
-    """Redirect server's real stdout to a StringIO and return (server, buf)."""
+def capture(server, monkeypatch):
+    """Redirect the stdio client's stdout to a StringIO and return (server, buf)."""
     buf = io.StringIO()
+    monkeypatch.setattr(server, "_stdio_is_rpc_channel", True)
     server._real_stdout = buf
     return server, buf
 
@@ -87,10 +88,6 @@ def capture(server):
 def test_unknown_method(server):
     resp = server.handle_request({"id": "1", "method": "bogus"})
     assert resp["error"]["code"] == -32601
-
-
-
-
 
 
 @pytest.mark.parametrize("kind", ["legacy", "hard-only", "dynamic-getattr"])

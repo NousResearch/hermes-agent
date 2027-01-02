@@ -72,6 +72,8 @@ docker run -d \
   nousresearch/hermes-agent gateway run
 ```
 
+A container started with no command and without `-i` or `-t` (such as `docker run -d ... nousresearch/hermes-agent`) also runs `gateway run` and stays up, because the interactive chat would quit at once without input. With `-it` you get the chat, and input piped in with `-i` still goes to it.
+
 Port 8642 exposes the gateway's [OpenAI-compatible API server](./features/api-server.md) and health endpoint. It's optional if you only use chat platforms (Telegram, Discord, etc.), but required if you want the dashboard or external tools to reach the gateway.
 
 :::tip[Gateway runs supervised]
@@ -746,13 +748,13 @@ On the PID-1 path, `/init`:
 2. Runs `/etc/cont-init.d/02-reconcile-profiles` (= `hermes_cli.container_boot`): walks `$HERMES_HOME/profiles/<name>/`, recreates the per-agent gateway s6 service slot under `/run/hermes-service/gateway-<profile>/`, and auto-starts only those whose recorded run intent is `running` (see [Per-agent gateway supervision](#per-profile-gateway-supervision)).
 3. Starts the static `main-hermes` and `dashboard` s6-rc services.
 4. Exec's the container's CMD as the main program (`/opt/hermes/docker/main-wrapper.sh`), which routes the arguments the user passed to `docker run`:
-   - no args → `hermes` (the default)
+   - no args → `hermes` (the default); without `-i` or `-t` (such as `-d`) the entrypoint turns this into `hermes gateway run`
    - first arg is an executable on PATH (e.g. `sleep`, `bash`) → exec it directly
    - anything else → `hermes <args>` (subcommand passthrough)
    The container exits when this main program exits, with its exit code.
 
 :::warning[Breaking change vs. pre-s6 images]
-The container ENTRYPOINT is now the `entrypoint-dispatch.sh` dispatcher (which delegates to s6-overlay's `/init` under PID 1), not `/usr/bin/tini`. All five documented `docker run` invocation patterns (no args, `chat -q "…"`, `sleep infinity`, `bash`, `--tui`) behave identically to the tini-based image. If you have a downstream wrapper that depended on tini-specific signal behavior or hard-coded `/usr/bin/tini --` invocation, pin to the previous image tag.
+The container ENTRYPOINT is now the `entrypoint-dispatch.sh` dispatcher (which delegates to s6-overlay's `/init` under PID 1), not `/usr/bin/tini`. All five documented `docker run` invocation patterns (no args, `chat -q "…"`, `sleep infinity`, `bash`, `--tui`) behave identically to the tini-based image, except that no args without `-i` or `-t` (such as `-d`) now runs the gateway instead of a chat that quits. If you have a downstream wrapper that depended on tini-specific signal behavior or hard-coded `/usr/bin/tini --` invocation, pin to the previous image tag.
 :::
 
 :::warning[Privilege model]
@@ -1086,6 +1088,24 @@ docker run -d \
 The first boot with a new `PUID` re-owns the files UID 10000 left in the data directory, once, and records that in `/opt/data/.hermes-uid-remap`; later boots with the same `PUID` skip the walk, so restarts stay fast on large volumes. If you copy files owned by UID 10000 into the directory from the host afterwards (a backup restore, say), delete that file and restart to re-own them.
 
 `docker exec hermes <cmd>` automatically drops to UID 10000 too — see [`docker exec` automatically drops to the `hermes` user](#docker-exec-automatically-drops-to-the-hermes-user) for details and the per-invocation opt-out.
+
+### Starting the container non-root (`--user`, Kubernetes `runAsNonRoot`)
+
+Root is the default start because it lets the boot hook remap the `hermes` user (`PUID`/`PGID`) and fix the owner of the data volume. The container also starts as **UID 10000**, the `hermes` user, and then runs the same boot steps (settings upgrade, dependency refresh, default plugins, skills sync) without root:
+
+```yaml
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10000
+  runAsGroup: 10000
+  fsGroup: 10000
+```
+
+With Docker, run `chown -R 10000:10000 ./data` once (use a folder that holds only Hermes data), then `docker run --user 10000:10000 -v ./data:/opt/data …`.
+
+- The data volume must already be writable by UID 10000; nothing in the container can change its owner. Any other UID is refused at boot.
+- Bot Screen also needs a private runtime directory. The one in the image belongs to root on this start, so set `XDG_RUNTIME_DIR=/opt/data/run`; Hermes creates it.
+- Dropping all capabilities or setting `allowPrivilegeEscalation: false` stops the container before Hermes starts, unless `/run` is also a volume UID 10000 can write.
 
 ### Shared data directory keeps resetting to `0700`
 

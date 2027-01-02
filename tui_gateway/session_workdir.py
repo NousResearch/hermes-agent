@@ -552,11 +552,11 @@ def _workdir_row_model_config(session: dict) -> tuple[str, dict]:
     model_config carries provider/reasoning/service_tier so resume restores effort + fast too."""
     override = raw if isinstance(raw := session.get("model_override"), dict) else {}
     row_model = str(override.get("model") or "").strip() or _session_default_route(session)[0]
-    model_config: dict = {k: str(v) for k in ("model", "provider", "base_url", "api_mode") if (v := override.get(k))}
+    model_config: dict = {k: str(v) for k in ("model", "provider", "base_url", "api_mode", "route_origin") if (v := override.get(k))}
     # A RESOLVED provider "custom" (named ``providers:``/``custom_providers:`` entry) persisted bare here is the origin
     # of "No LLM provider configured" rows (resume routes to OpenRouter with no key). Recover the durable
     # ``custom:<name>`` identity (matches _runtime_model_config).
-    if str(model_config.get("provider") or "").strip().lower() == "custom":
+    if str(model_config.get("provider") or "").strip().lower() == "custom" and model_config.get("route_origin") != "typed":
         try:
             from hermes_cli.runtime_provider import canonical_custom_identity
             healed = canonical_custom_identity(
@@ -808,7 +808,7 @@ def _write_submit_user_row(session: dict, text: Any, display_kind: str | None,
     # writer must not read a different key than the one it checks.
     if not session.get("session_key") or not isinstance(text, str) or not text.strip():
         return None
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.message_metadata import stamp_message_timestamp
     from session_rules.turns import stamp_message_uid
     from persistence.conversation.messages import NewMessage

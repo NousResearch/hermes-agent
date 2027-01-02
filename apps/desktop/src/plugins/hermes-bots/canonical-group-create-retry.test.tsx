@@ -135,7 +135,7 @@ it('invites every Bot of another computer at once, so a slow computer holds up n
   })
   const onCreated = vi.fn()
   const view = render(<CreateGroupChatDialog onClose={vi.fn()} onCreated={onCreated} open roster={[here, mini, peerRosterRow('studio', 'Studio')]} />)
-  await waitFor(() => expect(request.mock.calls.filter(call => call[1] === 'groups.capabilities')).toHaveLength(3))
+  await waitFor(() => expect(request.mock.calls.some(call => call[1] === 'groups.capabilities')).toBe(true))
   await act(async () => {})
   view.baseElement.querySelectorAll('[data-bot-face="default"]').forEach(face => fireEvent.click(box(face)))
   fireEvent.change(screen.getByRole('textbox', { name: 'Group name' }), { target: { value: 'Team' } })

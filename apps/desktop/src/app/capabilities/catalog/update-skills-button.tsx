@@ -5,7 +5,7 @@ import { useI18n } from '@/i18n'
 import { RefreshCw } from '@/lib/icons'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $hubActions, UPDATE_ALL_KEY, updateHubSkills } from '@/store/hub-actions'
+import { $hubActions, $hubChanges, hubChangeRunning, UPDATE_ALL_KEY, updateHubSkills } from '@/store/hub-actions'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -14,6 +14,8 @@ export function UpdateSkillsButton({ profile }: { profile?: ProfileScope }) {
   const h = t.skills.hub
   const portal = usePortalShell()
   const updating = useStoreSelector($hubActions, actions => actions[UPDATE_ALL_KEY]?.running ?? false)
+  // A single update or removal may be working on a skill this would update too.
+  const busy = useStoreSelector($hubChanges, changes => hubChangeRunning(changes, profile))
 
   const run = () => {
     notify({ kind: 'success', title: h.updateStarted, message: h.actionLog })
@@ -26,7 +28,7 @@ export function UpdateSkillsButton({ profile }: { profile?: ProfileScope }) {
       <Tip label={h.updateAll}>
         <Button
           aria-label={h.updateAll}
-          disabled={updating}
+          disabled={busy}
           onClick={run}
           size="icon-sm"
           type="button"
@@ -39,7 +41,7 @@ export function UpdateSkillsButton({ profile }: { profile?: ProfileScope }) {
   }
 
   return (
-    <Button disabled={updating} onClick={run} size="xs" variant="text">
+    <Button disabled={busy} onClick={run} size="xs" variant="text">
       {updating ? h.updating : h.updateAll}
     </Button>
   )

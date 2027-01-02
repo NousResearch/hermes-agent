@@ -105,3 +105,48 @@ def test_custom_endpoint_chat_completions_still_uses_openai_wire():
     assert client is not None
     assert model == "my-model"
     assert not isinstance(client, AnthropicAuxiliaryClient)
+
+
+# ---------------------------------------------------------------------------
+# A fallback entry's client and destination share one api_mode (#180500 follow-up)
+# ---------------------------------------------------------------------------
+
+_FALLBACK_GATEWAY = "http://127.0.0.1:8080"
+_FALLBACK_ENTRY = {"provider": "custom", "model": "claude-sonnet-4", "base_url": _FALLBACK_GATEWAY}
+
+
+@pytest.fixture
+def fallback_gateway_config(monkeypatch):
+    """The main ``model`` block names an Anthropic-Messages gateway at that URL."""
+    model_cfg = {"provider": "custom", "default": "claude-sonnet-4",
+                 "base_url": _FALLBACK_GATEWAY, "api_mode": "anthropic_messages"}
+    monkeypatch.setattr("hermes_cli.runtime_provider._get_model_config", lambda: dict(model_cfg))
+    monkeypatch.setattr("hermes_cli.runtime_provider.load_config", lambda *a, **k: {"model": dict(model_cfg)})
+
+
+def test_fallback_client_and_destination_agree_on_anthropic_messages(fallback_gateway_config):
+    """An OpenAI-wire client would post the planned cache_control sections to /v1/chat/completions."""
+    from agent import auxiliary_client as aux
+
+    fake = MagicMock(name="anthropic_client")
+    with patch("agent.anthropic_adapter.build_anthropic_client", return_value=fake):
+        client, resolved_model = aux._resolve_fallback_entry(dict(_FALLBACK_ENTRY))
+    destination = aux._fallback_destination("title", client, resolved_model, "fallback_chain[0](custom)")
+
+    assert isinstance(client, aux.AnthropicAuxiliaryClient), (
+        f"the gateway must get the Messages client, not {type(client).__name__}")
+    assert destination.api_mode == "anthropic_messages"
+    assert getattr(client, "_hermes_fallback_destination", None) == destination
+
+
+def test_fallback_entry_with_declared_chat_completions_keeps_the_openai_client(fallback_gateway_config):
+    """An entry that names its own wire still gets exactly that client and destination mode."""
+    from agent import auxiliary_client as aux
+
+    with patch("agent.anthropic_adapter.build_anthropic_client") as build:
+        client, resolved_model = aux._resolve_fallback_entry({**_FALLBACK_ENTRY, "api_mode": "chat_completions"})
+    destination = aux._fallback_destination("title", client, resolved_model, "fallback_chain[0](custom)")
+
+    assert build.call_count == 0
+    assert not isinstance(client, aux.AnthropicAuxiliaryClient)
+    assert destination.api_mode == "chat_completions"

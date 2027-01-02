@@ -26,6 +26,18 @@ requires_env:
     prompt: "Teams / Azure AD tenant ID"
     password: false
 optional_env:
+  - name: TEAMS_CLIENT_CERTIFICATE_PATH
+    description: "PEM or PFX certificate file used to download files people send (required for that from March 1, 2027)"
+    prompt: "Certificate file for file downloads (or empty)"
+    password: false
+  - name: TEAMS_CLIENT_CERTIFICATE_PASSWORD
+    description: "Password of the certificate file, when it has one"
+    prompt: "Certificate password (or empty)"
+    password: true
+  - name: TEAMS_MANAGED_IDENTITY_CLIENT_ID
+    description: "Managed identity to download files with, instead of a certificate"
+    prompt: "Managed identity client ID (or empty)"
+    password: false
   - name: TEAMS_PORT
     description: "Webhook listen port (Bot Framework default: 3978)"
     prompt: "Webhook port"

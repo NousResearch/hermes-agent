@@ -3,8 +3,14 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import * as api from '@/api/client'
+import {
+  _resetConnectionSocketsForTests,
+  reportConnectionSocket,
+  retireConnectionSocket
+} from '@/store/connection-sockets'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
+import { setConnection, setGatewayState } from '@/store/session'
 
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
@@ -14,6 +20,9 @@ afterEach(() => {
   vi.restoreAllMocks()
   $fleetRoster.set(null)
   $profiles.set([])
+  _resetConnectionSocketsForTests()
+  setConnection(null)
+  setGatewayState('idle')
 })
 
 it('searches the ambient local backend once, even when the roster spells the same owner `local`', async () => {
@@ -108,18 +117,31 @@ it('reports a failed search instead of presenting it as an empty successful resu
   expect(result.current.pending).toBe(false)
 })
 
-it('keeps ordinary search matches but routes the reserved canonical chat through its dedicated row', async () => {
-  $profiles.set([{ name: 'research', is_default: false }] as typeof $profiles.value)
-  vi.spyOn(api, 'hermesApi').mockResolvedValue({
-    results: [
-      { ...hit, session_id: 'canonical-tip', title: 'Bot Chat' },
-      { ...hit, session_id: 'ordinary', title: 'Bot Chat notes' },
-      { ...hit, session_id: 'untitled', title: null }
-    ]
+it('finds text in each agent\'s own Bot Chat, marked as that agent\'s, and never an archived one (#175123)', async () => {
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  $profiles.set([
+    { name: 'default', is_default: true },
+    { name: 'research', is_default: false }
+  ] as typeof $profiles.value)
+  vi.spyOn(api, 'hermesApi').mockImplementation(async request => {
+    const profile = String(request.path).includes('profile=research') ? 'research' : 'default'
+
+    return {
+      results: [
+        { ...hit, profile, session_id: `bot-${profile}`, title: 'Bot Chat' },
+        { ...hit, archived: true, profile, session_id: `old-bot-${profile}`, title: 'Bot Chat' },
+        { ...hit, profile, session_id: `notes-${profile}`, title: 'Bot Chat notes' }
+      ]
+    }
   })
   const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
   await waitFor(() => expect(result.current.pending).toBe(false))
-  expect(result.current.rows.map(row => row.id)).toEqual(['ordinary', 'untitled'])
+  expect(result.current.rows.map(row => [row.id, row.profile, Boolean(row.bot_chat)])).toEqual([
+    ['bot-default', 'default', true],
+    ['notes-default', 'default', false],
+    ['bot-research', 'research', true],
+    ['notes-research', 'research', false]
+  ])
 })
 
 it('skips unreachable roster agents and queries targetProfile instead of failing search', async () => {
@@ -280,4 +302,99 @@ it('skips cached $profiles when the active owner connection is deferred or unrea
 
   expect(result.current.failed).toBe(false)
   expect(search).not.toHaveBeenCalled()
+})
+
+it('searches a deferred SSH source this window holds an open socket to', async () => {
+  $apiRequestScope.set({ connectionId: 'ssh-box', profile: 'default' })
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'ssh-box',
+    sources: [{ connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    agents: []
+  })
+  reportConnectionSocket({}, 'ssh-box', 'open')
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [] })
+  renderHook(() => useSimplifiedSessionSearch('found'))
+
+  await waitFor(() =>
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-box', profile: 'default' }))
+  )
+})
+
+it('searches the SSH machine this window is connected to, with no pooled socket', async () => {
+  $apiRequestScope.set({ connectionId: 'ssh-box', profile: 'default' })
+  setConnection({ connectionId: 'ssh-box', mode: 'remote' } as never)
+  setGatewayState('open')
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'ssh-box',
+    sources: [{ connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    agents: []
+  })
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [] })
+  renderHook(() => useSimplifiedSessionSearch('found'))
+
+  await waitFor(() =>
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-box', profile: 'default' }))
+  )
+})
+
+it('skips a deferred SSH source whose open socket was torn down', async () => {
+  $apiRequestScope.set({ connectionId: 'ssh-box', profile: 'default' })
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'ssh-box',
+    sources: [{ connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    agents: []
+  })
+  const socket = {}
+  reportConnectionSocket(socket, 'ssh-box', 'open')
+  retireConnectionSocket(socket)
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [] })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.pending).toBe(false))
+
+  expect(search).not.toHaveBeenCalled()
+})
+
+it('searches once per agent when typing pauses, and a slow SSH machine holds back only its own hits', async () => {
+  vi.useFakeTimers()
+  $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'local',
+    sources: [{ connectionId: 'ssh-box', kind: 'ssh', label: 'Box', reachable: true, error: 'connect-on-demand' }],
+    agents: ['default', 'a', 'b', 'c'].map(profile => ({
+      connectionId: 'ssh-box',
+      connectionKind: 'ssh' as const,
+      connectionLabel: 'Box',
+      handle: profile,
+      profile
+    }))
+  })
+  reportConnectionSocket({}, 'ssh-box', 'open')
+  const search = vi
+    .spyOn(api, 'hermesApi')
+    .mockImplementation(request =>
+      request.connectionId === 'ssh-box' ? new Promise(() => {}) : Promise.resolve({ results: [hit] })
+    )
+
+  try {
+    const { rerender, result } = renderHook(({ query }) => useSimplifiedSessionSearch(query), {
+      initialProps: { query: '' }
+    })
+
+    for (let length = 1; length <= 10; length++) {
+      rerender({ query: 'quokkafest'.slice(0, length) })
+      await act(() => vi.advanceTimersByTimeAsync(250))
+    }
+
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+    const paths = search.mock.calls.filter(([request]) => request.connectionId === 'ssh-box').map(([{ path }]) => path)
+    expect(paths).toHaveLength(4)
+    expect(paths.every(path => path.includes('q=quokkafest&'))).toBe(true)
+    expect(result.current).toMatchObject({ pending: true, rows: [{ id: 'same' }] })
+  } finally {
+    vi.useRealTimers()
+  }
 })

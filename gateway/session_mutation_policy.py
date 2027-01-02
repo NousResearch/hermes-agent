@@ -41,9 +41,28 @@ async def prepare_reasoning(authority, live, payload, prepared):
     return _rebind(authority, prepared, old, replace(old, config_json=json.dumps(frozen)))
 
 
+def workspace_terminal(policy, cwd, profile_home):
+    """A group folder names a host directory. An isolated member terminal keeps its own cwd."""
+    from gateway.session_policy import terminal_uses_host_cwd
+    from terminal_backends.terminal_scope import build_profile_terminal_scope
+    terminal = json.loads(policy.terminal_json)
+    if policy.source != 'bot_room' or terminal_uses_host_cwd(terminal):
+        terminal['TERMINAL_CWD'] = cwd
+    elif terminal.get('TERMINAL_CWD') == policy.cwd:
+        # Older moves copied the host path into the sandbox. Restore only its directory,
+        # leaving the rest of the frozen backend (including its credentials) untouched.
+        defaults = build_profile_terminal_scope(profile_home)
+        terminal.pop('TERMINAL_CWD', None)
+        if (defaults.get('TERMINAL_ENV') == terminal.get('TERMINAL_ENV')
+                and not terminal_uses_host_cwd(defaults) and defaults.get('TERMINAL_CWD')):
+            terminal['TERMINAL_CWD'] = defaults['TERMINAL_CWD']
+    return terminal
+
+
 async def prepare_workspace(authority, live, payload, prepared):
-    """Move to project: execution cwd and TERMINAL_CWD move together (restore_policy's invariant)."""
+    """Move the session and any terminal that uses its host workspace."""
     import os
+    from gateway.session_persistence import authority_persistence
     from gateway.session_policy import restore_policy
     from hermes_constants import translate_cwd_for_wsl_backend
     from tui_gateway import git_probe
@@ -54,10 +73,9 @@ async def prepare_workspace(authority, live, payload, prepared):
         cwd = os.path.abspath(os.path.expanduser(translate_cwd_for_wsl_backend(payload['cwd'])))
         if not os.path.isdir(cwd):
             raise AuthorityRefusal('invalid_params')
-        return cwd, git_probe.branch(cwd), git_probe.common_repo_root(cwd)
-    cwd, branch, root = await asyncio.to_thread(probe)
-    terminal = json.loads(old.terminal_json)
-    terminal['TERMINAL_CWD'] = cwd
+        terminal = workspace_terminal(old, cwd, authority_persistence(authority).scope.profile_dir)
+        return cwd, git_probe.branch(cwd), git_probe.common_repo_root(cwd), terminal
+    cwd, branch, root, terminal = await asyncio.to_thread(probe)
     policy = replace(old, cwd=cwd, terminal_json=json.dumps(terminal))
     return _rebind(authority, prepared, old, policy, git={'branch': branch, 'root': root})
 

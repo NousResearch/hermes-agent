@@ -31,6 +31,20 @@ inputs:
     description: Comma- or newline-separated repositories to scope within the installation owner.
     required: false
     default: ''
+  # With none of these set the token has every permission of the App installation. Setting
+  # one limits the token to the ones that are set. GitHub refuses a permission the App lacks.
+  permission-actions:
+    description: Actions permission of the App token (read or write).
+    required: false
+    default: ''
+  permission-contents:
+    description: Contents permission of the App token (read or write).
+    required: false
+    default: ''
+  permission-issues:
+    description: Issues permission of the App token (read or write).
+    required: false
+    default: ''
 
 outputs:
   token:
@@ -61,6 +75,9 @@ runs:
         private-key: ${{ inputs.private-key }}
         owner: ${{ inputs.owner }}
         repositories: ${{ inputs.repositories }}
+        permission-actions: ${{ inputs.permission-actions }}
+        permission-contents: ${{ inputs.permission-contents }}
+        permission-issues: ${{ inputs.permission-issues }}
 
     - name: Fall back to GITHUB_TOKEN
       id: fallback

@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useRef, useState } from 'react'
 import { useContributions } from '@/contrib/react/use-contributions'
 
 import { COMPOSER_AREAS } from '../contrib'
-import { composerPlainText } from '../rich-editor'
+import { composerPlainText, isEditorEmpty } from '../rich-editor'
 
 /** A grown row only collapses when the text is comfortably narrower than the 1-row track: without
  *  this margin a draft sitting exactly at the track's edge flips 1-row ⇄ 2-row every frame. */
@@ -48,7 +48,45 @@ function hasLineBreak(editor: HTMLElement, text: string): boolean {
     return true
   }
 
-  return editor.querySelector('br') !== null && composerPlainText(editor).replace(/\n$/, '').includes('\n')
+  const br = editor.querySelector('br')
+
+  if (!br) {
+    return false
+  }
+
+  // Text or another break right after the first one settles it. That is nearly every multi-line
+  // draft, and serializing a long one to learn the same cost milliseconds on every key.
+  const next = br.nextSibling
+
+  if (next?.nodeName === 'BR' || (next?.nodeType === Node.TEXT_NODE && next.textContent)) {
+    return true
+  }
+
+  return composerPlainText(editor).replace(/\n$/, '').includes('\n')
+}
+
+let measureContext: null | OffscreenCanvasRenderingContext2D = null
+
+/** Whether a canvas, set in the editor's font, already measures `text` wider than `width`. It never
+ *  touches the page, where the exact probe below costs a style and layout pass of its own. False
+ *  also means "cannot tell": the caller then asks the probe. */
+function surelyWiderThan(editor: HTMLElement, text: string, width: number): boolean {
+  if (typeof OffscreenCanvas === 'undefined') {
+    return false
+  }
+
+  measureContext ??= new OffscreenCanvas(1, 1).getContext('2d')
+
+  const { font, letterSpacing } = getComputedStyle(editor)
+
+  if (!measureContext || !font) {
+    return false
+  }
+
+  measureContext.font = font
+  measureContext.letterSpacing = letterSpacing === 'normal' ? '0px' : letterSpacing
+
+  return measureContext.measureText(text).width > width
 }
 
 /** The editor's single-line width for a string, measured with its own type styles. */
@@ -145,7 +183,7 @@ export function usePortalComposerGrown(
     }
 
     const measureGrown = (text: string, fromResize: boolean) => {
-      if (!text.trim()) {
+      if (isEditorEmpty(editor)) {
         applyGrown(false)
 
         return
@@ -177,12 +215,12 @@ export function usePortalComposerGrown(
 
       lastText = text
 
-      const measured = unwrappedWidth(editor, text)
-
-      if (measured <= latched - COLLAPSE_HYSTERESIS_PX) {
-        applyGrown(false)
-      } else {
+      // Wider than the whole track by the canvas leaves the full hysteresis as margin for the two
+      // measurers to disagree in. Every collapse is still decided by the exact probe.
+      if (surelyWiderThan(editor, text, latched) || unwrappedWidth(editor, text) > latched - COLLAPSE_HYSTERESIS_PX) {
         tooWidePrefixRef.current = text
+      } else {
+        applyGrown(false)
       }
     }
 
@@ -214,7 +252,7 @@ export function usePortalComposerGrown(
         tooWidePrefixRef.current = null
       }
 
-      if (!text.trim()) {
+      if (isEditorEmpty(editor)) {
         return
       }
 

@@ -18,6 +18,15 @@ export const dePluginUpdate: PluginUpdateTranslations = {
       `${name} kann diesen Ordner nicht verwenden: Er enthält Hermes-Einstellungen, Schlüssel oder Plugin-Daten. Wählen Sie einen Ordner, der sie nicht enthält.`,
     loadFailed: (name: string) => `Die für ${name} freigegebenen Ordner konnten nicht geladen werden.`
   },
+  leftoverAccess: {
+    title: 'Gespeicherter Zugriff ist noch vorhanden',
+    message: (name: string, ids: string) =>
+      `${name} wurde entfernt, aber für ${ids} ist noch Zugriff auf Ordner oder Seiten gespeichert. Kein installiertes Plugin nutzt ihn, soweit bekannt.`,
+    uncertain: 'Er könnte zu einem anderen Plugin gehören.',
+    clear: 'Zugriff löschen',
+    cleared: 'Gespeicherter Zugriff gelöscht.',
+    clearFailed: 'Der gespeicherte Zugriff konnte nicht gelöscht werden'
+  },
   updateToPin: sha => `Auf ${sha} aktualisieren`,
   updateFailed: name => `${name} konnte nicht aktualisiert werden`,
   updateDesktopHalfFailed: (name, reason) =>

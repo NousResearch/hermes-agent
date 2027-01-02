@@ -34,7 +34,7 @@ import {
 import { type Translations, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { AlertTriangle, ExternalLink, RefreshCw, Save } from '@/lib/icons'
-import { platformStatusTone } from '@/lib/platform-status'
+import { platformInUse, platformLoadFailed, platformStatusTone } from '@/lib/platform-status'
 import { messagingSessionSource, registerMessagingPlatformSources } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
@@ -42,7 +42,8 @@ import { confirmInScope } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $changeEventsAvailable, $pairingChangeTick, $platformsChangeTick } from '@/store/live-sync'
 import { notify, notifyError } from '@/store/notifications'
-import { $settingsRequestProfile } from '@/store/settings-scope'
+import { normalizeProfileKey } from '@/store/profile'
+import { $settingsRequestProfile, setSettingsScope } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 import {
   resolveSidebarMessagingScopeKey,
@@ -56,7 +57,13 @@ import { DetailColumn, ListColumn, MasterDetail } from '../master-detail'
 import { usePageFrameCopy } from '../overlays/page-frame-copy'
 import { PageSearchShell, PageStickyControls } from '../page-search-shell'
 import { ListRow } from '../settings/primitives'
-import { SettingsProfileScope, useScopeConfirmDetails, useSettingsOwner } from '../settings/profile-scope'
+import {
+  type SettingsOwner,
+  SettingsOwnerContext,
+  SettingsProfileScope,
+  useScopeConfirmDetails,
+  useSettingsOwner
+} from '../settings/profile-scope'
 import { SettingsAddRow, SettingsCard, SettingsGroup } from '../settings/settings-card'
 import { useSettingsPagesCopy } from '../settings/settings-pages-copy'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
@@ -70,7 +77,7 @@ import {
   visibleCatalogRows
 } from './catalog-platforms'
 import { appliedLive, hasChanges, needsCredentials, optimisticToggleState, platformChanges, restartReason } from './live-apply'
-import { fieldCopy, introCopy, pairingKey, pairingLabel } from './platform-copy'
+import { fieldCopy, introCopy, pairingKey, pairingLabel, platformError } from './platform-copy'
 import { PlatformAvatar } from './platform-icon'
 import { MessagingPortal } from './portal-view'
 import { RelayLinkSetup } from './relay-link'
@@ -170,8 +177,8 @@ function AgentMessaging({
   const pages = useSettingsPagesCopy()
   const [routeSearch] = useSearchParams()
   const [dialogOpen, setDialogOpen] = useState(routeSearch.has('platform'))
-  const channels = platforms?.filter(platform => platform.configured) ?? []
-  const available = platforms?.filter(platform => !platform.configured) ?? []
+  const channels = platforms?.filter(platformInUse) ?? []
+  const available = platforms?.filter(platform => !platformInUse(platform)) ?? []
 
   const edit = (id: string) => {
     onSelectPlatform(id)
@@ -272,17 +279,76 @@ function AgentChannelRow({ platform, pending, onEdit }: AgentChannelRowProps) {
   )
 }
 
-export function MessagingView({ embedded = false, setStatusbarItemGroup: _setStatusbarItemGroup, ...props }: MessagingViewProps) {
+function useMessagingUrlScope(pinnedOwner: SettingsOwner | undefined) {
+  const [searchParams] = useSearchParams()
+  const activeConnectionId = useStore($activeConnectionId) ?? 'local'
+  const rawProfile = pinnedOwner ? null : searchParams.get('agentProfile')?.trim() || null
+  const rawConnection = pinnedOwner ? null : searchParams.get('connection')?.trim() || null
+  const crossBackendOwner = useMemo<SettingsOwner | undefined>(
+    () =>
+      rawProfile && rawConnection && rawConnection !== activeConnectionId
+        ? { connectionId: rawConnection, profile: rawProfile }
+        : undefined,
+    [activeConnectionId, rawConnection, rawProfile]
+  )
+  const localProfile = rawProfile && !crossBackendOwner ? normalizeProfileKey(rawProfile) : null
+
+  return { crossBackendOwner, localProfile }
+}
+
+export function MessagingView(props: MessagingViewProps) {
+  const pinnedOwner = useSettingsOwner()
+  const { crossBackendOwner, localProfile } = useMessagingUrlScope(pinnedOwner)
+
+  if (crossBackendOwner) {
+    return (
+      <SettingsOwnerContext.Provider value={crossBackendOwner}>
+        <MessagingViewBody {...props} urlProfile={null} />
+      </SettingsOwnerContext.Provider>
+    )
+  }
+
+  return <MessagingViewBody {...props} urlProfile={localProfile} />
+}
+
+function useSyncedMessagingScope(pinnedOwner: SettingsOwner | undefined, urlProfile: null | string) {
+  const requestedProfile = useStore($settingsRequestProfile)
+  const [prevUrlProfile, setPrevUrlProfile] = useState(urlProfile)
+  const [pendingUrlProfile, setPendingUrlProfile] = useState(urlProfile)
+
+  if (prevUrlProfile !== urlProfile) {
+    setPrevUrlProfile(urlProfile)
+    setPendingUrlProfile(urlProfile)
+  }
+
+  useEffect(() => {
+    if (pendingUrlProfile === null) {
+      return
+    }
+
+    setSettingsScope(pendingUrlProfile)
+    setPendingUrlProfile(null)
+  }, [pendingUrlProfile])
+
+  const effectivePendingProfile =
+    pendingUrlProfile === null ? undefined : pendingUrlProfile === 'custom' ? undefined : pendingUrlProfile
+
+  return pinnedOwner ?? (pendingUrlProfile !== null ? effectivePendingProfile : requestedProfile)
+}
+
+function MessagingViewBody({
+  embedded = false,
+  setStatusbarItemGroup: _setStatusbarItemGroup,
+  urlProfile,
+  ...props
+}: MessagingViewProps & { urlProfile: null | string }) {
   const { t } = useI18n()
   const frame = usePageFrameCopy()
   const m = t.messaging
-  // Shared settings "Applies to" scope, request-shaped (undefined → follow
-  // the active profile; the API helpers treat null as "target primary").
-  const requestedProfile = useStore($settingsRequestProfile)
   const pinnedOwner = useSettingsOwner()
   const portal = usePortalShell()
   const agentLayout = portal && Boolean(pinnedOwner) && !embedded
-  const scopeProfile = pinnedOwner ?? requestedProfile
+  const scopeProfile = useSyncedMessagingScope(pinnedOwner, urlProfile)
   // A save lands in the scoped profile, so its restart (and the watch after it) targets that profile's
   // gateway too: an agent page's pinned machine + profile owner, else the "Applies to" profile.
   const restartScope = scopeProfile
@@ -1230,6 +1296,7 @@ function PlatformDetail({
 }) {
   const { t } = useI18n()
   const m = t.messaging
+  const errorText = platformError(platform, m)
   const connectionId = useStore($activeConnectionId)
   const viaRelay = Boolean(platform.relay_exclusive)
 
@@ -1246,10 +1313,10 @@ function PlatformDetail({
               <StatePill tone={platformStatusTone(platform)}>{stateLabel(platform.state, m)}</StatePill>
             )}
             {/* Resting states earn no pill — only actionable ones. */}
-            {!platform.configured && !viaRelay && <SetupPill active={false}>{m.needsSetup}</SetupPill>}
+            {!platformInUse(platform) && !viaRelay && <SetupPill active={false}>{m.needsSetup}</SetupPill>}
             {/* The state pill already reads "gateway stopped" when that is the
                 platform's whole story; only add the hint when it is not. */}
-            {!platform.gateway_running && platform.state !== 'gateway_stopped' && (
+            {!platform.gateway_running && platform.state !== 'gateway_stopped' && !platformLoadFailed(platform) && (
               <SetupPill active={false}>{m.gatewayStopped}</SetupPill>
             )}
           </div>
@@ -1260,7 +1327,7 @@ function PlatformDetail({
         </div>
       </header>
 
-      {platform.error_message && <ErrorBanner>{platform.error_message}</ErrorBanner>}
+      {errorText && <ErrorBanner>{errorText}</ErrorBanner>}
 
       {/* Pending pairing requests. Rendered only when someone is actually
           waiting — an empty-state card here would be permanent chrome on a

@@ -1,4 +1,4 @@
-import { JsonRpcGatewayError, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
+import { JsonRpcGatewayError, LIVENESS_PROBE_TIMEOUT_MS, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred } from '../../../test/deferred'
@@ -84,6 +84,68 @@ describe('createWakeRecovery', () => {
     expect(onReprobeForceClose).toHaveBeenCalledTimes(1)
   })
 
+  it('gives an idle socket one re-probe after a passive wake, then closes it if still silent', async () => {
+    const probes: Array<ReturnType<typeof deferred<unknown>>> = []
+    const onReprobeForceClose = vi.fn()
+
+    const recovery = createWakeRecovery({
+      canProbe: () => true,
+      canReconnect: () => false,
+      getWorkingSessionCount: () => 0,
+      onReprobeForceClose,
+      probe: () => {
+        const next = deferred<unknown>()
+        probes.push(next)
+
+        return next.promise
+      }
+    })
+
+    const wakeUnanswered = async () => {
+      const focus = recovery.probeLiveness('focus')
+      const visibility = recovery.probeLiveness('visibility')
+      probes.at(-1)!.reject(new Error('gateway busy'))
+      expect((await focus).status).toBe('deferred')
+      expect((await visibility).status).toBe('deferred')
+      await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS)
+    }
+
+    // Busy: the re-probe is answered, and the next wake starts a clean streak.
+    await wakeUnanswered()
+    expect(probes).toHaveLength(2)
+    probes[1].resolve({})
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onReprobeForceClose).not.toHaveBeenCalled()
+
+    // Dead: silent through the re-probe too.
+    await wakeUnanswered()
+    expect(probes).toHaveLength(4)
+    probes[3].reject(new Error('still silent'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onReprobeForceClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('upgrades a shared passive probe when a strong wake signal joins it', async () => {
+    const probe = deferred<unknown>()
+
+    const recovery = createWakeRecovery({
+      canProbe: () => true,
+      canReconnect: () => false,
+      getWorkingSessionCount: () => 0,
+      onReprobeForceClose: vi.fn(),
+      probe: () => probe.promise
+    })
+
+    const focus = recovery.probeLiveness('focus')
+    const online = recovery.probeLiveness('online')
+    probe.reject(new Error('transport dead'))
+    const [focusOutcome, onlineOutcome] = await Promise.all([focus, online])
+
+    expect(focusOutcome.status).toBe('dead')
+    expect(onlineOutcome.status).toBe('dead')
+    expect(recovery.consumeForceClose(focusOutcome.token)).toBe(true)
+  })
+
   it('treats -32601 as alive and resets the failure streak after recovery', async () => {
     const probes: Array<ReturnType<typeof deferred<unknown>>> = []
     const onReprobeForceClose = vi.fn()
@@ -157,6 +219,28 @@ describe('createWakeRecovery', () => {
     expect(oNew.status).toBe('stale')
     expect(oCoalesced.status).toBe('stale')
     expect(recovery.isRouteCurrent(oNew.token)).toBe(false)
+  })
+
+  it('lets a waiting reconnect go on past a stuck gateway, and still closes on a later dead verdict', async () => {
+    const probe = deferred<unknown>()
+    const onReprobeForceClose = vi.fn()
+
+    const recovery = createWakeRecovery({
+      canProbe: () => true,
+      canReconnect: () => false,
+      getWorkingSessionCount: () => 0,
+      onReprobeForceClose,
+      probe: () => probe.promise
+    })
+
+    const waiting = recovery.probeLiveness()
+    await vi.advanceTimersByTimeAsync(LIVENESS_PROBE_TIMEOUT_MS * 2)
+    expect((await waiting).status).toBe('deferred')
+    expect(onReprobeForceClose).not.toHaveBeenCalled()
+
+    probe.reject(new Error('dead'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onReprobeForceClose).toHaveBeenCalledOnce()
   })
 
   it('consumes a dead verdict force-close at most once across coalesced callers', async () => {

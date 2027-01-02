@@ -110,7 +110,7 @@ def test_rewound_turn_not_in_recall(db, persistence, mode):
 
 
 def test_recall_keeps_original_ids_across_carried_tail(db, persistence):
-    from agent.context_compressor import _rewritten
+    from agent.compaction.context_compressor import _rewritten
     from persistence.conversation.messages import ConversationRequest
 
     sid = "carry"
@@ -492,7 +492,7 @@ class TestCompactionRecoveryPointersRecover:
         return any(hit["session_id"] == sid and marker in json.dumps(hit) for hit in result.get("results", []))
 
     def test_the_summary_footer_call_recovers_compacted_turns_and_tool_output(self, db, persistence):
-        from agent.context_compressor import _build_recovery_footer
+        from agent.compaction.context_compressor import _build_recovery_footer
 
         sid = self._compacted_session(db)
         footer = _build_recovery_footer(sid, region_len=10)
@@ -506,7 +506,7 @@ class TestCompactionRecoveryPointersRecover:
 
     def test_the_summary_footer_promises_reasoning_only_if_its_call_returns_it(self, db, persistence):
         """Stored reasoning is not part of search results, so the footer must not send the model looking for it."""
-        from agent.context_compressor import _build_recovery_footer
+        from agent.compaction.context_compressor import _build_recovery_footer
 
         sid = "s_thinking"
         seed_session(db, sid, "cli")
@@ -530,8 +530,8 @@ class TestCompactionRecoveryPointersRecover:
     def test_the_demoted_tool_stub_call_recovers_the_tool_output(self, db, persistence):
         """Lean demotion stubs a CARRIED-TAIL tool result: the live copy is the stub (same message_uid) and the
         only full text is the superseded original (active=0, compacted=0), not a compacted=1 row."""
-        from agent.context_compressor import _rewritten
-        from agent.compaction.context_compressor_tail import _lean_recovery_stub
+        from agent.compaction.context_compressor import _rewritten
+        from agent.compaction.attempt import _lean_recovery_stub
         from persistence.conversation.messages import ConversationRequest
 
         sid = "s_tail"
@@ -572,7 +572,7 @@ class TestCompactionRecoveryPointersRecover:
         assert "deploy log" in result["results"][0]["snippet"] and "later" not in result["results"][0]["snippet"], result
 
     def test_the_footer_call_recovers_an_archived_image_turn_caption(self, db, persistence):
-        from agent.context_compressor import _build_recovery_footer
+        from agent.compaction.context_compressor import _build_recovery_footer
 
         sid = "s_image"
         seed_session(db, sid, "cli")

@@ -12,6 +12,7 @@ from agent.auxiliary_call_outcome import is_cancellation
 from agent.error_classifier import (
     POLICY_REFUSAL_REASONS, TRANSIENT_REASONS, ClassifiedError, FailoverReason, classify_api_error,
 )
+from utils import base_url_host_matches
 
 _R = FailoverReason
 AUTH_ERROR, PAYMENT_ERROR, MODEL_INCOMPATIBLE = "auth error", "payment error", "model incompatible with route"
@@ -66,8 +67,20 @@ def auth_refresh(verdict: ClassifiedError) -> bool:
     return verdict.reason is _R.auth and verdict.should_rotate_credential
 
 
+def model_refusal(verdict: ClassifiedError) -> dict[str, Any]:
+    """What a verdict that refuses one model, not the key, tells the credential pool (its reset wins over the text's)."""
+    return verdict.error_context if verdict.error_context.get("model_credits") else {}
+
+
 def same_key_retry(verdict: ClassifiedError) -> bool:
     return verdict.reason is _R.rate_limit and verdict.retryable and not verdict.error_context.get("quota_exhausted")
+
+
+def is_nvidia_reasoning_rejection(message: str, base_url: str) -> bool:
+    """NVIDIA's hosted API answers any request carrying a reasoning field with a 422 worded like a content
+    refusal (#176318). Only that host: the same sentence from another provider is a real refusal."""
+    return ("input rejected by content safety screening" in message.lower()
+            and base_url_host_matches(base_url, "integrate.api.nvidia.com"))
 
 
 def resend_cannot_help(verdict: ClassifiedError) -> bool:

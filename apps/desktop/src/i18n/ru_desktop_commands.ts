@@ -44,5 +44,13 @@ export const ruDesktopCommands = {
     '/import устанавливает профиль на хост шлюза, а это не этот компьютер. Выполните `hermes profile import <archive>` на том хосте.',
   timestampsUsage: 'использование: /timestamps [on|off|status]',
   timestampsOn: 'Метки времени: вкл. (только это окно; чтобы сохранить, задайте display.timestamps в config.yaml)',
-  timestampsOff: 'Метки времени: выкл. (только это окно; чтобы сохранить, задайте display.timestamps в config.yaml)'
+  timestampsOff: 'Метки времени: выкл. (только это окно; чтобы сохранить, задайте display.timestamps в config.yaml)',
+  voiceChat: (button: string, shortcuts: string) =>
+    `Чтобы начать голосовой чат, нажмите «${button}» в конце пустого поля сообщения или используйте голосовое сочетание клавиш из раздела «Настройки» → «${shortcuts}».`,
+  restartNotTyped:
+    '/restart работает, только если вы сами ввели его как всё сообщение и без файлов. Ничего не перезапущено.',
+  restartOtherMachine: (machine: string) =>
+    `Этот чат работает на ${machine}, а это окно подключено к другому месту. Ничего не перезапущено. Сначала переключитесь на ${machine}, затем отправьте это ещё раз.`,
+  restartUnknownMachine: (entry: string) =>
+    `Hermes не может определить, где работает этот чат, поэтому ничего не перезапущено. Переключитесь туда, где он работает, и выберите там в меню «${entry}».`
 }

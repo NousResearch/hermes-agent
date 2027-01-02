@@ -128,11 +128,13 @@ def defer(args: dict[str, Any], job: dict[str, Any]) -> bool:
     if turn is None:
         return False
     from cron.routine_offer import offering  # health: allow PLC0415 -- cron.jobs loads at first use
-    from tools.cronjob_consent import outward_reasons, turn_user_request  # health: allow PLC0415 -- consent imports this module
+    from tools.cronjob_consent import _in_english, outward_reasons, turn_user_request  # health: allow PLC0415 -- consent imports this module
     # Read now: the card can be shown turns later, when the agent holds a newer message.
     shown = {**job, REQUEST: turn_user_request()}
     if key := offering():
-        shown.update({OFFER: key, REACH: outward_reasons(job)})
+        shown.update({OFFER: key, REACH_SHOWN: outward_reasons(job)})
+        with _in_english():
+            shown[REACH] = outward_reasons(job)
     turn.proposals.append(_Proposal(dict(args), shown))
     return True
 
@@ -176,7 +178,8 @@ SCRIPTS_SEEN = "_scripts_seen"
 REQUEST = "_request"  # what the person had typed when the job was proposed
 OFFER = "_offer"  # the dedup key of a job offered after a finished task (cron/routine_offer.py)
 SURFACE = "_surface"  # where that offer was made, for its count in the shared metrics
-REACH = "_reach"  # what that job can do beyond messaging the user, as its card says it
+REACH = "_reach"  # what that job can do beyond messaging the user, in English whatever the card's language: the save compares it
+REACH_SHOWN = "_reach_shown"  # the same as its card says it
 
 
 def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
@@ -187,7 +190,7 @@ def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
     for job in jobs:  # the code each row shows, by content, for the save to check against
         job[SCRIPTS_SEEN] = consent.scripts_seen(job)
     if len(jobs) == 1:
-        why = consent.why_offered(jobs[0][REACH]) if jobs[0].get(OFFER) else consent._why(request)
+        why = consent.why_offered(jobs[0][REACH_SHOWN]) if jobs[0].get(OFFER) else consent._why(request)
         description = f"{consent._say('schedule', job=consent._summary(jobs[0]))}\n{why}"
     else:
         description = "\n".join([consent._say("schedule_batch", count=len(jobs)),

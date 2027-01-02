@@ -81,7 +81,7 @@ schedule_card:
   script: "betik {path}"
   script_more: "... (dosya devam ediyor; izin vermeden önce oku)"
   runs: "çalıştırır: {script}"
-  skills: "beceriler: {skills}"
+  skills: "skill'ler: {skills}"
   after_script: "önce şunu çalıştırır: {script}"
   checks_script: "her çalıştırmada önce şunu denetler: {script}"
   checks_url: "her çalıştırmada önce şu URL'yi denetler: {url}"

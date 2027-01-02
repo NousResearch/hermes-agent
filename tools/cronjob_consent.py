@@ -603,8 +603,11 @@ class NewJobConsent:
             if _skip_reason(CREATE_KEY) or not turn_proposals.defer(self.args, job):
                 raise _declined("Nobody could answer the card; nothing was saved.")
             raise ScheduleDeferred(turn_proposals.proposed_result(job))
-        if shown is not None and shown.get(turn_proposals.OFFER) and outward == shown.get(turn_proposals.REACH):
-            return None  # its card already said what it can reach
+        if shown is not None and shown.get(turn_proposals.OFFER):
+            with _in_english():
+                same_reach = outward_reasons(job) == shown.get(turn_proposals.REACH)
+            if same_reach:
+                return None  # its card already said what it can reach
         request = turn_user_request() if shown is None else shown.get(turn_proposals.REQUEST)
         if outward:
             self.tier = "outward"

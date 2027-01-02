@@ -442,6 +442,23 @@ def test_a_finished_task_worth_repeating_is_offered_once_and_saved_only_when_all
     assert len(shown) == 1
 
 
+def test_an_offer_allowed_after_a_language_switch_is_not_asked_again(chat, monkeypatch, tmp_path):
+    """What the job can do is compared at the save, not how the card worded it."""
+    from tools import terminal_tool
+    agent, _cards, jobs = chat
+    shown = []
+    monkeypatch.setenv("HERMES_LANGUAGE", "zh")
+
+    def allow(command, description, **_):
+        shown.append(description)
+        monkeypatch.setenv("HERMES_LANGUAGE", "de")
+        return "once"
+    terminal_tool.set_approval_callback(allow)
+    _finished_task(agent, monkeypatch, tmp_path, _REPEAT)
+    assert len(shown) == 1 and "注意：它可以使用 file" in shown[0]
+    assert [job["name"] for job in jobs.load_jobs()] == ["Inbox digest"]
+
+
 @pytest.mark.parametrize("target, value, answer, asked", [
     (None, None, "NONE", 1),  # one-off work: the model says so
     ("tools.cronjob_consent.suggestion_policy", lambda: "off", _REPEAT, 0),

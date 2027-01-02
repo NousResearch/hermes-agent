@@ -103,7 +103,7 @@ schedule_card:
   nowhere: "nirgendwohin (nur im Verlauf des Jobs gespeichert)"
   no_destination: "nirgendwohin (für {target} ist kein Ziel eingerichtet; nur im Verlauf des Jobs gespeichert)"
   this_chat: "dieser Chat"
-  home_channel: "Hauptkanal von {platform}"
+  home_channel: "Home-Kanal von {platform}"
   can_use_all: "er kann alle Toolsets nutzen, die Cron-Jobs erhalten"
   can_use: "er kann {names} nutzen"
   can_use_mcp_named: "er kann den MCP-Server {names} nutzen"

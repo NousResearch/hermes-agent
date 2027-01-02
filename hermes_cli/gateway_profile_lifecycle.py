@@ -177,7 +177,7 @@ def restart_all_verb_scope(owner):
 def _replace_listener(args) -> None:
     from hermes_cli.update_listener_switch import replace_isolated_listener
 
-    if any(getattr(args, flag, False) for flag in ("system", "all", "force", "interrupt", "detach", "platform")):
+    if any(getattr(args, flag, False) for flag in ("system", "user", "all", "force", "interrupt", "detach", "platform")):
         raise SystemExit("--listener-only cannot be combined with service restart options")
     expected_pid = owned_gateway_pid()
     if not expected_pid:

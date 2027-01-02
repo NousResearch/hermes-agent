@@ -31,9 +31,10 @@ import re
 import urllib.parse
 from typing import Any, Optional
 
+from hermes_cli.config_env_refs import template_env_name
+
 _ENV_REF_ONLY_RE = re.compile(r"^\$\{[^}]+\}$")
 _PLAIN_AUX_TASK_RE = re.compile(r"[a-z0-9_]+")
-
 
 def _env_slug(text: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "_", str(text or "").upper()).strip("_")
@@ -116,11 +117,14 @@ def _credential_blocks(cfg: dict) -> list[dict]:
 
 
 def env_reference_owners(cfg: dict, env_name: str) -> list[dict]:
-    """The blocks of a RAW (unexpanded) config that read ``env_name``: ``api_key: ${NAME}`` or
-    ``key_env`` / ``api_key_env: NAME``."""
-    ref = f"${{{env_name}}}"
-    return [b for b in _credential_blocks(cfg)
-            if str(b.get("api_key") or "").strip() == ref or env_name in (b.get("key_env"), b.get("api_key_env"))]
+    """The blocks of a RAW (unexpanded) config that read ``env_name``: ``api_key: ${NAME}`` (also
+    ``${env:NAME}`` / ``${NAME:-default}``) or ``key_env`` / ``api_key_env: NAME``."""
+
+    def reads(block: dict) -> bool:
+        key = str(block.get("api_key") or "")
+        return (is_env_reference(key) and template_env_name(key) == env_name
+                or env_name in (block.get("key_env"), block.get("api_key_env")))
+    return [b for b in _credential_blocks(cfg) if reads(b)]
 
 
 def env_still_referenced(cfg: dict, env_name: str) -> bool:

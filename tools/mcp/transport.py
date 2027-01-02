@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 from typing import List, Tuple
-from hermes_cli.config_env_refs import env_ref_scan_text
+from hermes_cli.config_env_refs import env_ref_scan_text, split_env_ref_default
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
 from tools.mcp.credential_values import publish_server_credentials
 from tools.mcp.models import _env_ref_name, _prepend_path
@@ -1335,7 +1335,8 @@ def _packaged_npx_entry(command: str, args: list) -> Optional[tuple]:
 def _interpolate_env_vars(value):
     """Recursively resolve ``${VAR}`` / Cursor ``${env:VAR}`` placeholders and context vars. Env
     refs resolve from the active profile's secret scope when multiplexing (the routed profile's
-    value, not another profile's in ``os.environ``). Unset (or empty) vars keep the literal placeholder;
+    value, not another profile's in ``os.environ``). Unset (or empty) vars take their ``${VAR:-default}``,
+    else keep the literal placeholder;
     a templated string comes back as a ``_RenderedStr`` recording how it resolved."""
     from agent.secret_scope import get_secret as _get_secret
     if isinstance(value, str):
@@ -1349,9 +1350,13 @@ def _interpolate_env_vars(value):
             if resolver is not None:
                 return resolver()
             resolved = _get_secret(_env_ref_name(m.group(1)), None)
-            if not resolved:
+            if resolved:
+                return resolved
+            default = split_env_ref_default(m.group(1).strip())[1]
+            if default is None:
                 missed.append(m.group(0))
-            return resolved or m.group(0)
+                return m.group(0)
+            return default
         head = env_ref_scan_text(template)  # nothing past the last ``}`` can match; rescanning it per ``${`` is quadratic
         if not head or not _ENV_VAR_PATTERN.search(head):
             return value

@@ -237,14 +237,15 @@ def test_config_set_refuses_a_provider_key_another_endpoint_reads(home, monkeypa
     assert load_config()["model"]["api_key"] == "KEY-A"
 
 
-def test_store_refuses_to_overwrite_a_variable_another_endpoint_reads(home):
+@pytest.mark.parametrize("reader", ["key_env: SHARED_KEY", 'api_key: "${SHARED_KEY:-none}"', 'api_key: "${env:SHARED_KEY}"'])
+def test_store_refuses_to_overwrite_a_variable_another_endpoint_reads(home, reader):
     """Defence in depth: a key for endpoint B is never written over a variable an endpoint-A row
-    already reads with a different value."""
+    already reads with a different value, however the row spells the reference."""
     from hermes_cli.config_secret_refs import store_secret
 
     (home / ".env").write_text("SHARED_KEY=key-a\n", encoding="utf-8")
     (home / "config.yaml").write_text(
-        "custom_providers:\n- name: A\n  base_url: https://a.example/v1\n  key_env: SHARED_KEY\n",
+        f"custom_providers:\n- name: A\n  base_url: https://a.example/v1\n  {reader}\n",
         encoding="utf-8")
     with pytest.raises(ValueError):
         store_secret("SHARED_KEY", "key-b", "https://b.example/v1")

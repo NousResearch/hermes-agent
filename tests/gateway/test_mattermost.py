@@ -403,6 +403,91 @@ class TestMattermostMentionBehavior:
             assert self.adapter.handle_message.called
 
 
+class TestMattermostThreadFollowUps:
+    """reply_mode=thread: a thread an authorized sender opened with a mention needs no further mention."""
+
+    def setup_method(self):
+        self.adapter = self._start("thread")
+
+    def _start(self, reply_mode, *, authorized=True):
+        adapter = _make_adapter()
+        adapter._bot_user_id, adapter._bot_username = "bot_user_id", "hermes-bot"
+        adapter._reply_mode = reply_mode
+        adapter.handle_message = AsyncMock()
+        adapter.set_authorization_check(lambda *args, **kwargs: authorized)
+        return adapter
+
+    async def _post(self, message, post_id, root_id="", *, adapter=None, **post):
+        """Deliver one channel post; return the dispatched event, or None when it was dropped."""
+        adapter = adapter or self.adapter
+        adapter.handle_message.reset_mock()
+        await adapter._handle_ws_event({"event": "posted", "data": {
+            "post": json.dumps({"id": post_id, "root_id": root_id, "user_id": "user_123",
+                                "channel_id": "chan_456", "message": message, **post}),
+            "channel_type": "O", "sender_name": "@alice"}})
+        call = adapter.handle_message.await_args
+        return call.args[0] if call else None
+
+    @pytest.mark.asyncio
+    async def test_reply_in_joined_thread_needs_no_mention(self):
+        assert await self._post("@hermes-bot hi", "root_1")
+        event = await self._post("and then?", "reply_1", "root_1")
+        assert event.text == "and then?"
+        assert event.source.thread_id == "root_1"
+
+    @pytest.mark.asyncio
+    async def test_reply_in_a_thread_the_bot_never_joined_stays_gated(self):
+        assert await self._post("@hermes-bot hi", "root_1")
+        assert await self._post("unrelated", "reply_1", "other_root") is None
+
+    @pytest.mark.asyncio
+    async def test_switching_to_flat_mode_ignores_persisted_threads(self):
+        assert await self._post("@hermes-bot hi", "root_1")
+        restarted = self._start("thread")
+        assert await self._post("and then?", "reply_1", "root_1", adapter=restarted)
+        flat = self._start("off")
+        assert "root_1" in flat._threads
+        assert await self._post("and then?", "reply_2", "root_1", adapter=flat) is None
+
+    @pytest.mark.asyncio
+    async def test_refused_sender_cannot_open_a_thread(self):
+        """The refused mention still dispatches (the runner denies it) but joins nothing."""
+        self.adapter.set_authorization_check(lambda *args, **kwargs: False)
+        assert await self._post("@hermes-bot hi", "root_1")
+        self.adapter.set_authorization_check(lambda *args, **kwargs: True)
+        assert await self._post("and then?", "reply_1", "root_1") is None
+
+    @pytest.mark.asyncio
+    async def test_peer_bot_still_needs_a_mention_in_a_joined_thread(self):
+        self.adapter._sender_is_bot = AsyncMock(return_value=True)
+        assert await self._post("@hermes-bot hi", "root_1")
+        bot = {"user_id": "peer_bot", "props": {"from_bot": "true"}}
+        assert await self._post("and then?", "reply_1", "root_1", **bot) is None
+        assert await self._post("@hermes-bot go", "reply_2", "root_1", **bot)
+
+    @pytest.mark.asyncio
+    async def test_thread_require_mention_keeps_the_gate(self):
+        assert await self._post("@hermes-bot hi", "root_1")
+        self.adapter.config.extra["thread_require_mention"] = True
+        assert await self._post("and then?", "reply_1", "root_1") is None
+        assert await self._post("@hermes-bot go", "reply_2", "root_1")
+
+    @pytest.mark.asyncio
+    async def test_allowed_channels_still_applies_in_a_joined_thread(self):
+        assert await self._post("@hermes-bot hi", "root_1")
+        self.adapter.config.extra["allowed_channels"] = "other_channel"
+        assert await self._post("and then?", "reply_1", "root_1") is None
+
+    @pytest.mark.asyncio
+    async def test_oldest_joined_thread_ages_out(self):
+        from gateway.platforms.helpers import ThreadParticipationTracker
+        self.adapter._threads = ThreadParticipationTracker("mattermost", max_tracked=1)
+        assert await self._post("@hermes-bot hi", "old_root")
+        assert await self._post("@hermes-bot hi", "new_root")
+        assert await self._post("still there?", "reply_1", "old_root") is None
+        assert await self._post("and then?", "reply_2", "new_root")
+
+
 # ---------------------------------------------------------------------------
 # File upload (send_image)
 # ---------------------------------------------------------------------------

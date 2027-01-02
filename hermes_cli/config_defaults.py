@@ -1547,6 +1547,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
     "mattermost": {
         "require_mention": True,  # require @mention to respond in channels
+        "thread_require_mention": False,  # reply_mode=thread: require @mention inside joined threads too
         "free_response_channels": "",  # comma-separated channel IDs answered without mention
         "allowed_channels": "",  # if set, ONLY respond in these channel IDs (whitelist)
         "channel_prompts": {},  # per-channel ephemeral system prompts

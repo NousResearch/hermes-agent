@@ -22,7 +22,7 @@ from urllib.parse import unquote as _unquote
 from typing import Any, Dict, List, Optional, Tuple
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.helpers import MessageDeduplicator
+from gateway.platforms.helpers import MessageDeduplicator, ThreadParticipationTracker
 from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult, safe_url_for_log
 from gateway.platforms.event import MessageEvent, MessageType
@@ -132,6 +132,7 @@ class MattermostAdapter(BasePlatformAdapter):
         self._last_post_error: str = ""
         self._user_is_bot_cache: dict[str, tuple[float, bool]] = {}
         self._dedup = MessageDeduplicator()
+        self._threads = ThreadParticipationTracker("mattermost")  # require_mention bypass, thread mode only
 
     def _is_configured_bot_user(self, user_id: str) -> bool:
         """Whether the operator marked this sender as a bot via MATTERMOST_BOT_USERS."""
@@ -564,10 +565,19 @@ class MattermostAdapter(BasePlatformAdapter):
                 logger.info("Mattermost: WebSocket closed (%s)", kind)
                 break
 
-    def _apply_channel_gating(self, channel_id: str, message_text: str) -> Optional[str]:
+    def _follows_thread(self, root_id: str) -> bool:
+        """Whether replies under ``root_id`` need no @mention. The tracker outlives a restart, so the
+        current reply mode decides: roots saved in thread mode mean nothing once replies are flat."""
+        if self._reply_mode != "thread" or not root_id or root_id not in self._threads:
+            return False
+        thread_require_mention = _extra_or_secret(
+            self.config.extra, "thread_require_mention", "MATTERMOST_THREAD_REQUIRE_MENTION", "false", blank_is_unset=False)
+        return str(thread_require_mention).lower() not in {"true", "1", "yes"}
+
+    def _apply_channel_gating(self, channel_id: str, message_text: str, *, followed_thread: bool = False) -> Optional[str]:
         """Mention-gate a non-DM post; return the cleaned text, or None to ignore it. allowed_channels is a
         whitelist checked first (@mentions elsewhere are ignored); require_mention (default true) is
-        bypassed in free_response_channels."""
+        bypassed in free_response_channels and in a followed thread."""
         allowed_channels = _channel_id_set(_extra_or_secret(self.config.extra, "allowed_channels", "MATTERMOST_ALLOWED_CHANNELS", blank_is_unset=False))
         if allowed_channels and channel_id not in allowed_channels:
             logger.debug("Mattermost: ignoring message in non-allowed channel: %s", channel_id)
@@ -578,7 +588,7 @@ class MattermostAdapter(BasePlatformAdapter):
             _extra_or_secret(self.config.extra, "free_response_channels", "MATTERMOST_FREE_RESPONSE_CHANNELS", blank_is_unset=False))
         mention_patterns = [f"@{self._bot_username}", f"@{self._bot_user_id}"]
         has_mention = any(pattern.lower() in message_text.lower() for pattern in mention_patterns)
-        if require_mention and channel_id not in free_channels and not has_mention:
+        if require_mention and channel_id not in free_channels and not has_mention and not followed_thread:
             logger.debug("Mattermost: skipping non-DM message without @mention (channel=%s)", channel_id)
             return None
         if has_mention:  # strip the @mention so the agent sees clean input
@@ -646,10 +656,15 @@ class MattermostAdapter(BasePlatformAdapter):
             return
         channel_id, is_dm = post.get("channel_id", ""), data.get("channel_type", "O") == "D"
         message_text = post.get("message", "")
+        unmentioned_follow_up = False
         if not is_dm:  # DMs need no gating; channels are mention-gated.
-            message_text = self._apply_channel_gating(channel_id, message_text)
-            if message_text is None:
+            gated_text = self._apply_channel_gating(channel_id, message_text)
+            if gated_text is None and self._follows_thread(post.get("root_id") or ""):
+                gated_text = self._apply_channel_gating(channel_id, message_text, followed_thread=True)
+                unmentioned_follow_up = True
+            if gated_text is None:
                 return
+            message_text = gated_text
         # Thread support: replies use root_id; in thread mode a top-level channel post is itself a valid root.
         thread_id = post.get("root_id") or None
         if not thread_id and self._reply_mode == "thread" and not is_dm and post_id:
@@ -670,6 +685,15 @@ class MattermostAdapter(BasePlatformAdapter):
             admitted = await authorization_ready(self) and self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is True
             if (admitted and bot_hint) or (not admitted and bot_admission):
                 source.is_bot = await self._sender_is_bot(sender_id)
+        if unmentioned_follow_up and source.is_bot:
+            logger.debug("Mattermost: skipping bot reply without @mention in a followed thread (channel=%s)", channel_id)
+            return
+        # Joined only on the gateway's explicit True: a refused mention must not open the thread to others.
+        if (self._reply_mode == "thread" and not is_dm and thread_id and thread_id not in self._threads
+                and not source.profile_route_rejected and await authorization_ready(self)
+                and self._is_sender_authorized(sender_id, chat_type, channel_id, is_bot=source.is_bot,
+                                               thread_id=thread_id) is True):
+            await self._threads.mark_async(thread_id)
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The post still dispatches so the runner applies denial/pairing.
         file_ids = post.get("file_ids") or []
@@ -806,6 +830,7 @@ def interactive_setup() -> None:
 
 _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge; allowed_channels is a whitelist
     ("require_mention", "MATTERMOST_REQUIRE_MENTION", "lower"),
+    ("thread_require_mention", "MATTERMOST_THREAD_REQUIRE_MENTION", "lower"),
     ("free_response_channels", "MATTERMOST_FREE_RESPONSE_CHANNELS", "csv"),
     ("allowed_channels", "MATTERMOST_ALLOWED_CHANNELS", "csv"))
 

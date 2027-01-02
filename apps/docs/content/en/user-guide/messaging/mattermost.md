@@ -17,7 +17,7 @@ Before setup, here's the part most people want to know: how Hermes behaves once 
 | Context | Behavior |
 |---------|----------|
 | **DMs** | Hermes responds to every message. No `@mention` needed. Each DM has its own session. |
-| **Public/private channels** | Hermes responds when you `@mention` it. Without a mention, Hermes ignores the message. |
+| **Public/private channels** | Hermes responds when you `@mention` it. Without a mention, Hermes ignores the message, except in [a thread it has joined](#mention-behavior). |
 | **Threads** | If `MATTERMOST_REPLY_MODE=thread`, Hermes replies in a thread under your message. Thread context stays isolated from the parent channel. |
 | **Shared channels with multiple users** | By default, Hermes isolates session history per user inside the channel. Two people talking in the same channel do not share one transcript unless you explicitly disable that. |
 
@@ -232,6 +232,13 @@ By default, the bot only responds in channels when `@mentioned`. You can change 
 |----------|---------|-------------|
 | `MATTERMOST_REQUIRE_MENTION` | `true` | Set to `false` to respond to all messages in channels (DMs always work). |
 | `MATTERMOST_FREE_RESPONSE_CHANNELS` | _(none)_ | Comma-separated channel IDs where the bot responds without `@mention`, even when require_mention is true. |
+
+With `MATTERMOST_REPLY_MODE=thread`, once an authorized user has mentioned the bot in a thread, it keeps following that thread without a fresh `@mention`. Other bots still have to mention it. To require an `@mention` for every message in those threads too, set this in `~/.hermes/config.yaml`:
+
+```yaml
+mattermost:
+  thread_require_mention: true
+```
 
 To route the Mattermost connection through a proxy, set `MATTERMOST_PROXY` (otherwise the standard `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` variables apply). `MATTERMOST_ALLOW_ALL_USERS=true` lets every Mattermost user talk to the bot without an allowlist.
 

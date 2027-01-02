@@ -424,6 +424,9 @@ def clear_session(session_key: str) -> None:
                 _session_approved.pop(key, None)
         _session_yolo.discard(session_key)
         _launch_yolo_applied.discard(session_key)
+        # The denial-breaker tally is per-session approval state too: a recycled key must not
+        # inherit the previous run's consecutive-denial count.
+        _denial_tally.pop(session_key, None)
         preapproved.disable(session_key)
         from approval.notify_lease import revoke_session_locked
         revoke_session_locked(session_key)

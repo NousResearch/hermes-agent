@@ -112,6 +112,7 @@ import {
   $switcherOpen,
   closeSwitcher,
   commitOnCtrlUp,
+  lastVisitedSessionId,
   noteSwitcherKeyDown,
   onSwitcherTabDown,
   onSwitcherTabUp,
@@ -138,7 +139,7 @@ import { handleWindowPaste } from '../chat/composer/paste-to-focus'
 import { editVisiblePreview } from '../chat/right-rail/preview-edit-shortcut'
 import { handlePreviewScrollKey } from '../chat/right-rail/preview-scroll-keys'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
-import { openChatOfClosedPage, openSession, promoteSessionToMain } from '../open-session'
+import { openChatOfClosedPage, openSession, openVisitedSession, promoteSessionToMain } from '../open-session'
 import {
   $workspaceIsPage,
   AGENTS_ROUTE,
@@ -426,6 +427,15 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'session.newWindow': () => void openNewWindow(),
     'session.next': () => cycleTab(1),
     'session.prev': () => cycleTab(-1),
+    'session.last': () => {
+      closeSwitcher()
+
+      const sessionId = lastVisitedSessionId()
+
+      if (sessionId) {
+        openVisitedSession(sessionId, navigate)
+      }
+    },
     ...sessionSlotHandlers,
     ...tabSlotHandlers,
     'session.focusSearch': requestSessionSearchFocus,

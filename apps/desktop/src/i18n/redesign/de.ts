@@ -159,6 +159,7 @@ export const deRedesign: RedesignOverlay = {
       'session.new': 'Neuer Chat',
       'session.newTab': 'Neuer Chat-Tab',
       'session.next': 'Nächster Chat',
+      'session.last': 'Zum letzten Chat',
       'session.prev': 'Vorheriger Chat',
       'session.slot.1': 'Zu letztem Chat 1 wechseln',
       'session.slot.2': 'Zu letztem Chat 2 wechseln',

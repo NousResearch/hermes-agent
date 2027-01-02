@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from plugins.platforms.telegram.telegram_media_group import caption_text
+
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
 
 # Backoff (seconds) before each further attempt of one inbound file fetch.
@@ -23,9 +25,9 @@ FETCH_RETRY_DELAYS = (2.0, 5.0)
 
 # Private event attributes, never ``event.metadata``: native admission refuses any metadata key
 # outside its allowlist, which dropped every Telegram reply carrying them (as ITEM_NOTES_ATTR).
-# TYPED_ATTR: a replying chunk's text before any replied-to note. VOICE_TYPED_ATTR: set when the
+# TYPED_ATTR (``MessageEvent.typed_text``): a replying chunk's text before any replied-to note. VOICE_TYPED_ATTR: set when the
 # turn types a reply to a person's voice note; that typed text, not the speech, answers a clarify.
-TYPED_ATTR = "_telegram_typed_text"
+TYPED_ATTR = "typed_text"
 VOICE_TYPED_ATTR = "_telegram_replied_voice_typed_text"
 
 
@@ -114,7 +116,8 @@ async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
         return
     # The typed text before any replied-to note: a chunk merged beside a voice-note reply keeps
     # only this, so another reply's attachment note never joins the clarify answer.
-    event.__dict__.setdefault(TYPED_ATTR, (event.text or "").strip())
+    if event.typed_text is None:
+        event.typed_text = (event.text or "").strip()
     status, cached = await adapter._download_observed_media(reply_msg, "replied-to media")
     if status == "ok":
         spoken = getattr(reply_msg, "voice", None) is not None and not getattr(
@@ -126,6 +129,7 @@ async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
             setattr(event, VOICE_TYPED_ATTR, getattr(event, TYPED_ATTR))
             note += " [Any transcript quoted above is that replied-to voice note, not this message.]"
         adapter._attach_cached(event, cached, note, "[Telegram] Cached replied-to %s at %s", retype=not spoken)
+        event.media_origin[cached.path] = "quoted"
         return
     if status == "oversized":
         limit_mb = getattr(adapter, "_max_doc_bytes", 20 * 1024 * 1024) // (1024 * 1024)
@@ -141,11 +145,12 @@ async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
     event.text = adapter._append_observed_note(event.text, note)
 
 
-def _typed_text(event: Any) -> str:
+def sender_text(event: Any) -> str:
+    """What the sender typed in *event*, without inlined file text or a replied-to file's note."""
     for attr in (VOICE_TYPED_ATTR, TYPED_ATTR):  # "" is a recorded value: a reply with no typed text
         if (typed := getattr(event, attr, None)) is not None:
             return typed
-    return (event.text or "").strip()
+    return caption_text(event).strip()
 
 
 def merged_typed_text(existing: Any, event: Any) -> tuple[str, bool] | None:
@@ -155,7 +160,7 @@ def merged_typed_text(existing: Any, event: Any) -> tuple[str, bool] | None:
     if existing is None or not (event.text or "").strip():
         return None
     voice = replied_voice_typed_text(existing) is not None or replied_voice_typed_text(event) is not None
-    return "\n".join(p for p in (_typed_text(existing), _typed_text(event)) if p), voice
+    return "\n".join(p for p in (sender_text(existing), sender_text(event)) if p), voice
 
 
 def record_typed_text(existing: Any, merged: tuple[str, bool]) -> None:

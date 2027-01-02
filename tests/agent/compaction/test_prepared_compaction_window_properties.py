@@ -12,8 +12,8 @@ from typing import Any
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from agent.compaction.prepared_compaction import PreparedCompaction, PreparedSummary
-from agent.context_compressor import ContextCompressor
+from agent.compaction.modes.prepared import PreparedCompaction, PreparedSummary
+from agent.compaction.context_compressor import ContextCompressor
 
 SETTINGS = settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 _SESSION = "S1"

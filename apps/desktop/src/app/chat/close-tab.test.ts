@@ -41,6 +41,7 @@ vi.mock('@/components/pane-shell/tree/store', () => ({
   // preview.ts stamps explicit opens against the focused tree group.
   $activeTreeGroup: atom(null),
   $collapsedTreeSides: atom(new Set()),
+  $dismissedPanes: atom(new Set()),
   $hiddenTreePanes: atom(new Set()),
   $layoutTree: atom(null),
   $narrowViewport: atom(false),

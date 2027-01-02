@@ -9,9 +9,18 @@ step outside it. It is a tripwire for review, not a sandbox.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
 from pathlib import Path
 from typing import List, Tuple
+
+# What a ``plugin.js`` may import: the loader's own map (``apps/desktop/src/sdk/runtime.ts::sdkImportMap``). It
+# refuses every other specifier, a file beside the entry included, and the plugin never loads.
+LOADABLE_IMPORTS = frozenset({
+    "@hermes/plugin-sdk", "@hermes/plugin-sdk/status", "react", "react/jsx-runtime", "react/jsx-dev-runtime",
+})
 
 # (rule, regex) applied to comment-stripped source; every hit fails the "desktop surface" check.
 # Prototype writes are not linted: bundled libraries (three.js) set fields on their own classes, and
@@ -21,7 +30,7 @@ _FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("dynamic code evaluation",
      re.compile(r"(?<![\w$.])eval\(|\bnew\s+Function\(")),
     ("dynamic import outside the SDK",
-     re.compile(r"\bimport\(\s*(?!['\"](?:@hermes/plugin-sdk|react)(?:/[\w/-]*)?['\"]\s*\))")),
+     re.compile(r"\bimport\(\s*(?!['\"](?:" + "|".join(map(re.escape, sorted(LOADABLE_IMPORTS))) + r")['\"]\s*\))")),
     # A static `import 'https://…'` / `import x from 'file:…'` is the same second stage as the
     # dynamic form above (the renderer would fetch and evaluate it); the loader refuses every
     # URL-scheme specifier too (runtime-loader.ts::unsupportedImports) — this keeps admission and
@@ -172,11 +181,72 @@ def desktop_surface_hits(plugin_dir: Path, findings=None) -> list[str]:
     return hits
 
 
+_PARSE_ONLY = ("--input-type=module", "--check")
+# Compiles the module, which links and runs nothing, and prints the specifiers it imports.
+_LIST_IMPORTS = ("--experimental-vm-modules", "--no-warnings", "--input-type=module", "--eval",
+                 "import { readFileSync } from 'node:fs'; import vm from 'node:vm';"
+                 "const parsed = new vm.SourceTextModule(readFileSync(0, 'utf8'));"
+                 "console.log(JSON.stringify(parsed.moduleRequests.map(request => request.specifier)))")
+
+
+def _run_node(node: str, args: tuple[str, ...], entry: Path) -> subprocess.CompletedProcess[bytes]:
+    # stdin avoids package.json module inference. Do not inherit NODE_OPTIONS preloads.
+    with entry.open("rb") as source:
+        return subprocess.run(
+            [node, *args], stdin=source, capture_output=True,
+            env={k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ}, timeout=10, check=False,
+        )
+
+
+def _syntax_error(stderr: bytes, rel: str) -> str:
+    """Where and why Node refused the module. Not the source line it echoes: that can be a whole bundle."""
+    line = re.match(rb"\[stdin\]:(\d+)", stderr)
+    reason = re.findall(rb"^SyntaxError: (.+)$", stderr, re.MULTILINE)[-1].decode("utf-8", "replace").strip()
+    return f"{rel}{f':{line[1].decode()}' if line else ''} is not valid JavaScript, so the app cannot load it: {reason[:160]}"
+
+
+def _check_desktop_entry(report, plugin_dir: Path) -> None:
+    """Refuse an entry the app's loader could never load. Neither the plugin nor its imports run."""
+    from hermes_constants import find_node_executable
+
+    entry = plugin_dir / _ROOT_ENTRY if _has_root_entry(plugin_dir) else plugin_dir / _DESKTOP_DIR / _ROOT_ENTRY
+    rel = entry.relative_to(plugin_dir).as_posix()
+    try:
+        if not entry.is_file():
+            return
+        node = find_node_executable("node")
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):  # e.g. no Node is made for this machine
+        report.warn(f"desktop syntax skipped for {rel}: could not look up Hermes Node")
+        return
+    if not node:
+        report.warn(f"desktop syntax skipped for {rel}: Hermes Node is not installed")
+        return
+    try:
+        parsed = _run_node(node, _PARSE_ONLY, entry)
+        if re.search(rb"^SyntaxError: .", parsed.stderr, re.MULTILINE):
+            report.add("desktop syntax", False, _syntax_error(parsed.stderr, rel))
+            return
+        listed = _run_node(node, _LIST_IMPORTS, entry)
+        imports = json.loads(listed.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        report.warn(f"desktop syntax skipped for {rel}: could not run Node's syntax check")
+        return
+    report.add("desktop syntax", True, f"{rel} parses as an ES module")
+    refused = sorted(set(imports) - LOADABLE_IMPORTS)
+    if refused:
+        report.add(
+            "desktop imports", False,
+            f"{rel} imports {', '.join(refused)}, which the app refuses to load: bundle it into the file "
+            f"(only {', '.join(sorted(LOADABLE_IMPORTS))} can be imported)")
+
+
 def check_desktop_surface(report, plugin_dir: Path) -> None:
-    """Fail the report when the Desktop surface steps outside the SDK; silent when there is none."""
+    """Fail the report when the app cannot load the Desktop entry or it steps outside the SDK; silent when
+    there is none."""
     plugin_dir = Path(plugin_dir)
     if not ((plugin_dir / _DESKTOP_DIR).is_dir() or _has_root_entry(plugin_dir)):
         return
+    _check_desktop_entry(report, plugin_dir)
     hits = desktop_surface_hits(plugin_dir)
     report.add(
         "desktop surface", not hits,

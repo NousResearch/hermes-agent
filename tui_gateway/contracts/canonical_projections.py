@@ -10,7 +10,7 @@ from .groups_bot_relay import (
 )
 from .prompt_voice import AttachedImageResult, ImageAttachBytesParams
 from .profiles_vault_complete_foreign_subagents import ProfileCanonicalSession, ProfileRow, ProfilesListResult
-from .registry import canonical_method
+from .registry import canonical_method, method
 
 
 class CanonicalConfigGetResult(ConfigGetResult):
@@ -53,6 +53,19 @@ class CanonicalProfilesParams(ProfileParams):
 class CanonicalRoomCreateParams(RoomParams):
     name: str
     members: list[RoomMemberInput]
+
+
+class CanonicalRoomWorkspaceParams(RoomParams):
+    event_id: str
+    cwd: str
+
+
+class CanonicalRoomWorkspaceResult(Result):
+    workspace: str
+
+
+method('groups.workspace.set', params=CanonicalRoomWorkspaceParams, result=CanonicalRoomWorkspaceResult,
+       doc='Forward a working directory change to the gateway that owns the group chat.')
 
 
 class CanonicalRoomAttemptParams(RoomParams):
@@ -99,6 +112,7 @@ for _name, _params, _result in (
     ('image.attach_bytes', ImageAttachBytesParams, CanonicalAttachedImageResult),
     ('groups.retry', CanonicalRoomAttemptParams, GroupsRetryResult),
     ('groups.create', CanonicalRoomCreateParams, GroupsCreateResult),
+    ('groups.workspace.set', CanonicalRoomWorkspaceParams, CanonicalRoomWorkspaceResult),
     ('groups.approve', CanonicalRoomApproveParams, GroupsApproveResult),
     ('bot_relay.deliver', CanonicalBotDeliverParams, BotRelayDeliverResult),
     # The sender's finalize of a refusal marked ``admitted: false``: the same identity, answered

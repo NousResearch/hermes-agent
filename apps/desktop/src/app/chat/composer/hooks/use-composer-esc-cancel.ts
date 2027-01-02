@@ -9,8 +9,6 @@ import { type ComposerTarget, getActiveComposer } from '../focus'
 interface UseComposerEscCancelOptions {
   awaitingInput: boolean
   busy: boolean
-  /** A recording dictation owns Escape (its strip cancels); a running turn must not also stop. */
-  dictating?: boolean
   onCancel: () => unknown
   /** Cancel this composer's pending quote instead of stopping the turn underneath. */
   onCancelReply?: () => unknown
@@ -19,6 +17,8 @@ interface UseComposerEscCancelOptions {
   /** This composer's focus-bus key. With N composers mounted (main + tiles),
    *  only the active one's Esc cancels — otherwise every busy tile stops. */
   target: ComposerTarget
+  /** With no turn to stop: keep a dictation that was sent off, still being written down, as a draft. */
+  takeBackSend?: () => boolean
 }
 
 /**
@@ -32,11 +32,11 @@ interface UseComposerEscCancelOptions {
 export function useComposerEscCancel({
   awaitingInput,
   busy,
-  dictating = false,
   onCancel,
   onCancelReply,
   pendingReply = false,
-  target
+  target,
+  takeBackSend
 }: UseComposerEscCancelOptions) {
   // Intentional only: we bail if (a) the composer/another field already handled
   // Esc (defaultPrevented), (b) focus is in any input/textarea/contenteditable
@@ -48,7 +48,7 @@ export function useComposerEscCancel({
     // `awaitingInput`: the turn is parked on a clarify / approval / sudo / secret
     // prompt, which owns Esc (or is meant to persist) — never cancel the stream
     // out from under it.
-    if (event.key !== 'Escape' || event.defaultPrevented || awaitingInput || dictating) {
+    if (event.key !== 'Escape' || event.defaultPrevented || awaitingInput) {
       return
     }
 
@@ -86,6 +86,11 @@ export function useComposerEscCancel({
     }
 
     if (!busy) {
+      if (takeBackSend?.()) {
+        event.preventDefault()
+        triggerHaptic('cancel')
+      }
+
       return
     }
 

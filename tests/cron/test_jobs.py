@@ -1,6 +1,8 @@
 """Tests for cron/jobs.py — schedule parsing, job CRUD, and due-job detection."""
 
+import os
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -28,6 +30,7 @@ from cron.jobs import (
     save_job_output,
     _hermes_now,
 )
+from cron.output_retention import prune_job_output
 
 
 # =========================================================================
@@ -1289,11 +1292,56 @@ class TestCronOutputRetention:
         return names
 
     def test_prune_keeps_newest_n(self, tmp_path):
-        from cron.jobs import _prune_job_output
         d = tmp_path / "job"
         names = self._seed(d, 10)
-        assert _prune_job_output(d, keep=3) == 7
+        assert prune_job_output(d, keep=3) == 7
         assert sorted(p.name for p in d.glob("*.md")) == names[-3:]
+
+    @staticmethod
+    def _tmp(path, age_seconds):
+        path.write_text("partial", encoding="utf-8")
+        stamp = time.time() - age_seconds
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def test_save_job_output_sweeps_crash_tmp_but_keeps_live_tmp(self, hermes_home):
+        # A SIGKILLed writer leaves atomic_write_text's staging file behind: pure garbage.
+        # A concurrent writer's fresh temp file must survive the sweep.
+        out = save_job_output("crashy", "x")
+        d = out.parent
+        stale = self._tmp(d / ".output_stale.tmp", 7200)
+        fresh = self._tmp(d / ".output_live.tmp", 0)
+        user_file = d / "monitor_last_output.txt"
+        user_file.write_text("keep me", encoding="utf-8")
+
+        save_job_output("crashy", "y")
+
+        assert not stale.exists()
+        assert fresh.exists()
+        assert user_file.read_text(encoding="utf-8") == "keep me"
+
+    def test_stale_tmp_swept_when_retention_disabled(self, tmp_path):
+        d = tmp_path / "job"
+        d.mkdir(parents=True)
+        stale = self._tmp(d / ".output_stale.tmp", 7200)
+
+        assert prune_job_output(d, keep=0) == 0
+        assert not stale.exists()
+
+    def test_tmp_files_do_not_count_toward_output_keep(self, tmp_path):
+        d = tmp_path / "job"
+        names = self._seed(d, 2)
+        stale = self._tmp(d / ".output_stale.tmp", 7200)
+        fresh = self._tmp(d / ".output_live.tmp", 0)
+        user_file = d / "monitor_last_output.txt"
+        user_file.write_text("keep me", encoding="utf-8")
+
+        assert prune_job_output(d, keep=1) == 1
+        # Only the older *.md was retention-pruned: temps never consume a keep slot.
+        assert [p.name for p in d.glob("*.md")] == names[-1:]
+        assert not stale.exists()
+        assert fresh.exists()
+        assert user_file.exists()
 
 
 # =========================================================================

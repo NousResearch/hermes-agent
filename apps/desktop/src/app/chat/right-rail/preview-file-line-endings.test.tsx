@@ -1,7 +1,7 @@
 import { undo } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { $connection } from '@/store/session'
@@ -12,10 +12,16 @@ vi.mock('@/components/chat/shiki-highlighter', () => ({
   LazyShiki: ({ code }: { code: string }) => <pre>{code}</pre>
 }))
 
+// jsdom has no text layout, and CodeMirror measures on the first frame it gets.
+beforeEach(() => {
+  Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] })
+})
+
 afterEach(() => {
   cleanup()
   $connection.set(null)
   vi.unstubAllGlobals()
+  Reflect.deleteProperty(Range.prototype, 'getClientRects')
 })
 
 const at = (view: EditorView, text: string) => view.state.doc.toString().indexOf(text)

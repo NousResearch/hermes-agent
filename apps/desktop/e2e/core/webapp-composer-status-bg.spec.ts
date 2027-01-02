@@ -191,7 +191,7 @@ async function switchSkinViaCommand(page: Page, skin: string) {
   const command = `/skin ${skin}`
   const input = composer(page)
   const completionDrawer = page.locator('[data-slot="composer-completion-drawer"]')
-  const completionRow = completionDrawer.getByRole('button').filter({ hasText: command }).first()
+  const completionRow = completionDrawer.getByRole('option').filter({ hasText: command }).first()
 
   await input.click()
   await input.fill(command)

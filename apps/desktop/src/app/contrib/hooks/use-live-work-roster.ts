@@ -1,9 +1,17 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $backgroundRunningSessionIds } from '@/store/composer-status'
-import { $gateway, activeGatewayProfileKey, gatewayRouteState, isActivePrimary } from '@/store/gateway'
+import { primaryWireSource } from '@/store/connection-wire'
+import {
+  $gateway,
+  activeGatewayProfileKey,
+  gatewayRouteState,
+  isActivePrimary,
+  primaryGatewayProfile
+} from '@/store/gateway'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   $sessionsChangeTick,
@@ -21,6 +29,7 @@ import {
 import { $portalProjectSessions } from '@/store/portal-projects'
 import { $onBattery, batteryPollInterval } from '@/store/power'
 import {
+  $connection,
   $cronSessions,
   $gatewayState,
   $messagingSessions,
@@ -88,11 +97,15 @@ function rowCoverIds(row: Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' 
   return [...ids]
 }
 
-function ownerForSidebarRow(row: SessionInfo): SessionOwnerScope {
+function ownerForSidebarRow(row: SessionInfo, localPrimaryProfile: null | string): SessionOwnerScope {
   const connectionId = row.connection_id?.trim()
   const profile = row.profile?.trim()
 
   if (connectionId) {
+    if (connectionId === LOCAL_CONNECTION_ID && (profile || 'default') === localPrimaryProfile) {
+      return localPrimaryProfile
+    }
+
     return { connectionId, profile: profile || 'default' }
   }
 
@@ -128,8 +141,21 @@ function addSourceCovers(sources: Map<string, RosterSource>, owner: SessionOwner
 function rosterSources(): Map<string, RosterSource> {
   // The ambient read carries no profile, so it shares a key only when it IS the
   // window primary answering for its own profile.
-  const ambientKey = isActivePrimary() ? gatewayRouteState(null, activeGatewayProfileKey()).key : AMBIENT_SOURCE_KEY
+  const primary = isActivePrimary()
+  const ambientKey = primary ? gatewayRouteState(null, activeGatewayProfileKey()).key : AMBIENT_SOURCE_KEY
   const sources = new Map<string, RosterSource>([[ambientKey, { covers: [], open: true, owner: undefined }]])
+
+  // A local primary can be serving its profile before it has a registry id.
+  // An unnamed remote can too, so require positive evidence from the descriptor.
+  // `$connection` describes the primary only while the primary is in front.
+  const route = $primaryGatewayRoute.get()
+  const descriptor = primaryWireSource(route, primary ? $connection.get() : null)
+  const localPrimaryProfile =
+    !route.connectionId &&
+    descriptor?.mode === 'local' &&
+    (!descriptor.connectionId || descriptor.connectionId === LOCAL_CONNECTION_ID)
+      ? primaryGatewayProfile()
+      : null
 
   // One row list per tick, each owner resolved against its own row: resolving
   // through the whole list per row made a tick O(rows²). Every non-local row
@@ -138,7 +164,7 @@ function rosterSources(): Map<string, RosterSource> {
   // stamps directly so a retained bare-ID hint or tile for another connection
   // never hijacks roster coverage.
   for (const row of ownerLookupSessionRows()) {
-    addSourceCovers(sources, ownerForSidebarRow(row), rowCoverIds(row))
+    addSourceCovers(sources, ownerForSidebarRow(row, localPrimaryProfile), rowCoverIds(row))
   }
 
   // Hydrated project-only sidebar rows live in `$portalProjectSessions` rather
@@ -147,7 +173,7 @@ function rosterSources(): Map<string, RosterSource> {
   // distinguish local from a remote primary).
   for (const entry of Object.values($portalProjectSessions.get())) {
     for (const row of entry.sessions ?? []) {
-      addSourceCovers(sources, ownerForSidebarRow(row), rowCoverIds(row))
+      addSourceCovers(sources, ownerForSidebarRow(row, localPrimaryProfile), rowCoverIds(row))
     }
   }
 
@@ -172,8 +198,8 @@ function syncRosterRoutes(sources: Map<string, RosterSource>) {
  *  ticks are passive: after a source's first read on this connection they read
  *  only sockets already open, plus a closed one whose last read showed work once
  *  a minute (so a finished child clears without re-dialing every tick). A backend
- *  without the RPC stops for this connection; any other failure backs off (focus
- *  included) and keeps retrying, so a recovered socket comes back on its own. */
+ *  without the RPC is probed at the slowest retry cadence. Other failures back
+ *  off exponentially. Neither failure is evidence that work has ended. */
 export function useLiveWorkRoster() {
   const gatewayState = useStore($gatewayState)
   // Route keys (`primary:<profile>`, `ambient`) name a socket, not a backend:
@@ -195,7 +221,6 @@ export function useLiveWorkRoster() {
     let lastHydrate = -Infinity
     let current = new Set<string>()
     const inFlight = new Set<string>()
-    const unsupported = new Set<string>()
     // When each source was last asked on this connection: rows that load after
     // the connect (the session list, a newly shown profile) get their first read.
     const sentAt = new Map<string, number>()
@@ -227,22 +252,33 @@ export function useLiveWorkRoster() {
 
       try {
         const result = await requestForSessionProfile<RosterResult>(owner, ambient, 'subagent.roster', {}, POLL_MS)
+        if (!Array.isArray(result?.sessions)) {
+          throw new Error('Invalid subagent.roster response')
+        }
+
         backoff.delete(key)
 
         // A source whose rows left the sidebar mid-read stays pruned.
         if (!cancelled && current.has(key)) {
-          setLiveWorkRosterSource(key, Array.isArray(result?.sessions) ? result.sessions : [], at, covers)
+          setLiveWorkRosterSource(key, result.sessions, at, covers)
         }
       } catch (error) {
-        if (isMissingRpcMethod(error)) {
-          unsupported.add(key)
-        } else {
-          const failures = (backoff.get(key)?.failures ?? 0) + 1
-          backoff.set(key, { failures, until: Date.now() + Math.min(POLL_MS * 2 ** failures, MAX_BACKOFF_MS) })
+        if (cancelled || !current.has(key)) {
+          return
         }
 
-        if (!cancelled) {
-          setLiveWorkRosterSource(key, null)
+        const failures = (backoff.get(key)?.failures ?? 0) + 1
+        const missing = isMissingRpcMethod(error)
+        const delay = missing ? MAX_BACKOFF_MS : Math.min(POLL_MS * 2 ** failures, MAX_BACKOFF_MS)
+        backoff.set(key, { failures, until: Date.now() + delay })
+
+        if (failures === 1) {
+          console.warn(
+            '[live-work-roster] subagent.roster %s for %s; retry in %d ms',
+            missing ? 'unsupported' : 'failed',
+            key,
+            delay
+          )
         }
       } finally {
         inFlight.delete(key)
@@ -280,7 +316,7 @@ export function useLiveWorkRoster() {
 
       for (const [key, source] of sources) {
         const last = sentAt.get(key)
-        const due = !inFlight.has(key) && !unsupported.has(key) && now >= (backoff.get(key)?.until ?? 0)
+        const due = !inFlight.has(key) && now >= (backoff.get(key)?.until ?? 0)
         const busy = rosterSourceHasWork(roster, key) || source.covers.some(sessionId => lit.has(sessionId))
         const retrying = backoff.has(key)
         const changeEvents = changeEventsAvailableForConnection(ownerIdentity(source.owner).connectionId)
@@ -310,7 +346,7 @@ export function useLiveWorkRoster() {
       current = new Set(sources.keys())
 
       for (const [key, source] of sources) {
-        if (!source.open || unsupported.has(key)) {
+        if (!source.open) {
           continue
         }
 
@@ -345,13 +381,7 @@ export function useLiveWorkRoster() {
           sessionTimers.delete(key)
           const gateway = $gateway.get()
 
-          if (
-            cancelled ||
-            !gateway ||
-            !isWindowViewed() ||
-            unsupported.has(key) ||
-            Date.now() < (backoff.get(key)?.until ?? 0)
-          ) {
+          if (cancelled || !gateway || !isWindowViewed() || Date.now() < (backoff.get(key)?.until ?? 0)) {
             return
           }
 
@@ -387,6 +417,7 @@ export function useLiveWorkRoster() {
     }
 
     const unsubscribers = [
+      $connection.listen(syncCurrentRoutes),
       $sessions.listen(syncCurrentRoutes),
       $cronSessions.listen(syncCurrentRoutes),
       $messagingSessions.listen(syncCurrentRoutes),

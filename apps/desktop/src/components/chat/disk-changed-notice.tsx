@@ -4,12 +4,20 @@ import { cn } from '@/lib/utils'
 interface DiskChangedNoticeProps {
   className?: string
   onDiscard: () => void
+  /** Only when the two sets of changes can be merged. */
+  onKeepBoth?: () => void
   onOverwrite: () => void
 }
 
-/** A save stopped because the file is no longer the one the editor loaded: the user picks which text survives. */
-export function DiskChangedNotice({ className, onDiscard, onOverwrite }: DiskChangedNoticeProps) {
+/** The file is no longer the one the editor loaded: the user picks which text survives. */
+export function DiskChangedNotice({ className, onDiscard, onKeepBoth, onOverwrite }: DiskChangedNoticeProps) {
   const { t } = useI18n()
+
+  const choices = [
+    ...(onKeepBoth ? [{ label: t.preview.keepBoth, onClick: onKeepBoth }] : []),
+    { label: t.preview.overwrite, onClick: onOverwrite },
+    { label: t.preview.discardReload, onClick: onDiscard }
+  ]
 
   return (
     <div
@@ -20,22 +28,20 @@ export function DiskChangedNotice({ className, onDiscard, onOverwrite }: DiskCha
       role="alert"
     >
       <div className="font-semibold">{t.preview.diskChangedTitle}</div>
-      <div className="mt-0.5 leading-relaxed">{t.preview.diskChangedBody}</div>
-      <div className="mt-1.5 flex gap-3">
-        <button
-          className="font-bold underline underline-offset-4 transition-opacity hover:opacity-80"
-          onClick={onOverwrite}
-          type="button"
-        >
-          {t.preview.overwrite}
-        </button>
-        <button
-          className="font-bold underline underline-offset-4 transition-opacity hover:opacity-80"
-          onClick={onDiscard}
-          type="button"
-        >
-          {t.preview.discardReload}
-        </button>
+      <div className="mt-0.5 leading-relaxed">
+        {onKeepBoth ? t.preview.diskChangedKeepBoth : t.preview.diskChangedBody}
+      </div>
+      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
+        {choices.map(({ label, onClick }) => (
+          <button
+            className="font-bold underline underline-offset-4 transition-opacity hover:opacity-80"
+            key={label}
+            onClick={onClick}
+            type="button"
+          >
+            {label}
+          </button>
+        ))}
       </div>
     </div>
   )

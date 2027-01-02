@@ -39,17 +39,23 @@ import { installTitlebarBandProperty } from './app/shell/use-touch-titlebar'
 import { RootErrorBoundary } from './components/error-boundary'
 import { HapticsProvider } from './components/haptics-provider'
 import { RootTooltipProvider } from './components/ui/tooltip'
+import { peekBootConfig } from './i18n/boot-language'
+import { getConfigDisplayLanguage } from './i18n/context'
+import { normalizeLocale } from './i18n/languages'
 import { ProfileI18nProvider as I18nProvider } from './i18n/profile-provider'
+import { warmLocaleCopy } from './i18n/registry'
 import { installBootFrame } from './lib/boot-frame'
 import { installClipboardShim } from './lib/clipboard'
 import { listenForCloudSignIn } from './lib/cloud-signin'
-import { installImeEscapeGuard } from './lib/ime'
+import { installImeEscapeGuard, installImeShortcutReplay } from './lib/ime'
+import { IS_MAC } from './lib/keybinds/combo'
 import { installPortalBootAttributes } from './lib/portal-boot'
 import { queryClient } from './lib/query-client'
 import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
 import { isTransparentWindow } from './lib/transparent-windows'
 import { startUiPreferencesSync } from './lib/ui-preferences/sync'
+import { installAppQuestionInputGate } from './store/app-question'
 import { $desktopBoot } from './store/boot'
 import { installBrowserTabIcon } from './store/browser-tab-icon'
 import { installBrowserTabTitle } from './store/browser-tab-title'
@@ -70,6 +76,14 @@ listenForCloudSignIn(refused => void redialAfterNousSignIn(refused))
 // Before any component mounts its own keydown listener: an IME's Escape cancels
 // the conversion and must not also close the dialog or menu being typed into.
 installImeEscapeGuard()
+// Before every shortcut: none of them acts behind the question whether to quit.
+installAppQuestionInputGate()
+
+// A ⌘ shortcut pressed with a Korean/Vietnamese syllable half-typed runs on the first press.
+if (IS_MAC) {
+  installImeShortcutReplay()
+}
+
 // Chromium serializes selection copies (Cmd+C, right-click Copy) with the
 // theme's computed colors inlined; without this guard a dark-theme selection
 // pastes as near-white text into light-background targets.
@@ -148,6 +162,8 @@ if (winParam === 'overlay') {
   startTerminalFontPrewarm()
   scheduleTerminalWorkspacePreload()
   reopenLastChatBeforeRender()
+  // Webapp: the saved language's files download while the app connects, not after.
+  void peekBootConfig()?.then(saved => saved && warmLocaleCopy(normalizeLocale(getConfigDisplayLanguage(saved))))
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

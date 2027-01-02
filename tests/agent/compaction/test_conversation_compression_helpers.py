@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from hypothesis import given
 from hypothesis import strategies as st
 
-from agent.compaction.conversation_compression_anchors import (
+from agent.compaction.transcript_anchors import (
     _ensure_compressed_has_user_turn,
     _is_real_user_message,
     _pruned_skill_reload_notice,
@@ -15,19 +15,18 @@ from agent.compaction.conversation_compression_anchors import (
     conversation_history_after_compression,
 )
 from agent.compaction.attempt import (
-    _claim_compressor_attempt,
-    _compressor_attempt_is_current,
-    _snapshot_compressor_attempt_state,
+    _claim_compressor_attempt, _compressor_attempt_is_current, _snapshot_compressor_attempt_state,
 )
-from agent.compaction.conversation_compression_feasibility import (
-    _direct_messages_for_pre_compress_memory,
-    _emit_feasibility_notice,
-)
+from agent.compaction._feasibility import _direct_messages_for_pre_compress_memory, _emit_feasibility_notice
+
+
+class _PluginEngine:
+    """A plain third-party engine: its attempt ownership is kept beside it."""
 
 
 @given(n_claims=st.integers(min_value=2, max_value=10))
 def test_only_latest_claimed_attempt_is_current(n_claims: int):
-    comp = SimpleNamespace()
+    comp = _PluginEngine()
     tokens = [_claim_compressor_attempt(comp) for _ in range(n_claims)]
     for t in tokens[:-1]:
         assert not _compressor_attempt_is_current(comp, t)
@@ -53,7 +52,7 @@ def test_direct_messages_for_pre_compress_memory_excludes_tools_and_system(n_use
 @given(msg=st.text(min_size=1, max_size=80))
 def test_emit_feasibility_notice_dedupes_identical_messages(msg: str):
     emitted: list[str] = []
-    agent = SimpleNamespace(_emit_warning=emitted.append)
+    agent = SimpleNamespace(_emit_warning=emitted.append, _last_feasibility_notice=None)
     _emit_feasibility_notice(agent, msg)
     _emit_feasibility_notice(agent, msg)
     assert emitted == [msg]

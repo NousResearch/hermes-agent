@@ -58,6 +58,15 @@ export interface ConnectionsCopy {
     keeps: (name: string) => string
     title: (name: string) => string
   }
+  /** The Apps page with no rows and no filter set. */
+  empty: {
+    addBody: string
+    offlineBody: string
+    offlineTitle: string
+    signIn: string
+    signedOutBody: string
+    signedOutTitle: string
+  }
   errors: {
     connectBody: string
     connectTitle: (name: string) => string
@@ -95,7 +104,7 @@ export interface ConnectionsCopy {
     statusNotConnected: string
     title: string
   }
-  page: { appsTab: string; subtitle: string; title: string }
+  page: { appsTab: string; emptyTitle: string; subtitle: string; title: string }
   /** A model provider's app (ChatGPT): signing in adds its models to the model picker. */
   provider: {
     account: (name: string) => string
@@ -291,6 +300,14 @@ export const en: ConnectionsCopy = {
       `Disconnecting deletes nothing in Hermes: chats and files that already used ${name} stay until you delete them. To make sure ${name} no longer lists Hermes, check the security settings of your ${name} account.`,
     title: name => `Disconnect ${name}?`
   },
+  empty: {
+    addBody: 'You can still add an MCP server of your own.',
+    offlineBody: 'Your apps could not be checked. Try again when you are back online.',
+    offlineTitle: 'Hermes is offline',
+    signIn: 'Sign in',
+    signedOutBody: 'Managed apps come with your Nous account. You can add an MCP server without signing in.',
+    signedOutTitle: 'Sign in to see your apps'
+  },
   errors: {
     connectBody: 'Check that you finished signing in, then try again.',
     connectTitle: name => `Could not connect ${name}`,
@@ -334,6 +351,7 @@ export const en: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
+    emptyTitle: 'No apps available yet',
     subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },

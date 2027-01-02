@@ -11,6 +11,9 @@ import secrets
 import threading
 import time
 from typing import Any, Dict, Optional
+import urllib.error
+from urllib.parse import quote, urlencode
+import urllib.request
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
@@ -66,17 +69,9 @@ def _gc_mcp_oauth_flows() -> None:
 
 def _mcp_oauth_callback_url(request: Request, server_name: str) -> str:
     """Externally reachable callback URL for a dashboard flow."""
-    from urllib.parse import quote, urlparse, urlunparse
+    from hermes_cli.dashboard_auth.prefix import browser_base
 
-    from hermes_cli.dashboard_auth.prefix import prefix_from_request, resolve_public_url
-
-    suffix = f"/api/mcp/oauth/callback/{quote(server_name, safe='')}"
-    public_url = resolve_public_url(request.app.state)
-    if public_url:
-        return f"{public_url}{suffix}"
-    base = urlparse(str(request.base_url))
-    prefix = prefix_from_request(request)
-    return urlunparse(base._replace(path=f"{prefix}{suffix}", params="", query="", fragment=""))
+    return f"{browser_base(request)}/api/mcp/oauth/callback/{quote(server_name, safe='')}"
 
 
 @router.get("/api/mcp/servers")
@@ -158,7 +153,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
     """Replace the entire ``mcp_servers`` map (the mcp.json editor's save) —
     the deep-merging ``/api/config`` can never delete a key or drop an
     ``enabled: false``, so removals wouldn't persist through it."""
-    from hermes_cli.mcp_config import _replace_mcp_servers
+    from hermes_cli.mcp_config import _replace_mcp_servers, changed_mcp_servers
 
     def _run():
         with config_write_scope(body.profile or profile):
@@ -166,7 +161,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
             _servers, plugins = server_configs_with_sources({})
-            for name in body.servers:
+            for name in changed_mcp_servers(body.servers):
                 if plugin := plugins.get(name):
                     return False, [f"Server '{name}' is provided by plugin '{plugin}' and cannot be modified"]
             return _replace_mcp_servers(body.servers)
@@ -177,7 +172,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
     return {"ok": True}
 
 
-@router.delete("/api/mcp/servers/{name}")
+@router.delete("/api/mcp/servers/{name:path}")
 async def remove_mcp_server(name: str, profile: Optional[str] = None):
     from hermes_cli.mcp_config import _get_mcp_servers, _remove_mcp_server
 
@@ -199,7 +194,7 @@ async def remove_mcp_server(name: str, profile: Optional[str] = None):
     return {"ok": True}
 
 
-@router.post("/api/mcp/servers/{name}/test")
+@router.post("/api/mcp/servers/{name:path}/test")
 async def test_mcp_server(name: str, profile: Optional[str] = None, refresh: bool = False):
     """Return cached tools from a live server when available, else connect, list tools, disconnect."""
     from hermes_cli.mcp_config import _get_mcp_servers, probe_or_live_mcp_server
@@ -222,7 +217,9 @@ async def test_mcp_server(name: str, profile: Optional[str] = None, refresh: boo
     except Exception as exc:
         from hermes_cli.mcp_config import redact_mcp_probe_text
 
-        return {"ok": False, "error": redact_mcp_probe_text(exc), "tools": []}
+        error = redact_mcp_probe_text(exc)
+        _log.warning("MCP server '%s': test connection failed: %s", name, error or type(exc).__name__)
+        return {"ok": False, "error": error, "tools": []}
     if not result["ok"]:
         return {"ok": False, "error": result.get("error", ""), "tools": []}
     payload: dict[str, Any] = {"ok": True, "tools": result["tools"]}
@@ -301,6 +298,25 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
     return flow.snapshot()
 
 
+@router.get("/api/mcp/servers/{name:path}/auth")
+async def mcp_server_sign_in(name: str, request: Request, profile: Optional[str] = None):
+    """Whether *name* has a stored sign-in: after a failed new one, that is the one still in use."""
+    from hermes_cli.mcp_config import stored_sign_in  # health: allow PLC0415 -- as the other MCP routes
+
+    _require_token(request)
+    return {"stored": await asyncio.to_thread(_secret_scoped(profile, lambda: stored_sign_in(name)))}
+
+
+@router.post("/api/mcp/servers/{name:path}/sign-out")
+async def sign_out_mcp_server(name: str, request: Request, profile: Optional[str] = None):
+    """Delete the stored sign-in of *name*, as ``hermes mcp logout`` does. Its configuration stays."""
+    from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- loads the MCP SDK
+
+    _require_token(request)
+    await asyncio.to_thread(_secret_scoped(profile, lambda: get_manager().remove(name)))
+    return {"ok": True}
+
+
 def _lookup_mcp_oauth_flow(flow_id: str, profile: Optional[str]):
     """Return ``flow_id`` only when it belongs to the caller's resolved profile scope. No ``profile``
     is the request's own home (as on the start route), so the comparison always runs."""
@@ -340,8 +356,49 @@ async def cancel_mcp_oauth_flow(flow_id: str, request: Request, profile: Optiona
     return {"ok": True, "status": flow.snapshot()["status"]}
 
 
+async def _callback_from_gateway(request: Request, params: dict[str, Optional[str]]) -> Optional[HTMLResponse]:
+    """The gateway's own answer to a redirect this process has no flow for, or None.
+
+    The browser returns to ``hermes serve`` or ``hermes dashboard``, but a chat card's sign-in runs in the
+    gateway process. Only this home's gateway and those whose chats this process relays are asked, each at
+    the address it published itself, and each checks the ``state`` as for any redirect. urllib, because it
+    logs no URL: this one carries the code."""
+    if not params["state"] or getattr(request.app.state, "gateway_runner", None) is not None:
+        return None
+    from hermes_cli.gateway_runtime import discover_gateway_endpoint
+    from hermes_constants import get_process_hermes_home
+
+    query = urlencode({key: value for key, value in params.items() if value is not None})
+
+    def _ask(home) -> Optional[tuple[int, bytes]]:
+        found = discover_gateway_endpoint(home, timeout=1.5)
+        if found.endpoint is None:
+            return None
+        path = f"/api/mcp/oauth/callback/{quote(request.path_params['server_name'], safe='')}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(f"{found.endpoint.api_origin}{path}?{query}", timeout=10) as reply:
+                return reply.status, reply.read()
+        except urllib.error.HTTPError as refused:
+            with refused:
+                return refused.code, refused.read()
+        except OSError:
+            return None
+
+    answer = None
+    relayed = getattr(getattr(request.app.state, "session_relay", None), "homes", ())
+    for home in dict.fromkeys((get_process_hermes_home(), *relayed)):
+        answer = await asyncio.to_thread(_ask, home) or answer
+        if answer is not None and answer[0] != 404:
+            break
+    if answer is None:
+        return None
+    return HTMLResponse(answer[1], status_code=answer[0], headers=CALLBACK_SECURITY_HEADERS)
+
+
 @router.get("/api/mcp/oauth/callback/{server_name:path}")
 async def mcp_oauth_callback(
+    request: Request,
     server_name: str,
     code: Optional[str] = None,
     state: Optional[str] = None,
@@ -354,12 +411,14 @@ async def mcp_oauth_callback(
             flow for flow in _mcp_oauth_flows.values()
             if flow.server_name == server_name and flow.status == "authorization_required"
         ]
-    flow = next(
-        (c for c in candidates
-         if c.expected_state is not None and state is not None and secrets.compare_digest(c.expected_state, state)),
-        None,
-    )
+    flow = next((c for c in candidates if c.state_matches(state)), None)
     if flow is None:
+        from tui_gateway.mcp_oauth_sessions import pending_flow_by_state  # health: allow PLC0415 -- as the other MCP routes
+        flow = pending_flow_by_state(server_name, state)
+    if flow is None:
+        answered = await _callback_from_gateway(request, {"code": code, "state": state, "error": error, "iss": iss})
+        if answered is not None:
+            return answered
         return HTMLResponse(
             render_oauth_callback_page(
                 heading="Sign-in link expired.",
@@ -406,7 +465,7 @@ async def mcp_oauth_callback(
     )
 
 
-@router.put("/api/mcp/servers/{name}/enabled")
+@router.put("/api/mcp/servers/{name:path}/enabled")
 async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Optional[str] = None):
     """Toggle ``enabled`` for config or plugin MCP servers."""
     from hermes_cli.mcp_config import save_mcp_server_enabled
@@ -426,7 +485,7 @@ async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Opt
     return await asyncio.to_thread(_run)
 
 
-@router.put("/api/mcp/servers/{name}/tools")
+@router.put("/api/mcp/servers/{name:path}/tools")
 async def set_mcp_server_tools(name: str, body: MCPServerToolsUpdate, profile: Optional[str] = None):
     """Persist per-server include/exclude tool filters for both config and plugin MCP servers."""
     from hermes_cli.mcp_config import save_mcp_server_tools_filter

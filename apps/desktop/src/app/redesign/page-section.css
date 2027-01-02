@@ -106,7 +106,8 @@
   position: absolute;
   z-index: -1;
   inset-block: 0;
-  inset-inline: calc(-1 * var(--portal-settings-inset));
+  /* --row-bleed-end: how far a control beside the row pushes its end edge in from the card's. */
+  inset-inline: calc(-1 * var(--portal-settings-inset)) calc(-1 * var(--portal-settings-inset) - var(--row-bleed-end, 0rem));
   background: transparent;
 }
 

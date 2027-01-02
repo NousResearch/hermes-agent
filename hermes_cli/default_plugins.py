@@ -30,6 +30,7 @@ import importlib
 import inspect
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -645,7 +646,7 @@ def _is_settled_for(root: Path, entries: list) -> bool:
     return saved_hash is not None and saved_id == _identity() and saved_hash == _defaults_hash(entries)
 
 
-def _fast_settled_hit(root: Path, allowed_homes: list[Path], *, max_age: Optional[float] = None) -> bool:
+def _fast_settled_hit(root: Path, allowed_homes: list[Path], max_age: Optional[float] = None) -> bool:
     """True when the settled marker proves the install identity, the live catalog cache (younger than
     *max_age*, default the TTL), and every allowed home's recorded defaults are unchanged — avoiding
     parsing all in-tree catalog YAML files."""
@@ -678,17 +679,27 @@ def _note_home_settled(root: Path, entries: list, live_sig: Optional[str]) -> No
         return  # optional fast-path hint: never block on another pass or fail a settled read
 
 
-def _settled_on_stale_cache(root: Path, allowed_homes: list[Path]) -> bool:
-    """True when the live catalog cache is past its TTL but within ``LIVE_CATALOG_MAX_STALE_SECONDS``
-    and the settled marker still covers the default set it names, in every allowed home. A start serves
-    that copy (every catalog reader already falls back to it when a refresh fails,
-    :func:`hermes_cli.plugin_catalog.fetch_live_catalog`) and refreshes it in the background
-    (:func:`refresh_in_background`) instead of downloading and parsing it on the start's critical path."""
-    from hermes_cli.plugin_catalog import LIVE_CATALOG_MAX_STALE_SECONDS
-    if _fast_settled_hit(root, allowed_homes, max_age=LIVE_CATALOG_MAX_STALE_SECONDS):
-        return True
-    entries = _cached_default_entries(LIVE_CATALOG_MAX_STALE_SECONDS)
-    return entries is not None and _is_settled_for(root, entries) and _all_recorded(allowed_homes, entries)
+def _pending_without_live_catalog(root: Path, allowed_homes: list[Path]) -> Optional[list[str]]:
+    """With the live catalog copy missing or past its TTL: the platform defaults still pending, when every home
+    in *allowed_homes* got its defaults before and nothing a start waits for (:func:`start_waits_for`) is
+    pending by the catalogs already on this machine; None when a start must wait for the installer.
+
+    Zero network I/O. Those catalogs are the last download, whatever its age (names only: its pins are never
+    installed from here), and the one this release ships, which names a default the update itself added. A
+    default promoted since is unknown to both, so nothing this home uses needs it yet: the background pass
+    (:func:`refresh_in_background`) installs it. A home that never got its defaults waits for the live list."""
+    from hermes_cli.plugin_catalog import load_catalog
+    if _fast_settled_hit(root, allowed_homes, math.inf):
+        return []
+    if not all(_recorded(home, own_only=True) for home in allowed_homes):
+        return None
+    downloaded = _cached_default_entries(math.inf)
+    known = {entry.name for entry in downloaded or ()}
+    entries = [*(downloaded or ()), *(e for e in _filter_defaults(load_catalog()) if e.name not in known)]
+    pending = _pending_names(allowed_homes, entries)
+    if any(start_waits_for(entry) for entry in entries if entry.name in pending):
+        return None
+    return pending
 
 
 def refresh_in_background() -> bool:

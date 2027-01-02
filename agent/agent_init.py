@@ -3,8 +3,6 @@
 ``init_agent`` is a thin, ordered orchestrator over ``_init_*`` / ``_build_*`` phase
 helpers (routing → callbacks → client → tools → session → config sections → compression →
 context engine). Phase ORDER is load-bearing: later phases read attributes earlier ones set.
-Symbols that tests patch on ``run_agent.*`` (``OpenAI``, ``get_tool_definitions``,
-``logger``, …) are resolved through :func:`_ra` so the patch contract is preserved.
 """
 
 from __future__ import annotations
@@ -22,41 +20,43 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
-from agent.context_compressor import ContextCompressor
-from agent.context_engine.host import bind_engine_host, build_stock_compressor, current_context_length
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.output_reservation import route_output_reservation as _compressor_max_tokens
+from agent.context_engine.host import _callable_tool_names, bind_engine_host, build_stock_compressor, current_context_length
 from agent.agent_init_fallback import (
-    bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved,
-    walk_init_fallback_chain)
+    bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved, walk_init_fallback_chain)
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
-from agent.agent_runtime_helpers import _ra
+from agent.child_identity import ChildIdentity, bind_child_identity
 from agent.iteration_budget import IterationBudget, normalize_budget_warning_ratio
 from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
-from agent.compaction.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
+from agent.compaction.modes.native import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
-from agent.compaction.agent_init_compression_notice import _emit_compression_summary
+from agent.compaction.ui.display import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
 from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.agent_init_memory_provider import _memory_provider_init_kwargs, resolve_memory_provider
 from agent.agent_init_session import _publish_session_id, stand_in_interface
+from agent.dsml_markup import StreamingDsmlScrubber
 from agent.think_scrubber import StreamingThinkScrubber
-from agent.tool_guardrails import (
-    ToolCallGuardrailConfig, ToolCallGuardrailController
-)
+from agent.tool_guardrails import ToolCallGuardrailConfig, ToolCallGuardrailController
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
+from hermes_cli.model_normalize import startup_model
 from hermes_cli.route_identity import normalize_route_base_url, provider_bound_base_url
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
-from agent.compaction.in_place_config import in_place_compaction
+from agent.compaction._in_place import in_place_compaction
 from utils import base_url_host_matches, is_truthy_value
 
 # Same logger name as run_agent so caplog/patches on "run_agent" see our records.
 logger = logging.getLogger("run_agent")
+# Spawn the OpenRouter pre-warm thread once per process, not per AIAgent (gateway thread leak).
+_openrouter_prewarm_done = threading.Event()
 
 
 def _provider_default_routes(provider: str) -> set[str]:
@@ -361,18 +361,9 @@ def _finalize_routing(agent, api_mode, credential_pool):
             from hermes_cli.nous_auth_keepalive import start_nous_auth_keepalive
             start_nous_auth_keepalive()
 
-    with suppress(Exception):
-        from hermes_cli.model_normalize import (
-            _AGGREGATOR_PROVIDERS, normalize_model_for_provider
-        )
-
-        if agent.provider not in _AGGREGATOR_PROVIDERS:
-            agent.model = normalize_model_for_provider(agent.model, agent.provider)
-
     # Nous model policy follows the ROUTE (the welcome host serves one model); a credential-pool
     # swap can change the route later, so ``_swap_credential`` applies the same helper again.
-    from hermes_cli.anon_auth import pin_model_for_route
-    agent.model = pin_model_for_route(agent.provider, agent.base_url, agent.model)
+    agent.model = startup_model(agent.provider, agent.base_url, agent.model)
 
     # Auto-upgrade to Responses for GPT-5.x-style models and direct OpenAI URLs, unless
     # api_mode was explicit, the runtime is ACP (`acp://` clients route themselves, no
@@ -408,8 +399,8 @@ def _finalize_routing(agent, api_mode, credential_pool):
     # Pre-warm the OpenRouter metadata cache (1h TTL) off-thread so the first pricing estimate
     # doesn't block. Process-level Event guard: an unguarded spawn leaks a thread per message.
     if (agent.provider == "openrouter" or agent._is_openrouter_url()) and \
-            not _ra()._openrouter_prewarm_done.is_set():
-        _ra()._openrouter_prewarm_done.set()
+            not _openrouter_prewarm_done.is_set():
+        _openrouter_prewarm_done.set()
         threading.Thread(
             target=fetch_model_metadata, daemon=True, name="openrouter-prewarm",
         ).start()
@@ -475,7 +466,7 @@ _TURN_STATE: dict[str, Any] = {
     "_last_activity_provenance": ActivityProvenance.UNKNOWN,
     "_turn_started_at": None,  # epoch start of the running turn; heartbeats carry it to ``sessions.turn_started_at``
     "_session_activity_last_persist_mono": 0.0,  # rate-limits durable SessionDB stamps
-    "_current_tool": None,
+    "_current_tool": None, "_active_session_turn_lease_holder": None,  # the latter: set while a turn holds the session
     "_api_call_count": 0, "_ephemeral_max_output_tokens": None,  # the latter: one-shot output cap for the next request
     # Opt-out for the between-turns MCP refresh; set on forks that need byte-identical tools[].
     "_skip_mcp_refresh": False,
@@ -540,7 +531,7 @@ _STREAM_STATE: dict[str, Any] = {
     # Stateful scrubbers: <memory-context> / thinking spans split across deltas defeat
     # per-delta regexes (both tags must be in one string).
     "_stream_context_scrubber": StreamingContextScrubber,
-    "_stream_think_scrubber": StreamingThinkScrubber,
+    "_stream_think_scrubber": StreamingThinkScrubber, "_stream_dsml_scrubber": StreamingDsmlScrubber,
     "_current_streamed_assistant_text": "",  # so a later completed interim isn't re-sent
     "_delivered_interim_texts": set,  # interims this user turn (spans Codex continuations)
     # Single-writer guard for the delta sink: each attempt claims a monotonic writer token and
@@ -625,7 +616,7 @@ def _setup_logging(agent):
 
     if agent.verbose_logging:
         setup_verbose_logging()
-        _ra().logger.info("Verbose logging enabled (third-party library logs suppressed)")
+        logger.info("Verbose logging enabled (third-party library logs suppressed)")
     # Quiet mode must NOT raise per-logger levels: isEnabledFor() runs before propagation and
     # would starve the root file handlers. Noise reduction belongs in hermes_logging.
 
@@ -1099,7 +1090,7 @@ def _apply_display_config(agent, _agent_cfg, platform):
             )
         )
     except Exception as _tlg_err:
-        _ra().logger.warning("Tool loop guardrail config ignored: %s", _tlg_err)
+        logger.warning("Tool loop guardrail config ignored: %s", _tlg_err)
 
 
 def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
@@ -1108,8 +1099,8 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     agent._memory_enabled = False
     agent._user_profile_enabled = False
     agent._memory_nudge_interval = 10
-    agent._turns_since_memory = 0
-    agent._iters_since_skill = 0
+    agent._skip_memory = bool(skip_memory)
+    agent._turns_since_memory = agent._iters_since_skill = 0
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
     if safe_worker_enabled() or not host_feature_enabled("builtin_memory"):  # hosted: not the agent's memory
@@ -1122,10 +1113,10 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     # request: a caller that denylists memory while its default toolset still names it must not get
     # MEMORY.md loaded by an enabled-only check. (Cron agents now run with skip_memory=False and take the
     # normal path here.)
-    _memory_toolset_requested = (
-        "memory" in (agent.enabled_toolsets or [])
-        and "memory" not in (agent.disabled_toolsets or [])
-    )
+    named = "memory" in (agent.enabled_toolsets or [])
+    _memory_toolset_requested = "memory" not in (agent.disabled_toolsets or []) and (named or (
+        # A hidden prompt keeps a tool that `all` or a bundle offers, without the automatic memory reviews below.
+        getattr(agent, "skip_memory_prompt", False) and "memory" in _callable_tool_names(agent)))
     if not skip_memory or _memory_toolset_requested:
         # Memory is optional — don't break agent init
         with suppress(Exception):
@@ -1141,7 +1132,7 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
             # requested memory toolset still gets the store, exactly as with the gate off.
             if getattr(agent, "memory_agent_context", None) == "subagent" and not _memory_toolset_requested:
                 agent._memory_enabled = agent._user_profile_enabled = False
-            agent._memory_nudge_interval = int(mem_config.get("nudge_interval", 10))
+            agent._memory_nudge_interval = int(mem_config.get("nudge_interval", 10)) if named or not skip_memory else 0
             if agent._memory_enabled or agent._user_profile_enabled:
                 agent._memory_store = MemoryStore(
                     memory_char_limit=mem_config.get("memory_char_limit", 2200),
@@ -1167,12 +1158,12 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
                     agent._memory_manager.add_provider(_mp)
                 if agent._memory_manager.providers and agent._memory_manager.initialize_for_agent(
                         say=agent._emit_startup_warning, **_memory_provider_init_kwargs(agent, platform)):
-                    _ra().logger.info("Memory provider '%s' activated", _mem_provider_name)
+                    logger.info("Memory provider '%s' activated", _mem_provider_name)
                 else:
-                    _ra().logger.debug("Memory provider '%s' not found or not available", _mem_provider_name)
+                    logger.debug("Memory provider '%s' not found or not available", _mem_provider_name)
                     agent._memory_manager = None
         except Exception as _mpe:
-            _ra().logger.warning("Memory provider plugin init failed: %s", _mpe)
+            logger.warning("Memory provider plugin init failed: %s", _mpe)
             agent._memory_manager = None
 
     from agent.memory_manager_tools import inject_memory_provider_tools
@@ -1200,11 +1191,9 @@ def _apply_agent_section(agent, _agent_cfg):
             _agent_section.get("run_budget_seconds")
         )
 
-    # Empty-response guard: a malformed section falls back to schema defaults (on, $0.25).
-    from agent.empty_response_guard import resolve_guard_settings
-    (
-        agent._empty_guard_enabled, agent._empty_guard_cost_threshold_usd
-    ) = resolve_guard_settings(_agent_section.get("empty_response_guard"))
+    # Empty-response guard: a malformed section falls back to the schema default (on).
+    from agent.empty_response_guard import resolve_guard_enabled
+    agent._empty_guard_enabled = resolve_guard_enabled(_agent_section.get("empty_response_guard"))
 
     # "auto" (codex_responses only), true (all api_modes), false, or model substrings.
     agent._intent_ack_continuation = _agent_section.get("intent_ack_continuation", "auto")
@@ -1292,7 +1281,7 @@ def _compression_threshold(agent, cfg: dict[str, Any]) -> tuple[float, bool]:
 def _codex_app_server_auto(cfg: dict[str, Any]) -> str:
     app_server_auto = str(cfg.get("codex_app_server_auto", "native") or "native").lower()
     if app_server_auto not in {"native", "hermes", "off"}:
-        _ra().logger.warning(
+        logger.warning(
             "Invalid compression.codex_app_server_auto=%r; using 'native'. "
             "Valid values are: native, hermes, off.",
             app_server_auto,
@@ -1313,7 +1302,7 @@ def _warn_retired_micro_compact(cfg: dict[str, Any]) -> None:
     if _micro_compact_retired_warned or not is_truthy_value(cfg.get("micro_compact"), default=False):
         return
     _micro_compact_retired_warned = True
-    _ra().logger.warning(
+    logger.warning(
         "compression.micro_compact is deprecated and removed; background prepared compaction is "
         "enabled by default. The setting is ignored and can be deleted from config.yaml."
     )
@@ -1340,12 +1329,9 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     # legitimate "system prompt + summary + tail".
     protect_first = max(0, int(cfg.get("protect_first_n", 3)))
     checkpoint_required = is_truthy_value(cfg.get("checkpoint_required"), default=False)
-    from agent.compaction.conversation_compression_checkpoint import _refuse_checkpoint_required_on_codex_app_server
+    from agent.compaction.persistence.store import _refuse_checkpoint_required_on_codex_app_server
     _refuse_checkpoint_required_on_codex_app_server(checkpoint_required, getattr(agent, "api_mode", None))
     responses_native, compact_threshold = native_compaction_settings(cfg)
-    # Opt-in idle compaction: compact up front when a session resumes after this many
-    # seconds idle (0 = disabled). Consumed by build_turn_context().
-    idle_compact_after_seconds = max(0, int(cfg.get("idle_compact_after_seconds", 0)))
     _warn_retired_micro_compact(cfg)
     return CompressionSettings(
         threshold=threshold,
@@ -1381,7 +1367,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         codex_app_server_auto=_codex_app_server_auto(cfg),
         codex_responses_native=responses_native,
         codex_responses_compact_threshold=compact_threshold,
-        idle_compact_after_seconds=idle_compact_after_seconds,
+        idle_compact_after_seconds=max(0, int(cfg.get("idle_compact_after_seconds", 0))),  # 0 disables idle compaction
         prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
     )
 
@@ -1393,7 +1379,7 @@ def _warn_invalid_config_int(
     """Log + stderr-print an invalid integer config value (``print_fallback``: user-facing
     wording where it differs from the log line). The print is an automatic diagnostic and
     honors the warning-notification policy; the log line never does."""
-    _ra().logger.warning(
+    logger.warning(
         "Invalid %s: %r — %s. Falling back to %s.", what, value, requirement, fallback,
     )
     from gateway.warning_notifications import warning_notifications_enabled
@@ -1500,6 +1486,9 @@ def _scope_context_length_to_default_runtime(
     ``agent.model``, so carrying the default's window into that runtime is stale. Live
     switch/fallback paths already clear it — direct-start stays consistent with them.
     """
+    from hermes_cli.model_switch_providers import expand_default_alias
+    if (_expanded := expand_default_alias(_agent_cfg)) is not _agent_cfg:
+        _agent_cfg, _model_cfg = _expanded, _expanded["model"]  # the pin describes the alias's own route
     _default = _model_cfg.get("default")
     if isinstance(_default, dict):
         from hermes_cli.config import split_model_config_default
@@ -1509,23 +1498,20 @@ def _scope_context_length_to_default_runtime(
     _active_runtime_model = agent.model
     if _configured_default_model:
         with suppress(Exception):
-            from hermes_cli.model_normalize import normalize_model_for_provider
+            from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
             _configured_default_runtime_model = normalize_model_for_provider(
-                _configured_default_model, agent.provider
+                strip_ollama_prefix(_configured_default_model, agent.base_url), agent.provider
             )
-            _active_runtime_model = normalize_model_for_provider(agent.model, agent.provider)
+            _active_runtime_model = normalize_model_for_provider(strip_ollama_prefix(agent.model, agent.base_url), agent.provider)
     _configured_base_url = _configured_default_base_url(_agent_cfg, _model_cfg, _custom_providers)
     _active_base_url = _active_route_url(agent, base_url)
     _route_mismatch = _context_route_mismatch(
         _configured_base_url, _active_base_url, str(_model_cfg.get("provider") or "").strip(),
         agent.provider, already_normalized=True,
     )
-    _model_mismatch = bool(
-        _configured_default_runtime_model
-        and _configured_default_runtime_model != _active_runtime_model
-    )
+    _model_mismatch = bool(_configured_default_runtime_model) and _configured_default_runtime_model != _active_runtime_model
     if _model_mismatch or _route_mismatch:
-        _ra().logger.debug(
+        logger.debug(
             "Ignoring model.context_length=%s for startup runtime %s at %s "
             "(configured default is %s at %s)",
             _config_context_length,
@@ -1541,16 +1527,16 @@ def _scope_context_length_to_default_runtime(
 def set_config_context_length(agent, value: Optional[int]) -> None:
     """Store the durable ``model.context_length`` pin on EVERY cached copy of it.
 
-    The pin is read from config exactly once, at construction, then cached twice: on
-    ``agent._config_context_length`` (switch/fallback resolution plus every display and ``/usage``
+    The pin is cached on ``agent._config_context_length`` (switch/fallback resolution plus every display
     surface) and on ``context_compressor._config_context_length`` (the compressor's own
     re-resolution). Live paths that updated only one copy left the other stale, so a session could
     report a pinned ceiling while compressing against a different window (#116467).
     """
     agent._config_context_length = value
     _compressor = getattr(agent, "context_compressor", None)
-    if _compressor is not None:
-        _compressor._config_context_length = value
+    if _compressor is not None:  # Plugin engines need not expose a writable private pin.
+        with suppress(AttributeError):
+            _compressor._config_context_length = value
 
 
 def config_context_length_for_runtime(agent, config=None) -> Optional[int]:
@@ -1673,12 +1659,12 @@ def _resolve_context_length(agent, _agent_cfg, base_url):
     # Persisted for switch_model / fallback AFTER the custom_providers branch (per-model overrides).
     agent._config_context_length = _config_context_length
     if _config_context_length is not None:
-        from agent.compaction.context_pin import warn_once_on_pin_disagreement
-        warn_once_on_pin_disagreement(agent.model, agent.base_url or "", _config_context_length)
+        from agent.compaction.context_accounting import warn_once_on_pin_disagreement
+        warn_once_on_pin_disagreement(agent.model, agent.base_url or "", _config_context_length, getattr(agent, "api_key", ""))
 
     _lmstudio_runtime_context_length = agent._ensure_lmstudio_runtime_loaded(_config_context_length)
     if agent._lmstudio_load_was_unverified(_lmstudio_runtime_context_length):
-        _ra().logger.warning(
+        logger.warning(
             "LM Studio model activation was rejected or completed without a "
             "verifiable active context length; falling back to configured context"
         )
@@ -1705,7 +1691,7 @@ def _select_context_engine(_agent_cfg):
     try:
         _selected_engine = load_context_engine(_engine_name)
     except Exception as _ce_load_err:
-        _ra().logger.debug("Context engine load from plugins/context_engine/: %s", _ce_load_err)
+        logger.debug("Context engine load from plugins/context_engine/: %s", _ce_load_err)
 
     if _selected_engine is None:
         try:
@@ -1722,7 +1708,7 @@ def _select_context_engine(_agent_cfg):
                 _selected_engine = _candidate.clone_for_agent()
             except Exception as _copy_err:
                 _copy_failed = True
-                _ra().logger.warning(
+                logger.warning(
                     "Context engine '%s' could not be safely copied for this "
                     "agent (%s) — falling back to built-in compressor. Plugin "
                     "engines that hold uncopyable state (locks, DB connections) "
@@ -1732,28 +1718,10 @@ def _select_context_engine(_agent_cfg):
                 )
 
     if _selected_engine is None and not _copy_failed:
-        _ra().logger.warning(
+        logger.warning(
             "Context engine '%s' not found — falling back to built-in compressor", _engine_name
         )
     return _selected_engine
-
-
-def _compressor_max_tokens(agent):
-    """``agent.max_tokens``, or the provider's implicit output reservation when unset (native Gemini
-    still sends maxOutputTokens=65,535 so reserving 0 let the provider 400 before compaction fired)."""
-    if agent.max_tokens is not None:
-        return agent.max_tokens
-    with suppress(Exception):
-        from providers import get_provider_profile
-        profile = get_provider_profile(getattr(agent, "provider", "") or "")
-        reserved = profile.implicit_max_output_tokens(
-            model=getattr(agent, "model", None), base_url=str(getattr(agent, "base_url", "") or ""),
-        ) if profile is not None else None
-        if reserved is not None:
-            return reserved
-    from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
-    from agent.gemini_urls import is_native_gemini_base_url
-    return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS if is_native_gemini_base_url(agent.base_url) else None
 
 
 def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db,
@@ -1778,7 +1746,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
             api_key=getattr(agent, "api_key", ""), provider=agent.provider, api_mode=agent.api_mode,
         )
         if not agent.quiet_mode:
-            _ra().logger.info("Using context engine: %s", _selected_engine.name)
+            logger.info("Using context engine: %s", _selected_engine.name)
     else:
         agent.context_compressor = build_stock_compressor(
             agent, cs, _custom_providers, _effective_context_length,
@@ -1793,7 +1761,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     )
     _bind_session_state = getattr(agent.context_compressor, "bind_session_state", None)
     if callable(_bind_session_state):
-        from agent.conversation_compression import context_engine_persistence, context_engine_session_db
+        from agent.compaction.conversation_compression import context_engine_persistence, context_engine_session_db
         with suppress(Exception):
             _bind_session_state(session_db=context_engine_session_db(agent, session_db), session_id=agent.session_id,
                                 **context_engine_persistence(_bind_session_state, persistence))
@@ -1801,10 +1769,10 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     agent.compression_in_place = cs.in_place
     _cc = agent.context_compressor
     if cs.prepare_ahead and isinstance(_cc, ContextCompressor):
-        from agent.compaction.prepared_compaction import PreparedCompaction
+        from agent.compaction.modes.prepared import PreparedCompaction
         _cc.prepared_compaction = PreparedCompaction()
     agent.compression_checkpoint_required = cs.checkpoint_required
-    from agent.compaction.conversation_compression_checkpoint import _warn_checkpoint_required_without_capable_provider
+    from agent.compaction.persistence.store import _warn_checkpoint_required_without_capable_provider
     _warn_checkpoint_required_without_capable_provider(agent)
     agent.codex_app_server_auto_compaction = cs.codex_app_server_auto
     agent.codex_responses_native_compaction = cs.codex_responses_native
@@ -1874,7 +1842,7 @@ def _warn_nonagentic_hermes_model(agent):
                 "(Claude, GPT, Gemini, Qwen-Coder, etc.)."
             )
             agent._emit_warning(_user_msg)
-            _ra().logger.warning(_hermes_warn)
+            logger.warning(_hermes_warn)
 
 
 def _inject_context_engine_tools(agent):
@@ -1903,7 +1871,7 @@ def _inject_context_engine_tools(agent):
             _schema = normalize_tool_schema(_raw_schema)
             if _schema is None:
                 # A nameless tool makes strict providers 400 and disables the whole toolset.
-                _ra().logger.warning(
+                logger.warning(
                     # Skip it. See #47707.
                     "Context engine returned a tool schema with no resolvable "
                     "name; skipping to avoid poisoning the request (%r)",
@@ -1926,7 +1894,7 @@ def _inject_context_engine_tools(agent):
                 conversation_id=getattr(agent, "_gateway_session_key", None),
             )
         except Exception as _ce_err:
-            _ra().logger.debug("Context engine on_session_start: %s", _ce_err)
+            logger.debug("Context engine on_session_start: %s", _ce_err)
 
 
 def _init_usage_state(agent):
@@ -1944,7 +1912,7 @@ def _init_usage_state(agent):
 _USAGE_STATE: dict[str, Any] = {
     "_user_turn_count": 0,
     "_is_user_initiated_turn": False,  # first API call of a user turn (provider request_headers attribution)
-    # Usage anchors (agent/compaction/usage_anchor.py); invalidated on compaction/session switch.
+    # Usage anchors (agent/compaction/context_accounting.py); invalidated on compaction/session switch.
     "_usage_anchor": None,
     "_turn_base_usage_anchor": None,
     "_turn_preflight_display_snapshot": None,
@@ -1998,20 +1966,20 @@ def init_agent(
     platform: str | None = None, user_id: str | None = None, user_id_alt: str | None = None, user_name: str | None = None,
     chat_id: str | None = None, chat_name: str | None = None, chat_type: str | None = None, thread_id: str | None = None,
     gateway_session_key: str | None = None, skip_context_files: bool = False,
-    load_soul_identity: bool = False, skip_memory: bool = False,
+    load_soul_identity: bool = False, skip_memory: bool = False, skip_memory_prompt: bool = False,
     skip_background_review: bool = False, session_db=None, persistence=None, parent_session_id: str | None = None,
     iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
-    fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
+    fallback_model: dict[str, Any] | None = None, credential_pool=None, credential_source: str | None = None, checkpoints_enabled: bool = False,
     checkpoint_max_snapshots: int = 20, checkpoint_max_total_size_mb: int = 500,
     checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
     side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
-    tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
+    tool_result_metadata_callback: Optional[Callable[..., dict]] = None, child_identity: Optional[ChildIdentity] = None,
 ):
     from agent.safe_worker_policy import safe_worker_enabled
 
     if safe_worker_enabled():
-        skip_context_files = skip_memory = skip_background_review = True
+        skip_context_files = skip_memory = skip_memory_prompt = skip_background_review = True
         load_soul_identity = False
         prefill_messages = []
         fallback_model = {}
@@ -2089,6 +2057,7 @@ def init_agent(
         agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
         checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb,
         persistence=persistence)
+    bind_child_identity(agent, child_identity)  # before memory, bind_host and on_session_start read it
 
     # Load config once for memory, skills, and compression sections
     try:

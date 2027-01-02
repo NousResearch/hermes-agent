@@ -128,4 +128,5 @@ def test_slack_dm_resolution_error_never_echoes_the_proxy_password(monkeypatch):
     assert chat_id is None
     assert error["error"].startswith("Slack DM resolution failed: ")
     assert "S3cretPW" not in error["error"]
-    assert "InvalidURL" in error["error"]
+    # aiohttp raises InvalidURL; aiohttp_socks, which takes over once Matrix is installed, ValueError.
+    assert "InvalidURL" in error["error"] or "ValueError" in error["error"]

@@ -56,6 +56,45 @@ def test_unknown_argument_reaches_the_handler_and_is_flagged(monkeypatch):
         registry.deregister("mcp_probe_handoff")
 
 
+_LIST = {"type": "array"}
+
+
+def test_broken_json_text_for_a_structured_argument_names_the_parse_error():
+    """The refusal says the TEXT is broken and where, on the direct and the bridged route, and never
+    echoes the payload; a downstream "needs an 'action'" made models resend the same text."""
+    from tools.deferral import validate_deferred_call_args
+
+    raw = '[{"action":"create","name":"probe-x","content":"cut here'
+    for refused in (handle_function_call("skill_manage", {"operations": raw}),
+                    validate_deferred_call_args("skill_manage", {"operations": raw})):
+        error = json.loads(refused)["error"]
+        assert "operations must be a JSON array" in error and "Unterminated string" in error
+        assert "NOT invoked" in error and "probe-x" not in error
+
+
+@pytest.mark.parametrize(("static", "served", "refused"), [
+    (_LIST, None, True),
+    ({"anyOf": [_LIST, {"const": "[all]"}]}, None, False),  # the string itself is a declared value
+    ({"anyOf": [_LIST, {"description": "anything"}]}, None, False),
+    ({"anyOf": [_LIST, {"type": "null"}]}, None, True),
+    (None, _LIST, True),  # only the dynamic schema offers the argument
+    (_LIST, {"type": "string"}, False),
+])
+def test_only_an_argument_that_cannot_be_a_string_is_refused_as_broken_json(static, served, refused):
+    def parameters(spec):
+        return {"parameters": {"type": "object", "properties": {"x": spec} if spec else {}}}
+
+    registry.register(
+        name="probe_structured", toolset="probe", handler=lambda args, **_: json.dumps({"ran": args}),
+        schema={"name": "probe_structured", "description": "probe", **parameters(static)},
+        dynamic_schema_overrides=(lambda: parameters(served)) if served else None)
+    try:
+        result = json.loads(registry.dispatch("probe_structured", {"x": "[all]"}))
+    finally:
+        registry.deregister("probe_structured")
+    assert ("not valid JSON" in result.get("error", "")) if refused else result == {"ran": {"x": "[all]"}}
+
+
 _DEVICE = {"properties": {"device": {"type": "string"}}}
 
 

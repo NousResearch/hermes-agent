@@ -5,8 +5,9 @@ import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
 import { $connectionsRegistry, $pendingConnectionId } from '@/store/connections'
 import { $gateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
+import { $dirtyPreviewUrls } from '@/store/preview-edit'
 import { $connection } from '@/store/session'
-import { reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
+import { reloadWithoutLaunchRoute, restartInPlace, restartOnConnection } from '@/store/windows'
 
 import { followSavedGateways, noteOpening } from './follow-saved-gateways'
 
@@ -19,6 +20,7 @@ vi.mock(import('@/store/windows'), async importOriginal => {
     // What a window was opened as is read once, when its page loads.
     isMainWindow: () => !popOut.is && !real.isPeerInstanceWindow(),
     reloadWithoutLaunchRoute: vi.fn(),
+    restartInPlace: vi.fn(),
     restartOnConnection: vi.fn()
   }
 })
@@ -94,12 +96,81 @@ it.each([
   expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith(lands)
 })
 
+it.each([
+  ['a remote before the added local agent', saved(['b', 'c'], ''), null, 'b'],
+  ['the added local agent when it is primary', saved(['b', 'c'], 'local'), null, 'local'],
+  ['the added local agent the user is switching to', saved(['b', 'c'], 'b'), 'local', 'local'],
+  ['the added local agent when no remote is left', saved([], ''), null, 'local']
+])('restarts on %s', async (_name, registry, pending, lands) => {
+  vi.stubGlobal('hermesDesktop', { connections: { list }, localAgent: {}, remoteOnlyBackend: true })
+  $pendingConnectionId.set(pending)
+  save(registry)
+  await settle()
+  expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith(lands)
+})
+
+it('restarts where it is when the added local agent is removed, even after its socket closed', async () => {
+  stop()
+  vi.stubGlobal('hermesDesktop', { connections: { list }, localAgent: {}, remoteOnlyBackend: true })
+  stop = followSavedGateways()
+  show('b')
+  window.history.replaceState(null, '', '#/chat-on-b')
+  const left = saved(['a', 'b'], 'a')
+  save({ ...left, connections: left.connections.filter(row => row.id !== 'local') })
+  await settle()
+  expect(restartInPlace).toHaveBeenCalledExactlyOnceWith('b', 'default')
+  expect(window.location.hash).toBe('#/chat-on-b')
+})
+
+it.each([
+  ['remote', '#/chat-here'],
+  ['local', '#/']
+] as const)('when the added local agent is removed under an unnamed %s gateway', async (mode, hash) => {
+  stop()
+  vi.stubGlobal('hermesDesktop', { connections: { list }, localAgent: {}, remoteOnlyBackend: true })
+  stop = followSavedGateways()
+  setPrimaryGatewayConnectionId(null, mode)
+  publish(null)
+  window.history.replaceState(null, '', '#/chat-here')
+  const left = saved(['a', 'b'], 'a')
+  save({ ...left, connections: left.connections.filter(row => row.id !== 'local') })
+  await settle()
+  expect(window.location.hash).toBe(hash)
+  expect(vi.mocked(restartInPlace).mock.calls).toEqual(mode === 'remote' ? [[null, 'default']] : [])
+  expect(vi.mocked(restartOnConnection).mock.calls).toEqual(mode === 'remote' ? [] : [['a']])
+})
+
 it('restarts once, however many changes follow before the page is gone', async () => {
   save(saved(['b', 'c']))
   await settle()
   save(saved(['c']))
   show('x')
   await settle()
+  expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('b')
+})
+
+it('waits for an unsaved file edit, then restarts on what is saved by then', async () => {
+  $dirtyPreviewUrls.set({ 'file:///repo/notes.md': true })
+  save(saved(['b', 'c'], 'b'))
+  await settle()
+  expect(restartOnConnection).not.toHaveBeenCalled()
+
+  save(saved(['c']))
+  $dirtyPreviewUrls.set({})
+  await settle()
+  expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('c')
+})
+
+it('holds the restart for an edit begun while the list was being read', async () => {
+  save(saved(['b', 'c'], 'b'))
+  expect(list).toHaveBeenCalledOnce()
+  $dirtyPreviewUrls.set({ 'file:///repo/notes.md': true })
+  await settle()
+  const restartsWhileDirty = vi.mocked(restartOnConnection).mock.calls.length
+
+  $dirtyPreviewUrls.set({})
+  await settle()
+  expect(restartsWhileDirty).toBe(0)
   expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('b')
 })
 

@@ -24,6 +24,7 @@ from persistence.sqlite.conversation._store.sessions import (
     update_session_cwd,
     update_system_prompt,
 )
+from persistence.sqlite.conversation._store.sql_common import _NOT_A_BARE_ONESHOT_SQL
 from persistence.sqlite.conversation._store.titles import set_session_title
 
 
@@ -51,6 +52,12 @@ def db(store):
 @pytest.fixture
 def media_root(tmp_path):
     return str(tmp_path / "media")
+
+
+def test_leaving_out_bare_oneshot_runs_reads_no_message(db):
+    """The filter runs on every one-shot run of the store: reading their messages took seconds after a restart."""
+    plan = db._conn.execute(f"EXPLAIN QUERY PLAN SELECT COUNT(*) FROM sessions s WHERE {_NOT_A_BARE_ONESHOT_SQL}").fetchall()
+    assert [row["detail"].split(" ", 2)[:2] for row in plan] == [["SCAN", "s"]]
 
 
 class TestListSessionsRich:

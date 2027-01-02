@@ -39,7 +39,7 @@ def test_media_skips_home_credentials(tmp_path, monkeypatch, basename):
     assert [Path(path) for path, _ in media] == [(project / basename).resolve()]
 
 
-@pytest.mark.parametrize("basename", [".env", ".envrc"])
+@pytest.mark.parametrize("basename", [".env", ".envrc", ".env.bak-20261214T122529Z", ".env.pre-docker-migrate.20261214-122529"])
 def test_project_env_gate_mirrors_read_guard(tmp_path, monkeypatch, basename):
     # Default single-user gateway = non-strict media delivery.
     monkeypatch.setattr("gateway.media_policy.media_delivery_strict", lambda: False)

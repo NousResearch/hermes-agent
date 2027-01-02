@@ -80,7 +80,6 @@ it('keeps caller-provided and generated slash IDs when a busy target queues the 
       getRoutedStoredSessionId: () => 'stored-a',
       getRuntimeIdForStoredSession: () => 'runtime-a',
       requestGateway: vi.fn(async () => ({ type: 'skill', name: 'work', message: 'expanded skill' })) as GatewayRequest,
-      resumeStoredSession: vi.fn(),
       updateSessionState: vi.fn((_sid, updater) => updater(createClientSessionState())),
       submitPromptText,
       appendSessionTextMessage: vi.fn(),
@@ -88,6 +87,7 @@ it('keeps caller-provided and generated slash IDs when a busy target queues the 
       handleSkinCommand: () => '',
       handoffSession: async () => ({ ok: true }),
       openMemoryGraph: vi.fn(),
+      openPickedSession: vi.fn(),
       refreshSessions: async () => undefined,
       startFreshSessionDraft: vi.fn()
     })

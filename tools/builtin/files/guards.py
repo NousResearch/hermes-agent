@@ -4,7 +4,8 @@ Every guard returns ``None`` when the write may proceed, else an error string
 the tool returns verbatim.
 Guards, in the order the tools apply them: ``_check_sensitive_path`` (hard
 deny), ``_check_binary_document_write``, ``_check_protected_instruction_write``
-(ALWAYS ask), ``_check_approval_required_write`` (normal gate),
+(ALWAYS ask), ``_approval_required_write_refusal`` (normal gate; returns the refusal's tool-result
+fields so the policy breaker's marker reaches the result), ``_check_approval_required_write`` (its message),
 ``_check_cross_profile_path`` (sandbox-mirror lost-work), ``_is_internal_file_tool_content``.
 ``_stale_overwrite_blocker`` (write_file only, under the per-path lock) refuses a
 whole-file overwrite of content this task never saw or that changed since.
@@ -22,7 +23,8 @@ from functools import partial
 from pathlib import Path
 
 from approval import preapproved
-from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
+from agent.file_safety import (
+    deny_key, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path, write_approval_key)
 from agent.redact import redact_approval_display
 from hermes_constants import get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
@@ -36,6 +38,7 @@ from terminal_backends.workspace_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
 from utils.text import sanitize_display_text
+from tools.results import policy_stop_fields
 import itertools
 
 logger = logging.getLogger(__name__)
@@ -179,7 +182,8 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
 
 # ── Protected agent-instruction files (always-ask approval gate) ─────────
 # Files that steer FUTURE agent behavior are a prompt-injection persistence
-# vector (AGENTS.md / CLAUDE.md / SOUL.md / .cursorrules / project .hermes tree).
+# vector (AGENTS.md / AGENTS.override.md / CLAUDE.md / SOUL.md / .hermes.md /
+# HERMES.md / .cursorrules / .cursor/rules/*.mdc / project .hermes config).
 # Writes ALWAYS require human approval — even under --yolo — and fail closed
 # without a human channel. Basenames match in ANY directory, case-insensitively.
 # Ported from: RooCodeInc/Roo-Code RooProtectedController (Apache-2.0). Companion: the terminal-tool vector
@@ -190,13 +194,22 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
 # case-insensitive filesystems (macOS/Windows) cannot slip past; on case-sensitive filesystems most loaders
 # probe common case variants too, so the stricter behavior is kept uniform.
 _PROTECTED_INSTRUCTION_BASENAMES = frozenset({
-    "agents.md", "claude.md", "soul.md", ".cursorrules"})
+    "agents.md", "claude.md", "soul.md", ".cursorrules",
+    ".hermes.md", "hermes.md", "agents.override.md"})
 
 
 def _name_key(name: str) -> str:
     """``name`` as APFS compares it: NFC, then full Unicode case folding. ``.lower()`` keeps ``ſ`` and
     ``ß``, which APFS folds to ``s``/``ss``, so ``AGENTſ.md`` opens ``AGENTS.md`` (CERT/CC VU#604762)."""
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+
+
+def _cursor_rule_name(path: str) -> str | None:
+    """The file name of a ``.cursor/rules/*.mdc`` path, else None: only Cursor's instruction directory
+    makes .mdc files protected."""
+    parts = path.replace("\\", "/").rstrip("/").split("/")[-3:]
+    keys = [_name_key(part) for part in parts]
+    return parts[-1] if keys[:-1] == [".cursor", "rules"] and keys[-1].endswith(".mdc") else None
 
 
 def _protected_instruction_config() -> tuple[bool, list[str]]:
@@ -259,6 +272,8 @@ def _protected_instruction_reason(filepath: str, task_id: str = "default",
                 fnmatch.fnmatch(key, norm(pattern)) for pattern in extra_patterns
                 for key, norm in zip(keys, (str.lower, _name_key))):
             return base
+        if rule := _cursor_rule_name(candidate):
+            return f".cursor/rules/{rule}"
 
     # The ``.hermes`` component rule below targets PROJECT-LOCAL config, and the home
     # itself is usually named ``.hermes``; without this every state/cache/session write
@@ -491,7 +506,8 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
                            pattern_keys=["protected_instruction_file"], session_key=session_key, surface="cli")
         _fire_approval_hook("pre_approval_request", **hook_kwargs)
         choice = prompt_dangerous_approval(
-            display, description, allow_permanent=False, allow_session=False, approval_callback=callback)
+            display, description, allow_permanent=False, allow_session=False, approval_callback=callback,
+            is_command=False)
         _fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
         if choice == "cancelled":
             return blocked.format(why="approval prompt could not be delivered or was not answered "
@@ -528,15 +544,20 @@ _APPROVAL_WRITE_CLASSES = {
 
 def _check_approval_required_write(paths: list[str], task_id: str = "default",
                                    preview: Callable[[], tuple[str, dict | None]] | None = None) -> str | None:
+    """The message of :func:`_approval_required_write_refusal`, else ``None``."""
+    refusal = _approval_required_write_refusal(paths, task_id, preview)
+    return refusal["message"] if refusal else None
+
+
+def _approval_required_write_refusal(paths: list[str], task_id: str = "default",
+                                    preview: Callable[[], tuple[str, dict | None]] | None = None) -> dict | None:
     """Gate a write/patch touching an approval-required path (``~/.ssh/config`` can steer
     execution via ``ProxyCommand``; shell rc files run at login). Routine gate: once/session/always,
     honors --yolo, fail-closed without an interactive/gateway channel. Each class is gated under
-    its own key, so a batch spanning both classes must pass both gates."""
-    try:
-        from agent.file_safety import get_write_denied_error, write_approval_key
-    except Exception:
-        return None
+    its own key, so a batch spanning both classes must pass both gates.
 
+    Returns ``None`` to proceed, else the refusal's tool-result fields: ``message`` plus the approval
+    policy breaker's ``POLICY_STOP_KEY`` when the gate's verdict carried it."""
     # Resolve against the task's cwd, not the process's: a gateway-hosted turn runs in a
     # process whose cwd is not the session workspace, so a relative path would miss the gate.
     resolved_paths = [_resolved_or_raw(p, task_id) for p in paths]
@@ -550,7 +571,7 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default",
     if by_key or _writes_host_filesystem(task_id):
         for resolved in resolved_paths:
             if denied := get_write_denied_error(resolved):
-                return denied
+                return {"message": denied}
 
     for pattern_key, targets in by_key.items():
         noun, why_gated = _APPROVAL_WRITE_CLASSES[pattern_key]
@@ -562,9 +583,9 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default",
             "without the user's explicit consent.")
 
         try:
-            import approval.gate as _approval
-        except Exception:
-            return blocked.format(why=_APPROVAL_UNAVAILABLE)
+            import approval.gate as _approval  # health: allow PLC0415 -- only a gated write loads the approval gate
+        except Exception:  # health: allow BLE001 -- a gate that cannot load refuses the write, whatever the reason
+            return {"message": blocked.format(why=_APPROVAL_UNAVAILABLE)}
 
         result = _approval._run_approval_gate(
             pattern_key=pattern_key,
@@ -586,7 +607,7 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default",
             fail_closed_when_no_human=True,
             no_human_block_message=blocked.format(why=_NO_HUMAN))
         if not result.get("approved"):
-            return result.get("message") or blocked.format(why="was denied.")
+            return {"message": result.get("message") or blocked.format(why="was denied."), **policy_stop_fields(result)}
     return None
 
 

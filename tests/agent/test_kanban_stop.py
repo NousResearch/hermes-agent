@@ -21,7 +21,7 @@ def clear_kanban_env(monkeypatch):
 def test_worker_stop_nudge_is_not_the_user_request(clear_kanban_env):
     from types import SimpleNamespace
 
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
     from agent.turn_context import _previous_user_message_text
     from agent.turn_stop_gates import apply_stop_gates
 

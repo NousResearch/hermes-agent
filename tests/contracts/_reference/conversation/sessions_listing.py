@@ -49,8 +49,10 @@ from persistence.conversation.sessions import (
     SessionRecord,
     SessionWindow,
     SkillScaffoldedSession,
+    TitleSource,
 )
 from session_rules.legacy_local import same_owner
+from session_rules.typed_ask import JOB_PROMPT
 
 from .._authority import authority_state
 from .sessions_titles_config import ascii_lower
@@ -152,6 +154,10 @@ def _window(rows: list[Any], window: SessionWindow) -> list[Any]:
     return rows[window.offset : window.offset + window.limit]
 
 
+def _unread(last_read_at: Optional[float], last_message: Optional[float]) -> bool:
+    return last_read_at is not None and (last_read_at == 0 or (last_message or 0) > last_read_at)
+
+
 class SessionListingMixin:
     """Listing and read verbs; ``InMemorySessionRepository`` supplies ``_backend``, ``_table``, ``_record``, ``_transcripts``, ``_message_count``, ``_last_active`` and ``_classify``."""
 
@@ -161,6 +167,7 @@ class SessionListingMixin:
     _transcripts: Callable[[ProfileScope], dict[str, Any]]
     _message_count: Callable[[ProfileScope, Mapping[str, Any]], int]
     _last_active: Callable[[ProfileScope, Mapping[str, Any]], Optional[float]]
+    _activity_and_message_times: Callable[[ProfileScope, Mapping[str, Any]], tuple[Optional[float], Optional[float]]]
     _classify: Callable[[str, bool, Optional[str]], SessionLifecycleStatus]
 
     def _listed_record(self, scope: ProfileScope, row: Mapping[str, Any]) -> SessionRecord:
@@ -210,6 +217,12 @@ class SessionListingMixin:
             return False
         if row["source"] in query.exclude_sources:
             return False
+        if query.exclude_oneshot_runs and row["source"] == "oneshot" and not (row["pinned"] or row["title_source"] is TitleSource.USER):
+            runtime = authority_state(self._backend, scope).snapshot["sessions"].get(row["session_id"])
+            turns = runtime["generation"] if runtime is not None else 0
+            if ((turns == 1 or not turns and not self._counter(scope, row["session_id"]))
+                    and row["session_id"].startswith(LOCAL_CHAT_PREFIX) and row["model_config"].get("_branched_from") is None):
+                return False
         if query.cwd_prefix and not _under(row["cwd"], query.cwd_prefix):
             return False
         workspace = getattr(query, "workspace_key", None)
@@ -267,7 +280,9 @@ class SessionListingMixin:
             if stored.message.role == "user" and stored.message.content is not None and stored.message.display_kind != "hidden"
         ]
         first = min(rows, key=lambda stored: (_epoch(stored.message), stored.id), default=None)
-        return _shape_preview(first.message.content) if first is not None else ""
+        if first is None:
+            return ""
+        return _shape_preview((first.message.display_metadata or {}).get(JOB_PROMPT) or first.message.content)
 
     @staticmethod
     def _projected(root: SessionRecord, tip: SessionRecord) -> SessionRecord:
@@ -278,6 +293,7 @@ class SessionListingMixin:
             tool_call_count=tip.tool_call_count, title=tip.title if tip.title is not None else root.title, model=tip.model,
             system_prompt=tip.system_prompt, cwd=tip.cwd, git_branch=tip.git_branch, git_repo_root=tip.git_repo_root,
             transcript_revision=tip.transcript_revision, turn_started_at=tip.turn_started_at,
+            runtime_revision=tip.runtime_revision, runtime_generation=tip.runtime_generation,
         )
 
     def _entry(
@@ -302,12 +318,11 @@ class SessionListingMixin:
         lineage_ids = list(dict.fromkeys([*found, *chain])) if found is not None else chain
         if compact:
             record = dataclasses.replace(record, system_prompt=None, system_prompt_hash=None, git_metadata_generation=0)
-        last_active = self._last_active(scope, surfaced)
+        last_active, last_message = self._activity_and_message_times(scope, surfaced)
         return SessionListEntry(
             session=record,
             preview=self._preview(scope, surfaced["session_id"]) if include_preview else "",
-            # Unread: activity (else ``started_at``) postdates the lineage-stamped ``last_read_at`` watermark (unset reads as read).
-            unread=record.last_read_at is not None and (last_active or record.started_at) > record.last_read_at,
+            unread=_unread(record.last_read_at, last_message),
             last_active=last_active,
             lineage_root_id=SessionId(root_id) if root_id else None,
             lineage_ids=tuple(SessionId(sid) for sid in lineage_ids),
@@ -318,13 +333,13 @@ class SessionListingMixin:
     def _chain_matches(self, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], query: SessionQuery) -> bool:
         """The ``id_query`` and ``search_text`` filters: the row's own id or any id of its forward compression chain matches (search also matches titles, and a punctuation-stripped title)."""
         id_needle = (query.id_query or "").strip().lower()
-        search = (query.search_text or "").strip().lower()
+        search = (query.search_text or "").strip()
         if not id_needle and not search:
             return True
         members = [table[sid] for sid in self._chain_members(table, row["session_id"])]
         if id_needle and not any(id_needle in ascii_lower(member["session_id"]) for member in members):
             return False
-        compact = re.sub(r"[\W_]+", "", search)
+        compact = re.sub(r"[\W_]+", "", search).casefold()
         return not search or any(_text_matches(member, search, compact) for member in members)
 
     def _effective_last_active(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any]) -> Optional[float]:
@@ -796,29 +811,68 @@ class SessionListingMixin:
         table = self._table(scope)
         roots = {SessionId(sid): PickerRoot(cwd=table[sid]["cwd"], git_repo_root=table[sid]["git_repo_root"])
                  for sid in root_ids if sid in table}
-        segments = {SessionId(sid): PickerSegment(preview=self._preview(scope, sid), git_branch=table[sid]["git_branch"],
-                                                  pinned=bool(table[sid]["pinned"]), last_active=self._last_active(scope, table[sid]))
-                    for sid in segment_ids if sid in table}
+        segments = {}
+        for sid in (sid for sid in segment_ids if sid in table):
+            row = table[sid]
+            last_active, last_message = self._activity_and_message_times(scope, row)
+            segments[SessionId(sid)] = PickerSegment(
+                preview=self._preview(scope, sid), git_branch=row["git_branch"], pinned=bool(row["pinned"]),
+                last_active=last_active, unread=_unread(row["last_read_at"], last_message), last_read_at=row["last_read_at"])
         return PickerFacts(roots=roots, segments=segments,
                            last_replies={SessionId(sid): self._last_reply(scope, sid) for sid in dict.fromkeys(reply_ids)})
 
+    def latest_outcomes(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        from .sessions_delete import _continued_parent
+
+        table = self._table(self._backend.scope)
+        found: dict[SessionId, str] = {}
+        for sid in dict.fromkeys(session_ids):
+            segment: Optional[str] = str(sid)
+            while segment is not None:
+                if text := self._segment_outcome(segment):
+                    found[SessionId(sid)] = text
+                    break
+                segment = _continued_parent(table, table.get(segment))
+        return found
+
+    def _segment_outcome(self, session_id: str) -> Optional[str]:
+        """How the newest settled turn of one segment reads: a finished reply (no tool calls), a failed turn's notice or a refusal's."""
+        from session_rules.turns import flatten_message_text, refused_turn_notice
+
+        transcript = self._transcripts(self._backend.scope).get(session_id)
+        rows = transcript.rows if transcript is not None else ()
+        shown = [row for row in rows if row.visibility is not RowVisibility.REWOUND and row.message.content not in (None, "")]
+        notices = [(row.id, _shape_preview(refused_turn_notice(row.message.display_metadata) if row.message.role == "user"
+                                           else flatten_message_text(row.message.content)))
+                   for row in shown if (row.message.role, row.message.display_kind) in
+                   (("assistant", "failed_turn"), ("user", "content_refused"))]
+        replies = self._shown_replies(self._backend.scope, session_id, [row for row in rows if not row.message.tool_calls])
+        ended = max(notices + replies[:1], default=None)
+        return ended[1] if ended else None
+
     def _last_reply(self, scope: ProfileScope, session_id: str) -> Optional[str]:
-        """The newest of the segment's eight newest shown assistant replies with text whose display projection shows text, shaped as a preview."""
+        return next((text for _, text in self._shown_replies(scope, session_id)), None)
+
+    def _shown_replies(self, scope: ProfileScope, session_id: str, rows: Optional[Sequence[Any]] = None) -> list[tuple[int, str]]:
+        """``(row id, text)``, newest first, of the segment's (or *rows*') eight newest shown assistant replies with text whose display projection shows text, shaped as a preview."""
         from session_rules.turns import flatten_message_text, project_compaction_message_for_display
 
         transcript = self._transcripts(scope).get(session_id)
-        replies = [row for row in (transcript.rows if transcript is not None else ())
+        if rows is None:
+            rows = transcript.rows if transcript is not None else ()
+        replies = [row for row in rows
                    if row.message.role == "assistant" and row.visibility is not RowVisibility.REWOUND
                    and row.message.content not in (None, "") and row.message.display_kind not in ("hidden", "failed_turn")
                    and not (row.message.display_metadata or {}).get("model_only")]
+        found = []
         for row in sorted(replies, key=lambda row: row.id, reverse=True)[:8]:
             shown = project_compaction_message_for_display(
                 {"role": "assistant", "content": row.message.content, "_compressed_summary": row.message.compressed_summary,
                  "tool_calls": row.message.tool_calls})
             text = _shape_preview(flatten_message_text(shown["content"])) if shown is not None else ""
             if text:
-                return text
-        return None
+                found.append((row.id, text))
+        return found
 
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:
         rows = [row for row in self._table(self._backend.scope).values()
@@ -855,6 +909,8 @@ class SessionListingMixin:
         else:
             tip = compression_tip(self._backend, scope, root["session_id"])
         target = table.get(tip) or root
+        segments = dict.fromkeys([*self._backend.lineage.lineage(SessionId(root["session_id"])),
+                                  *self._backend.bindings.conversation_ids(SessionId(root["session_id"]))]) if canonical else ()
         transcript = self._transcripts(scope).get(tip)
         lines = [
             stored.message.content
@@ -862,6 +918,7 @@ class SessionListingMixin:
             if stored.message.role in ("user", "assistant") and str(stored.message.content or "").strip()
         ]
         text = " ".join(str(lines[-1]).split()) if lines else ""
+        _last_active, last_message = self._activity_and_message_times(scope, target)
         return RosterSession(
             id=SessionId(root["session_id"]),
             resolved_id=SessionId(tip),
@@ -871,6 +928,9 @@ class SessionListingMixin:
             started_at=target["started_at"].timestamp(),
             last_active=activity_or_start(target),
             message_count=self._counter(scope, tip),
+            earlier_ids=tuple(sid for sid in segments if sid not in (root["session_id"], tip)),
+            unread=_unread(target["last_read_at"], last_message),
+            last_read_at=target["last_read_at"],
         )
 
     def roster_sessions(self, *, owner_user_id: Optional[str], owner: OwnerRule | None) -> RosterSessions:
@@ -912,9 +972,9 @@ class SessionListingMixin:
 
 
 def _text_matches(row: Mapping[str, Any], needle: str, compact: str) -> bool:
-    """``search_text`` on one chain member: the title or id contains it, or the title with ``-_. `` removed contains the punctuation-stripped needle."""
-    title = ascii_lower(row["title"] or "")
-    if needle in title or needle in ascii_lower(row["session_id"]):
+    """``search_text`` on one chain member: the casefolded title or id contains it, or the title with ``-_. `` removed contains the punctuation-stripped needle."""
+    title = (row["title"] or "").casefold()
+    if needle.casefold() in title or needle.lower() in ascii_lower(row["session_id"]):
         return True
     return bool(compact) and compact in re.sub(r"[-_. ]", "", title)
 

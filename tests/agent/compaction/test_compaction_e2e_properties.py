@@ -5,7 +5,7 @@ steers, provider overflow errors that state a context window, ``/new`` resets) a
 one ``CompactionSession`` driving the real ``ContextCompressor``:
 
 * **live/sync**: ``before_request`` admits a pass and ``CompactionSession.run`` summarizes inline;
-* **background/instant**: ``prepared_compaction.maybe_prepare`` runs a real ``PreparedCompaction`` pass on a
+* **background/instant**: ``modes.prepared.maybe_prepare`` runs a real ``PreparedCompaction`` pass on a
   worker thread at each tool batch and turn end, and the next admitted pass splices that summary.
 
 Every committed pass is written in place to a real store from ``open_persistence``; each example gets its own
@@ -36,9 +36,9 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule, run_state_machine_as_test
 
 from agent.compaction.assembly import AFTER_SUMMARY_LABEL, BEFORE_SUMMARY_LABEL
-from agent.compaction.conversation_compression_archive import commit_compaction
+from agent.compaction.persistence.store import commit_compaction
 from agent.compaction.guard import GuardSnapshot, Trigger
-from agent.compaction.prepared_compaction import (
+from agent.compaction.modes.prepared import (
     PREPARE_BAND_RATIO,
     PreparedCompaction,
     forget_for_agent,
@@ -46,7 +46,7 @@ from agent.compaction.prepared_compaction import (
 )
 from agent.compaction.session import CompactionOutcome, CompactionReport, CompactionSession, ContextEngineAdapter
 from agent.compaction.stubs import _skill_pruned_marker
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.prompt_builder import steer_user_row
 from persistence_assembly import open_persistence, profile_scope
@@ -54,6 +54,7 @@ from session_rules.turns import (
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
     COMPRESSED_SUMMARY_METADATA_KEY,
+    stamp_message_uid,
 )
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -225,9 +226,16 @@ def _is_standalone_summary(row: Mapping[str, Any]) -> bool:
     return _is_summary(row) and _text(row).rstrip().endswith(_SUMMARY_END_MARKER)
 
 
+def _model_text(row: Mapping[str, Any]) -> str:
+    """The row's text as the model reads it: its ``api_content`` sidecar when set, else its content."""
+    sidecar = row.get("api_content")
+    return sidecar if isinstance(sidecar, str) and sidecar else _text(row)
+
+
 def _carried_text(row: Mapping[str, Any]) -> str:
-    """The row's own words: for a tail row the summary was merged into, the text outside the summary."""
-    text = _text(row)
+    """The row's own words as the model reads them (its ``api_content`` sidecar when set): for a tail row the
+    summary was merged into, the text outside the summary."""
+    text = _model_text(row)
     if not _is_summary(row):
         return text
     after = text.split(_SUMMARY_END_MARKER, 1)[1] if _SUMMARY_END_MARKER in text else ""
@@ -288,7 +296,7 @@ def check_current_asks(rows: Sequence[Mapping[str, Any]], asks: Sequence[str], *
     carried = [_carried_text(row) for row in rows[start:] if row.get("role") == "user"]
     for ask in asks if strict else asks[-1:]:
         assert any(ask in text for text in carried), f"current user words not actionable: {ask[:80]!r}"
-    everything = "\n".join(_text(row) for row in rows)
+    everything = "\n".join(_model_text(row) for row in rows)
     for ask in asks:
         assert ask in everything, f"user words of the active turn lost: {ask[:80]!r}"
 
@@ -305,14 +313,12 @@ def _skill_loads(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
 
 
 def check_skill_markers(
-    rows: Sequence[Mapping[str, Any]], before: Sequence[Mapping[str, Any]], pruned_earlier: set[str], *,
-    fallback: bool = False,
+    rows: Sequence[Mapping[str, Any]], before: Sequence[Mapping[str, Any]], pruned_earlier: set[str],
 ) -> None:
     """Invariant 6a: every skill pruned from the middle in this session, in this pass or any earlier one, is
     named by exactly one ``[SKILL_PRUNED: name]`` marker while no load of it is back in the transcript, and
-    no row names a skill twice. Updates *pruned_earlier* with the skills this pass pruned. A deterministic-
-    fallback summary (the summary model was down) lists one stub per pruned load, so it only has to name each
-    skill at least once; ``test_fallback_summary_marks_each_pruned_skill_once`` pins the stricter form."""
+    no row names a skill twice, the deterministic fallback summary (summary model down) included. Updates
+    *pruned_earlier* with the skills this pass pruned."""
     live = _skill_loads(rows)
     pruned_now = {skill for skill in _skill_loads(before) if skill not in live}
     pruned_earlier |= pruned_now
@@ -322,11 +328,10 @@ def check_skill_markers(
         if skill not in live:
             count = output.count(marker)
             when = "in this pass" if skill in pruned_now else "by an earlier pass"
-            assert count >= 1 if fallback else count == 1, f"skill {skill!r} pruned {when}, marked {count}x"
+            assert count == 1, f"skill {skill!r} pruned {when}, marked {count}x"
         # A kept load whose body the tail demoted carries its own marker; no row names a skill twice.
         for i, row in enumerate(rows):
-            if not (fallback and _is_summary(row)):
-                assert _text(row).count(marker) <= 1, f"row {i} marks skill {skill!r} more than once"
+            assert _text(row).count(marker) <= 1, f"row {i} marks skill {skill!r} more than once"
 
 
 def _row_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -397,6 +402,10 @@ class Conversation:
     # -- the turn loop ------------------------------------------------------------------------------------
 
     def _append(self, *rows: Row) -> None:
+        # Like the live agent, a message's uid is minted once onto its dict before the first write, so a later
+        # compaction rewrite carries the same identity and a reload can dedupe it.
+        for row in rows:
+            stamp_message_uid(row)
         self.rows.extend(rows)
         seed_messages(self.db, self.sid, *rows)
 
@@ -501,8 +510,7 @@ class Conversation:
             self.rows = report.messages
             check_monotonic(report, before_tokens, estimate_messages_tokens_rough(self.rows))
             check_tool_pairs(self.rows, before=before)
-            check_skill_markers(self.rows, before, self.pruned_skills,
-                                fallback=report.outcome is CompactionOutcome.FALLBACK)
+            check_skill_markers(self.rows, before, self.pruned_skills)
         else:
             assert [_row_key(r) for r in report.messages] == [_row_key(r) for r in before], "refused pass changed rows"
         check_no_double_fire(self, report)
@@ -695,10 +703,6 @@ _LARGE = CallSpec("terminal", "large")
 _GIT_SKILL = CallSpec("skill_view", "large", "git-workflow")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "Known gap, not fixed here: once a mid-tool steer stands in the protected tail, the turn's original ask "
-    "is folded into the summary (quoted verbatim, but labelled historical) instead of staying a carried user "
-    "row; only delegated children pin their task turn (CompactionWindowMixin.pin_task_turn)."))
 @pytest.mark.parametrize("context_length", [32_000, 48_000])
 def test_original_ask_survives_a_later_steer(context_length: int) -> None:
     rounds = (RoundSpec((_LARGE, _LARGE), steer="also check the logs"), *([RoundSpec((_LARGE,) * 3)] * 4))
@@ -709,9 +713,64 @@ def test_original_ask_survives_a_later_steer(context_length: int) -> None:
         chat.close()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "Known gap, not fixed here: the deterministic fallback summary (summary model down) lists one "
-    "'Completed Actions' stub per pruned skill_view load, so a skill loaded twice is marked twice."))
+_REPLY_LEAD = "Done with: "  # the scripted assistant's closing reply quotes the ask
+_LIVE_ONLY_SURFACES = frozenset({"desktop /messages active", "session.history"})
+
+
+def _assert_shown_once(chat: Conversation, words: Sequence[str]) -> None:
+    """Every user-visible transcript read of the session after a reload (session history and resume through the
+    TUI projection, the desktop pages, the CLI resume recap, the timeline) shows each of *words* exactly once."""
+    from tests.fixtures.transcript_surfaces import surface_texts
+
+    for surface, texts in surface_texts(chat.db, chat.sid).items():
+        shown = [" ".join(text.split()) for text in texts if not text.startswith(_REPLY_LEAD)]
+        counts = [sum(text.count(w) for text in shown) for w in words]
+        # The active page holds only the live rows, so a compacted message is missing there, never doubled.
+        expected = [min(c, 1) for c in counts] if surface in _LIVE_ONLY_SURFACES else [1] * len(words)
+        assert counts == expected, (surface, list(words), counts, shown)
+
+
+@pytest.mark.parametrize("context_length", [32_000, 48_000])
+def test_a_correcting_steer_is_restated_with_the_ask_it_corrects(context_length: int) -> None:
+    """Ask "fix and push", steer "do not push", later steer "also check lint": whenever a pass restates the ask,
+    the correction comes back with it (never the instruction alone), all three stay actionable once each and
+    in the order the user sent them, and a reload through the store shows each user message exactly once."""
+    ask, correction, later = "fix and push", "do not push", "also check lint"
+    rounds = (RoundSpec((_LARGE, _LARGE), steer=correction), RoundSpec((_LARGE,) * 3),
+              RoundSpec((_LARGE, _LARGE), steer=later), *([RoundSpec((_LARGE,) * 3)] * 4))
+    chat = Conversation(context_length, prepare_ahead=False, strict_asks=True)
+    orig_compact = chat.compact
+
+    def compact(trigger: Trigger) -> None:
+        orig_compact(trigger)
+        start = max(i for i, row in enumerate(chat.rows) if _is_summary(row))
+        carried = "\n".join(_carried_text(row) for row in chat.rows[start:] if row.get("role") == "user")
+        sent = [words for words in (ask, correction, later) if words in chat.asks]
+        assert [carried.count(words) for words in sent] == [1] * len(sent), (sent, carried[-600:])
+        assert sorted(sent, key=carried.index) == sent, "restated out of order"
+        _assert_shown_once(chat, sent)
+
+    chat.compact = compact  # type: ignore[method-assign]
+    try:
+        chat.play(TurnSpec(ask, rounds))
+        assert chat.compactions, "the turn never compacted"
+    finally:
+        chat.close()
+
+
+@pytest.mark.parametrize("context_length", [32_000, 48_000])
+def test_reload_after_a_steered_compaction_shows_each_user_message_once(context_length: int) -> None:
+    rounds = (RoundSpec((_LARGE, _LARGE), steer="also check the logs"), *([RoundSpec((_LARGE,) * 3)] * 4))
+    chat = Conversation(context_length, prepare_ahead=False, strict_asks=True)
+    try:
+        chat.play(TurnSpec("read the readme", (RoundSpec((_LARGE,)),)))
+        chat.play(TurnSpec("fix the flaky deploy test", rounds))
+        assert chat.compactions, "the turn never compacted"
+        _assert_shown_once(chat, ("read the readme", "fix the flaky deploy test", "also check the logs"))
+    finally:
+        chat.close()
+
+
 def test_fallback_summary_marks_each_pruned_skill_once() -> None:
     turns = [TurnSpec("load the skills", (RoundSpec((_LARGE,) * 3), RoundSpec((_GIT_SKILL, _LARGE)),
                                          RoundSpec((_GIT_SKILL, _LARGE)))),

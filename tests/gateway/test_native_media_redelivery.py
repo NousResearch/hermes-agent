@@ -39,6 +39,7 @@ async def test_redelivered_media_message_returns_its_receipt_and_changed_bytes_c
     from hermes_constants import get_hermes_home
     from plugins.platforms.discord.adapter import DiscordAdapter
     monkeypatch.setattr(SessionAuthority, '_schedule', lambda self, ref: None)
+    monkeypatch.setattr("utils.url_safety._global_allow_private_urls", lambda: True)  # the media host is loopback
     monkeypatch.setenv('DISCORD_ALLOWED_USERS', '42')
     server = ThreadingHTTPServer(('127.0.0.1', 0), _Media)
     threading.Thread(target=server.serve_forever, daemon=True).start()

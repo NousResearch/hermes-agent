@@ -5,6 +5,7 @@ import { stableArray } from '@/lib/stable-array'
 import { type TodoItem, type TodoStatus, todoTree } from '@/lib/todos'
 
 import {
+  $backgroundSettledAtByRuntime,
   $heldBackgroundByStoredId,
   hasBackgroundHold,
   type HeldBackgroundItem,
@@ -19,6 +20,7 @@ import {
   $liveWorkRoster,
   $liveWorkRosterRoutes,
   hasAmbiguousRosterRoute,
+  noteBackgroundSettledAt,
   noteEventFed,
   rosterLiveIds,
   rosterSaysIdle,
@@ -207,9 +209,10 @@ export const $backgroundRunningSessionIds = computed(
     $sessions,
     $portalProjectSessions,
     $liveWorkRoster,
-    $liveWorkRosterRoutes
+    $liveWorkRosterRoutes,
+    $backgroundSettledAtByRuntime
   ],
-  (bg, bindings, sessions, projectSessions, roster, routes) => {
+  (bg, bindings, sessions, projectSessions, roster, routes, settledAt) => {
     const ids = new Set<string>()
     const eventFedAt = new Map<string, number>()
     const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
@@ -236,6 +239,8 @@ export const $backgroundRunningSessionIds = computed(
         }
       }
     }
+
+    noteBackgroundSettledAt(eventFedAt, settledAt, bindings, lineageRows)
 
     // Rows no current event feed speaks for (off screen, every row after a reload).
     for (const alias of rosterLiveIds(roster, 'background', eventFedAt, lineageRows, routes)) {

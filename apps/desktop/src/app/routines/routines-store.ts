@@ -1,19 +1,45 @@
 import { atom } from 'nanostores'
 
+import { getApiRequestConnection } from '@/api/client'
 import type { CronJob } from '@/hermes'
+import { activeGatewayConnectionId } from '@/store/gateway'
+import { machineOrderKey } from '@/store/portal-agent-order'
 
-/** A routine is (agent, id): two agents can each own a `daily-brief`. */
+/** The machine a routine lives on: `null`/empty means this window's own, which the ambient route names
+ *  (the primary when it is in front, a foregrounded secondary otherwise). The hold and the list resolve
+ *  it the same way, so a routine held on this machine is hidden here, never on another one. */
+export function normalizeRoutineConnectionId(connectionId: null | string | undefined): null | string {
+  return connectionId?.trim() || getApiRequestConnection() || activeGatewayConnectionId()
+}
+
+/** A routine is (machine, agent, id): two agents can each own a `daily-brief`, and so can two agents
+ *  of the same name on two machines. */
 export interface RoutineRef {
+  connectionId: null | string
   id: string
   profile: string
 }
 
-export const routineKey = (job: Pick<CronJob, 'id' | 'profile'>) => `${job.profile ?? ''}\u0000${job.id}`
+type RoutineIdentity = Pick<CronJob, 'connection_id' | 'id' | 'profile'>
 
-export const sameRoutine = (job: Pick<CronJob, 'id' | 'profile'>, ref: null | RoutineRef) =>
-  Boolean(ref) && job.id === ref?.id && (job.profile ?? '') === ref.profile
+const machineOf = (connectionId: null | string | undefined) =>
+  machineOrderKey(normalizeRoutineConnectionId(connectionId))
 
-export const refOf = (job: Pick<CronJob, 'id' | 'profile'>): RoutineRef => ({ id: job.id, profile: job.profile ?? '' })
+export const routineKey = (job: RoutineIdentity) =>
+  `${machineOf(job.connection_id)}\u0000${job.profile ?? ''}\u0000${job.id}`
+
+export const sameRoutine = (job: RoutineIdentity, ref: null | RoutineRef) =>
+  Boolean(ref) &&
+  job.id === ref?.id &&
+  (job.profile ?? '') === ref.profile &&
+  machineOf(job.connection_id) === machineOf(ref.connectionId)
+
+/** The machine is resolved now: a ref made on this window's machine never follows the window to another. */
+export const refOf = (job: RoutineIdentity): RoutineRef => ({
+  connectionId: normalizeRoutineConnectionId(job.connection_id),
+  id: job.id,
+  profile: job.profile ?? ''
+})
 
 /** The routine the page's stage shows; null shows the Routines list. In memory only, so every window
  *  keeps its own. Leaving Routines or picking it in the rail clears it: coming back to Routines shows

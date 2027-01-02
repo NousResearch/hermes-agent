@@ -12,7 +12,7 @@ shaper directly, so the CASE expression and the Python side are covered together
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     HISTORICAL_TASK_HEADING,
     SUMMARY_PREFIX,
     _HISTORICAL_SUMMARY_PREFIXES,

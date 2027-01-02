@@ -58,7 +58,7 @@ def _unstamped(rows):
 
 
 def _carrier(role, row=None, force_user_leading=False):
-    from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+    from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
     row = row or {"role": role, "content": "ASSISTANT TEXT" if role == "assistant" else "earlier ask"}
     if role == "assistant":
         row["tool_calls"] = [{"id": "c1", "type": "function", "function": {"name": "t", "arguments": "{}"}}]
@@ -124,14 +124,14 @@ def test_a_wrapped_turn_restated_by_the_next_compaction_keeps_its_typed_ask(forc
 
 
 def _summary():
-    from agent.context_compressor import SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from agent.compaction.context_compressor import SUMMARY_PREFIX, _SUMMARY_END_MARKER
     return {"role": "user", "content": f"{SUMMARY_PREFIX}\nold work\n{_SUMMARY_END_MARKER}", "_compressed_summary": True}
 
 
 def test_a_restated_wrapped_turn_restated_again_keeps_its_typed_ask():
     """A turn already restated by one compaction (header row) is wrapped by the next with the summary first,
     so the next restatement rebuilds a plain row from the task text: it must keep the turn's stamp."""
-    from agent.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER
+    from agent.compaction.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER
 
     stamped = _stamped("IMAGE ASK")
     stamped["content"] = f"{_INFLIGHT_TASK_REPLAY_HEADER}\n{stamped['content']}"

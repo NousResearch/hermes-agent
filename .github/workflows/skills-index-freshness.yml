@@ -70,6 +70,7 @@ jobs:
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-issues: write
 
       - name: Open issue on degraded / failed probe
         if: steps.probe.outputs.status != 'ok'
@@ -112,6 +113,7 @@ jobs:
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-issues: write
 
       - name: Open issue when Desktop cannot read the catalog
         if: steps.probe.outputs.status != 'ok'

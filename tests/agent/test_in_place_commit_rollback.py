@@ -112,8 +112,8 @@ def _repeat_search(task_id):
 class TestInPlaceCommitFailureRollback:
     def test_failed_commit_does_not_reinsert_the_transcript(self):
         """The store's compaction commit raises → live list must return to the snapshot."""
-        from agent.context_compressor import _DB_PERSISTED_MARKER
-        from agent.conversation_compression import compress_context
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.conversation_compression import compress_context
 
         with _session_db("rollback.db") as db:
             sid = "20260831_120000_rollback"
@@ -165,8 +165,8 @@ class TestInPlaceCommitFailureRollback:
 
     def test_successful_commit_still_compacts_in_place(self):
         """The rollback must not fire when the commit landed (#98450 guard)."""
-        from agent.context_compressor import _DB_PERSISTED_MARKER
-        from agent.conversation_compression import compress_context
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.conversation_compression import compress_context
 
         with _session_db("committed.db") as db:
             sid = "20260831_120001_committed"
@@ -204,7 +204,8 @@ def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, fault, commit
     previous ones after an aborted commit, the refreshed ones once the rewrite is durable."""
     import copy
 
-    from agent import context_compressor, conversation_compression as cc
+    from agent.compaction import context_compressor
+    from agent.compaction import conversation_compression as cc
     from agent.agent_init_session import agent_interface
     from agent.tool_snapshot import persist_agent_tool_names
     from tests.fixtures.storage_read import conversation, session_row
@@ -240,8 +241,8 @@ def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, fault, commit
                 failed.append(fault)
                 raise RuntimeError("bookkeeping failed")
             if fault == "annotation":
-                from agent.compaction import conversation_compression_archive
-                target = (conversation_compression_archive, "stamp_live")
+                from persistence.conversation import messages as conversation_messages
+                target = (conversation_messages, "stamp_live")
             else:
                 target = (context_compressor, "stamp_db_persisted_markers")
             monkeypatch.setattr(*target, _fail)
@@ -313,7 +314,7 @@ def test_aborted_compaction_keeps_a_concurrent_tool_reload(monkeypatch, tmp_path
     """An aborted compaction undoes its own tool refresh only: whatever another thread's reload settled on
     meanwhile stays, in memory and in the saved pin, as does what a reload published before the refresh."""
     from agent import delegation_backends
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
     from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, refresh_agent_mcp_tools
     from hermes_constants import get_hermes_home
 

@@ -184,7 +184,8 @@ def test_a_history_claim_reads_the_rows_stamp_through_the_rule(backend, scope_a)
 
 def test_deleting_a_resumed_gui_chat_takes_its_nous_stamped_segments(backend, scope_a):
     # CONTRACT (#148004): the host owner resumes a compressed gui chat a dashboard Nous login stamped; its delete takes the
-    # older nous:-stamped segments. A walk anchored on another OS user, or reaching a cli row with the stamp, stops.
+    # older nous:-stamped segments. A walk anchored on another OS user stops. One reaching a cli row with the stamp stops
+    # too, and since that row is an earlier segment of the adopted chat, the delete refuses rather than leave it (#155582).
     store = backend.open(scope_a)
     epoch = begin(store)
     for root, tip, root_source, tip_owner in (("g-root", "g-tip", "gui", "nous:alice"), ("c-root", "c-tip", "cli", "nous:alice"),
@@ -194,7 +195,8 @@ def test_deleting_a_resumed_gui_chat_takes_its_nous_stamped_segments(backend, sc
         store.sessions.end(SessionId(root), "compression")
     for tip in ("g-tip", "c-tip"):
         store.bindings.reserve(epoch=epoch, binding=dataclasses.replace(_legacy(tip), principal_id=OWNER), owner=RULE)
-    assert tuple(store.runtime.delete_footprint(SessionId("c-tip"), owner=RULE).targets) == ("c-tip",)
+    with pytest.raises(AuthorityRefusal, match="^permission_denied$"):
+        store.runtime.delete_footprint(SessionId("c-tip"), owner=RULE)
     assert tuple(store.runtime.delete_footprint(SessionId("s-tip"), owner=RULE).targets) == ("s-tip",)
     _delete(store, epoch, "g-tip", "del", owner=RULE)
     assert store.sessions.get(SessionId("g-root")) is None

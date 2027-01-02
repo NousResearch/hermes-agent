@@ -252,7 +252,7 @@ export function createLocalFileUploader({ destination, imageMaxBytes, log, mimeT
       }
     }
 
-    const filePath = resolveIpcFileReadPath(request.filePath)
+    const filePath = await resolveIpcFileReadPath(request.filePath)
     const maxBytes = route === '/api/chat/image-upload' ? imageMaxBytes() : ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES
     const mimeType = mimeTypeForPath(resolveRequestedPathForIpc(filePath, { purpose }))
     const { handle, size } = await openFileForIpc(filePath, { maxBytes, purpose })

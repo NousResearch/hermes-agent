@@ -53,6 +53,7 @@ import hashlib
 import json
 import logging
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -60,6 +61,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
+from agent.checkpoints.user_ignores import checkout_tree, config_ignored
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -158,6 +160,7 @@ DEFAULT_EXCLUDES = [
     # hundreds of MB of cache that are never project state.
     "chrome_cdp_profile/",
     "agent-browser-chrome-*/",
+    "claude-directsdk-*/",  # model-provider scratch dirs, deleted mid-run
 ]
 
 # Git subprocess timeout (seconds).
@@ -191,10 +194,7 @@ def _validate_commit_hash(commit_hash: str) -> Optional[str]:
 
 
 def _validate_file_path(file_path: str, working_dir: str) -> Optional[str]:
-    """Validate a file path to prevent path traversal outside the working directory.
-
-    Returns an error string if invalid, None if valid.
-    """
+    """Return an error for empty, absolute or out-of-directory selections."""
     if not file_path or not file_path.strip():
         return "Empty file path"
     if os.path.isabs(file_path):
@@ -212,8 +212,35 @@ def _validate_file_path(file_path: str, working_dir: str) -> Optional[str]:
 # Path / hash helpers
 # ---------------------------------------------------------------------------
 
+def _tree_has(candidate: str, tree_paths: set[str]) -> bool:
+    name = candidate.rstrip("/")
+    return bool(name) and name != "." and (name in tree_paths or any(p.startswith(name + "/") for p in tree_paths))
+
+
+def _selection_from_cwd(file_path: str, cwd_dir: str, abs_dir: str, ls_tree_out: str) -> tuple[str, str]:
+    """Return ``(fs_path, git_pathspec)`` at ``abs_dir`` for a subfolder selection."""
+    if cwd_dir == abs_dir or file_path.startswith(":"):
+        return file_path, file_path
+    raw = file_path.replace("\\", "/")
+    rel = Path(os.path.relpath(cwd_dir, abs_dir)).as_posix()
+    esc_rel = re.sub(r"([*?\[])", r"[\1]", rel.replace("\\", "\\\\"))
+    tree_paths = {record.split("\t", 1)[1] for record in ls_tree_out.split("\x00") if "\t" in record}
+    if raw == "." or raw.startswith("./") or ".." in PurePosixPath(raw).parts:
+        local = posixpath.normpath(raw)
+        if local == ".." or local.startswith(("../", "/")):
+            return "", ""
+        target = (PurePosixPath(rel) / local).as_posix()
+        return target, (f":(literal){target}" if local == "." or _tree_has(target, tree_paths) else f"{esc_rel}/{local}")
+    text = PurePosixPath(raw).as_posix()
+    if _tree_has(text, tree_paths):
+        return text, f":(literal){text}"
+    from_cwd = (PurePosixPath(rel) / text).as_posix()
+    if _tree_has(from_cwd, tree_paths):
+        return from_cwd, f":(literal){from_cwd}"
+    return (from_cwd, f"{esc_rel}/{text}") if {"*", "?", "["} & set(text) else (text, text)
+
+
 def _normalize_path(path_value: str) -> Path:
-    """Return a canonical absolute path for checkpoint operations."""
     return Path(path_value).expanduser().resolve()
 
 
@@ -1086,7 +1113,11 @@ class CheckpointManager:
                     "ledger_empty": True}
         restore: list[str] = []
         skipped: list[str] = []
-        for rel in filter(None, names_out.split("\x00")):
+        changed = [rel for rel in names_out.split("\x00") if rel]
+        ignored = config_ignored(abs_dir, changed)
+        for rel in changed:
+            if rel in ignored:  # left alone, but not reported as a hand-edit that --all would restore
+                continue
             abs_path = Path(abs_dir) / rel
             entry = ledger.get(str(abs_path))
             recorded = entry.get("sha256") if isinstance(entry, dict) else None
@@ -1143,7 +1174,7 @@ class CheckpointManager:
 
     def list_checkpoints(self, working_dir: str) -> list[dict]:
         """List available checkpoints for a directory (most recent first)."""
-        abs_dir = str(_normalize_path(working_dir))
+        abs_dir = self.checkpoint_dir_for(working_dir)
         store = _store_path()
 
         if not (store / "HEAD").exists():
@@ -1233,7 +1264,7 @@ class CheckpointManager:
         if hash_err:
             return {"success": False, "error": hash_err}
 
-        abs_dir = str(_normalize_path(working_dir))
+        abs_dir = self.checkpoint_dir_for(working_dir)
         store = _store_path()
 
         if not (store / "HEAD").exists():
@@ -1321,6 +1352,8 @@ class CheckpointManager:
     ) -> dict:
         """Restore files to a checkpoint state.
 
+        ``file_path`` is relative to the chat's cwd; a name as ``/rollback diff`` prints it wins.
+
         With ``safe=True`` (full-directory restores only), files the user
         hand-edited after Hermes' last write — per the agent-write ledger —
         are left untouched, and only Hermes-authored changes are reverted.
@@ -1345,12 +1378,9 @@ class CheckpointManager:
         if hash_err:
             return {"success": False, "error": hash_err}
 
-        abs_dir = str(_normalize_path(working_dir))
-
-        if file_path:
-            path_err = _validate_file_path(file_path, abs_dir)
-            if path_err:
-                return {"success": False, "error": path_err}
+        # ``file_path`` is validated against the chat's cwd, then resolved onto the checkpoint's names.
+        cwd_dir = str(_normalize_path(working_dir))
+        abs_dir = self.checkpoint_dir_for(working_dir)
 
         store = _store_path()
 
@@ -1369,6 +1399,13 @@ class CheckpointManager:
         )
         if not ok:
             return {"success": False, "error": f"Could not inspect checkpoint: {err}"}
+        git_spec = file_path
+        if file_path:
+            selected, git_spec = _selection_from_cwd(file_path, cwd_dir, abs_dir, tree_out)
+            path_err = _validate_file_path(file_path, cwd_dir) or _validate_file_path(selected, abs_dir)
+            if path_err:
+                return {"success": False, "error": path_err}
+            file_path = selected
         nested_repos = _gitlink_paths(tree_out)
         selected_paths: Optional[list[str]] = None
         if nested_repos:
@@ -1413,7 +1450,7 @@ class CheckpointManager:
                         )
                         if ok:
                             ok, selected, err = _run_git(
-                                ["ls-files", "--stage", "--error-unmatch", "-z", "--", file_path],
+                                ["ls-files", "--stage", "--error-unmatch", "-z", "--", git_spec or file_path],
                                 store, abs_dir, index_file=inspect_index,
                             )
                         if not ok:
@@ -1458,9 +1495,8 @@ class CheckpointManager:
             if not plan.get("success"):
                 return {"success": False, "error": plan.get("error", "Safe-restore plan failed")}
             if plan.get("ledger_empty"):
-                # No agent-write history to compare against — fall back to
-                # the classic full restore rather than restoring nothing.
                 restore_paths = None
+                _, git_spec = _selection_from_cwd(".", cwd_dir, abs_dir, tree_out)
             else:
                 restore_paths = plan["restore"]
                 skipped_user_edits = plan["skipped"]
@@ -1545,14 +1581,7 @@ class CheckpointManager:
                     extra_env={"GIT_LITERAL_PATHSPECS": "1"},
                 )
         else:
-            # A checkpoint taken before the store was excluded holds a copy of it: never check
-            # that out over the live store (it would rewind refs to the captured ones).
-            store_excludes = _exclude_store_args(store.parent, abs_dir)[1:]
-            ok, _stdout, err = _run_git(
-                ["checkout", commit_hash, "--", file_path if file_path else ".", *store_excludes],
-                store, abs_dir, timeout=_GIT_TIMEOUT * 2,
-                index_file=index_file,
-            )
+            ok, err = checkout_tree(commit_hash, file_path, git_spec or ".", tree_out, store, abs_dir, index_file)
 
         if not ok:
             return {"success": False, "error": f"Restore failed: {err}",
@@ -1597,13 +1626,15 @@ class CheckpointManager:
     def get_working_dir_for_path(self, file_path: str) -> str:
         """Resolve a file path to its working directory for checkpointing."""
         path = _normalize_path(file_path)
-        if path.is_dir():
-            candidate = path
-        else:
-            candidate = path.parent
+        return self.checkpoint_dir_for(str(path if path.is_dir() else path.parent))
+
+    def checkpoint_dir_for(self, directory: str) -> str:
+        """The project directory a chat's ``cwd`` is checkpointed under: the same nearest-marker
+        resolution creation files a snapshot under (``get_working_dir_for_path``)."""
+        candidate = _normalize_path(directory)
 
         # An explicitly checkpointed root owns its ledger even when an
-        # ancestor carries a project marker. Prefer the nearest owner.
+        # ancestor carries a project marker; otherwise the nearest marker wins.
         roots = [Path(meta["workdir"]) for meta in _list_projects(_store_path()) if meta.get("workdir")]
         owners = [root for root in roots if candidate.is_relative_to(root)]
         if owners:
@@ -1812,7 +1843,7 @@ class CheckpointManager:
         return cap > 0 and _size_exceeds(str(path), cap)
 
     def _stage_with_oversize_preflight(
-        self, store: Path, working_dir: str, index_file: Path,
+        self, store: Path, working_dir: str, index_file: Path, *, _retry: bool = True,
     ) -> tuple[bool, str, list[str]]:
         """Stage the worktree without opening files already over the size cap.
 
@@ -1832,20 +1863,22 @@ class CheckpointManager:
                 # store self-exclusion rides in the same file.
                 oversize_pathspec = self._write_oversize_pathspec(
                     oversize + _store_pathspecs(store.parent, working_dir))
-                add_args = ["add", "-A"]
-                add_args.extend([
-                    f"--pathspec-from-file={oversize_pathspec}",
-                    "--pathspec-file-nul",
-                ])
+                add_args = ["add", "-A", f"--pathspec-from-file={oversize_pathspec}",
+                            "--pathspec-file-nul"]
         try:
+            # LC_ALL=C keeps the vanished-path wording matched below in English.
             ok, _, err = _run_git(
-                add_args, store, working_dir,
-                timeout=_GIT_TIMEOUT * 2, index_file=index_file,
-            )
-            return ok, err, tracked_oversize
+                add_args, store, working_dir, extra_env={"LC_ALL": "C"},
+                timeout=_GIT_TIMEOUT * 2, index_file=index_file)
         finally:
+            # Removed per attempt so a retry never reuses a stale pathspec file.
             if oversize_pathspec is not None:
                 _unlink_quiet(oversize_pathspec)
+        # A path deleted under the scan is gone for good, so stage once more.
+        if not ok and _retry and ("No such file" in err or "Not a directory" in err):
+            return self._stage_with_oversize_preflight(
+                store, working_dir, index_file, _retry=False)
+        return ok, err, tracked_oversize
 
     def _oversize_paths_for_staging(
         self, store: Path, working_dir: str, index_file: Path,

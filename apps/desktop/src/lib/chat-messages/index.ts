@@ -1,7 +1,8 @@
 export { sameAttachmentTurn } from './attachment-turn'
 export { retireSupersededErrorCards } from './error-cards'
 export { hiddenTurnMark, opensHiddenTurn } from './hidden-turn'
-export { toChatMessages, userTurnAttachmentRefs } from './hydration'
+export { isNoticeRow, toChatMessages, userTurnAttachmentRefs } from './hydration'
+export { isLocalSystemNotice, keepNoticesOfUnchangedTurns, preserveLocalSystemNotices, withoutTurnRows } from './local-notices'
 export {
   appendAssistantTextPart,
   appendReasoningPart,
@@ -28,9 +29,7 @@ export type { UnspokenTurnSpeech } from './parts'
 export { parsePluginCard } from './plugin-card'
 export {
   branchGroupForUser,
-  isLocalSystemNotice,
   preserveLocalAssistantErrors,
-  preserveLocalSystemNotices,
   reconcileLocalAssistantTimeline,
   spliceOlderPreservedRows
 } from './reconciliation'

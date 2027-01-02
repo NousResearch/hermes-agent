@@ -8,7 +8,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from agent.compaction.row_kinds import RowKind, classify_row, is_real_user_message
-from agent.conversation_compression import _is_real_user_message
+from agent.compaction.conversation_compression import _is_real_user_message
 from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY
 
 _NON_BLANK_TEXT = st.text(min_size=1, max_size=40).filter(lambda s: bool(s.strip()) and "<think" not in s.lower())

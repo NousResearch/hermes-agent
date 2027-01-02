@@ -6,7 +6,7 @@ Match on a shadow copy with that noise removed, then mask the corresponding span
 """
 
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 
 # Control / zero-width characters that can split a token body (``sk-abc\x1bdef``,
 # ``ghp_abc\n123``) and escape the contiguous prefix regexes.
@@ -32,25 +32,42 @@ _NOISE_RE = re.compile(f"{_CSI_SEQ_RE.pattern}|{_CONTROL_CHARS_RE.pattern}")  # 
 _TOKEN_BODY_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.+/")
 
 
+class _LiveIndex:
+    """``index[k]``: where the ``k``-th character kept by ``_strip_shadow`` stood in the original text. Holds one
+    entry per run of kept characters instead of one per character."""
+
+    __slots__ = ("_kept", "_length", "_original")
+
+    def __init__(self) -> None:
+        self._kept, self._original, self._length = [], [], 0  # where each run starts, in either text
+
+    def add_run(self, start: int, end: int) -> None:
+        if start < end:
+            self._kept.append(self._length)
+            self._original.append(start)
+            self._length += end - start
+
+    def __len__(self) -> int:
+        return self._length
+
+    def __getitem__(self, k: int) -> int:
+        if not 0 <= k < self._length:
+            raise IndexError(k)
+        run = bisect_right(self._kept, k) - 1
+        return self._original[run] + k - self._kept[run]
+
+
 def _strip_shadow(text: str) -> tuple:
     """``(shadow, noise, orig_idx)``: ``text`` minus complete CSI sequences and lone control chars;
     ``noise[i]`` is truthy for each stripped byte of ``text``; ``orig_idx`` maps shadow -> text."""
-    shadow, noise, orig_idx = [], bytearray(len(text)), []
-    i = 0
-    while i < len(text):
-        c = text[i]
-        csi = _CSI_SEQ_RE.match(text, i) if c in "\x1b\x9b" else None
-        if csi:
-            noise[i:csi.end()] = b"\x01" * (csi.end() - i)
-            i = csi.end()
-            continue
-        if _CONTROL_CHARS_RE.match(c):
-            noise[i] = 1
-        else:
-            shadow.append(c)
-            orig_idx.append(i)
-        i += 1
-    return "".join(shadow), noise, orig_idx
+    noise, orig_idx, pos = bytearray(len(text)), _LiveIndex(), 0
+    for m in _NOISE_RE.finditer(text):
+        start, end = m.span()
+        noise[start:end] = b"\x01" * (end - start)
+        orig_idx.add_run(pos, start)
+        pos = end
+    orig_idx.add_run(pos, len(text))
+    return _NOISE_RE.sub("", text), noise, orig_idx
 
 
 def mask_control_split_tokens(text: str, mask_fn, prefix_re: re.Pattern,

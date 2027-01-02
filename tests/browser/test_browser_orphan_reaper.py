@@ -352,7 +352,7 @@ class TestPeriodicOrphanReap:
                        side_effect=lambda: reap_calls.append(1)), \
                  patch("browser.session_lifecycle.cleanup_inactive_sessions",
                        side_effect=fake_cleanup), \
-                 patch("browser.session_lifecycle.time.sleep"):
+                 patch.object(bs, "_cleanup_stop"):
                 lifecycle._janitor()
         finally:
             bs._cleanup_running = orig_running

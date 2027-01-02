@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-// A client-direct reply synthesizes the next sentences while the first is still playing
-// (no synthesis gap between sentences), through the public live-speech entry point.
 import { afterEach, expect, it, vi } from 'vitest'
 
+// A client-direct reply synthesizes the next sentences while the first is still playing
+// (no synthesis gap between sentences), through the public live-speech entry point.
+import { fakeGainParam } from './pcm-player.fixture'
 import { startSpeechStream, stopVoicePlayback } from './voice-playback'
 
 const synthesized = vi.hoisted(() => [] as string[])
@@ -47,13 +48,14 @@ class SilentAudio extends EventTarget {
 
 class SilentAudioContext {
   currentTime = 0
+  sampleRate = 48_000
   destination = {}
   state = 'running'
   close = vi.fn(async () => undefined)
   resume = vi.fn(async () => undefined)
   decodeAudioData = vi.fn(async () => ({ duration: 30 }))
-  createGain = vi.fn(() => ({ connect: vi.fn(), gain: { value: 1 } }))
-  createBufferSource = vi.fn(() => ({ buffer: null, connect: vi.fn(), start: vi.fn() }))
+  createGain = vi.fn(() => ({ connect: vi.fn(), gain: fakeGainParam() }))
+  createBufferSource = vi.fn(() => ({ buffer: null, connect: vi.fn(), start: vi.fn(), stop: vi.fn() }))
 }
 
 afterEach(() => {

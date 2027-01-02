@@ -39,7 +39,7 @@ export function sttSelectionValue(row: ToolProvider): string {
   return row.managed_nous_feature ? 'nous' : (row.stt_provider ?? '')
 }
 
-/** The row an agent's `stt.provider` names; unset is Local Whisper, the autodetect default. */
+/** The row an agent's `stt.provider` names; unset is Local transcription, the autodetect default. */
 export function selectedSttRow(rows: readonly ToolProvider[], value: string): ToolProvider | undefined {
   const current = value.trim().toLowerCase() || 'local'
 
@@ -56,6 +56,24 @@ export function autoSttRow(rows: readonly ToolProvider[], auto: string): ToolPro
 export const STT_TOOLSET_QUERY_PREFIX = ['toolset-config', 'stt'] as const
 
 export const sttToolsetQueryKey = (profile: ProfileScope) => [...STT_TOOLSET_QUERY_PREFIX, profileScopeKey(profile)]
+
+const sttToolsetQuery = (profile: ProfileScope) => ({
+  queryKey: sttToolsetQueryKey(profile),
+  queryFn: () => getToolsetConfig('stt', profile),
+  staleTime: 30_000
+})
+
+/** What an unset `stt.provider` runs for this agent, from the read the picker makes. */
+export function useSttAutoProvider(
+  profile: ProfileScope,
+  config: HermesConfigRecord | null | undefined,
+  fields: readonly [string, unknown][]
+): null | string | undefined {
+  const enabled =
+    Boolean(config) && fields.some(([key]) => key === 'stt.provider') && !asText(getNested(config!, 'stt.provider'))
+
+  return useQuery({ ...sttToolsetQuery(profile), enabled }).data?.stt_auto_provider
+}
 
 interface SttPickerInput {
   rows: readonly ToolProvider[]
@@ -103,7 +121,7 @@ function sttPicker({ rows, value, auto, commands, statusLabel, notInPlanLabel, a
   const local = selectedSttRow(rows, 'local')
 
   // What still needs doing: the pick's own setup, or (autodetect finds nothing that can run) Local
-  // Whisper's, the first choice autodetect tries.
+  // transcription's, the first choice autodetect tries.
   const setup = automatic
     ? auto === 'none' && local
       ? { notice: agentCopy.sttNothingReady, row: local }
@@ -154,11 +172,7 @@ export function SttProviderField({
   const queryKey = sttToolsetQueryKey(profile)
   const [selecting, setSelecting] = useState(false)
 
-  const { data, isError, refetch } = useQuery({
-    queryKey,
-    queryFn: () => getToolsetConfig('stt', profile),
-    staleTime: 30_000
-  })
+  const { data, isError, refetch } = useQuery(sttToolsetQuery(profile))
 
   // Older backends name no keys: the pick's own key is still the backend's.
   const ownedKeys = data ? (data.selection_keys ?? LEGACY_OWNED_KEYS) : undefined
@@ -302,6 +316,7 @@ function SttProviderSetup({ row, notice, profile, oauthPending, onSignIn, onChan
           fallback={
             <PostSetupRunner
               installed={false}
+              name={row.name}
               onComplete={onChanged}
               postSetupKey={row.post_setup}
               profile={profile}

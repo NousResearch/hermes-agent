@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from unittest.mock import patch
 
-from agent.context_compressor import _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 from agent.message_metadata import DB_ROW_SNAPSHOT
 from tests.fixtures.storage_read import transcript_rows
 

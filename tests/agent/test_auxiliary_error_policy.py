@@ -172,9 +172,9 @@ COMPRESSION_BEHAVIOUR = [
 
 @pytest.mark.parametrize("case,error,aborted", COMPRESSION_BEHAVIOUR, ids=[c[0] for c in COMPRESSION_BEHAVIOUR])
 def test_compression_behaviour(case, error, aborted):
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         compressor = ContextCompressor(model="gemini-2.5-flash", provider="gemini", quiet_mode=True, protect_first_n=2,
                                        protect_last_n=2, abort_on_summary_failure=False)
     msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(12)]
@@ -530,26 +530,26 @@ def test_invalid_answer_classifies_as_incomplete_response():
 def test_tls_certificate_failure_keeps_compressions_session_preserving_abort():
     import ssl
 
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2,
                                        abort_on_summary_failure=False)
     msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(12)]
     error = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
-    with patch("agent.context_compressor.call_llm", side_effect=error):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=error):
         assert compressor.compress(msgs, current_tokens=999999, force=True) == msgs
     assert compressor._last_summary_network_failure and compressor._last_compress_aborted
 
 
 def test_relay_connection_reset_502_keeps_compressions_session_preserving_abort():
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2,
                                        abort_on_summary_failure=False)
     msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(12)]
-    with patch("agent.context_compressor.call_llm", side_effect=sdk(502, "upstream: connection reset by peer")):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=sdk(502, "upstream: connection reset by peer")):
         assert compressor.compress(msgs, current_tokens=999999, force=True) == msgs
     assert compressor._last_summary_network_failure
 

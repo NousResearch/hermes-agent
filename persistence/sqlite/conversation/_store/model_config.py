@@ -46,7 +46,8 @@ def recent_model_config_key_ids(db, key: str, limit: int) -> list[str]:
 
     "Live" excludes a compressed root: its continuation child holds the conversation and the rotation
     copies the key forward, so the root would otherwise be listed as a second, stale copy of the same
-    item. The bounded form exists because a listing keyed on a JSON marker grows with history: the
+    item. A session the user archived is left out inside the query, so it takes no place in the bounded
+    page; one the idle sweep hid (``auto_archived``) stays. The bounded form exists because a listing keyed on a JSON marker grows with history: the
     partial index ``idx_sessions_model_config_key_live`` makes this a walk over the keyed rows only,
     and ``LIMIT`` keeps the transfer to one page.
     """
@@ -56,5 +57,6 @@ def recent_model_config_key_ids(db, key: str, limit: int) -> list[str]:
         rows = conn.execute(
             f"SELECT id FROM sessions WHERE {_sql_json_extract('model_config', '$.' + key)} IS NOT NULL "
             "AND COALESCE(end_reason, '') != 'compression' "
+            "AND NOT (COALESCE(archived, 0) <> 0 AND COALESCE(auto_archived, 0) = 0) "
             "ORDER BY started_at DESC LIMIT ?", (int(limit),)).fetchall()
     return [row["id"] for row in rows]

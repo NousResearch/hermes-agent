@@ -165,3 +165,11 @@ def test_worker_context_is_whole_until_the_total_is_too_large(kanban_home):
     shown = jsonlib.loads(_handle_show({"task_id": tid}))
     assert shown["task"]["body"].endswith("ACCEPTANCE") and "truncated" in shown["worker_context"]
     assert len(capped) < 100_000 and f'kanban_show(task_id="{tid}") has the full text' in capped
+
+
+def test_extract_json_blob_survives_trailing_prose_with_braces():
+    """Models append a diagnostics line after the object; first-``{``/last-``}`` slicing swallowed it
+    and the whole specify call returned None."""
+    raw = '```json\n{"title": "Fix login", "tags": ["auth"]}\n```\nDiagnostics: {tokens: 1200}'
+    assert spec._extract_json_blob(raw) == {"title": "Fix login", "tags": ["auth"]}
+    assert spec._extract_json_blob("nothing here {broken") is None

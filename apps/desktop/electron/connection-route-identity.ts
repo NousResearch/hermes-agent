@@ -129,3 +129,52 @@ export function matchingConnectionId(
 
   return matches.length === 1 ? matches[0].id : undefined
 }
+
+/** Opens a stored route's secrets, so two saved copies of one credential compare equal. */
+export interface RouteSecrets {
+  headers: (headers: unknown) => Record<string, unknown>
+  token: (token: unknown) => unknown
+}
+
+/**
+ * The saved machine the app-wide route dials: the one entry whose whole route is the same (address, sign-in,
+ * credentials, headers, org, or the SSH settings). Read from the route, which still has all of that, not from the dialed
+ * descriptor: a tunnel URL or a shared address names nobody. The user may keep another machine primary, so this is not a routing
+ * choice: `resolveDesktopRemoteRoute` leaves such a route without an id and callers add this one to what it dialed.
+ */
+export function appWideRouteOwner(
+  registry: ConnectionRegistry,
+  route: (StoredRoute | { kind: 'ssh'; ssh: Partial<SshRouteConfig> }) & { source: string },
+  secrets: RouteSecrets
+): undefined | string {
+  if (route.source !== 'settings') {
+    return undefined
+  }
+
+  const opened = <T extends object>(stored: T): T =>
+    'token' in stored || 'headers' in stored
+      ? {
+          ...stored,
+          headers: secrets.headers('headers' in stored ? stored.headers : null),
+          token: secrets.token('token' in stored ? stored.token : null)
+        }
+      : stored
+
+  return matchingConnectionId(
+    { ...registry, connections: registry.connections.map(opened) },
+    'ssh' in route ? { ...route.ssh, kind: 'ssh' } : opened(route as StoredRoute),
+    'unique'
+  )
+}
+
+/** The dialed *connection* named by the route it was dialed for; *registry* and *route* are the ones the dial used. */
+export function withRouteOwner<T extends { connectionId?: string }>(
+  connection: T,
+  registry: ConnectionRegistry,
+  route: Parameters<typeof appWideRouteOwner>[1] & { connectionId?: null | string },
+  secrets: RouteSecrets
+): T {
+  const connectionId = route.connectionId || connection.connectionId || appWideRouteOwner(registry, route, secrets)
+
+  return connectionId ? { ...connection, connectionId } : connection
+}

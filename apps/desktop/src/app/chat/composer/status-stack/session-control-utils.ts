@@ -2,6 +2,10 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import type { Translations } from '@/i18n'
+import { type ChatControlRefusal, chatControlRefusal } from '@/lib/gateway-rpc'
+import { sessionSourceLabel } from '@/lib/session-source'
+import { gatewayFailureText } from '@/store/notifications'
+import { type SessionControlEntry, visibleControlError } from '@/store/session-control'
 
 interface SessionSliceStore<T> {
   get(): Record<string, T | undefined>
@@ -86,4 +90,34 @@ export function formatHeartbeatInterval(seconds: number, t: Translations): strin
   }
 
   return t.statusStack.control.heartbeatEverySeconds(seconds)
+}
+
+type ControlCopy = Translations['statusStack']['control']
+
+/** Where a refused control can be used, or that it can't be used from this chat view. */
+function controlRefusalMessage(ctrl: ControlCopy, { platform }: ChatControlRefusal): string {
+  const label = sessionSourceLabel(platform)
+
+  return label ? ctrl.mustUsePlatform(label) : ctrl.cannotControl
+}
+
+/** The failure the store holds, or null while there is none worth showing. */
+export function controlReadFailureMessage(ctrl: ControlCopy, entry: SessionControlEntry, busy: boolean): string | null {
+  const error = visibleControlError(entry, busy)
+
+  return (
+    error &&
+    (entry.refusal
+      ? controlRefusalMessage(ctrl, entry.refusal)
+      : (gatewayFailureText(error) ?? ctrl.controlUnavailable(error)))
+  )
+}
+
+/** A failed control action as the user reads it: a refusal's own sentence, else the general failure. */
+export function controlFailureMessage(ctrl: ControlCopy, error: unknown): string {
+  const refusal = chatControlRefusal(error)
+
+  return refusal
+    ? controlRefusalMessage(ctrl, refusal)
+    : (gatewayFailureText(error) ?? ctrl.actionFailed(error instanceof Error ? error.message : String(error)))
 }

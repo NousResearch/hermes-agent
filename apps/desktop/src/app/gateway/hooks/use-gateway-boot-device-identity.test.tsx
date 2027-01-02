@@ -151,7 +151,6 @@ describe('the primary socket speaks for the connection it was dialed for', () =>
         onChanged: () => () => undefined,
         state: async () => ({
           agents: { [userDeviceAgentKey({ connectionId: 'spark', profile: 'default' })]: 'off' },
-          defaultMode: 'unset',
           descriptor
         })
       }

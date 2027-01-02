@@ -16,7 +16,7 @@ import {
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
 import { ComposerSurfaceBacking } from '@/app/redesign/composer-surface-backing'
-import { composerFloatingStrip, composerInputBacking, composerSurfaceRing } from '@/components/chat/composer-dock'
+import { composerFloatingStrip, composerSurfaceRing } from '@/components/chat/composer-dock'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { OnboardingSkip } from '@/components/onboarding/skip-setup'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
@@ -48,7 +48,7 @@ import { sessionBlockingPrompt } from '@/store/prompts'
 import { $replyTargets, clearReplyTarget } from '@/store/reply-target'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
-import { useForcedTextDirection } from '@/store/text-direction'
+import { useEditorTextDirection } from '@/store/text-direction'
 import { $threadScrolledUpBySession } from '@/store/thread-scroll'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { useTheme } from '@/themes'
@@ -96,6 +96,7 @@ import { useComposerQueue } from './hooks/use-composer-queue'
 import { useComposerScreenshot } from './hooks/use-composer-screenshot'
 import { useComposerSubmit } from './hooks/use-composer-submit'
 import { useComposerSurfaceFocus } from './hooks/use-composer-surface-focus'
+import { useComposerTextRequests } from './hooks/use-composer-text-requests'
 import { triggerKeyUpHandler, triggerMouseUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
 import { useComposerUndo } from './hooks/use-composer-undo'
 import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
@@ -110,12 +111,13 @@ import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
-import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
+import { chipPastedRefs, chipTypedPathOnSpace } from './path-refs'
 import { pausedReplyControls, queueableReplyPause } from './paused-reply'
 import { ClassicComposerBody } from './portal/classic-composer-body'
 import { usePortalAnnouncer } from './portal/portal-announcer'
 import { PortalComposerBelowCard, portalShellClass } from './portal/portal-composer-below-card'
 import { PortalComposerHost } from './portal/portal-composer-host'
+import { PortalProjectTab } from './portal/portal-project-tab'
 import { PreparedImageRecovery } from './prepared-image-recovery'
 import { PromptSuggestionHint } from './prompt-suggestion-hint'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
@@ -141,7 +143,6 @@ import { isRedoShortcut, isUndoShortcut } from './undo-history'
 import { UrlDialog } from './url-dialog'
 import {
   chipTypedUrlOnSpace,
-  linkifyUrls,
   markdownLinkFor,
   resolveExactLinkPaste,
   selectionLinkLabel
@@ -233,10 +234,12 @@ function ComposerAboveStrip({
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
       {connection?.banner && (
         <ComposerConnectionNotice
+          historySignIn={connection.historySignIn}
           machine={connection.connectionName}
           message={connection.banner}
-          onRetry={connection.retry}
+          onRetry={connection.startGateway ?? (connection.gatewaySilent ? undefined : connection.retry)}
           reconnecting={connection.reconnecting}
+          startsGateway={Boolean(connection.startGateway)}
         />
       )}
       <ComposerStartingNotice visible={!connection?.banner && hasDraftText && disabled} />
@@ -314,7 +317,7 @@ function useEditorBlurComposition({
   closeTrigger,
   editorRevisionRef,
   endComposition,
-  flushEditorToDraft,
+  flushCompositionToDraft,
   inputDisabled,
   setComposing,
   voiceConversationActive
@@ -324,7 +327,7 @@ function useEditorBlurComposition({
   closeTrigger: () => void
   editorRevisionRef: { current: number }
   endComposition: (editor: HTMLElement) => void
-  flushEditorToDraft: (target: HTMLDivElement) => void
+  flushCompositionToDraft: (target: HTMLDivElement) => void
   inputDisabled: boolean
   setComposing: (next: boolean) => void
   voiceConversationActive: boolean
@@ -388,7 +391,7 @@ function useEditorBlurComposition({
       // Chinese "你好", Japanese, Korean) never reaches composer state, so
       // `hasComposerPayload` stays false and the send button stays hidden
       // until an unrelated edit forces a sync (#39614).
-      flushEditorToDraft(event.currentTarget)
+      flushCompositionToDraft(event.currentTarget)
     },
     onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
       setComposing(true)
@@ -426,7 +429,7 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
   queueEdit: boolean
   replySessionKey: null | string | undefined
   sessionLoading: boolean
-  voiceStatus: 'idle' | 'recording' | 'transcribing'
+  takeBackSend: () => boolean
 }): void {
   // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
   if (state.queueEdit) {
@@ -448,10 +451,13 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
   // Otherwise Esc interrupts the running turn (Stop-button parity) — unless the turn is parked
   // waiting on the user, where Esc must not discard the pending prompt. An explicit halt parks
   // the queue too.
-  if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy, state.voiceStatus)) {
+  if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy)) {
     event.preventDefault()
     triggerHaptic('cancel')
     void Promise.resolve(state.haltRun())
+  } else if (state.takeBackSend()) {
+    event.preventDefault()
+    triggerHaptic('cancel')
   }
 }
 
@@ -525,7 +531,7 @@ export const ChatBar = memo(function ChatBar({
   const scrollSessionId = sessionId ?? surfaceId
 
   const autoSpeak = useStore($autoSpeakReplies)
-  const textDirection = useForcedTextDirection()
+  const textDirection = useEditorTextDirection()
   // The turn is parked on the user (clarify / approval / sudo / secret). Esc must
   // not interrupt it — there's nothing actively running to stop, and stopping
   // would discard a question the user may want to come back to. The blocking
@@ -650,6 +656,7 @@ export const ChatBar = memo(function ChatBar({
     insertText,
     isHelpHint,
     isSteerableText,
+    landLate,
     loadIntoComposer,
     rememberDraftRetry,
     requestMainFocus,
@@ -672,6 +679,7 @@ export const ChatBar = memo(function ChatBar({
   })
 
   useComposerImageRequests(scope.target, onAttachImageBlob, activeQueueSessionKey)
+  useComposerTextRequests(scope.target, onAttachPastedText, activeQueueSessionKey)
 
   // Prior history belongs to the draft that just left — undoing into another
   // conversation's text is worse than having none.
@@ -852,11 +860,12 @@ export const ChatBar = memo(function ChatBar({
     ascendTriggerPath,
     closeTrigger,
     commitTypedSlashDirective,
+    hoverTriggerActive,
     moveTriggerActive,
     refreshTrigger,
     replaceTriggerWithChip,
-    setTriggerActive,
     slashFreeTextArgStage,
+    completionList,
     trigger,
     triggerActive,
     triggerActiveExplicit,
@@ -883,7 +892,7 @@ export const ChatBar = memo(function ChatBar({
     resetBrowseState(browseSessionIdRef.current)
   }, [activeQueueSessionKey, setUrlOpen, setUrlValue])
 
-  const { flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerEditorFlush(
+  const { flushCompositionToDraft, flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerEditorFlush(
     syncDraftFromEditor,
     refreshTrigger,
     editorRevisionRef
@@ -1040,7 +1049,7 @@ export const ChatBar = memo(function ChatBar({
         }
 
         recordUndoPoint()
-        insertComposerContentsAtCaret(editor, pathifyRefs(linkifyUrls(pastedText)), openDirectiveScope(editor))
+        insertComposerContentsAtCaret(editor, chipPastedRefs(pastedText, editor), openDirectiveScope(editor))
         scheduleFlushEditorToDraft(editor)
       })
 
@@ -1056,7 +1065,7 @@ export const ChatBar = memo(function ChatBar({
     const scope = openDirectiveScope(event.currentTarget)
 
     recordUndoPoint()
-    insertComposerContentsAtCaret(event.currentTarget, pathifyRefs(linkifyUrls(pastedText)), scope)
+    insertComposerContentsAtCaret(event.currentTarget, chipPastedRefs(pastedText, event.currentTarget), scope)
     scheduleFlushEditorToDraft(event.currentTarget)
   }
 
@@ -1350,7 +1359,7 @@ export const ChatBar = memo(function ChatBar({
         triggerKeyConsumedRef.current = true
 
         const history = deriveUserHistory(scope.$messages.get(), chatMessageText)
-        const result = browseForward(sessionId, history)
+        const result = browseForward(sessionId, liveComposerDraft(editorRef.current, draftRef.current), history)
 
         if (result !== null) {
           loadIntoComposer(result.text, scope.attachments.$attachments.get())
@@ -1437,7 +1446,7 @@ export const ChatBar = memo(function ChatBar({
         queueEdit: Boolean(queueEdit),
         replySessionKey,
         sessionLoading,
-        voiceStatus
+        takeBackSend
       })
     }
   }
@@ -1453,6 +1462,7 @@ export const ChatBar = memo(function ChatBar({
     handleToggleAutoSpeak,
     startConversation,
     stopAndSend,
+    takeBackSend,
     voiceActivityState,
     voiceConversationActive,
     voiceStatus
@@ -1462,8 +1472,8 @@ export const ChatBar = memo(function ChatBar({
     requestGateway: requestBusyConfig,
     clearDraft,
     disabled: composerControlsDisabled,
-    focusInput,
-    insertText,
+    focusInput: () => landLate(focusInput),
+    insertText: text => landLate(() => insertText(text)),
     // Voice barge-in mid-generation halts the run like the Stop button.
     onInterrupt: haltRun,
     onSteer,
@@ -1474,20 +1484,19 @@ export const ChatBar = memo(function ChatBar({
     // The dictation strip's ↑: the transcript lands in the draft and goes out as this turn. A
     // silent take sends only what the person already typed — never `submitDraft()` on an empty
     // draft, which mid-run cancels the turn and idle drains the queue.
-    onTranscriptAndSend: text => {
-      const spoken = text.trim()
+    onTranscriptAndSend: text =>
+      landLate(() => {
+        const spoken = text.trim()
 
-      if (spoken) {
-        insertText(spoken)
-        submitDraft()
+        if (spoken) {
+          insertText(spoken)
+        }
 
-        return
-      }
-
-      if (hasComposerPayload) {
-        submitDraft()
-      }
-    },
+        if (spoken || hasComposerPayload) {
+          submitDraft()
+        }
+      }),
+    queueEditRef,
     sessionId,
     sessionKey: activeQueueSessionKey,
     // Snapshot during render: the draft engine's layout effect consumes the
@@ -1498,16 +1507,16 @@ export const ChatBar = memo(function ChatBar({
   })
   cancelVoicePendingRef.current = cancelVoicePending
 
-  // Global Esc-to-cancel when the chat (not the composer input) has focus. A recording
-  // dictation owns Escape first; otherwise this is the Stop-button halt (parks the queue).
+  // Global Esc-to-cancel when the chat (not the composer input) has focus: the
+  // Stop-button halt (parks the queue, ends a dictation).
   useComposerEscCancel({
     awaitingInput,
     busy: activeSwitchBusy(busy, sessionLoading),
-    dictating: voiceStatus !== 'idle',
     onCancel: haltRun,
     onCancelReply: () => clearReplyTarget(replySessionKey),
     pendingReply,
-    target: scope.target
+    target: scope.target,
+    takeBackSend
   })
 
   // The newest finished turn's next-prompt guess, painted as the empty editor's placeholder.
@@ -1603,7 +1612,7 @@ export const ChatBar = memo(function ChatBar({
     closeTrigger,
     editorRevisionRef,
     endComposition,
-    flushEditorToDraft,
+    flushCompositionToDraft,
     inputDisabled,
     setComposing,
     voiceConversationActive
@@ -1612,8 +1621,10 @@ export const ChatBar = memo(function ChatBar({
   const input = (
     <div className={cn('relative', inputWidthClass)}>
       <div
+        {...completionList.fieldProps}
         aria-disabled={inputDisabled ? true : undefined}
         aria-label={surfaceMode.label}
+        aria-multiline
         aria-placeholder={surfaceMode.label}
         {...composerTextEntryProps(touchPointer)}
         {...tapFocus}
@@ -1732,6 +1743,13 @@ export const ChatBar = memo(function ChatBar({
             />
           </SessionStatusDrawer>
           <ComposerReplyBar sessionKey={replySessionKey} />
+          <PortalProjectTab
+            busy={busy}
+            disabled={composerControlsDisabled}
+            guidedChat={guidedChat}
+            loading={sessionLoading}
+            portal={surfaceMode.portal}
+          />
           <ComposerPrimitive.Root
             className={cn(
               'group/composer relative w-full overflow-visible rounded-2xl',
@@ -1802,8 +1820,9 @@ export const ChatBar = memo(function ChatBar({
                 activeIndex={triggerActive}
                 items={triggerItems}
                 kind={trigger.kind}
+                listId={completionList.listId}
                 loading={triggerLoading}
-                onHover={setTriggerActive}
+                onHover={hoverTriggerActive}
                 onPick={replaceTriggerWithChip}
                 scope={trigger.scope}
               />
@@ -1973,23 +1992,4 @@ export const ChatBar = memo(function ChatBar({
   )
 })
 
-export function ChatBarFallback() {
-  return (
-    <div
-      className={cn(
-        'group/composer absolute bottom-0 left-1/2 z-30 w-[min(var(--composer-width),calc(100%-2rem))] max-w-full -translate-x-1/2 rounded-2xl pt-2 pb-[var(--composer-shell-pad-block-end)]',
-        'bg-linear-to-b from-transparent to-background/55'
-      )}
-      data-slot="composer-root"
-    >
-      <div
-        className={cn(
-          'composer-fallback-surface relative isolate h-(--composer-fallback-height) w-full rounded-[inherit]',
-          composerSurfaceRing
-        )}
-      >
-        <div aria-hidden className={composerInputBacking} />
-      </div>
-    </div>
-  )
-}
+export { ChatBarFallback } from './chat-bar-fallback'

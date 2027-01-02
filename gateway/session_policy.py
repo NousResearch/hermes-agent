@@ -1259,6 +1259,26 @@ def _stored_policy(data):
     return LocalSessionPolicy(**stored)
 
 
+def _with_created_surface(policy):
+    """A ``local/local`` receipt as the surface its own create request names.
+
+    ``local`` is a routing label, never a creating surface, so a receipt holding it on both sides says nothing
+    about where the chat came from; refusing it left the chat closed forever (#181577). The frozen request
+    still carries the label the chat was created with. One that names no surface keeps refusing."""
+    if (policy.source, policy.platform) != ('local', 'local'):
+        return policy
+    try:
+        request = json.loads(policy.request_json)
+    except (TypeError, ValueError):
+        return policy
+    label = request.get('source') if isinstance(request, dict) else None
+    label = CREATE_SOURCE_ALIASES.get(label, label) if isinstance(label, str) else None
+    if label not in SURFACES:
+        return policy
+    from dataclasses import replace
+    return replace(policy, source=label, platform=SURFACES[label])
+
+
 def _check_stored_surface(policy) -> None:
     """Refuse a receipt whose source/platform is not a surface pair this build knows, by name."""
     from gateway.session_a2a import is_forward_policy
@@ -1286,7 +1306,7 @@ def restore_policy(data):
     cwd spelled for the other OS, a key another build wrote) and nothing looser.
     """
     try:
-        policy = _stored_policy(data)
+        policy = _with_created_surface(_stored_policy(data))
         _check_stored_surface(policy)
         if not isinstance(policy.cwd, str) or not _stored_cwd_is_absolute(policy.cwd):
             raise _policy_refused('cwd', 'the stored working directory is missing or not absolute')

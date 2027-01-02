@@ -38,6 +38,15 @@ def test_writer_shaped_receipts_restore(tmp_path, source, platform, model):
         assert restored.edit_approval_policy == relabelled['edit_approval_policy']
 
 
+@pytest.mark.parametrize('source, platform', [('gui', 'desktop'), ('tui', 'tui'), ('acp', 'acp'), ('tool', 'cli')])
+def test_a_receipt_labelled_local_on_both_sides_restores_as_the_surface_it_was_created_on(tmp_path, source, platform):
+    stored = {**_receipt(tmp_path, source), 'source': 'local', 'platform': 'local'}
+    restored = restore_policy(stored)
+    assert (restored.source, restored.platform) == (source, platform)
+    with pytest.raises(AuthorityRefusal, match='storage_unavailable'):  # nothing says what it was
+        restore_policy({**stored, 'request_json': '{}'})
+
+
 def test_a_relabelled_acp_receipt_keeps_its_edit_approver(tmp_path):
     """An ACP chat restored from a ``local`` receipt still asks before every edit (``editor_scope``)."""
     from acp_adapter.edit_approval import _EDIT_APPROVAL_REQUESTER

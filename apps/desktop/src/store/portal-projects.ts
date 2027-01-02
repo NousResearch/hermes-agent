@@ -488,6 +488,8 @@ export interface PortalProjectBackendSessions {
   paged?: boolean
   /** Pinned or currently running sessions belonging to this project that fell outside page 1. */
   shelfSessions?: SessionInfo[]
+  /** Chats the newest answer about them called running. Rows of older pages keep a flag nobody took back. */
+  runningIds?: string[]
   /** Tombstone generation snapshot when older pages were cached, so removals stay pruned even after
    *  `applyProjectTreePayload` clears `$removedSessionIds`. */
   tailRemovalSnapshot?: SessionTombstoneGenerationSnapshot
@@ -759,6 +761,8 @@ function pagingAfterOlderTail(
   return endsShort ? input : { hasMore: Boolean(prev?.hasMore), nextCursor: prev?.nextCursor ?? null }
 }
 
+const runningIdsOf = (rows: readonly SessionInfo[]) => rows.filter(row => row.is_running).map(row => row.id)
+
 /** Single pure reducer for first-page paged merges (used by both `projects.tree` and forced
  *  `projects.project_sessions` head refreshes). Drops locally removed rows across tombstone clears,
  *  drops stale tails when backend totals shrink externally, and resets to page 1 + fresh cursor when
@@ -828,6 +832,7 @@ function mergePagedPortalProjectHead(
     loadingMore: input.loadingMore,
     nextCursor,
     paged: true,
+    runningIds: runningIdsOf([...freshRows, ...shelfSessions]),
     sessionCount: Math.max(mergedSessions.length, input.freshSessionCount),
     sessionIds: combinedIds,
     sessions: mergedSessions,
@@ -1026,6 +1031,7 @@ export function setPortalProjectSessionsLoaded(
       loadingMore: false,
       nextCursor: null,
       paged: false,
+      runningIds: runningIdsOf(sessions),
       sessionCount,
       sessionIds,
       sessions
@@ -1087,6 +1093,10 @@ export function appendPortalProjectSessionsPage(
       loadingMore: false,
       nextCursor: meta.nextCursor,
       paged: true,
+      runningIds: [
+        ...(prev?.runningIds ?? []).filter(id => !pageRows.some(row => row.id === id)),
+        ...runningIdsOf(pageRows)
+      ],
       sessionCount: Math.max(merged.length, meta.sessionCount),
       sessionIds: combinedIds,
       sessions: merged,

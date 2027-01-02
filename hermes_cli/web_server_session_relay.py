@@ -332,7 +332,7 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
                                 max_size=_DESKTOP_ATTACHMENT_WS_MAX_BYTES,
                                 ping_interval=None, ping_timeout=None)
     except (OSError, TimeoutError, ValueError) as exc:  # InvalidHandshake is neither: caught below
-        raise GatewayUnavailable("dial_failed", type(exc).__name__) from exc
+        raise GatewayUnavailable("dial_failed", f"{type(exc).__name__} at {found.endpoint.api_origin}") from exc
     except Exception as exc:  # health: allow BLE001 -- websockets handshake refusals (403, 1013) have no common base
         raise GatewayUnavailable("dial_refused", type(exc).__name__) from exc
     if gateway.subprotocol != GATEWAY_WS_PROTOCOL:

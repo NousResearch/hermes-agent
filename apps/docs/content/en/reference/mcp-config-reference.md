@@ -212,6 +212,10 @@ Behavior:
 - no discovery
 - no tool registration
 - config remains in place for later reuse
+- opening the server in Desktop or the `/mcp` picker, or running `hermes doctor --live`, does not start it
+
+`hermes mcp test <name>`, `hermes mcp get <name> --probe` and `hermes mcp configure <name>` still connect, because
+you asked for that server by name. They say that it is turned off and leave it off.
 
 ## Empty result behavior
 

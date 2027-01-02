@@ -23,7 +23,7 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 _RUNTIME_KEYS = ('api_key', 'base_url', 'provider', 'requested_provider', 'api_mode', 'command', 'args',
-                 'credential_pool', 'max_tokens', 'capabilities')
+                 'credential_pool', 'credential_source', 'max_tokens', 'capabilities')
 
 
 def handlers(connection):
@@ -121,8 +121,10 @@ def _side_scope(authority, policy, task_id):
             clear_session_vars(tokens)
 
 
-def _resolve_runtime(authority, policy):
+def _resolve_runtime(authority, policy, live):
     """``(model, runtime)`` the session's next turn would use: its frozen policy route."""
+    from gateway.session_deferred_pick import refuse_local_pick_pending
+    refuse_local_pick_pending(authority, live)
     from gateway.run_turn_prepare import _resolve_policy_agent_runtime
     return _resolve_policy_agent_runtime(authority.runner, policy)
 
@@ -134,7 +136,7 @@ def _side_agent(authority, policy, live, task_id, **overrides):
     from gateway.session_execution import coding_score_floor
     from run_agent import AIAgent
     runner = authority.runner
-    model, runtime = _resolve_runtime(authority, policy)
+    model, runtime = _resolve_runtime(authority, policy, live)
     config = policy.config(authority)
     from gateway.session_worker_construct import session_routing
     pr = session_routing(authority, policy)
@@ -264,7 +266,7 @@ async def btw(connection, ref, params):
         history = snapshot or [m.as_openai_message() for m in
                                authority_persistence(authority).messages.read_conversation(target)]
         with _side_scope(authority, policy, task_id):
-            model, runtime = _resolve_runtime(authority, policy)
+            model, runtime = _resolve_runtime(authority, policy, _live)
             main_runtime = {'model': model, 'session_id': ref.session_id,
                             **{key: runtime.get(key) for key in ('provider', 'base_url', 'api_key', 'api_mode')}}
             # A fresh or evicted chat has no warm parent. Give its attachments a media-capable

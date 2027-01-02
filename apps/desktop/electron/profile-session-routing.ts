@@ -545,6 +545,34 @@ export type GetJsonForDescriptor = (descriptor: unknown, path: string) => Promis
 interface PagedSessionRows {
   rows: unknown[]
   first: unknown
+  /** The agents the backend says it could not read. */
+  failed: string[]
+}
+
+const failedAgentsOf = (page: unknown): string[] => {
+  const errors = page && typeof page === 'object' ? (page as { errors?: unknown }).errors : null
+
+  return Array.isArray(errors) ? errors.map(error => String(error?.profile ?? '').trim()).filter(Boolean) : []
+}
+
+/** The one place that says which agents an answer asked for and did not read, by machine. `missed` is what each gateway's
+ *  own read missed; an agent the primary's read of the same machine (`owner`) covered was read. A machine read in full
+ *  has no entry, and neither has one that did not answer: `uncovered_connections` names that one. */
+export function unreadAgents(
+  missed: ReadonlyMap<string, string[]>,
+  answered: ReadonlySet<string>,
+  owner: null | string,
+  primary: unknown
+): { unread_agents?: Record<string, string[]> } {
+  const failed = failedAgentsOf(primary)
+
+  const unread = [...missed].flatMap(([machine, agents]) => {
+    const left = machine === owner && !failed.includes('all') ? agents.filter(name => failed.includes(name)) : agents
+
+    return answered.has(machine) && left.length ? [[machine, left] as const] : []
+  })
+
+  return unread.length ? { unread_agents: Object.fromEntries(unread) } : {}
 }
 
 /** Read one registry source without sending a page larger than the backend cap. */
@@ -566,13 +594,14 @@ async function fetchSessionRowsInPages(
     if (!needsPaging) {
       const page = await getPage(`${basePath}?${searchParams}`)
 
-      return { rows: rowsOf(page), first: page }
+      return { rows: rowsOf(page), first: page, failed: failedAgentsOf(page) }
     }
 
     const sessions: unknown[] = []
     const backfilled: unknown[] = []
     const seenIds = new Set<string>()
     const backfilledIds = new Set<string>()
+    const failed = new Set<string>()
     let first: unknown
     let pageOffset = requestedOffset
     let targetOffset = requestedOffset + requestedLimit
@@ -585,6 +614,7 @@ async function fetchSessionRowsInPages(
 
       const page = await getPage(`${basePath}?${pageParams}`)
       first ??= page
+      failedAgentsOf(page).forEach(name => failed.add(name))
       const pageRows = rowsOf(page)
 
       const total = nonNegativeNumber(page && typeof page === 'object' ? (page as { total?: unknown }).total : null)
@@ -642,7 +672,7 @@ async function fetchSessionRowsInPages(
       sessions.push(row)
     }
 
-    return { rows: sessions, first }
+    return { rows: sessions, first, failed: [...failed] }
   } catch {
     return null
   }
@@ -660,14 +690,15 @@ async function fetchSessionRowsInPages(
  * browser for those.
  *
  * A dead or erroring gateway contributes nothing rather than breaking the
- * sidebar.
+ * sidebar. `missed` receives the agents a gateway was asked for and did not read.
  */
 export async function fetchRegistrySessionRows(
   sources: RegistrySessionSource[],
   searchParams: URLSearchParams,
   getJson: GetJsonForDescriptor,
   reportedTotals?: Map<string, number>,
-  answered?: Set<string>
+  answered?: Set<string>,
+  missed?: Map<string, string[]>
 ): Promise<unknown[]> {
   const rows: unknown[] = []
 
@@ -724,9 +755,9 @@ export async function fetchRegistrySessionRows(
     answered?.add(connectionId)
   }
 
-  // Each backend's own list, labelled with the profile it runs as.
-  const readEachBackend = (source: RegistrySessionSource) =>
-    Promise.all(
+  // Each backend's own list, labelled with the profile it runs as. Returns the ones that did not answer.
+  const readEachBackend = async (source: RegistrySessionSource): Promise<string[]> => {
+    const silent = await Promise.all(
       source.backends.map(async ({ descriptor, profileLabel }) => {
         const params = new URLSearchParams(searchParams)
         params.delete('profile')
@@ -736,8 +767,13 @@ export async function fetchRegistrySessionRows(
           recordTotals(read.first, source.connectionId, profileLabel || 'default')
           tag(read.rows, source.connectionId, profileLabel || 'default')
         }
+
+        return read ? [] : [profileLabel || 'default']
       })
     )
+
+    return silent.flat()
+  }
 
   await Promise.all(
     sources.map(async source => {
@@ -766,6 +802,7 @@ export async function fetchRegistrySessionRows(
       if (aggregate) {
         recordTotals(aggregate.first, source.connectionId, null)
         tag(aggregate.rows, source.connectionId, null)
+        missed?.set(source.connectionId, aggregate.failed)
 
         return
       }
@@ -773,7 +810,8 @@ export async function fetchRegistrySessionRows(
       // Older SSH runtime without the aggregator: its named profiles run as
       // their own pooled backends, so each one reads its own list.
       if (source.kind === 'ssh') {
-        await readEachBackend(source)
+        const silent = await readEachBackend(source)
+        missed?.set(source.connectionId, silent)
 
         return
       }
@@ -1317,6 +1355,8 @@ export async function findRemoteOwnerProfileForSession(
   const params = new URLSearchParams()
   params.set('limit', '200')
   params.set('offset', '0')
+  // An ownership lookup, not a chat list: one-shot, kanban and tool runs count. Older gateways ignore it.
+  params.set('include_internal', '1')
 
   // Bounded: each lookup is one socket from the shared 50-slot JSON pool, so a
   // stalled multi-profile gateway must not consume the whole pool in one scan.
@@ -1713,6 +1753,15 @@ function mergeProfileProjectTrees(reads: ProfileRead[], previewLimit: number) {
       if (existing.isAuto && !project.isAuto) {
         ;[existing, project] = [project, existing]
         merged.set(key, existing)
+      }
+
+      // Archived in one profile only: the folder is still in use in the other.
+      if (!project.inArchivedProject) {
+        delete existing.inArchivedProject
+      }
+
+      if (project.linkedCwds) {
+        existing.linkedCwds = [...new Set([...(existing.linkedCwds ?? []), ...project.linkedCwds])]
       }
 
       mergeProjectInto(existing, project, previewLimit)

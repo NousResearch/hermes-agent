@@ -13,7 +13,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from typing import Callable
+from typing import Any, Callable
 import uuid
 
 from pm.filesystem import long_root, native
@@ -331,7 +331,61 @@ def runtime_command(script: Path, args: tuple[str, ...] | list[str] = (), *,
     return [str(python), "-I", "-S", "-B", "-c", launcher, str(site), str(script), *args]
 
 
+def _outside_package(command: list[str], *, explicit: bool, realize: bool) -> list[str] | None:
+    """*command* on PM's verified copy of the packaged Python, or ``None`` when it does not run that one.
+
+    *realize* false only uses a copy that exists; *explicit* makes one even with lazy installs off.
+    """
+    from pm.registry import get_package
+    from pm.store import current_target
+    from pm.user_facing import applies, in_package, writable_copy
+
+    resident = _resident_runtime()
+    if resident is None or command[0] != str(resident[0]) or not (applies() and in_package()):
+        return None
+    try:
+        location = writable_copy("python", realize=realize, explicit=explicit)
+    except InstallError as exc:  # lazy installs are off, or the copy failed
+        raise InstallError("pm-runtime", exc.cause, exc.remedy) from exc
+    if location is None:
+        raise InstallError("pm-runtime", "Windows refuses to start the packaged Python, and there is no copy of it yet",
+                           "run `hermes pm install`")
+    facts, store = location
+    python = get_package("python").binary(store.entry(facts.get("python")["entry"]), current_target())
+    return [native(python), *command[1:]] if python is not None else None
+
+
+def start_runtime(command: list[str], start: Callable[[list[str]], Any], *,
+                  explicit: bool = False, realize: bool = True) -> Any:
+    """``start(command)``, moving a packaged interpreter Windows refuses to run to PM's copy of it.
+
+    A Store (MSIX) build ships PM's Python under ``WindowsApps``, where Windows starts files only
+    for a process with the package's identity. Hermes running from an environment outside the
+    package can lack it and gets "Access is denied" (#178013), as cmd.exe does for the packaged
+    Node (``pm.user_facing``). *explicit* (the user asked for this) and *realize* (false for a
+    read-only check) decide whether that copy may be made now. A missing or refused interpreter is
+    a missing ``pm-runtime`` to callers; any other ``OSError`` (out of processes, memory or file
+    handles) says nothing about the runtime and passes through.
+    """
+    try:
+        try:
+            return start(command)
+        except PermissionError:
+            copied = _outside_package(command, explicit=explicit, realize=realize)
+            if copied is None:
+                raise
+            return start(copied)
+    except (FileNotFoundError, NotADirectoryError, PermissionError) as exc:
+        raise InstallError("pm-runtime", f"could not start: {exc}", "reinstall this application") from exc
+
+
 def run_cli(argv: list[str]) -> int:
-    result = subprocess.run(runtime_command(Path(__file__).with_name("launch.py"), argv),
-                            env=runtime_environment(), check=False)
+    environment = runtime_environment()
+    # The user typed this command, so every one that does more than report may make the copy.
+    deliberate = "--repair" in argv or not ("--check" in argv or argv[:1] in (["status"], ["env"], ["doctor"]))
+    result = start_runtime(
+        runtime_command(Path(__file__).with_name("launch.py"), argv),
+        # health: allow HX006 -- the user's own foreground pm command; an install takes as long as it takes
+        lambda command: subprocess.run(command, env=environment, check=False),
+        explicit=deliberate, realize=deliberate)
     return result.returncode

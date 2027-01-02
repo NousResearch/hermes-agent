@@ -20,6 +20,7 @@ import {
 } from 'react'
 import { defaultRemarkPlugins, useIsCodeFenceIncomplete } from 'streamdown'
 
+import { useTranscriptOwner } from '@/app/chat/use-transcript-owner'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
   MediaPlaybackAttachment,
@@ -305,6 +306,10 @@ function trackedLinkPreview({ children, className, props, target, text }: Tracke
   return null
 }
 
+function TranscriptSessionRefLink({ value }: { value: string }) {
+  return <SessionRefLink source={useTranscriptOwner()} value={value} />
+}
+
 function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
   const mediaImagePath = mediaImagePathFromMarkdownHref(href)
 
@@ -345,7 +350,7 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
 
   const sessionRef = sessionRefFromMarkdownHref(href)
 
-  return sessionRef ? <SessionRefLink value={sessionRef} /> : null
+  return sessionRef ? <TranscriptSessionRefLink value={sessionRef} /> : null
 }
 
 /** Rooms and scheduled reports were not written in the viewing chat's working directory, so a relative

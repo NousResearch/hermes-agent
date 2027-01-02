@@ -1660,7 +1660,7 @@ def _resolve_context_length(agent, _agent_cfg, base_url):
     agent._config_context_length = _config_context_length
     if _config_context_length is not None:
         from agent.compaction.context_accounting import warn_once_on_pin_disagreement
-        warn_once_on_pin_disagreement(agent.model, agent.base_url or "", _config_context_length)
+        warn_once_on_pin_disagreement(agent.model, agent.base_url or "", _config_context_length, getattr(agent, "api_key", ""))
 
     _lmstudio_runtime_context_length = agent._ensure_lmstudio_runtime_loaded(_config_context_length)
     if agent._lmstudio_load_was_unverified(_lmstudio_runtime_context_length):
@@ -1969,7 +1969,7 @@ def init_agent(
     load_soul_identity: bool = False, skip_memory: bool = False, skip_memory_prompt: bool = False,
     skip_background_review: bool = False, session_db=None, persistence=None, parent_session_id: str | None = None,
     iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
-    fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
+    fallback_model: dict[str, Any] | None = None, credential_pool=None, credential_source: str | None = None, checkpoints_enabled: bool = False,
     checkpoint_max_snapshots: int = 20, checkpoint_max_total_size_mb: int = 500,
     checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,

@@ -3,7 +3,7 @@ import type { ReadableAtom } from 'nanostores'
 
 import type { HermesConnection } from '@/global'
 import { hostHas } from '@/lib/host-capabilities'
-import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { localTicketWaitMs, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
 import {
   $apiRequestScope,
@@ -154,7 +154,7 @@ async function pluginSocketUrl(
     return mint
       ? withTimeout(
           mint({ connectionId: scope.connectionId, path: suffix, pluginId, profile: scope.profile }),
-          RECONNECT_ATTEMPT_TIMEOUT_MS,
+          RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(connection),
           `Timed out preparing plugin socket "${pluginId}"`
         )
       : null

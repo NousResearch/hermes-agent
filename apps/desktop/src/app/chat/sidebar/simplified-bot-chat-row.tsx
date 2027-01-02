@@ -45,6 +45,17 @@ function rosterRowOf(agent: SimplifiedAgent): RosterRow {
   }
 }
 
+/** Open an agent's own Bot Chat from outside its card. False when Bot Mode is not running here to open it. */
+export function openAgentBotChat(agent: SimplifiedAgent): boolean {
+  if ($pluginRecords.get()[BOT_MODE_ID]?.status !== 'loaded') {
+    return false
+  }
+
+  void openRosterBot(hydrateRosterBot(rosterRowOf(agent), $lastRoster.get()), { label: agent.label })
+
+  return true
+}
+
 interface BotChatSource extends Pick<
   SessionStatusDotProps,
   'logicalSessionId' | 'ownerMarker' | 'remoteStatus' | 'storedSessionId'
@@ -196,7 +207,10 @@ export function SimplifiedBotChatRow({
             <AgentOrb className="portal-agent-avatar" connectionId={agent.connectionId} profile={agent.profile} />
           ))}
         <span className="portal-agent-text">
-          <OverflowTip label={appearance === 'hidden' ? undefined : agent.label}>
+          <OverflowTip
+            label={appearance === 'hidden' ? undefined : agent.label}
+            rowSelector="[data-slot='agent-heading']"
+          >
             <span className="portal-agent-name" id={nameId}>
               {agent.label}
             </span>

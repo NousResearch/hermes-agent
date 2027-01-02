@@ -47,4 +47,19 @@ async function readClipboardImagePng(clipped) {
   return null
 }
 
-export { readClipboardImagePng }
+// Windows describes a copied file that has no path on this computer (copied through Remote Desktop,
+// out of a ZIP, off a mail) by name only. Chromium reads pasted files by path, so it shows the page
+// an empty clipboard. Files with a path are a `text/uri-list` as well.
+const PATHLESS_FILES = ['FileGroupDescriptorW', 'FileGroupDescriptor'].map(
+  name => `electron application/osclipboard;format="${name}"`
+)
+
+// True when the clipboard holds files Hermes cannot read because they are not on this computer.
+async function clipboardHoldsPathlessFile(clipped) {
+  const items = await clipped.read().catch(() => [])
+  const types = items.flatMap(item => item?.types ?? [])
+
+  return PATHLESS_FILES.some(type => types.includes(type)) && !types.includes('text/uri-list')
+}
+
+export { clipboardHoldsPathlessFile, readClipboardImagePng }

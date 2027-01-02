@@ -38,6 +38,7 @@ from agent.compaction.conversation_compression import (
     COMPRESSION_REFUSED_WOULD_GROW_WARNING, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
     COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE,
     PRE_API_COMPRESSION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
+from gateway.run_first_login import cron_login_hold
 from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_template_to_regex, hidden_outside_dm, is_terminal_failure_status
 import gateway.profile_scope_prefetch as _prefetch
 from session_rules.turns import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
@@ -2085,8 +2086,8 @@ def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
 
 
 def _runtime_agent_kwargs(runtime: dict) -> dict:
-    """AIAgent constructor kwargs shared by every runtime-provider resolution.
-    ``request_overrides`` passes through as resolved so the provider's request body reaches each turn."""
+    """AIAgent constructor kwargs shared by every runtime-provider resolution (``request_overrides`` as resolved)."""
+    from hermes_cli.runtime_provider_custom import runtime_credential_source
     return {
         "api_key": runtime.get("api_key"),
         "base_url": runtime.get("base_url"),
@@ -2095,7 +2096,7 @@ def _runtime_agent_kwargs(runtime: dict) -> dict:
         "api_mode": runtime.get("api_mode"),
         "command": runtime.get("command"),
         "args": list(runtime.get("args") or []),
-        "credential_pool": runtime.get("credential_pool"),
+        "credential_pool": runtime.get("credential_pool"), "credential_source": runtime_credential_source(runtime),
         "request_overrides": runtime.get("request_overrides")}
 
 
@@ -2279,31 +2280,6 @@ def _build_media_placeholder(event) -> str:
         location = url if to_agent_visible_cache_path(url, host_spill=os.path.isabs(url)) else "unavailable in this sandbox"
         parts.append(f"[User sent {kind}: {location}]")
     return "\n".join(parts)
-
-
-def _build_document_context_note(
-    display_name: str, agent_path: str | None, mtype: str, *, content_inlined: bool = True) -> str:
-    """Context note prepended to a user turn when they attach a document.
-    ``content_inlined=False`` = cached without content, so tell the agent to read it. Binary docs must
-    say *extract* the text; "ask the user" made it punt."""
-    if agent_path is None:
-        inline = " Its content has been included below." if content_inlined else ""
-        return f"[The user sent a document: '{display_name}'. File unavailable in this sandbox.{inline}]"
-    if mtype.startswith("text/") and content_inlined:
-        return (
-            f"[The user sent a text document: '{display_name}'. Its content has been included below. "
-            f"The file is also saved at: {agent_path}]")
-    if mtype.startswith("text/"):
-        return (
-            f"[The user sent a text document: '{display_name}'. It is saved at: {agent_path}. "
-            f"Its content is not inlined here. Read the cached file yourself before answering "
-            f"when the user's request involves its contents.]")
-    return (
-        f"[The user sent a document: '{display_name}'. It is saved at: {agent_path}. "
-        f"Its text is not inlined here (it's a binary format such as PDF or DOCX). "
-        f"To read it, extract the document's text yourself — for example with the "
-        f"terminal tool or the pdf skill's OCR support — before answering, instead "
-        f"of asking the user to paste the contents.]")
 
 
 def _format_duration(seconds: float) -> str:
@@ -4021,8 +3997,7 @@ def _housekeeping_checkpoint_prune() -> None:
 def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
     """Drain each profile's worker queue through its own bots or, on platforms it doesn't own,
     through the primary's routed native bots or the shared Relay."""
-    from cron import scheduler as cron_scheduler
-    from cron import scheduler_preflight as sched_preflight
+    from cron import scheduler as cron_scheduler, scheduler_preflight as sched_preflight
 
     if runner is None:
         if adapters is not None:
@@ -4038,7 +4013,7 @@ def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
                 def _owned(name=profile_name):
                     return (getattr(runner, "_profile_bot_platforms", None) or {}).get(name)
                 profile_adapters = sched_preflight.cron_delivery_adapters(profile_adapters, _owned, adapters)
-            cron_scheduler.drain_delivery_queue(profile_adapters, loop)
+            cron_scheduler.drain_delivery_queue(profile_adapters, loop, **cron_login_hold(runner, profile_name))
 
 
 def _start_gateway_housekeeping(

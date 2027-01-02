@@ -5,6 +5,9 @@ from contextlib import closing
 from dataclasses import asdict, replace
 import threading
 import json
+import logging
+import math
+import time
 from pathlib import Path
 import sqlite3
 
@@ -280,8 +283,6 @@ def _worker_workspace(frame):
 
 def _credential_failure_meta(exc):
     """Structured ``(failure_reason, failure_resets_at)`` for a rate-limited credential ``AuthError``."""
-    import math
-    import time
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
     seen = set()
     while exc is not None and id(exc) not in seen:
@@ -296,6 +297,83 @@ def _credential_failure_meta(exc):
             return 'rate_limit', resets_at
         exc = exc.__cause__ or exc.__context__
     return None, None
+
+
+def _pool_deadline(pool, model, endpoint):
+    """``(deadline, is_local)`` for an attached pool, or None when it has no future deadline."""
+    if pool is None or not model or not endpoint:
+        return None
+    try:
+        first, local = pool.next_available_deadline(model=model, endpoint_url=endpoint)
+    except (AttributeError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
+        # Never log credential data from a pool adapter.
+        logging.getLogger(__name__).warning('Kanban: pool reset unavailable; keeping worker estimate')
+        return None
+    if first is None or not math.isfinite(first):
+        return None
+    return first, bool(local)
+
+
+def _primary_recovery(agent):
+    """``(deadline, is_local, available_now)`` for the route a fallback turn restores, or None."""
+    rt = getattr(agent, '_primary_runtime', None) or {}
+    provider = str(rt.get('provider') or '').strip().lower()
+    base_url = str(rt.get('base_url') or '')
+    model = str(rt.get('model') or '').strip()
+    if rt.get('explicit_credential') or not provider or not base_url or not model:
+        return None
+    try:
+        from agent.custom_entry_pool import load_runtime_pool, snapshot_pool_matches
+        pool = load_runtime_pool(provider, base_url, rt.get('requested_provider'), rt)
+        if pool is None or not snapshot_pool_matches(pool, rt):
+            return None
+        deadline = _pool_deadline(pool, model, base_url)
+        if deadline is not None:
+            return deadline[0], deadline[1], False
+        # No future deadline and no serving entry (fail closed) is different from "can serve now":
+        # an available primary keeps the retry short instead of waiting out the fallback's window.
+        return (None, False, True) if pool.has_available_now(model=model, endpoint_url=base_url) else None
+    except (AttributeError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
+        logging.getLogger(__name__).warning('Kanban: primary route recovery unavailable')
+        return None
+
+
+def _quota_reset(agent, provider, model, last_reset):
+    """``(reset_epoch_or_None, cleared)`` for a rate-limited worker's report.
+
+    The failed credential need not be the first one back in rotation. A fallback turn also weighs
+    the primary route it restores, so a later fallback window never holds a card whose primary
+    reopens sooner; ``cleared`` says an earlier local retry timer beat every dated reset, so the
+    receipt must stay undated and its text must not re-assert a window."""
+    from agent.custom_entry_pool import pool_matches_runtime
+    now = time.time()
+    candidates = []
+    if last_reset is not None and math.isfinite(last_reset) and last_reset > now:
+        candidates.append((last_reset, False))
+    pool = getattr(agent, '_credential_pool', None)
+    endpoint = getattr(agent, 'base_url', None)
+    fallback = bool(getattr(agent, '_fallback_activated', False))
+    # The attached pool serves the fallback route, which the card leaves on its next dispatch:
+    # only the route it returns to (the primary snapshot) may date the wait.
+    if pool is not None and model and endpoint and not fallback:
+        try:
+            requested = getattr(agent, 'requested_provider', None)
+            attached = pool_matches_runtime(pool, provider, requested, base_url=endpoint)
+        except (AttributeError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
+            attached = False
+        if attached and (deadline := _pool_deadline(pool, model, endpoint)) is not None:
+            candidates.append(deadline)
+    if fallback and (primary := _primary_recovery(agent)) is not None:
+        if primary[2]:
+            return None, True
+        candidates.append((primary[0], primary[1]))
+    if not candidates:
+        return last_reset, False
+    first, local = min(candidates)
+    if first <= now:
+        return last_reset, False
+    # A local retry timer is not a provider reset: leave the card undated for the short backoff.
+    return (None, True) if local else (first, False)
 
 
 def _run_worker_turns(agent, frame, history):
@@ -349,10 +427,15 @@ def _run_worker_turns(agent, frame, history):
             failure_reason, failure_resets_at = _credential_failure_meta(exc)
         raise
     finally:
+        cleared = False
+        if failure_reason in ('rate_limit', 'upstream_rate_limit', 'billing'):
+            from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
+            if code == KANBAN_RATE_LIMIT_EXIT_CODE:
+                failure_resets_at, cleared = _quota_reset(agent, provider, model, failure_resets_at)
         _record_worker_result(
             context, code, last_output, steer,
             failure_reason=failure_reason, failure_resets_at=failure_resets_at,
-            provider=provider, model=model,
+            failure_resets_at_cleared=cleared, provider=provider, model=model,
         )
 
 
@@ -377,10 +460,10 @@ def record_start_failure(frame, exc):
 
 def _record_worker_result(
     context, code, last_output, pending_steer=None, *,
-    failure_reason=None, failure_resets_at=None, provider=None, model=None,
+    failure_reason=None, failure_resets_at=None, failure_resets_at_cleared=False,
+    provider=None, model=None,
 ):
     _TURNS_DONE.set()
-    import math
     import os
     from hermes_cli.kanban_db_connect import connect_closing
     from hermes_cli import kanban_db as kb
@@ -395,6 +478,8 @@ def _record_worker_result(
     if (isinstance(failure_resets_at, (int, float)) and not isinstance(failure_resets_at, bool)
             and math.isfinite(failure_resets_at) and failure_resets_at > 0):
         payload['failure_resets_at'] = float(failure_resets_at)
+    if failure_resets_at_cleared:
+        payload['failure_resets_at_cleared'] = True
     if isinstance(provider, str) and provider:
         payload['provider'] = provider
     if isinstance(model, str) and model:
@@ -431,7 +516,6 @@ def record_worker_loss(policy, reason, *, pid=None, bound=False):
                               'run_id': run_id, 'pid': pid, 'bound': bool(bound)},
                              run_id=run_id)
     except Exception:
-        import logging
         logging.getLogger(__name__).exception('kanban worker_lost record failed')
 
 

@@ -17,7 +17,8 @@
 
 import type { PreviewActAction, PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { $poppedBrowserTabIds, previewTabIdsVisibleTo } from '@/store/preview'
-import type { PreviewOwner } from '@/store/preview-ownership'
+import { agentTabAmong, turnAgent } from '@/store/preview-agent-tab'
+import { ownerIdentity, type PreviewOwner } from '@/store/preview-ownership'
 import { isBrowserWindow, windowBrowserTabId } from '@/store/windows'
 
 import { actOnActivePreview } from './preview-act'
@@ -134,9 +135,19 @@ export function hasLivePreviewSurface(owner?: PreviewOwner): boolean {
   return Boolean(activePreviewScriptRunner(owner) || activePreviewNav(owner))
 }
 
-/** Scope a request to `owner`'s tabs (undefined = an unscoped request). */
-const scopeFor = (owner: PreviewOwner | undefined): { tabIds?: string[] } =>
-  owner === undefined ? {} : { tabIds: previewTabIdsVisibleTo(owner) }
+/** Scope a request to `owner`'s tabs (undefined = an unscoped request), or to
+ *  the one its agent works in. */
+function scopeFor(owner: PreviewOwner | undefined): { tabIds?: string[] } {
+  if (owner === undefined) {
+    return {}
+  }
+
+  const tabIds = previewTabIdsVisibleTo(owner)
+  const who = ownerIdentity(owner)
+  const own = agentTabAmong(turnAgent(who.runtimeId, who), tabIds.map(id => ({ id })))
+
+  return { tabIds: own === undefined ? tabIds : own ? [own.id] : [] }
+}
 
 function nextId(prefix: string): string {
   seq += 1

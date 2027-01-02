@@ -802,6 +802,48 @@ def test_line_range_ref_streams_only_the_window(tmp_path: Path, monkeypatch):
     assert "fourth" not in result.message
 
 
+@pytest.mark.parametrize("suffix", [":3-1", ":5-0", ":0", ":0-5", ":1-0"])
+def test_invalid_line_range_is_ignored_and_whole_file_is_inlined(tmp_path: Path, suffix: str):
+    from agent.context_references import parse_context_references, preprocess_context_references
+
+    notes = tmp_path / "notes.txt"
+    notes.write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
+    message = f"Read @file:{notes.name}{suffix}"
+
+    refs = parse_context_references(message)
+    assert [(r.target, r.line_start, r.line_end) for r in refs] == [(notes.name, None, None)]
+
+    result = preprocess_context_references(message, cwd=tmp_path, context_length=100_000)
+    assert result.expanded
+    assert not result.blocked
+    assert not result.warnings  # silently ignored, not a warning
+    assert "alpha\nbeta\ngamma" in result.message
+
+
+@pytest.mark.parametrize("line_start,line_end", [(3, 1), (0, 5), (1, 0)])
+def test_direct_reference_with_invalid_line_range_reads_whole_file(
+    tmp_path: Path, line_start: int, line_end: int,
+):
+    from agent.context_references import ContextReference, _read_file_reference
+
+    notes = tmp_path / "notes.txt"
+    notes.write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
+    ref = ContextReference("@file:notes.txt", "file", notes.name, 0, 0, line_start, line_end)
+
+    early, text = _read_file_reference(ref, notes, 100_000)
+    assert early is None
+    assert text == "alpha\nbeta\ngamma\n"
+
+    # The full-file path keeps its oversize guard instead of streaming a partial window.
+    huge = tmp_path / "huge.txt"
+    huge.write_text("x" * 100_000, encoding="utf-8")
+    early, text = _read_file_reference(
+        ContextReference("@file:huge.txt", "file", huge.name, 0, 0, line_start, line_end), huge, 1_000,
+    )
+    assert early is not None and "too large to inline safely" in (early[1] or "")
+    assert text == ""
+
+
 def test_binary_sniff_reads_prefix_only(tmp_path: Path):
     from agent.context_references import _is_binary_file
 

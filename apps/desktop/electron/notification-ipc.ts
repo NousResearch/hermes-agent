@@ -178,7 +178,8 @@ export function registerNativeNotifications({
           tag: payload?.tag
         })
       })
-      notifications.retain(notification)
+      // A coalesced one speaks for several chats, so seeing one of them does not close it.
+      notifications.retain(notification, payload?.coalesceKey ? undefined : payload?.sessionId)
 
       if (launch) {
         launches.prune(notifications.has)
@@ -206,9 +207,18 @@ export function registerNativeNotifications({
 
     return delivery
   })
+  ipcMain.handle('hermes:notify:seen', async (_event, sessionId: unknown) => {
+    // Closing one that Linux is still delivering would count as a failed delivery and hold back the next ones.
+    await Promise.allSettled(deliveries.values())
+
+    if (typeof sessionId === 'string' && sessionId) {
+      notifications.closeFor(sessionId)
+    }
+  })
   // Read-only, so the renderer can tell ahead of time whether `hermes:notify` could show anything.
   // Linux asks the session bus for a notification service each time it is asked.
   ipcMain.handle('hermes:notify:supported', () => (isLinux ? getLinuxNotifications().then(linux => linux.available()) : supported()))
+  ipcMain.handle('hermes:do-not-disturb', async () => isLinux && (await getLinuxNotifications()).doNotDisturb())
 
   return {
     followLaunchLink: launches.follow,

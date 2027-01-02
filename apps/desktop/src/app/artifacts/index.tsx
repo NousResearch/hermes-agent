@@ -127,7 +127,8 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     try {
       const sessions = (
         await listAllProfileSessions(30, 1, 'exclude', 'recent', 'all', {
-          excludeSources: libraryExcludedSessionSourceIds()
+          excludeSources: libraryExcludedSessionSourceIds(),
+          includeInternal: true
         })
       ).sessions
 

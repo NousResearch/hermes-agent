@@ -208,6 +208,54 @@ def reasoning_after_restore(agent: Any, rt: dict[str, Any]) -> Optional[dict[str
     return copy.deepcopy(rt["reasoning_config"])
 
 
+def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched,
+                                    explicit_credential: bool = False) -> None:
+    """Rebind and re-select the primary credential pool after a fallback turn. A cross-provider
+    fallback attaches its own pool, which would trip the provider-mismatch guard on the next
+    401/429: reload the primary pool, else clear it. The snapshot api_key may be stale after rotation;
+    re-select the best entry serving the snapshot's base_url, else keep the snapshot key (as rotation does).
+    A primary whose credential was explicit sent no pool at startup, so a fallback's pool (same provider
+    or not) is dropped and the snapshot's own key stays (#180741)."""
+    if explicit_credential:
+        # Never let a fallback's stored account replace the key the session was started with; keep the
+        # provenance a later same-route switch reads, which a one-turn switch had cleared.
+        agent.credential_source = "explicit"
+        agent._credential_pool = agent._credential_pool_entry_id = None
+        return
+    pool = getattr(agent, "_credential_pool", None)
+    pool_provider = str(getattr(pool, "provider", "") or "").strip().lower()
+    if pool is not None and pool_provider and not matches_primary(pool):
+        agent._credential_pool = None
+        agent._credential_pool_entry_id = None
+        try:
+            # Reuse the pool the reset-aware gate already loaded (avoids a second auth.json read).
+            agent._credential_pool = prefetched_pool if prefetched else load_primary_pool()
+        except Exception as exc:
+            logger.warning(
+                "Restore could not reload primary credential pool for %s: %s", primary_provider, exc
+            )
+    agent._credential_pool_entry_id = None
+    pool = getattr(agent, "_credential_pool", None)
+    entry = pool.select(model=primary_model or None, endpoint_url=getattr(agent, "base_url", None) or None) if pool is not None and pool.has_available(model=primary_model or None) else None
+    if entry is None or not (getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
+        return
+    if matches_primary(entry):
+        # ``_swap_credential`` rebuilds the OpenAI/Anthropic client, reapplies base-url-scoped headers, and
+        # carries the accumulated base_url / OAuth-detection fixes (#33163).
+        agent._swap_credential(entry)
+        logger.info(
+            "Restore re-selected pool entry %s (%s)",
+            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
+        )
+    else:
+        logger.info(
+            "Restore skipped pool entry %s (%s): provider %s does not match primary provider %s",
+            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
+            str(getattr(entry, "provider", "") or "").strip().lower() or "?",
+            primary_provider or "?",
+        )
+
+
 def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     """Put ``agent`` on the runtime recorded in ``rt`` (a ``_primary_runtime``-shaped snapshot):
     identity, client, caching flags, compressor, reasoning and prompt identity. Credential pool
@@ -268,12 +316,12 @@ def reinstall_primary_runtime(
     load_primary_pool, prefetched_pool=None, prefetched: bool = False,
 ) -> None:
     """Put ``agent`` back on its ``_primary_runtime`` snapshot ``rt`` and clear the fallback state."""
-    from agent.agent_runtime_helpers import _rebind_primary_credential_pool
     reasoning = reasoning_after_restore(agent, rt)  # read before the snapshot replaces the live effort
     reinstall_runtime_snapshot(agent, rt)
     agent.reasoning_config, agent._fallback_reasoning = reasoning, None
     _rebind_primary_credential_pool(
-        agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched
+        agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched,
+        explicit_credential=bool(rt.get("explicit_credential")),
     )
     from agent.route_verdicts import restore_primary_route_verdicts
     restore_primary_route_verdicts(agent, rt)

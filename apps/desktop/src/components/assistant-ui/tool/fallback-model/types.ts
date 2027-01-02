@@ -10,6 +10,8 @@ export interface ToolPart {
   innerToolName?: string
   interrupted?: boolean
   isError?: boolean
+  /** What a bridged call was about, in the gateway's words. Undefined: its label came without the field. */
+  labelPreview?: string
   result?: unknown
   resultBytes?: number
   resultChars?: number

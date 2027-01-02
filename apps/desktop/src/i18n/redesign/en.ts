@@ -373,6 +373,11 @@ export const enRedesign: RedesignOverlay = {
       saveFailed: 'Could not save machine settings',
       webappHostTitle: 'Hermes machine'
     },
+    providers: {
+      openDefaultProfile: 'Open the default agent’s accounts',
+      removeInherited: (provider, command) =>
+        `${provider} is signed in through the default agent; disconnect it there. \`${command}\` gives this agent a login of its own.`
+    },
     profileScope: {
       editsProfile: profile => `Changes on this page apply to the “${profile}” agent.`
     },
@@ -546,6 +551,11 @@ export const enRedesign: RedesignOverlay = {
     sharedListenerUrl: 'Available at',
     hintGatewayStopped: 'Start Hermes from the status bar to connect.',
     gatewayStopped: 'Messaging is stopped',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `This plugin needs the Python package ${module}, which is not installed. Update or reinstall the plugin, then restart Hermes.`,
+      pluginNotLoaded: 'This plugin could not be loaded. See the Hermes logs for the cause.'
+    },
     restartToApply: 'This change takes effect after you restart Hermes.',
     restartToReconnect: 'New credentials take effect after you restart Hermes.',
     appliedLive: 'Applied without restarting Hermes.',

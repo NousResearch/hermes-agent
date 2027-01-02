@@ -301,8 +301,9 @@ def test_f_input_is_saved_before_every_summary_and_kept_once(f_llm, f_pristine, 
         finally:
             fresh.close()
         (row,) = [r for r in durable if _f_LIVE in str(r["content"])]
-        if not kwargs:  # a persist override's row is pinned at the summary (property 2 checks it again)
-            assert "PLUGIN" in str(row["api_content"] or row["content"])
+        assert "PLUGIN" in str(row["api_content"] or row["content"])
+        if kwargs:  # the commit stores the clean override, the sidecar keeps what was sent
+            assert (row["content"], row["api_content"]) == (_f_LIVE, ask)
         assert _f_brief_uids(durable) == uids
         assert len(durable) < len(loaded) + 2 + len(uids)  # older rows were folded
         old = [r["content"] for r in durable if str(r["content"]).startswith(("step ", "DRAFT"))]
@@ -313,6 +314,78 @@ def test_f_input_is_saved_before_every_summary_and_kept_once(f_llm, f_pristine, 
             assert sum(_f_SUMMARY.split("\n")[1] in str(r["content"]) for r in durable) == 1
 
 
+
+
+def test_f_turn_start_commit_stores_the_persist_override_with_the_plugin_context(f_llm, f_pristine):
+    """A persist override plus plugin context on a turn whose start compacts: the commit rewrites the early-saved
+    row, which must stay the clean override, and the sidecar must then land on it with the sent bytes."""
+    with _f_chat(f_llm, f_pristine, _f_FITS) as chat, _f_pre_llm_call(lambda **_kw: {"context": "PLUGIN"}):
+        chat.turn(f"[voice] {_f_LIVE}", persist_user_message=_f_LIVE)
+        assert chat.summaries and chat.saved_at_summary[0] == [(_f_LIVE, f"[voice] {_f_LIVE}")]
+        ask = next(m["content"] for m in reversed(chat.sent()) if m["role"] == "user")
+        assert ask == f"[voice] {_f_LIVE}\n\nPLUGIN"
+        fresh = open_persistence(profile_scope(home=chat.home))
+        try:
+            rows = [(r["content"], r["api_content"]) for r in transcript_rows(fresh, _f_SID) if _f_LIVE in str(r["content"])]
+        finally:
+            fresh.close()
+        assert rows == [(_f_LIVE, ask)]
+
+
+@pytest.mark.parametrize("extras", [("CHECK_BUDGET",), ("CHECK_BUDGET", "PLUGIN CONTEXT", "GATEWAY NOTE", "PLUGIN NOTICE")],
+                         ids=["todo_only", "todo_context_notes"])
+def test_f_turn_start_commit_keeps_the_parts_an_image_turn_gained_beside_its_clean_override(f_llm, f_pristine, extras):
+    """A Desktop quote-reply with an image: the clean list override replaces the framed live parts, but the parts
+    the turn gained after staging (the todo snapshot the compaction folded in, plugin context, gateway and plugin
+    notes) are durable and stay on the stored row; only the API-only reply note leaves it. Todo-only is written by
+    the compaction commit alone; context and notes also go through the turn's multimodal backfill."""
+    from agent.plugin_live_notes import queue_plugin_notice
+    from gateway.run_turn_runner import _reply_context_model_message
+
+    reply_to = {"author": "assistant", "excerpt": "QUOTED EXCERPT", "message_id": "m1"}
+    live, clean = _reply_context_model_message([{"type": "text", "text": _f_LIVE}, _f_IMAGE], reply_to)
+    context = {"context": "PLUGIN CONTEXT"} if "PLUGIN CONTEXT" in extras else None
+    with _f_chat(f_llm, f_pristine, _f_FITS) as chat, _f_pre_llm_call(lambda **_kw: context):
+        chat.agent._todo_store.write([{"id": "1", "content": "CHECK_BUDGET", "status": "in_progress"}])
+        if "GATEWAY NOTE" in extras:
+            chat.agent._gateway_turn_context_notes = "GATEWAY NOTE"
+            queue_plugin_notice(chat.agent, "demo", "PLUGIN NOTICE")
+        chat.turn(live, persist_user_message=clean)
+        assert chat.summaries
+        sent = json.dumps(chat.sent())
+        assert [t for t in ("QUOTED EXCERPT", *extras) if t not in sent] == [], sent
+        fresh = open_persistence(profile_scope(home=chat.home))
+        try:
+            (row,) = [r for r in transcript_rows(fresh, _f_SID) if _f_LIVE in str(r["content"])]
+        finally:
+            fresh.close()
+        stored = str(row["content"]) + str(row["api_content"] or "")
+        assert _f_IMAGE["image_url"]["url"] in stored
+        for text in extras:
+            assert stored.count(text) == 1, (text, stored)
+        assert "QUOTED EXCERPT" not in stored
+
+
+def test_f_compaction_between_turns_never_applies_the_finished_turns_override(f_llm, f_pristine):
+    """A voice turn (persist override) leaves its override on the agent. A delivery that landed after its saved
+    input merges into that row on read; a /compress between turns must store the merged text, not the finished
+    turn's override with the rest pushed into the sidecar."""
+    with _f_chat(f_llm, f_pristine, _f_FITS) as chat:
+        scope = contextvars.copy_context()
+        chat.on_summary = lambda n: n == 1 and scope.run(
+            mirror_to_session, "telegram", "1", "LATER FOLLOWUP", role="user", session_id=chat.sid)
+        chat.turn(f"[voice] {_f_LIVE}", persist_user_message=_f_LIVE)
+        history = chat.history()
+        assert [m["content"] for m in history[-2:]] == [f"{_f_LIVE}\n\nLATER FOLLOWUP", "ok"]
+        chat.summaries.clear()
+        chat.agent._compress_context(history, "sys", approx_tokens=120_000)
+        assert chat.summaries
+        fresh = open_persistence(profile_scope(home=chat.home))
+        try:
+            rows = [(r["content"], r["api_content"]) for r in transcript_rows(fresh, _f_SID) if _f_LIVE in str(r["content"])]
+        finally:
+            fresh.close()
+        assert rows == [(f"{_f_LIVE}\n\nLATER FOLLOWUP", None)]
 
 
 # -- 3. a refused turn takes back only what it saved -----------------------------------------------------------
@@ -520,3 +593,17 @@ def test_f_worker_names_the_refused_row_and_the_owner_drops_only_it(f_pristine, 
             asyncio.run(_finalize_managed_refusal(owner, _f_SID, {**accepted,
                                                                   "refused_turn_boundary_row_id": refusal.unsent_row_id}))
             assert [r["id"] for r in transcript_rows(store, _f_SID)] == before
+
+
+@pytest.mark.parametrize("compacts", [False, True])
+def test_f_aliased_multimodal_override_never_duplicates_plugin_context(f_llm, f_pristine, compacts):
+    """When the caller passes the live multimodal list as persist_user_message, added plugin context is stored once."""
+    live = [{"type": "text", "text": f"{_f_LIVE} [Audio attached]"}, _f_IMAGE]
+    with _f_chat(f_llm, f_pristine, _f_FITS) as chat, _f_pre_llm_call(lambda **_kw: {"context": "PLUGIN CONTEXT"}):
+        if not compacts:
+            chat.agent.compression_enabled = False
+        chat.turn(live, persist_user_message=live)
+        with open_persistence(profile_scope(home=chat.home)) as fresh:
+            (row,) = [r for r in transcript_rows(fresh, _f_SID) if _f_LIVE in str(r["content"])]
+        stored = str(row["content"]) + str(row["api_content"] or "")
+        assert stored.count("PLUGIN CONTEXT") == 1, stored

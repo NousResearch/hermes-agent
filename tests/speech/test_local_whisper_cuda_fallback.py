@@ -5,11 +5,15 @@ first decode (faster-whisper decodes lazily while segments are iterated). Contra
 succeeds on CPU int8, CUDA is tried once per process, the fallback is logged once.
 """
 
+import gc
 import logging
+import os
 import struct
 import sys
 import types
 import wave
+import weakref
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -64,6 +68,7 @@ def no_cuda_host(tmp_path, monkeypatch):
     monkeypatch.setattr(local, "_cuda_unusable", None, raising=False)
     monkeypatch.setattr(tr, "_local_model", None)
     monkeypatch.setattr(tr, "_local_model_name", None)
+    monkeypatch.setattr(local, "_cuda_faulted", {}, raising=False)
 
 
 @pytest.mark.parametrize("fail_at", ["load", "first_transcribe"])
@@ -81,3 +86,64 @@ def test_missing_cuda_libs_fall_back_to_cpu_once_per_process(no_cuda_host, wav, 
     assert [d for d in attempts if d != "cpu"] == ["auto"]  # CUDA tried once, then remembered
     fallback_logs = [r for r in caplog.records if "cublas64_12.dll" in r.getMessage()]
     assert len(fallback_logs) == 1
+
+
+# CTranslate2's message for a CUDA context fault, with every library present (#172290).
+_CUDA_FAULT = "CUDA failed with error unknown error"
+
+
+class _GpuBuffer:
+    """Stands in for a CTranslate2 StorageView left in the failed decode's frame."""
+
+
+_GpuBuffer.__module__ = "ctranslate2._ext"
+
+
+def _faulting_faster_whisper(error: str, loads: list, decodes: list, gpu_objects: list):
+    class WhisperModel:
+        supported_languages = ["en"]
+
+        def __init__(self, name, device="auto", compute_type="auto", **_):
+            self.device = device
+            loads.append(device)
+            if device != "cpu":
+                gpu_objects.append(weakref.ref(self))
+
+        def transcribe(self, path, **_):
+            def segments():
+                decodes.append(self.device)
+                if self.device != "cpu":
+                    encoder_output = _GpuBuffer()
+                    gpu_objects.append(weakref.ref(encoder_output))
+                    raise RuntimeError(error)
+                yield SimpleNamespace(text="hello from the cpu", no_speech_prob=0.0, avg_logprob=-0.1)
+            return segments(), SimpleNamespace(language="en", duration=1.0)
+
+    module = types.ModuleType("faster_whisper")
+    module.__dict__["WhisperModel"] = WhisperModel
+    return module
+
+
+@pytest.mark.parametrize("device,error,recovers", [
+    ("auto", _CUDA_FAULT, True),
+    ("cuda", _CUDA_FAULT, False),  # an explicit device keeps its error
+    ("auto", "CUDA failed with error out of memory", False),  # control: an ordinary failure is unchanged
+])
+def test_cuda_fault_retires_the_model_without_freeing_it(no_cuda_host, wav, monkeypatch, device, error, recovers):
+    config = Path(os.environ["HERMES_HOME"]) / "config.yaml"
+    config.write_text(f"stt:\n  provider: local\n  local:\n    vad: false\n    device: {device}\n")
+    monkeypatch.setattr(tr.logger, "disabled", True)  # captured log records keep tracebacks, and so the model, alive
+    loads, decodes, gpu_objects = [], [], []
+    monkeypatch.setitem(sys.modules, "faster_whisper", _faulting_faster_whisper(error, loads, decodes, gpu_objects))
+
+    results = [tr._transcribe_local(wav, "base") for _ in range(3)]
+    tr._unload_local_model()  # an idle unload; switching the model drops the cached one the same way
+    gc.collect()
+
+    assert [r["success"] for r in results] == [recovers] * 3, results
+    assert recovers or all(error in r["error"] for r in results)
+    assert loads == ([device, "cpu"] if recovers else [device])
+    faulted = error == _CUDA_FAULT
+    # The faulted model decodes once and is never freed: freeing CUDA memory then can abort the process.
+    assert decodes.count(device) == (1 if faulted else 3)
+    assert [ref() is not None for ref in gpu_objects] == [faulted] * len(gpu_objects)

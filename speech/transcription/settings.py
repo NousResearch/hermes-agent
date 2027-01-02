@@ -37,10 +37,11 @@ LOCAL_STT_COMMAND_ENV = "HERMES_LOCAL_STT_COMMAND"
 LOCAL_STT_LANGUAGE_ENV = "HERMES_LOCAL_STT_LANGUAGE"
 COMMON_LOCAL_BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 
-GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
-OPENAI_BASE_URL = os.getenv("STT_OPENAI_BASE_URL", "https://api.openai.com/v1")
-XAI_STT_BASE_URL = os.getenv("XAI_STT_BASE_URL", "https://api.x.ai/v1")
-ELEVENLABS_STT_BASE_URL = os.getenv("ELEVENLABS_STT_BASE_URL", "https://api.elevenlabs.io/v1")
+# The vendors' own addresses. The env overrides are read per request, next to the key (``env_base_url``).
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+OPENAI_BASE_URL = "https://api.openai.com/v1"
+XAI_STT_BASE_URL = "https://api.x.ai/v1"
+ELEVENLABS_STT_BASE_URL = "https://api.elevenlabs.io/v1"
 GEMINI_STT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"  # stt.gemini.base_url overrides
 # DeepInfra STT base URL is resolved via hermes_cli.models.deepinfra_base_url (shared).
 
@@ -69,6 +70,10 @@ GROQ_MODELS = frozenset(STT_MODEL_CATALOG["groq"])
 RETIRED_GROQ_MODELS = frozenset({"distil-whisper-large-v3-en"})
 # OpenAI models that take a ``languages`` list, one code per item, instead of a single ``language``.
 OPENAI_LANGUAGE_LIST_MODELS = frozenset({"gpt-transcribe", "gpt-live-transcribe"})
+# OpenAI shuts these down on 2027-02-26 and names ``gpt-transcribe`` as the replacement
+# (developers.openai.com/api/docs/deprecations). They keep being used until OpenAI refuses them.
+RETIRING_OPENAI_MODELS = frozenset({"whisper-1", "gpt-4o-mini-transcribe", "gpt-4o-transcribe"})
+OPENAI_SUCCESSOR_MODEL = "gpt-transcribe"
 
 # Providers with native handlers. ``agent.transcription_registry`` rejects plugins registering
 # under these names, and the dispatcher short-circuits them before command/plugin lookup.
@@ -179,10 +184,23 @@ def xai_request_fields(cfg: dict[str, Any], language: Optional[str]) -> dict[str
     return {flag: "true" for flag, default in flags if is_truthy_value(cfg.get(flag, default))}
 
 
+def env_base_url(env_var: str, default: str) -> str:
+    """The address override in *env_var* right now, else *default*. Read by the key's own resolver, so a key
+    added to a running process, or another profile's key, is never sent to an address it does not belong to."""
+    from tools.tool_backend_helpers import resolve_provider_secret
+    return resolve_provider_secret(env_var, "") or default
+
+
 def is_managed_audio_gateway(base_url: Any) -> bool:
     """Is *base_url* the Nous gateway, which passes speech on to OpenAI?"""
     from tools.managed_tool_gateway import build_vendor_gateway_url
     return str(base_url or "").rstrip("/").startswith(build_vendor_gateway_url("openai-audio").rstrip("/"))
+
+
+def serves_openai_models(base_url: Optional[str]) -> bool:
+    """OpenAI itself or the Nous gateway to it, never someone's own OpenAI-compatible server."""
+    return (base_url_host_matches(base_url or OPENAI_BASE_URL, "api.openai.com")
+            or is_managed_audio_gateway(base_url))
 
 
 def served_stt_model(provider: str, model: str, base_url: Optional[str]) -> str:
@@ -191,8 +209,7 @@ def served_stt_model(provider: str, model: str, base_url: Optional[str]) -> str:
     the Nous gateway to it."""
     if provider == "groq":
         foreign, default = OPENAI_MODELS, DEFAULT_GROQ_STT_MODEL
-    elif provider == "openai" and (base_url_host_matches(base_url or OPENAI_BASE_URL, "api.openai.com")
-                                   or is_managed_audio_gateway(base_url)):
+    elif provider == "openai" and serves_openai_models(base_url):
         foreign, default = GROQ_MODELS, DEFAULT_STT_MODEL
     else:
         return model

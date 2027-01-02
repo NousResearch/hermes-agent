@@ -1,6 +1,7 @@
 """Text -> typed value for ``hermes config set`` arguments and whole-value ``${VAR}`` references."""
 
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any, Optional
 
 
@@ -76,6 +77,24 @@ def _looks_structured_value(value: str) -> bool:
         if item.endswith(':') and ' ' not in item[:-1] and item[:-1]:
             return True
     return False
+
+
+def is_plugin_text(segments: list[str]) -> bool:
+    """Whether a dotted config path is a plugin setting its manifest declares as text, so ``off`` or
+    ``5`` is stored as typed instead of as a boolean or a number."""
+    if segments[:2] != ["plugins", "entries"] or "settings" not in segments[3:]:
+        return False
+    from hermes_cli.plugins_cmd import _find_plugin_entry
+    from hermes_cli.plugins_settings.fields import _manifest_config_schema
+
+    at = segments.index("settings", 3)
+    found = _find_plugin_entry(".".join(segments[2:at]))
+    spec = _manifest_config_schema(Path(str(found[4]))).get(".".join(segments[at + 1:])) if found and found[4] else None
+    if not spec or spec.get("type"):
+        return bool(spec) and str(spec["type"]).lower() in ("str", "string")
+    # Without a type, its choices or its default say what it holds.
+    samples = spec.get("choices", spec.get("enum")) or [spec.get("default")]
+    return isinstance(samples, list) and all(isinstance(sample, str) for sample in samples)
 
 
 def parse_setting_text(value: str, default: Any) -> Any:

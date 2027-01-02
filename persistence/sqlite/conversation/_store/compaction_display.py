@@ -195,6 +195,46 @@ def rewind_repaired_replies(conn, session_id: str, target_id: int) -> None:
             conn.executemany("UPDATE messages SET compacted = 0 WHERE id = ?", [(i,) for i in ids])
 
 
+def retire_pre_compaction_rows(conn, session_id: str, target_row_id: int) -> None:
+    """Hide the archived rows of the turn that is about to be dropped from *target_row_id* on, and of later turns.
+
+    A mid-reply compaction archives the reply's first steps and carries the prompt forward at a higher row id, on
+    its own or merged into the summary. Only that prompt says where the turn began, by the lowest id of its uid:
+    compaction can also carry an earlier turn's message to a place after it. Without one, nothing is hidden: a
+    leftover step is better than a lost turn. Compaction can also carry an earlier message under a new uid, which
+    then looks like this turn's own: when one of the rows repeats a message from before the prompt, nothing is
+    hidden either. Call before the suffix goes inactive.
+    """
+    target = conn.execute("SELECT message_uid, absorbed_message_uids, _compressed_summary FROM messages "
+                          "WHERE id = ? AND role = 'user'", (target_row_id,)).fetchone()
+    if target is None:
+        return
+    uids = [uid for uid in _reply_uids(target) if uid]
+    prompts = [row[0] for row in conn.execute(
+        "SELECT MIN(id) FROM messages WHERE session_id = ? AND role = 'user' AND _compressed_summary = 0 "
+        "AND message_uid IN (SELECT value FROM json_each(?)) GROUP BY message_uid",
+        (session_id, json.dumps(uids)))]
+    if not prompts:
+        return
+    # A row joined from several unanswered prompts goes whole; a summary can name an earlier turn's prompt too.
+    began = max(prompts) if target["_compressed_summary"] else min(prompts)
+    rows = conn.execute(
+        "SELECT id, message_uid IN (SELECT value FROM json_each(?)) OR _compressed_summary = 1 OR NOT ("
+        "IFNULL(tool_call_id, '') IN (SELECT tool_call_id FROM messages WHERE session_id = ? AND id < ? "
+        "AND tool_call_id != '') OR (IFNULL(content, '') || IFNULL(tool_calls, '') != '' "
+        "AND (role, IFNULL(content, ''), IFNULL(tool_calls, '')) IN (SELECT role, IFNULL(content, ''), "
+        "IFNULL(tool_calls, '') FROM messages WHERE session_id = ? AND id < ? AND role != 'tool'))) "
+        "FROM messages WHERE session_id = ? AND active = 0 AND compacted = 1 "
+        "AND NOT EXISTS (SELECT 1 FROM messages kept WHERE kept.session_id = messages.session_id "
+        "AND kept.active = 1 AND kept.id < ? AND kept.message_uid = messages.message_uid) "
+        # One pass over the chat: a store with history has no index on (session_id, message_uid) (uid_rows).
+        "AND message_uid IN (SELECT message_uid FROM messages WHERE session_id = ? AND message_uid != '' "
+        "GROUP BY message_uid HAVING MIN(id) >= ?)",
+        (json.dumps(uids), session_id, began, session_id, began, session_id, target_row_id, session_id, began)).fetchall()
+    if all(own for _id, own in rows):
+        conn.executemany("UPDATE messages SET compacted = 0 WHERE id = ?", [(row_id,) for row_id, _own in rows])
+
+
 def joined_replies(conn, session_id: str) -> dict[int, list[int]]:
     """``{live model-only join: the archived replies the chat shows in its place}``."""
     joins = conn.execute(

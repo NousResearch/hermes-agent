@@ -925,3 +925,34 @@ def test_only_correlated_terminal_receipt_can_acknowledge_success(transition, en
     response = run_completion(request)
     assert response["exit_code"] == (0 if correlated else 1)
     assert response["receipt"] == (receipt if correlated else None)
+
+
+@pytest.mark.parametrize("payload", [
+    b"{bad",                      # truncated object
+    b"",                          # empty file
+    b"\xff\xfe",                  # not UTF-8: a decode error, not a parse error
+    b"[]",                        # valid JSON, wrong shape
+    b"null",
+    b'"x"',
+    b"{}",                        # missing schema
+    b'{"source": "x"}',
+    b'{"schema": 2, "source": "x"}',
+    b'{"schema": 1}',             # missing source
+    b'{"schema": 1, "source": null}',
+    b'{"schema": 1, "source": 5}',
+])
+def test_unreadable_completion_request_is_one_controlled_refusal(tmp_path, monkeypatch, payload):
+    """A corrupt request must die as the same ValueError as an unsupported schema.
+
+    The old ``request["schema"]`` read leaked JSONDecodeError, UnicodeDecodeError,
+    TypeError and KeyError from a file this process is handed by another interpreter,
+    so the parent reported whatever class the decoder happened to raise.
+    """
+    request_path = tmp_path / "request.json"
+    request_path.write_bytes(payload)
+    monkeypatch.setattr(sys, "argv", [
+        str(update_completion.__file__), str(request_path), str(tmp_path / "result.json"),
+    ])
+    with pytest.raises(ValueError, match="unsupported source completion request") as error:
+        update_completion.main()
+    assert type(error.value) is ValueError

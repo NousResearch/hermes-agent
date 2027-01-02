@@ -72,11 +72,14 @@ import {
   saveBotMeta
 } from './data'
 import { AGENT_DIALOG_CLASS, FieldHint, labeled } from './dialog-parts'
-import { GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
+import { $groupChats, GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
+import { sharedGroupName } from './group-chat-identity'
 import { memberMachineOffline, setGroupMembership } from './group-chat-view-members'
 import {
   botGroups,
   durableGroupChatMembers,
+  groupChatNames,
+  isSeatedByName,
   knownGroups,
   liveGroupChatNames
 } from './group-membership'
@@ -1366,8 +1369,10 @@ export function GroupDialog({ bot, onClose, onCreated }: GroupDialogProps) {
   const [name, setName] = useState('')
   const connectionId = useValue(host.state.connectionId)
   const roster: RosterRow[] = useValue($lastRoster)
-  const current = botGroups(botRosterMeta(bot, meta))
-  const groups = knownGroups(meta)
+  const rooms = useValue($groupChats)
+  const known = knownGroups(meta)
+  const groups = groupChatNames(meta, rooms).filter(group => known.includes(sharedGroupName(group, rooms[group])))
+  const current = groups.filter(group => isSeatedByName(group, bot, botRosterMeta(bot, meta)))
   const botName = displayName(bot, botRosterMeta(bot, meta))
   // Its groups[] also live on its own machine: a change saved while that
   // machine is offline would land only here and be undone on reconnect.

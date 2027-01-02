@@ -8,11 +8,21 @@ import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { useOpenAfterAppQuestion } from '@/store/app-question'
 
-function Dialog({ ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
+function Dialog({
+  isAppQuestion = false,
+  open,
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Root> & {
+  /** The question the others wait for (store/app-question.ts). */
+  isAppQuestion?: boolean
+}) {
+  const openAfterQuestion = useOpenAfterAppQuestion(open)
+
   return (
     <FieldLabelProvider value={undefined}>
-      <DialogPrimitive.Root data-slot="dialog" {...props} />
+      <DialogPrimitive.Root data-slot="dialog" open={isAppQuestion ? open : openAfterQuestion} {...props} />
     </FieldLabelProvider>
   )
 }

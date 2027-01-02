@@ -453,6 +453,9 @@ export const esOverrides = {
   boot: esBoot.boot,
   notifications: {
     region: 'Notificaciones',
+    providerAuth: {
+      signInExpired: provider => `${provider}: el inicio de sesión ha caducado. Vuelve a iniciar sesión.`
+    },
     hide: 'Ocultar',
     show: 'Mostrar',
     more: count => `${count} ${count === 1 ? 'notificación más' : 'notificaciones más'}`,
@@ -543,6 +546,7 @@ export const esOverrides = {
       microphoneNeedsHttps:
         'El micrófono necesita una conexión segura. Abre la Webapp por HTTPS, o mediante un túnel SSH a 127.0.0.1, para usarlo.',
       microphonePermissionDenied: 'Se denegó el permiso del micrófono.',
+      microphoneBlockedByWindows: 'Windows bloquea el micrófono. Activa Hermes Agent (o las aplicaciones de escritorio) en Configuración > Privacidad y seguridad > Micrófono.',
       microphoneStartFailed: 'No se pudo iniciar la grabación del micrófono.',
       microphoneUnsupported: 'Este runtime no admite grabación de micrófono.',
       noMicrophone: 'No se encontró ningún micrófono.',
@@ -2076,7 +2080,8 @@ export const esOverrides = {
       sshErrPlatform:
         'Plataforma remota no compatible. El modo SSH de Hermes Desktop admite hosts remotos Linux, macOS y Windows.',
       sshRetryPaused: (seconds: number) => `Reintento en pausa durante ${seconds} s.`,
-      sshErrTimeout: 'La conexión SSH agotó el tiempo de espera. Es posible que el host no responda o esté en reposo.',
+      sshErrTimeout:
+        'La conexión SSH agotó el tiempo de espera. Es posible que el host no responda o esté en reposo. Si tu clave SSH requiere aprobación, comprueba si hay una solicitud pendiente.',
       sshErrUpdateRequired: 'Actualiza Hermes en el host remoto antes de conectarte con Desktop SSH.',
       sshErrInteractiveAuth:
         'Tailscale SSH requiere una comprobación interactiva del navegador. Ejecuta `ssh <host> true` en la terminal, completa la comprobación y vuelve a intentarlo; Hermes ejecuta SSH de forma no interactiva.',
@@ -2474,6 +2479,9 @@ export const esOverrides = {
       disconnectInTerminal: 'Desconectar (ejecuta el comando de eliminación en el terminal)',
       removeConfirm: provider => `¿Eliminar ${provider}?`,
       removeExternalGeneric: provider => `${provider} se gestiona con su propia CLI; elimínalo allí.`,
+      openDefaultProfile: 'Abrir las cuentas del perfil predeterminado',
+      removeInherited: (provider, command) =>
+        `${provider} tiene la sesión iniciada a través del perfil predeterminado; desconéctalo allí. \`${command}\` da a este perfil un inicio de sesión propio.`,
       removeKeyManaged: provider => `${provider} se configura con una clave API. Quítalo en Claves API.`,
       removeTerminalConfirm: (provider, command) =>
         `¿Desconectar ${provider}? Esto ejecutará “${command}” en el terminal para borrar la credencial.`,
@@ -3056,7 +3064,10 @@ export const esOverrides = {
       generatedTag: 'Generada',
       adoptFailed: 'No se pudo adoptar esa mascota.',
       toggleFailed: enabled => `No se pudo ${enabled ? 'encender' : 'apagar'} la mascota.`,
-      noneAvailable: 'No hay mascotas disponibles. Elige una de abajo para instalarla.'
+      noneAvailable: 'No hay mascotas disponibles. Elige una de abajo para instalarla.',
+      otherConnection: machine => `Este chat se ejecuta en ${machine}. Cambia a ${machine} para modificar su mascota.`,
+      unclearConnection: 'No está claro en qué equipo se ejecuta este chat. Abre otro chat para cambiar la mascota.',
+      madeElsewhere: machine => `Esta mascota se creó en ${machine}. Cambia a ${machine} para terminarla.`
     },
     generatePet: {
       title: 'Generar una mascota',
@@ -3275,6 +3286,8 @@ export const esOverrides = {
       installedDetail: 'Introduce sus credenciales para conectarlo.',
       installFailed: (name: string) => `No se pudo instalar ${name}`,
       lazyOff: 'Las instalaciones automáticas de plugins están desactivadas (security.allow_lazy_installs), así que Hermes no lo instala desde aquí.',
+      pluginNeedsPackage: module => `Este plugin necesita el paquete de Python ${module}, que no está instalado. Actualiza o reinstala el plugin y luego reinicia el gateway.`,
+      pluginNotLoaded: 'No se pudo cargar este plugin. Consulta la causa en el registro del gateway.',
       runCommand: 'Instálalo desde una terminal:',
     },
     search: 'Buscar mensajería...',
@@ -3815,6 +3828,7 @@ export const esOverrides = {
     runAgain: 'Ejecutar de nuevo',
     deliveryLabels: {
       local: 'Este escritorio',
+      inbox: 'Bandeja de entrada',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -4056,6 +4070,7 @@ export const esOverrides = {
     results: 'Resultados',
     pinned: 'Fijadas',
     resizePinned: 'Redimensionar Fijadas (doble clic para restablecer)',
+    resizeGroupChats: 'Redimensionar Chats de grupo (doble clic para restablecer)',
     hidePinnedDetails: 'Ocultar perfil y gateway',
     showPinnedDetails: 'Mostrar perfil y gateway',
     sessions: 'Sesiones',
@@ -4261,6 +4276,8 @@ export const esOverrides = {
     voiceAccessNextNous: 'Próxima llamada: tus créditos de Nous (se cobra por segundo)',
     voiceAccessNextNone: 'Próxima llamada: aún no disponible.',
     voiceAccessNextPinned: 'Próxima llamada: no disponible con esta opción. Inicia sesión o elige otra opción arriba.',
+    voiceAccessVoiceChatGptOnly: 'Esta voz solo funciona con una cuenta de ChatGPT, así que las llamadas usan la voz predeterminada.',
+    voiceAccessVoiceIgnored: 'Esta voz no está disponible con tu cuenta de ChatGPT, así que las llamadas usan la voz predeterminada de ChatGPT.',
     voiceEngineChangeFailed: 'No se pudo cambiar el motor del chat de voz',
     voiceEngineChainedShort: 'voz a texto',
     voiceEngineLiveShort: 'GPT-Live',
@@ -4629,6 +4646,11 @@ export const esOverrides = {
       noChanges: 'Sin cambios',
       notRepo: 'No es un repositorio Git',
       noDiff: 'No hay diferencias que mostrar',
+      noDiffBecause: {
+        failed: 'No se pudieron cargar los cambios.',
+        outside: 'Este archivo está fuera de la carpeta que se puede mostrar aquí.',
+        refused: 'Este archivo está protegido y no se puede mostrar aquí.'
+      },
       scopeUncommitted: 'Sin confirmar',
       scopeBranch: 'Rama',
       scopeLastTurn: 'Último turno',
@@ -4913,6 +4935,7 @@ export const esOverrides = {
   },
   onboarding: esOnboarding,
   pageDescriptions: {
+    inbox: 'Resultados que te enviaron tus agentes, los más recientes primero.',
     library: 'Imágenes, archivos y enlaces que tus agentes crearon o guardaron, todo en un solo lugar.',
     agent: 'Lo que este agente puede hacer, lo que sabe y cuándo trabaja por su cuenta.',
     providers: 'Los servicios de IA en los que se ejecuta este agente. Inicia sesión con una cuenta o añade una clave.',
@@ -5310,6 +5333,10 @@ export const esOverrides = {
     terminalGatewayNoShellBody:
       'Este gateway no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
     terminalGatewayTooOldBody: 'El Hermes de este gateway es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes se ejecuta allí como panel sin terminales. En ese equipo, ejecuta `hermes gateway migrate --backends --apply` y abre una terminal nueva.',
+    terminalGatewayNoTerminalBody:
+      'Esa dirección no abrió una terminal ni indicó el motivo: quizá no las ofrece o su Hermes es demasiado antiguo. Comprueba la dirección y actualiza Hermes allí.',
     terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus gateways guardados, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.',
     terminalPasteRefused:
       'El navegador bloqueó el pegado. Pulsa Mayús+Insert o permite pegar en los ajustes del navegador e inténtalo de nuevo.',
@@ -5940,7 +5967,8 @@ export const esOverrides = {
         session_search: { done: 'Buscó en chats anteriores', pending: 'Buscando en chats anteriores' },
         skill_manage: { done: 'Actualizó una skill', pending: 'Actualizando una skill' },
         skill_view: { done: 'Cargó una skill', pending: 'Cargando una skill' },
-        skills_list: { done: 'Revisó skills', pending: 'Revisando skills' }
+        skills_list: { done: 'Revisó skills', pending: 'Revisando skills' },
+        text_to_speech: { done: 'Audio de voz generado', pending: 'Generando audio de voz' }
       },
       actions: {
         read: 'Leyó',
@@ -6188,6 +6216,8 @@ export const esOverrides = {
     regenerateFailed: 'No se pudo regenerar',
     editFailed: 'No se pudo editar',
     editTurnUnavailable: 'Este turno ya no está en el historial del servidor (puede haber sido comprimido).',
+    rewindTargetUnknown:
+      'Hermes no encontró este mensaje en el chat guardado, así que no se cambió nada. Inténtalo de nuevo en un momento.',
     resumeFailed: 'No se pudo reanudar',
     readOnlyTranscriptTitle: 'Abierto en modo de solo lectura',
     readOnlyTranscriptBody:
@@ -6254,6 +6284,8 @@ export const esOverrides = {
     attachImages: 'Adjuntar imágenes',
     clipboard: 'Portapapeles',
     noClipboardImage: 'No se encontró ninguna imagen en el portapapeles',
+    clipboardFileElsewhere:
+      'El archivo copiado no está guardado en este equipo (puede venir de Escritorio remoto), así que no se puede pegar aquí. Pégalo primero en una carpeta de este equipo y adjúntalo desde ahí.',
     clipboardPasteFailed: 'No se pudo pegar desde el portapapeles',
     dropFiles: 'Soltar archivos',
     dropFilesMore: (count: number) => `y ${count} más`,
@@ -6264,6 +6296,7 @@ export const esOverrides = {
       failed: error => `La transferencia falló: ${error}`,
       timedOut:
         'Hermes no pudo llegar a tu conexión de mensajería. Iníciala desde Configuración → Mensajería y vuelve a intentar el traspaso.',
+      waitingForLogin: platform => `Esperando a que ${platform} inicie sesión. La transferencia empieza justo después.`,
       startMessaging: 'Iniciar mensajería'
     }
   },

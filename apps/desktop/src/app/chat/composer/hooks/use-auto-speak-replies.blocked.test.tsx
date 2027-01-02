@@ -107,7 +107,7 @@ function tapWithoutClick(target: HTMLElement) {
 }
 
 function Dictation() {
-  const { dictate, voiceActivityState, voiceStatus } = useVoiceRecorder({
+  const { dictate, voiceStatus } = useVoiceRecorder({
     focusInput: () => undefined,
     onTranscribeAudio: async () => '',
     onTranscript: () => undefined
@@ -116,7 +116,6 @@ function Dictation() {
   return (
     <PortalMicButton
       disabled={false}
-      levelStore={voiceActivityState.levelStore}
       onDictate={dictate}
       status={voiceStatus}
     />

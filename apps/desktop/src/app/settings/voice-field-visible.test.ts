@@ -48,4 +48,22 @@ describe('voiceFieldVisible', () => {
     expect(voiceFieldVisible('stt.enabled', config)).toBe(true)
     expect(voiceFieldVisible('stt.provider', config)).toBe(true)
   })
+
+  it('keeps every speech-to-text option that takes effect', () => {
+    const local = cfg({ stt: { enabled: true, provider: 'local_command' } })
+    expect(voiceFieldVisible('stt.local.model', local)).toBe(true)
+
+    // Unset: the local model decides whether local can run, and Nous serves it when it cannot.
+    const unset = cfg({ stt: { enabled: true } })
+    expect(voiceFieldVisible('stt.local.model', unset, { sttAuto: 'nous' })).toBe(true)
+    expect(voiceFieldVisible('stt.openai.model', unset, { sttAuto: 'nous' })).toBe(true)
+    expect(voiceFieldVisible('stt.openai.streaming_model', unset, { sttAuto: 'nous' })).toBe(false)
+    expect(voiceFieldVisible('stt.openai.model', unset, { sttAuto: 'none' })).toBe(false)
+    expect(voiceFieldVisible('stt.local.model', unset, { sttAuto: 'none' })).toBe(true)
+
+    // A pick is never overridden by what autodetect would run, and shared options stay.
+    const groq = cfg({ stt: { enabled: true, provider: 'groq' } })
+    expect(voiceFieldVisible('stt.openai.model', groq, { sttAuto: 'nous' })).toBe(false)
+    expect(voiceFieldVisible('stt.language', groq)).toBe(true)
+  })
 })

@@ -14,6 +14,7 @@ import type { SessionListRow } from '@hermes/plugin-sdk'
 
 import { $botMeta, botMetaKey, botOwner, persistBotMetaSnapshot } from './data'
 import { botsText } from './i18n'
+import { reconcileTitle } from './labels'
 import { backendTargetProfile, botConnectionRoute, botRosterMeta, botWorkspaceOwnerKey, requestForBot } from './routing'
 import type { RpcErrorLike } from './routing'
 import { getPluginCtx } from './shared'
@@ -1042,13 +1043,12 @@ async function readServerProfileRow(bot: RosterRow) {
 
   if (server && typeof server === 'object') {
     const key = botMetaKey(bot)
-    $botMeta.set({
-      ...$botMeta.get(),
-      [key]: {
-        ...($botMeta.get()[key] || {}),
-        ...server
-      }
-    })
+    const held = $botMeta.get()[key]
+    const next = { ...held, ...server }
+    if (bot.remoteSource) {
+      reconcileTitle(next, held, String(server.title || '').trim())
+    }
+    $botMeta.set({ ...$botMeta.get(), [key]: next })
     persistBotMetaSnapshot($botMeta.get(), true)
   }
 

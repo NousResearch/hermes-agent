@@ -134,3 +134,83 @@ def test_compressed_history_tts_never_turns_a_restated_recording_into_a_voice_no
     reply = object.__new__(TurnRunner)._append_auto_media_tags(
         f"Recorded it.\nMEDIA:{song}", {"messages": compressed}, history, {voice})
     assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False)]
+
+
+def test_a_stored_reply_is_read_back_with_the_media_it_was_delivered_with(tmp_path):
+    """Desktop redraws a finished reply from its stored row: both history reads show the added file, a page
+    without the tool rows included, while the stored words the model reads again stay its own."""
+    from types import SimpleNamespace
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.session import SessionSource, SessionStore
+    from hermes_cli.web_routers.sessions import _project_for_display
+    from persistence_assembly import close_stores_under
+    from tests.fixtures.storage_read import transcript_rows
+    from tui_gateway import server
+
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    sid = store.get_or_create_session(SessionSource(platform=Platform.LOCAL, chat_id="c", user_id="u")).session_id
+    turn = _video_turn("c1", NEW)
+    for message in turn:
+        store.append_to_transcript(sid, message)
+    db = store._persistence_for_session_id(sid)
+    receipt = {"final_assistant_row_id": transcript_rows(db, sid)[-1]["id"]}
+    runner = object.__new__(TurnRunner)
+    runner._runner = SimpleNamespace(session_store=store)
+    result = {"messages": turn}
+
+    live = runner._append_auto_media_tags(turn[-1]["content"], result, [], set())
+    runner._store_auto_media(sid, receipt, {"auto_media_suffix": result["auto_media_suffix"]})
+    stored = transcript_rows(db, sid)[-1]
+    close_stores_under(db.scope.profile_dir)
+
+    assert live.endswith(f"MEDIA:{NEW}")
+    assert server._history_to_messages([stored])[-1]["text"] == live
+    assert _project_for_display([stored])[-1]["display_content"] == live
+    assert stored["content"] == turn[-1]["content"]
+
+
+def test_a_reply_that_compaction_rewrites_keeps_the_media_it_was_delivered_with(tmp_path, monkeypatch):
+    """The next turn's compaction saves the recent replies again from the replayed history. The new row is still
+    shown with its file and footer, and neither reaches the text the model reads."""
+    from unittest.mock import patch
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run import _build_gateway_agent_history
+    from gateway.session import SessionSource, SessionStore
+    from hermes_cli.web_routers.sessions import _project_for_display
+    from persistence_assembly import close_stores_under
+    from run_agent import AIAgent
+    from tests.fixtures.storage_read import transcript_rows
+    from tui_gateway import server
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    sid = store.get_or_create_session(SessionSource(platform=Platform.LOCAL, chat_id="c", user_id="u")).session_id
+    filler = [{"role": role, "content": f"{role} {i} " + "context " * 200}
+              for i in range(10) for role in ("user", "assistant")]
+    for message in filler + _video_turn("c1", NEW):
+        store.append_to_transcript(sid, message)
+    db = store._persistence_for_session_id(sid)
+    before = transcript_rows(db, sid)[-1]
+    shown = {"auto_media_suffix": f"\nMEDIA:{NEW}", "runtime_footer": "model · 12%"}
+    assert store.set_reply_display(sid, before["id"], shown)
+
+    history, _ = _build_gateway_agent_history(store.load_transcript(sid))
+    agent = AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
+                    persistence=db, session_id=sid, skip_context_files=True, skip_memory=True)
+    agent.compression_in_place = True
+    agent.context_compressor.tail_token_budget = 10
+    try:
+        with patch.object(agent.context_compressor, "_generate_summary", return_value="SUMMARY"):
+            agent._compress_context(history, "sys", approx_tokens=80_000, trigger="pre_api")
+        rows = transcript_rows(db, sid)
+    finally:
+        agent.close()
+        close_stores_under(db.scope.profile_dir)
+
+    [reply] = [row for row in rows if row["content"] == before["content"]]
+    assert reply["id"] != before["id"] and any(row.get("_compressed_summary") for row in rows)
+    assert reply["display_metadata"] == shown
+    assert server._history_to_messages([reply])[-1]["text"] == f"{before['content']}\nMEDIA:{NEW}"
+    assert _project_for_display([reply])[-1]["display_content"] == f"{before['content']}\nMEDIA:{NEW}"

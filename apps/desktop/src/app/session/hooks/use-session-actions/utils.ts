@@ -8,13 +8,17 @@ import {
   chatMessageText,
   type GatewayEventPayload,
   isTurnPrompt,
+  keepNoticesOfUnchangedTurns,
   preserveLocalAssistantErrors,
   textPart,
-  toChatMessages
+  toChatMessages,
+  withoutTurnRows
 } from '@/lib/chat-messages'
 import { embeddedImageUrls, textWithoutEmbeddedImages } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
+import { ownerOnAnotherMachine } from '@/store/locate-chats'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { reconcileRuntimeInfoPending } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
@@ -67,7 +71,11 @@ import type { SessionCreateResponse, SessionInfo, SessionResumeResult, SessionRu
 
 import type { ClientSessionState } from '../../../types'
 import { modelPickKey } from '../model-pick-ledger'
-import { fenceRuntimeSnapshotPatch, sessionInfoStatePatch } from '../use-message-stream/utils'
+import {
+  fenceRuntimeSnapshotPatch,
+  type SessionRuntimeStatePatch as RuntimeSnapshotPatch,
+  sessionInfoStatePatch
+} from '../use-message-stream/utils'
 
 import {
   committedReplyCovers,
@@ -79,6 +87,7 @@ import {
   replyAfterLastTool,
   settledReplyPastTool
 } from './committed-reply'
+import { withEarlierRows } from './earlier-rows'
 import { listedSliceTarget } from './listed-rows'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
@@ -94,6 +103,7 @@ import {
   unstoredLiveRows,
   withoutStoredOptimisticPrompts
 } from './optimistic-user-dedup'
+import { askEachAgent, findOwnerlessChat, saysChatIsGone, type StoredSessionProbe } from './ownerless-chat'
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
@@ -102,6 +112,7 @@ import {
   transcriptRowIds
 } from './pending-turn-identity'
 import { claimedRowIds, isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
+import { carryRowIdentity } from './row-identity'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
 import { publishSessionUsage, runtimeInfoUsage } from './session-usage'
 import { foldCarriesText, withoutStoredLiveSteps } from './stored-live-steps'
@@ -132,27 +143,6 @@ function withAppendedText(message: ChatMessage, suffix: string): ChatMessage {
 /** Reasoning / tool-call parts that the gateway inflight dump cannot express. */
 function hasStructuralParts(message: ChatMessage): boolean {
   return message.parts.some(part => part.type === 'reasoning' || part.type === 'tool-call')
-}
-
-/**
- * Carry the durable row id and reactions from a same-turn `previous` row onto
- * `next` when it lacks them — reactions are keyed by row id, so they travel
- * together. Returns `next` itself when there is nothing to carry, else a NEW
- * object (the runtime repository caches normalized messages by identity).
- */
-function carryRowIdentity(next: ChatMessage, previous: ChatMessage): ChatMessage {
-  const rowId = next.rowId === undefined ? previous.rowId : undefined
-  const reactions = next.reactions === undefined && previous.reactions?.length ? previous.reactions : undefined
-
-  if (rowId === undefined && !reactions) {
-    return next
-  }
-
-  return {
-    ...next,
-    ...(rowId !== undefined ? { rowId } : {}),
-    ...(reactions ? { reactions: [...reactions] } : {})
-  }
 }
 
 /**
@@ -217,13 +207,12 @@ export function preserveEquivalentTranscript(current: ChatMessage[], next: ChatM
   return chatMessageArraysEquivalent(current, next) ? current : next
 }
 
-/** Durable history against the local view: role-ordinal pairing, then the
- *  local pending turn and local assistant errors the DB cannot know about. */
+/** Durable history plus what only this window has: pending turn, assistant errors, command and review lines. */
 export function reconcileDurableHistory(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   const reconciled = reconcileResumeMessages(messages, previous)
   const withPendingTurn = preserveLocalPendingTurnMessages(reconciled, previous)
 
-  return preserveLocalAssistantErrors(withPendingTurn, previous)
+  return keepNoticesOfUnchangedTurns(preserveLocalAssistantErrors(withPendingTurn, previous), previous)
 }
 
 export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMessages: ChatMessage[]): ChatMessage[] {
@@ -732,7 +721,7 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
-    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId, contentRefusedCounterparts)) {
+    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId, contentRefusedCounterparts, nextMessages)) {
       continue
     }
 
@@ -1304,21 +1293,17 @@ export function removeRepresentedLocalLiveProjection(
     )
   }
 
-  return previousMessages.filter(
-    (_message, index) => index !== inflightUserIndex && index !== assistantIndex && index !== queuedUserIndex
-  )
+  return withoutTurnRows(previousMessages, [inflightUserIndex, assistantIndex, queuedUserIndex])
 }
 
-/**
- * Overlay messages that changed while activation waited on REST. Existing ids
- * replace the older activation row; only rows added or changed since the warm
- * cache baseline are appended. This is identity-based, never text-based.
- */
+/** Overlay messages that changed while activation waited on REST, by identity, never by text: a known id
+ *  replaces the older activation row, and rows new since the warm cache baseline are appended. */
 export function overlayConcurrentMessageChanges(
-  nextMessages: ChatMessage[],
+  page: ChatMessage[],
   baselineMessages: ChatMessage[],
   currentMessages: ChatMessage[]
 ): ChatMessage[] {
+  const nextMessages = withEarlierRows(page, baselineMessages, currentMessages)
   const baselineById = new Map(baselineMessages.map(message => [message.id, message]))
   const nextIndexById = new Map(nextMessages.map((message, index) => [message.id, index]))
   let changed = false
@@ -1783,8 +1768,6 @@ export function cachedSessionRow(storedSessionId: string): SessionInfo | undefin
   )
 }
 
-export type StoredSessionProbe = { status: 'found'; session: SessionInfo } | { status: 'gone' | 'inconclusive' }
-
 export async function resolveStoredSession(
   storedSessionId: string,
   ownerRoute?: SessionProfileRoute
@@ -1803,13 +1786,6 @@ export async function probeStoredSession(
   storedSessionId: string,
   ownerRoute?: SessionProfileRoute
 ): Promise<StoredSessionProbe> {
-  let allGone = true
-
-  const recordFailure = (error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error ?? '')
-    allGone &&= /\b404\b/.test(message) && /session not found/i.test(message)
-  }
-
   // Snapshot BEFORE any await: a resolve that started before an archive/delete
   // must reject its own stale response (see upsertResolvedSession).
   const tombstoneGenerationsAtRequestStart = captureSessionTombstoneGenerations()
@@ -1844,9 +1820,7 @@ export async function probeStoredSession(
     } catch (error) {
       // An explicit owner is fail-closed. Probing the ambient or another
       // profile would turn a stale route into a cross-connection open.
-      recordFailure(error)
-
-      return { status: allGone ? 'gone' : 'inconclusive' }
+      return { status: saysChatIsGone(error) ? 'gone' : 'inconclusive' }
     }
   }
 
@@ -1860,57 +1834,16 @@ export async function probeStoredSession(
     return { status: 'found', session: cached }
   }
 
-  // Direct by-id on the active profile — one row lookup, no list scan. Electron
-  // routes an unscoped GET to the primary backend, which may not own the
-  // active profile. A 404 there used to skip that profile in the probes below,
-  // so the session was never found.
-  const activeKey = normalizeProfileKey($activeGatewayProfile.get())
-
-  try {
-    const session = await getSession(storedSessionId, activeKey)
-
-    // Older backends can omit `profile`; this request targeted the active
-    // profile, so back-fill that rather than caching an unowned row. A present
-    // stamp is preserved for backend compatibility.
-    session.profile ||= activeKey
-
+  const publish = (session: SessionInfo) =>
     upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
 
-    return { status: 'found', session }
-  } catch (error) {
-    // Not on the active profile — fall through to the cross-profile probe.
-    recordFailure(error)
+  if (!isBrowserHostedDesktop()) {
+    return askEachAgent(storedSessionId, publish)
   }
 
-  // Multi-profile only: probe each remaining profile by id (still one cheap
-  // lookup each) rather than pulling every profile's recent sessions. The
-  // first hit carries its owning `profile`, which routes the resume to the
-  // right backend. The active profile was already tried above.
-  const otherProfiles = $profiles
-    .get()
-    .map(profile => normalizeProfileKey(profile.name))
-    .filter(key => key !== activeKey)
+  const elsewhere = ownerOnAnotherMachine(storedSessionId)
 
-  for (const profile of otherProfiles) {
-    try {
-      const session = await getSession(storedSessionId, profile)
-
-      // Same ownership contract: the DESKTOP profile we explicitly probed is
-      // authoritative, whatever the scoped backend stamped (older backends
-      // omit the field; a per-profile remote override strips the alias before
-      // forwarding, so that backend answers as its own "default").
-      session.profile = profile
-
-      upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
-
-      return { status: 'found', session }
-    } catch (error) {
-      // Not on this profile; try the next.
-      recordFailure(error)
-    }
-  }
-
-  return { status: allGone && $profiles.get().length > 0 ? 'gone' : 'inconclusive' }
+  return elsewhere ? probeStoredSession(storedSessionId, elsewhere) : findOwnerlessChat(storedSessionId, publish)
 }
 
 /**
@@ -1966,25 +1899,7 @@ export async function resolveSessionOwner(storedSessionId: null | string): Promi
   return sessionOwnerRouteFromRow(row) ?? (row?.profile?.trim() || undefined)
 }
 
-type SessionRuntimeStatePatch = Partial<
-  Pick<
-    ClientSessionState,
-    | 'branch'
-    | 'cwd'
-    | 'fast'
-    | 'model'
-    | 'modelRevision'
-    | 'personality'
-    | 'provider'
-    | 'reasoningEffort'
-    | 'reasoningEffortPending'
-    | 'reasoningEffortWire'
-    | 'revision'
-    | 'serviceTier'
-    | 'usage'
-    | 'yolo'
-  >
->
+type SessionRuntimeStatePatch = RuntimeSnapshotPatch & Partial<Pick<ClientSessionState, 'usage'>>
 
 interface ApplyRuntimeInfoOptions {
   /**

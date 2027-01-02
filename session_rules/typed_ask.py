@@ -7,6 +7,10 @@ from typing import Any
 
 from session_rules.turns import TYPED_ASK, _IMAGE_PART_TYPES, _display_metadata_str, flatten_message_text
 
+# The prompt a scheduled job was created with, kept inside ``display_metadata`` of its run's first row, whose
+# content wraps it in the scheduler's instructions, skills and script output.
+JOB_PROMPT = "job_prompt"
+
 # The placeholder turns._image_marker writes in place of each image in a flattened row.
 _IMAGE_MARKER_LINE_RE = re.compile(r"\[screenshot(?: detail=(?:low|high|auto))?\]")
 
@@ -30,6 +34,22 @@ def typed_ask_view(message: Any) -> dict[str, Any] | None:
     else:
         shown = None
     return {**message, "content": ask if shown is None else shown}
+
+
+def job_prompt_view(message: Any) -> dict[str, Any] | None:
+    """A display copy of a scheduled run's first row showing the job's own prompt, None for any other row."""
+    prompt = _display_metadata_str(message, JOB_PROMPT)
+    return {**message, "content": prompt} if prompt and message.get("role") == "user" else None
+
+
+def job_prompt_replay(text: str, message: Any) -> str:
+    """*text*, resent or edited from what ``job_prompt_view`` showed, back inside everything the run was given."""
+    prompt = _display_metadata_str(message, JOB_PROMPT)
+    content = message.get("content") if prompt else None
+    if not prompt or not isinstance(content, str) or prompt not in content:
+        return text
+    before, _, after = content.rpartition(prompt)
+    return before + text + after
 
 
 def _parts_through_ask(parts: list[Any], ask: str) -> list[Any] | None:

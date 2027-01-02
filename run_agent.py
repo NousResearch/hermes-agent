@@ -216,6 +216,9 @@ class AIAgent(
     """AI Agent with tool calling capabilities."""
 
     _pre_agent_fallback: bool = False
+    # The live endpoint, "" until the runtime binds one; the class default keeps the property
+    # readable on instances built with object.__new__ (tests, resumed turns).
+    _base_url: str = ""
     max_tokens: Optional[int] = None  # the user's output cap; None sends the route's default (which compaction reserves)
     _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
 
@@ -272,7 +275,7 @@ class AIAgent(
         skip_memory: bool = False, skip_background_review: bool = False,
         session_db=None, persistence=None, parent_session_id: str | None = None,
         iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
-        fallback_model: dict[str, Any] | None = None, credential_pool=None,
+        fallback_model: dict[str, Any] | None = None, credential_pool=None, credential_source: str | None = None,
         checkpoints_enabled: bool = False, checkpoint_max_snapshots: int = 20,
         checkpoint_max_total_size_mb: int = 500, checkpoint_max_file_size_mb: int = 10,
         pass_session_id: bool = False, requested_provider: str | None = None,
@@ -1049,6 +1052,7 @@ class AIAgent(
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")
+        _quietly(self._close_retired_wire_clients)
         _quietly(self._close_codex_session)
         # Free conversation history proactively: callers may still hold the closed agent. The DB-flush
         # settled-prefix snapshot and the streamed-text accumulator are shadow copies of the same transcript;

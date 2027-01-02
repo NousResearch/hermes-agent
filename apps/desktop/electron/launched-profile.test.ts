@@ -328,8 +328,8 @@ describe('the host for a launched profile', () => {
     fs.mkdirSync(path.join(home, 'profiles', 'zed'))
 
     expect(await host.ensureHostBackend()).toBe('zed-backend')
-    expect(await host.rosterBackend('local', async () => 'registry-backend')).toBe('zed-backend')
-    expect(await host.rosterBackend('remote', async () => 'registry-backend')).toBe('registry-backend')
+    expect(await host.rosterBackend('local', async profile => `dialed ${profile}`)).toBe('dialed zed')
+    expect(await host.rosterBackend('remote', async profile => `dialed ${profile}`)).toBe('dialed null')
     expect(ensureProfileBackend).toHaveBeenCalledWith('zed')
     expect(startPrimary).not.toHaveBeenCalled()
   })

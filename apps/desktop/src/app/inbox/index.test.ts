@@ -5,7 +5,7 @@ import { $cronRunReadOnlyVerdicts, isCronRunReadOnly } from '@/store/read-only-t
 
 import { openCronRun } from '../cron/open-cron-run'
 
-import { inboxRun } from './index'
+import { inboxRun } from './open-inbox-item'
 
 const item = (over: Partial<InboxRow> = {}): InboxRow => ({
   connectionId: 'local',

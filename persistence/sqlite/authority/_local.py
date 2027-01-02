@@ -20,7 +20,7 @@ from session_rules.legacy_local import not_client_labels
 from session_rules.local_create import refused_retry_detail, same_create_retry
 
 from ..gateway._local_lineage import hand_off_conversations, moved_receipts
-from ._runtime import _epoch, _json
+from ._runtime import _epoch, _json, _sqlite_payload_json
 
 
 def commit_local_session(holder, *, epoch, receipt, client_request, created_source, owner=None):
@@ -32,7 +32,7 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
             # Lost (a copy): never judge a retry by this attempt's own filtered map instead.
             raise AuthorityRefusal('invalid_params')
         request = {}
-    encoded = _json(receipt)
+    encoded = _sqlite_payload_json(receipt)
     receipt = json.loads(encoded)
     sid, route = receipt['session_id'], receipt['route']
     from ..conversation._store.local import POLICY_PREFIX
@@ -101,7 +101,9 @@ def _row_cwd(policy):
     except (TypeError, ValueError):
         request = {}
     value = request.get('row_cwd') if isinstance(request, dict) else None
-    return policy['cwd'] if not isinstance(value, str) else (value or None)
+    cwd = policy['cwd'] if not isinstance(value, str) else (value or None)
+    from persistence.conversation.sessions import path_text
+    return path_text(cwd)
 
 
 def _row_project_id(policy):
@@ -252,7 +254,15 @@ def end_idle_local_session(holder, *, epoch, session_id, target_id, reason, requ
         if stale:
             sql += stale
             params += (POLICY_PREFIX + session_id, target_id)
-        return _end_and_bump(holder, conn, sql, params, target_id, reason)
+        stamped = _end_and_bump(holder, conn, sql, params, target_id, reason)
+        if not stamped and reason not in ("ws_orphan_reap", "startup_orphan_reap"):
+            # A close someone asked for supersedes the reaper's stamp: the ended_at stays (the
+            # conversation never reopened) and no generation is bumped, so returning 0 keeps the
+            # close's own finalization from running a second time.
+            conn.execute(
+                "UPDATE sessions SET end_reason=? WHERE id=? AND ended_at IS NOT NULL "
+                "AND end_reason IN ('ws_orphan_reap','startup_orphan_reap')" + stale, params[1:])
+        return stamped
     return holder._execute_write(write)
 
 

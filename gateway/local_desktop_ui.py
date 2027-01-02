@@ -259,9 +259,10 @@ def _theme(turn, agent, payload) -> dict:
         if not answer:
             return dict(_THEME_UNANSWERED)
         try:
-            return json.loads(answer)
+            parsed = json.loads(answer)
         except ValueError:
             return {"success": True, "text": answer}
+        return parsed if isinstance(parsed, dict) else {"success": True, "text": answer}
     result, outcome = _ask_result(turn, agent, "theme.pick", payload, _THEME_PICK_TIMEOUT_S)
     if result is None:
         return {"timed_out": True} if outcome == "timed_out" else {"cancelled": True}

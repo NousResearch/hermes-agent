@@ -7,8 +7,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getLatestSessionMessages } from '@/hermes'
 import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, gatewayAgentReady } from '@/store/profile'
 import {
+  $activeSessionId,
   _resetSessionOwnerHintsForTests,
   setActiveSessionId,
   setAwaitingResponse,
@@ -22,6 +23,7 @@ import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
 
 import { useMessageStream } from './use-message-stream'
 import { useSessionActions } from './use-session-actions'
+import { createPersistedDisplayTranscriptProvenance } from './use-session-actions/transcript-provenance'
 import { useSessionStateCache } from './use-session-state-cache'
 
 vi.mock('@/hermes', async original => ({
@@ -30,7 +32,8 @@ vi.mock('@/hermes', async original => ({
 }))
 vi.mock('@/store/profile', async original => ({
   ...(await original<Record<string, unknown>>()),
-  ensureGatewayProfile: vi.fn().mockResolvedValue(undefined)
+  ensureGatewayProfile: vi.fn().mockResolvedValue(undefined),
+  gatewayAgentReady: vi.fn(() => false)
 }))
 
 // Session B streams, the user looks at another chat, then returns to B. The
@@ -258,4 +261,31 @@ it('continues the restored reply in its own bubble after a switch back', async (
 
   await waitFor(() => expect(chatMessageText(cachedMessages(hook).at(-1)!)).toContain('while away'))
   expect(cachedMessages(hook).slice(3).map(chatMessageText)).toEqual(['A2 finished while away'])
+})
+
+it('goes straight to a loaded chat when its gateway is already in front', async () => {
+  vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: storedRows.slice(0, 3) })
+  vi.mocked(gatewayAgentReady).mockReturnValue(true)
+  const hook = mount()
+
+  const transcriptProvenance = createPersistedDisplayTranscriptProvenance({
+    lineageRootId: null,
+    scope: 'default',
+    storedSessionId: storedId
+  })
+
+  act(() => {
+    hook.result.current.cache.updateSessionState(runtimeId, state => ({ ...state, transcriptProvenance }), storedId)
+    setActiveSessionId('other-runtime')
+    hook.result.current.cache.activeSessionIdRef.current = 'other-runtime'
+  })
+
+  // Each value redraws the window: "no active chat" in between is a redraw of its own.
+  const active: (null | string)[] = []
+  const unlisten = $activeSessionId.listen(id => active.push(id))
+  await act(async () => hook.result.current.actions.resumeSession(storedId, true))
+  unlisten()
+
+  expect(active).toEqual([runtimeId])
+  expect(chatMessageText(cachedMessages(hook)[2])).toBe('U2 b')
 })

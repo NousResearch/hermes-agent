@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+from pm.artifact_mirror import resolve_artifacts
 from pm.filesystem import is_junction, long_root
 from pm.install import _lockfile
 from pm.lock import Facts
@@ -36,7 +37,7 @@ _FIRST_USE_TOOLS = frozenset({
     "llamacpp-vulkan",
     "whispercpp-cpu",
 })
-# Smart App Control blocks the unsigned Chrome for Testing download once its hash lacks cloud reputation; the bundle's signing pass signs this copy.
+# Smart App Control blocks the unsigned Chrome for Testing download once its hash lacks cloud reputation; until PM has a signed copy, the bundle's signing pass signs this one.
 _SIGNED_ON_WINDOWS = frozenset({"chromium"})
 # Non-excluded extension (MakeAppx skips DEFLATE on .zip/.tar/.gz/.cab): storing
 # members uncompressed inside .hpkg lets MakeAppx compress 64 KiB blocks natively
@@ -45,12 +46,24 @@ UV_CACHE_ARCHIVE_NAME = "uv-cache.hpkg"
 _DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 
-def _bundle_package_names(target: str | None = None) -> list[str]:
+def _has_signed_download(artifacts: list[dict], target: str, shipped_manifest: Path | None) -> bool:
+    resolved = resolve_artifacts(artifacts, target)
+    if shipped_manifest is not None and resolve_artifacts(artifacts, target, path=shipped_manifest) != resolved:
+        raise ValueError("selected revision's signed artifacts differ from the builder; "
+                         "use a checkout at that revision")
+    return bool(resolved) and all("source_url" in a for a in resolved)
+
+
+def _bundle_package_names(target: str | None = None, *, signed_manifest: Path | None = None) -> list[str]:
     target = current_target() if target is None else target
-    left_out = _FIRST_USE_TOOLS - _SIGNED_ON_WINDOWS if target.startswith("win32-") else _FIRST_USE_TOOLS
+    lock = _lockfile()
+    left_out = _FIRST_USE_TOOLS
+    if target.startswith("win32-"):
+        left_out = left_out - {n for n in _SIGNED_ON_WINDOWS
+                               if not _has_signed_download(lock.artifacts(n, target), target, signed_manifest)}
     names = [
         n
-        for n in _lockfile().names()
+        for n in lock.names()
         # Developer tools (just) are never part of a user install.
         if (not get_package(n).internal or n == "uv") and n not in DEVELOPER_TOOLS and n not in left_out
     ]
@@ -491,7 +504,7 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     build_env = os.environ if env is None else env
 
     names = [
-        n for n in _bundle_package_names()
+        n for n in _bundle_package_names(signed_manifest=repo_dir / "pm/signed-artifacts.json")
         if get_package(n).missing_reason(current_target()) is None
     ]
     from pm import prepare_tools, stage_tools

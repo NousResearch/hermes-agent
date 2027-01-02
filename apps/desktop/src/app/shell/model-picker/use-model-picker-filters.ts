@@ -12,11 +12,14 @@ import type { ModelMenuController } from '../model-catalog-menu'
 import { modelPickerCopy, type ModelPickerCopy } from './copy'
 import {
   $recentModels,
+  appliedFilterState,
   applyModelPickerFilters,
+  DEFAULT_MODEL_PICKER_FILTER_STATE,
   initialModelPickerFilterState,
+  type ModelPickerFilterChange,
   type ModelPickerFilterState,
   recordRecentModel,
-  rememberModelPickerSort
+  rememberModelPickerFilters
 } from './filter-state'
 import {
   cancelModelPickerSearchCompleted,
@@ -35,7 +38,7 @@ import {
 export const LOCAL_PROVIDER_SLUG = 'llamacpp'
 
 export interface ModelPickerFilterController {
-  changeFilterState: (next: ModelPickerFilterState, inputMethod?: PickerInputMethod) => void
+  changeFilterState: (change: ModelPickerFilterChange, inputMethod?: PickerInputMethod) => void
   filterState: ModelPickerFilterState
   pickerCopy: ModelPickerCopy
   pickerOpenId: string
@@ -50,14 +53,32 @@ export interface ModelPickerFilterController {
 export function useModelPickerFilterState(
   portal: boolean,
   search: string,
-  connectedProviderCount = 0,
-  ready = true
+  providers: readonly ModelOptionProvider[],
+  ready: boolean,
+  favoriteKeys: readonly string[],
+  hasRows: (providers: readonly ModelOptionProvider[], search: string, favoritesOnly: boolean) => boolean
 ): ModelPickerFilterController {
   const { locale } = useI18n()
   const [pickerOpenId] = useState(() => `model-picker-${randomUuid()}`)
   const searchRef = useRef<HTMLInputElement>(null)
   const hadSearchRef = useRef(false)
-  const [filterState, setFilterState] = useState<ModelPickerFilterState>(initialModelPickerFilterState)
+  const connectedProviderCount = providers.length
+  const [chosen, setChosen] = useState<ModelPickerFilterState>(initialModelPickerFilterState)
+  // The fields the person changed in this opening.
+  const [set, setSet] = useState<ModelPickerFilterChange>({})
+
+  const filterState = useMemo(() => {
+    // Classic has no filter controls, so nothing may be filtered there.
+    if (!portal) {
+      return DEFAULT_MODEL_PICKER_FILTER_STATE
+    }
+
+    const paints = (state: ModelPickerFilterState, query: string) =>
+      hasRows(applyModelPickerFilters({ favoriteKeys, providers, state }), query, state.favoritesOnly)
+
+    return ready ? appliedFilterState(chosen, set, paints, search) : chosen
+  }, [chosen, favoriteKeys, hasRows, portal, providers, ready, search, set])
+
   const filterStateRef = useRef(filterState)
   const pickerOpenedAt = useRef(0)
   filterStateRef.current = filterState
@@ -66,23 +87,18 @@ export function useModelPickerFilterState(
   }
 
   const changeFilterState = useCallback(
-    (next: ModelPickerFilterState, inputMethod: PickerInputMethod = 'unknown') => {
+    (change: ModelPickerFilterChange, inputMethod: PickerInputMethod = 'unknown') => {
       const previous = filterStateRef.current
-
-      if (previous === next) {
-        return
-      }
+      const next = { ...previous, ...change }
+      const nextChosen = { ...chosen, ...change }
 
       filterStateRef.current = next
-      setFilterState(next)
-
-      if (next.sort !== previous.sort) {
-        rememberModelPickerSort(next.sort)
-      }
-
+      setChosen(nextChosen)
+      setSet(current => ({ ...current, ...change }))
+      rememberModelPickerFilters(nextChosen)
       trackModelPickerFilterChanged({ inputMethod, next, pickerOpenId, previous })
     },
-    [pickerOpenId]
+    [chosen, pickerOpenId]
   )
 
   const trackSelection = useCallback(

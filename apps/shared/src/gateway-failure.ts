@@ -25,6 +25,16 @@ export type GatewayFailureKind =
   /** The gateway is restarting or updating. */
   | 'restarting'
 
+/** Standalone `hermes serve` relay could not reach the gateway for this home/profile. */
+export const WS_CLOSE_GATEWAY_UNAVAILABLE = 4513
+/** Standalone `hermes serve` relay lost its loopback socket to the gateway without a close frame. */
+export const WS_CLOSE_GATEWAY_LOST = 4514
+
+/** True for close codes emitted by `SessionRelay` when the upstream gateway is unavailable or lost. */
+export function isRelayGatewayCloseCode(code: number | null | undefined): boolean {
+  return code === WS_CLOSE_GATEWAY_UNAVAILABLE || code === WS_CLOSE_GATEWAY_LOST
+}
+
 export class GatewayTransportError extends Error {
   readonly kind: GatewayFailureKind
 

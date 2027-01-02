@@ -13,6 +13,7 @@ import {
   rememberActiveTab,
   updateTabs
 } from './preview'
+import { moveAgentTab } from './preview-agent-tab'
 import { noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -95,6 +96,8 @@ export function openTabFromPage(openerId: string | undefined, url: string): bool
   // The user's own click makes the new page one they visited; the agent's click does not.
   if (userTouchedLast(opener)) {
     noteUserOpen(url)
+  } else {
+    moveAgentTab(opener, id)
   }
 
   holdTabOpeners(() => {

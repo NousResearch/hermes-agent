@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
 import { renameProfile } from '@/hermes'
+import { marketSkipKey } from '@/lib/market-skip-prefs'
 import { $hiddenSidebarAgents, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
 import { openedOrigin, recentPagesOwner, recordRecentPage } from '@/store/browser-recents'
 import { gatewayRouteState, requestGatewayForAgent, retireLocalProfileGateways } from '@/store/gateway'
@@ -31,6 +32,7 @@ afterEach(() => {
   cleanup()
   vi.clearAllMocks()
   setApiRequestConnection(null)
+  window.localStorage.clear()
   $hiddenSidebarAgents.set([])
   $portalNonExplicitShelfSessions.set({})
   $portalProjectSessions.set({})
@@ -163,6 +165,26 @@ it('moves a remote hidden preference and rekeys Portal project/shelf state witho
   expect($portalProjectSessions.get()[portalProjectCacheKey({ ...remote, profile: 'renamed' }, 'p_r')]).toBeUndefined()
   expect(isPortalSyncCurrent(remote, syncEpoch)).toBe(false)
 })
+
+it.each(['owner', 'scope'])(
+  'moves optional plugin skips with a remote rename (%s), never the local ones',
+  async kind => {
+    const remote = { connectionId: 'remote', profile: 'selena' }
+    const storage = window.localStorage
+    storage.setItem(marketSkipKey('remote', 'selena'), '{"art":"skipped"}')
+    storage.setItem(marketSkipKey('local', 'selena'), '{"art":"local"}')
+    storage.setItem(marketSkipKey('local', 'renamed'), '{"art":"other local"}')
+
+    const route = kind === 'owner' ? { owner: remote } : { scope: remote }
+    render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open {...route} />)
+    fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+    await waitFor(() => expect(storage.getItem(marketSkipKey('remote', 'renamed'))).toBe('{"art":"skipped"}'))
+    expect(storage.getItem(marketSkipKey('remote', 'selena'))).toBeNull()
+    expect(storage.getItem(marketSkipKey('local', 'selena'))).toBe('{"art":"local"}')
+    expect(storage.getItem(marketSkipKey('local', 'renamed'))).toBe('{"art":"other local"}')
+  }
+)
 
 const pick = (connectionId: string) => ({ connectionId, profile: 'selena' })
 

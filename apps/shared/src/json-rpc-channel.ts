@@ -340,6 +340,10 @@ export class JsonRpcRequestChannel {
   private backendDeviceProfiles = false
   private backendDeviceConnections = false
   private backendDeviceHardware = false
+  /** The bound generation's backend withholds a refused turn control's generation from older builds (`client.capabilities` `control_refusal_generation`). */
+  private backendControlRefusalGeneration = false
+  /** The generation this build declared that it keeps a control refusal's generation out of its cache. */
+  private controlRefusalDeclaredTo: JsonRpcTransport | null = null
   /** The generation a device is declared on (null: none, or withdrawn). */
   private deviceDeclaredTo: JsonRpcTransport | null = null
   /** Declarations go out in order, so a quick Off → On never lands as On → Off. */
@@ -1001,10 +1005,13 @@ export class JsonRpcRequestChannel {
     this.backendDeviceProfiles = result?.device_bridge_profiles === true
     this.backendDeviceConnections = result?.device_bridge_connections === true
     this.backendDeviceHardware = result?.device_bridge_hardware === true
+    this.backendControlRefusalGeneration = result?.control_refusal_generation === true
 
     if (this.backendDeviceBridge) {
       this.redeclareDevice()
     }
+
+    this.declareControlRefusalGeneration()
 
     if (
       (!hadClientActivity && this.backendClientActivity) ||
@@ -1012,6 +1019,23 @@ export class JsonRpcRequestChannel {
     ) {
       this.options.onCapabilitiesChange?.()
     }
+  }
+
+  /**
+   * Tell the owner this build keeps a refused turn control's `execution_generation` out of its cached
+   * generation, so a Stop/steer refusal may carry the fence it lost to. A Desktop older than that
+   * extra fence adopts it from any refusal and never declares this, so it is answered without it.
+   * Sent once per connection in a call of its own, so an older owner refusing the key costs only this.
+   */
+  private declareControlRefusalGeneration(): void {
+    const transport = this.transport
+
+    if (!this.backendControlRefusalGeneration || !transport || this.controlRefusalDeclaredTo === transport) {
+      return
+    }
+
+    this.controlRefusalDeclaredTo = transport
+    void this.request('client.capabilities', { control_refusal_generation: true }).catch(() => undefined)
   }
 
   /** (Re)send the bound generation's user device declaration — on its capabilities answer and on a setting change. */

@@ -23,6 +23,7 @@ import { $localModelsEnabled } from '@/store/local-models-flag'
 import { localModelsKey, localModelsOwner } from '@/store/local-runtime-jobs'
 import { setShowModelPricing } from '@/store/model-pricing'
 import {
+  $knownModels,
   $modelVisibilityOpen,
   $visibleModels,
   modelVisibilityKey,
@@ -496,6 +497,228 @@ function renderMenu(current: Partial<ModelMenuController['current']> = {}, host:
   return select
 }
 
+describe('a remembered picker filter (#169504)', () => {
+  const KEY = 'hermes.desktop.modelPicker.filters.v1'
+  const remember = (filters: object) => window.localStorage.setItem(KEY, JSON.stringify(filters))
+  const saved = () => JSON.parse(window.localStorage.getItem(KEY) ?? 'null')
+  const google = { models: ['gemini-3.1-pro'], name: 'Google', slug: 'google' }
+  const added = { models: ['glm-5.3'], name: 'Newly Added', slug: 'newly-added' }
+
+  beforeEach(() => {
+    $shellChoice.set(true)
+    getGlobalModelOptions.mockResolvedValue({ providers: [google, added] })
+  })
+
+  afterEach(() => {
+    window.localStorage.clear()
+    $knownModels.set(null)
+  })
+
+  it('says which filter hides models and shows them all in one click, for good', async () => {
+    remember({ providerId: 'google' })
+    renderMenu()
+
+    const row = await screen.findByRole('menuitem', { name: /Provider filter: Google.*Show all/ })
+
+    expect(screen.queryByText('GLM 5.3')).toBeNull()
+
+    fireEvent.click(row)
+
+    expect(screen.getByText('GLM 5.3')).toBeTruthy()
+    expect(screen.queryByText('Show all')).toBeNull()
+
+    cleanup()
+    renderMenu()
+
+    expect(await screen.findByText('GLM 5.3')).toBeTruthy()
+  })
+
+  it.each([
+    ['a provider that is gone', { favoritesOnly: false, providerId: 'removed' }, [google, added]],
+    ['no favorite here', { favoritesOnly: true, providerId: null }, [google, added]],
+    ['no favorite here and a provider that is gone', { favoritesOnly: true, providerId: 'removed' }, [google, added]],
+    [
+      'a signed-out provider',
+      { favoritesOnly: false, providerId: 'google' },
+      [{ ...google, reauth_required: true }, added]
+    ]
+  ])('shows every model for %s and keeps the saved choice', async (_case, filters, providers) => {
+    getGlobalModelOptions.mockResolvedValue({ providers })
+    remember(filters)
+    renderMenu()
+
+    expect(await screen.findByText('GLM 5.3')).toBeTruthy()
+    expect(screen.queryByText('No models found')).toBeNull()
+
+    // Another sort is no word about the filter.
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Most recently used' }))
+
+    expect(screen.getByText('GLM 5.3')).toBeTruthy()
+    expect(saved()).toEqual(filters)
+  })
+
+  it.each(['glm', 'glm-5.3'])('finds "%s" at its real provider when the remembered filter hides it', async query => {
+    remember({ providerId: 'google' })
+    const select = renderMenu()
+    const input = await screen.findByRole('textbox')
+
+    await screen.findByText('Gemini 3.1 Pro')
+    fireEvent.change(input, { target: { value: query } })
+    await screen.findByRole('menuitem', { name: /GLM 5\.3/ })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(select).toHaveBeenCalled())
+    expect(select.mock.calls[0].slice(0, 2)).toEqual(['glm-5.3', 'newly-added'])
+    expect(saved()).toEqual({ providerId: 'google' })
+  })
+
+  it('puts Show all in the arrow keys but never under a bare Enter', async () => {
+    remember({ favoritesOnly: false, providerId: 'google' })
+    const select = renderMenu()
+    const input = await screen.findByRole('textbox')
+    const press = (...keys: string[]) => keys.forEach(key => fireEvent.keyDown(input, { key }))
+    const active = () => input.ownerDocument.querySelector('[data-kb-active]')?.textContent ?? ''
+
+    await screen.findByRole('menuitem', { name: /Show all/ })
+    closeMenu.mockClear()
+    press('Enter')
+    press('ArrowDown')
+    expect(active()).toContain('Gemini 3.1 Pro')
+
+    fireEvent.change(input, { target: { value: 'gemini' } })
+    expect(active()).toContain('Gemini 3.1 Pro')
+    fireEvent.change(input, { target: { value: '' } })
+
+    press('ArrowDown', 'ArrowUp')
+    expect(active()).toContain('Show all')
+    press('Enter')
+
+    expect(screen.getByText('GLM 5.3')).toBeTruthy()
+    expect(saved()).toEqual({ favoritesOnly: false, providerId: null })
+    expect(input.ownerDocument.activeElement).toBe(input)
+    expect(select).not.toHaveBeenCalled()
+    expect(closeMenu).not.toHaveBeenCalled()
+  })
+
+  it('filters nothing in classic, which has no control to undo it', async () => {
+    $shellChoice.set(false)
+    remember({ favoritesOnly: true, providerId: 'google' })
+    renderMenu()
+
+    expect(await screen.findByText('GLM 5.3')).toBeTruthy()
+    expect(screen.getByText('Gemini 3.1 Pro')).toBeTruthy()
+    expect(screen.queryByText('Show all')).toBeNull()
+  })
+
+  // What the person chose and what is applied are two things: every control changes its own field of the choice,
+  // and a remembered field is ignored, on its own, only while it leaves nothing to pick.
+  describe('every saved filter with every control', () => {
+    const PROVIDERS = [null, 'google']
+    const FAVORITES_ONLY = [false, true]
+    const GOOGLE = ['usable', 'signed out', 'only its active model shown'] as const
+    const FAVORITE = [null, 'newly-added'] as const
+    const CONTROLS = ['All providers', 'Newly Added', 'Favorites only', 'Most recently used', 'Show all']
+
+    const painted = () => ['Gemini 3.1 Pro', 'GLM 5.3'].filter(name => screen.queryAllByText(name).length > 0)
+
+    /** The rows a filter paints: Google's only favorite is none, the other provider's may be. */
+    const rows = (providerId: null | string, favoritesOnly: boolean, usable: boolean, favorite: null | string) => [
+      ...(usable && providerId !== 'newly-added' && !favoritesOnly ? ['Gemini 3.1 Pro'] : []),
+      ...(providerId !== 'google' && (!favoritesOnly || favorite) ? ['GLM 5.3'] : [])
+    ]
+
+    /** Uses the control and says which field of the choice it changes; undefined when it is not there. */
+    const use = (control: string): undefined | { favoritesOnly?: boolean; providerId?: null | string } => {
+      if (control === 'Show all') {
+        const row = screen.queryByRole('menuitem', { name: /Show all/ })
+
+        return row ? (fireEvent.click(row), { favoritesOnly: false, providerId: null }) : undefined
+      }
+
+      if (control === 'All providers' || control === 'Newly Added') {
+        fireEvent.click(screen.getByRole('textbox').ownerDocument.querySelector('.mp-provider-trigger')!)
+        fireEvent.click(screen.getByRole('menuitemradio', { name: control }))
+
+        return { providerId: control === 'Newly Added' ? 'newly-added' : null }
+      }
+
+      fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+
+      if (control === 'Most recently used') {
+        fireEvent.click(screen.getByRole('radio', { name: control }))
+
+        return {}
+      }
+
+      const box = screen.getByRole('checkbox', { name: control })
+      const favoritesOnly = box.getAttribute('aria-checked') !== 'true'
+      fireEvent.click(box)
+
+      return { favoritesOnly }
+    }
+
+    const cases = PROVIDERS.flatMap(providerId =>
+      FAVORITES_ONLY.flatMap(favoritesOnly =>
+        GOOGLE.flatMap(state => FAVORITE.map(favorite => ({ favorite, favoritesOnly, providerId, state })))
+      )
+    )
+
+    it.each(cases)(
+      'provider $providerId, favorites only $favoritesOnly, Google $state, favorite at $favorite',
+      async ({ favorite, favoritesOnly, providerId, state }) => {
+        const usable = state !== 'signed out'
+        const chosen = { favoritesOnly, providerId }
+
+        const applied = (now: typeof chosen, set: ReturnType<typeof use> = {}) => {
+          const provider =
+            set.providerId === undefined && !rows(now.providerId, false, usable, favorite).length ? null : now.providerId
+
+          const starred =
+            now.favoritesOnly && (set.favoritesOnly !== undefined || rows(provider, true, usable, favorite).length > 0)
+
+          return rows(provider, starred, usable, favorite)
+        }
+
+        getGlobalModelOptions.mockResolvedValue({ providers: [{ ...google, reauth_required: !usable }, added] })
+
+        for (const search of ['', 'glm']) {
+          for (const control of CONTROLS) {
+            queryClient.clear()
+            $favoriteModels.set(favorite ? [favoriteModelKey(favorite, 'glm-5.3')] : [])
+            $knownModels.set(null)
+            $visibleModels.set(null)
+
+            if (state === 'only its active model shown') {
+              setVisibleModels(new Set([modelVisibilityKey('newly-added', 'glm-5.3')]), [google, added])
+            }
+
+            remember(chosen)
+            renderMenu({ model: 'gemini-3.1-pro', provider: 'google' })
+            const input = await screen.findByRole('textbox')
+            const at = `${search || 'no search'}, ${control}`
+
+            await waitFor(() => expect(painted(), at).toEqual(applied(chosen)))
+
+            if (search) {
+              fireEvent.change(input, { target: { value: search } })
+              expect(screen.getByRole('menuitem', { name: /GLM 5\.3/ }), at).toBeTruthy()
+            }
+
+            const change = use(control)
+            const now = { ...chosen, ...change }
+            fireEvent.change(input, { target: { value: '' } })
+
+            expect(saved(), at).toEqual(now)
+            expect(painted(), at).toEqual(applied(now, change))
+            cleanup()
+          }
+        }
+      }
+    )
+  })
+})
+
 it.each(['click', 'keyboard'])('replaces expired models and favorites with a sign-in action via %s', async input => {
   $favoriteModels.set([favoriteModelKey('google-ai-ultra', 'gemini-3.1-pro')])
   getGlobalModelOptions.mockResolvedValue({ providers: [{ models: ['gemini-3.1-pro'], name: 'Google AI Ultra plan',
@@ -806,6 +1029,16 @@ describe('in-flight local downloads', () => {
     percent: 41,
     error: null
   }
+
+  it('shows a first download in classic whatever provider the redesign remembers', async () => {
+    $shellChoice.set(false)
+    window.localStorage.setItem('hermes.desktop.modelPicker.filters.v1', JSON.stringify({ providerId: 'google' }))
+    queryClient.setQueryData(localModelsKey(localModelsOwner(), 'jobs'), [DOWNLOAD_JOB])
+    renderMenu()
+
+    await screen.findByText('Gemini 3.1 Pro')
+    expect(screen.getByText(/Qwen3\.8 Flash Next/)).toBeTruthy()
+  })
 
   it('shows a downloading model as a disabled progress row in its own Local group', async () => {
     // No llamacpp provider in the catalog (first-ever download).

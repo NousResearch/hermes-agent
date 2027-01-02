@@ -348,23 +348,33 @@ def _chromium_not_needed_reason() -> str:
     return f"cloud provider {provider} is selected" if provider not in ("", "local") else ""
 
 
+def _chromium_installs_on_first_use() -> bool:
+    try:
+        from browser.launcher import chromium_installs_on_first_use
+    except ImportError:  # a broken browser module is surfaced by the tool-availability rows
+        return False
+    return chromium_installs_on_first_use()
+
+
 def _check_chromium(should_fix: bool) -> None:
     """The Chromium browser_exec launches for a local session (``chromium_executable()``: browser.executable_path,
     pm, the Docker image's baked build, a Termux system build). Only --fix may acquire it through PM."""
     import pm
-    from hermes_cli.browser_runtime import chromium_executable, chromium_missing_hint
+    from hermes_cli.browser_runtime import chromium_executable, chromium_missing_hint, resolved_chromium_executable
 
-    found = chromium_executable()
-    if not found and should_fix and not _is_termux():
+    # A pinned browser.executable_path, even a missing one, is the user's choice: never install over it.
+    if should_fix and not chromium_executable() and not _is_termux():
         try:
             pm.ensure("chromium", explicit=True)
         except (RuntimeError, OSError) as exc:  # pm.InstallError, a download or worker failure
             check_warn("Chromium install failed", f"({exc})")
-        found = chromium_executable()
+    found = resolved_chromium_executable()
     if found:
         check_ok("Chromium", f"({found})")
     elif reason := _chromium_not_needed_reason():
         check_info(f"Chromium not installed (not needed: {reason})")
+    elif not should_fix and _chromium_installs_on_first_use():
+        check_info("Chromium not installed yet (downloads on first browser use; `hermes doctor --fix` installs it now)")
     else:
         check_warn("Chromium not installed", "(browser_exec cannot start a local browser)")
         check_info(chromium_missing_hint())

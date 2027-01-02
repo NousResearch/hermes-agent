@@ -328,7 +328,12 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         if require_current_target and _policy_target(authority["meta"].get(RECEIPT_PREFIX + str(session_id))) != target_id:
             return 0
         row = self._committed()[1].get(str(target_id))
-        if row is None or row["ended_at"] is not None:
+        if row is None:
+            return 0
+        if row["ended_at"] is not None:
+            if (row["end_reason"] in ("ws_orphan_reap", "startup_orphan_reap")
+                    and reason not in ("ws_orphan_reap", "startup_orphan_reap")):
+                row["end_reason"] = reason  # an explicit close supersedes the reaper; ended_at stays
             return 0
         row.update(ended_at=datetime.now(UTC), end_reason=reason)
         advance_conversation_generation(self._backend, self._backend.scope, str(target_id), reason)

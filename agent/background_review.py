@@ -1294,9 +1294,11 @@ def _media_kind_of(mime: str) -> Optional[str]:
     return next((kind for kind in _NATIVE_MEDIA_KINDS if (mime or "").lower().startswith(f"{kind}/")), None)
 
 
-def _review_media_modes(provider: str, model: str, api_mode: str, requested_provider: str) -> dict[str, str]:
-    """``{kind: "native"|"text"}`` for a review fork on this route — the decision a turn on the same
-    route gets (``agent/image_routing.py``, ``agent/media_input.py``). Fails closed to ``text``."""
+def _review_media_modes(
+    provider: str, model: str, api_mode: str, requested_provider: str, base_url: str = "",
+) -> dict[str, str]:
+    """``{kind: "native"|"text"}`` for a fork on this route and endpoint, matching the turn's own
+    decision (``agent/image_routing.py``, ``agent/media_input.py``). Fails closed to ``text``."""
     modes = dict.fromkeys(_NATIVE_MEDIA_KINDS, "text")
     if api_mode == "codex_app_server":
         return modes
@@ -1305,10 +1307,11 @@ def _review_media_modes(provider: str, model: str, api_mode: str, requested_prov
         from agent.media_input import decide_media_input_mode
         from hermes_cli.config import load_config
         cfg = load_config()
-        modes["image"] = decide_image_input_mode(provider, model, cfg, requested_provider=requested_provider)
+        modes["image"] = decide_image_input_mode(
+            provider, model, cfg, requested_provider=requested_provider, base_url=base_url or None)
         for kind in ("audio", "video"):
             modes[kind] = decide_media_input_mode(kind, provider, model, cfg, requested_provider=requested_provider,
-                                                  api_mode=api_mode)
+                                                  api_mode=api_mode, base_url=base_url or None)
     except Exception:
         logger.debug("review fork media routing decision failed; treating media as unsupported", exc_info=True)
     return modes
@@ -1324,7 +1327,8 @@ def check_review_media(agent: Any, media: list[tuple[str, str]], task_cfg: Optio
         return
     rt = _resolve_review_runtime(agent, task_cfg)
     requested = "" if rt.get("routed") else (getattr(agent, "requested_provider", "") or "")
-    modes = _review_media_modes(rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested)
+    modes = _review_media_modes(
+        rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested, rt.get("base_url") or "")
     _refuse_missing(rt, kinds, modes)
 
 
@@ -1395,7 +1399,8 @@ def prepare_review_media(agent: Any, media: list[tuple[str, str]],
         return PreparedReviewMedia(media or [], [], "")
     rt = _resolve_review_runtime(agent, task_cfg)
     requested = "" if rt.get("routed") else (getattr(agent, "requested_provider", "") or "")
-    modes = _review_media_modes(rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested)
+    modes = _review_media_modes(
+        rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested, rt.get("base_url") or "")
     _refuse_missing(rt, kinds, modes)
     return _prepare_media_parts(list(media), modes)
 
@@ -1407,9 +1412,10 @@ def _review_user_message(review_agent: Any, text: str, media: Optional[list[tupl
     if not isinstance(media, PreparedReviewMedia):
         if not media or not any(_media_kind_of(mime) for _p, mime in media):
             return text
-        modes = _review_media_modes(getattr(review_agent, "provider", "") or "", getattr(review_agent, "model", "") or "",
-                                    getattr(review_agent, "api_mode", "") or "",
-                                    getattr(review_agent, "requested_provider", "") or "")
+        modes = _review_media_modes(
+            getattr(review_agent, "provider", "") or "", getattr(review_agent, "model", "") or "",
+            getattr(review_agent, "api_mode", "") or "", getattr(review_agent, "requested_provider", "") or "",
+            getattr(review_agent, "base_url", "") or "")
         media = _prepare_media_parts(list(media), modes)
     if not media.parts:
         return text

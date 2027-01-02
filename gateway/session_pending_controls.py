@@ -4,12 +4,15 @@ Ordinary approvals and clarify prompts share the existing native waiters.
 Secret/sudo prompts remain native; no response is published or journaled here.
 """
 from copy import deepcopy
+import logging
 import time
 
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
 from approval.gate import list_gateway_approvals, resolve_gateway_approval
 from tools.connectors.effects import redact_effect
+
+logger = logging.getLogger(__name__)
 
 
 def _stamps(created_at, deadline_at):
@@ -44,10 +47,11 @@ class PendingControls:
                 self.events.publish(session_id, {'prompt_id': key, 'execution_generation': generation},
                                     event_type='clarify.settled')
 
-    def register(self, session_id, route, generation, data, *, timeout_s=None, created_at=None, deadline_at=None):
+    def register(self, session_id, route, generation, data, *, timeout_s=None, created_at=None, deadline_at=None,
+                 apps_only=False):
         """Publish one approval prompt; returns a copy of what viewers were sent. ``created_at`` and
         ``deadline_at`` (``gateway/session_prompt_restore.py``) let a reconnecting viewer count down from
-        the original deadline."""
+        the original deadline. *apps_only*: a local chat, whose prompt shows nowhere but in attached apps."""
         from approval.schedule_card import is_optional_card
         from gateway.run import _redact_approval_command
         with self.events.lock:
@@ -91,8 +95,28 @@ class PendingControls:
             if is_optional_card(data) or data.get('optional') or (data.get('kind') == 'schedule' and 'session' in prompt['choices']):
                 prompt['optional'] = True
             self.pending[prompt_id] = (route, prompt)
-            self.events.publish(session_id, prompt, event_type='approval.request')
+            taken = self.events.publish(session_id, prompt, event_type='approval.request')
+            if apps_only:  # the only delivery record such a chat has: no platform acknowledges its prompt
+                logger.log(logging.INFO if taken else logging.WARNING,
+                           'Approval prompt %s (request_id=%s, session=%s)',
+                           'sent to an attached app' if taken else
+                           'reached no attached app and waits for one to open this chat', prompt_id, session_id)
             return deepcopy(prompt)
+
+    def close(self, session_id, prompt_id, reason=None):
+        """The wait behind *prompt_id* ended: every viewer drops its card now, so an expired one cannot
+        stay in front of the next request. *reason* (``RequestCancelReason``) lets a viewer say it timed
+        out; a managed worker that sends none is judged by the prompt's deadline, if it has one."""
+        with self.events.lock:
+            self.remote_responders.pop(prompt_id, None)
+            _route, prompt = self.pending.pop(prompt_id, (None, None))
+            if prompt is None:  # its answer or a snapshot already settled it
+                return
+            if reason is None and prompt.get('deadline_at') is not None and time.time() >= prompt['deadline_at']:
+                reason = 'timeout'
+            self.events.publish(session_id, {
+                'prompt_id': prompt_id, 'execution_generation': prompt['execution_generation'],
+                **({'reason': reason} if reason else {})}, event_type=prompt['kind'] + '.settled')
 
     def register_clarify(self, session_id, generation, entry, *, timeout_s=None, created_at=None, deadline_at=None):
         """Publish one clarify prompt; returns a copy of what viewers were sent (stamps as ``register``)."""

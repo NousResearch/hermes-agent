@@ -682,11 +682,12 @@ def _ollama_cloud_models(pconfig, curated, api_key, base_url):
 
 def _novita_models(pconfig, curated, api_key, base_url):
     """Novita: live first, then models.dev, then curated."""
-    from hermes_cli.models import fetch_api_models
+    from hermes_cli.models import _merge_unique, _model_dedup_key, fetch_api_models
     live_models = fetch_api_models(api_key, base_url)
     if live_models:
-        _report_live_models(live_models, f"{pconfig.name} API")
-        return live_models
+        merged = _merge_unique(live_models, list(curated), key=_model_dedup_key)
+        _report_live_models(merged, f"{pconfig.name} API")
+        return merged
     model_list = _models_dev_merged("novita", curated)
     if model_list:
         _report_live_models(model_list, "models.dev registry")

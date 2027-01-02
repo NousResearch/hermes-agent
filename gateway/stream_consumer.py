@@ -82,6 +82,21 @@ class StreamConsumerConfig:
     # (progressive editMessageText).  "off" is handled by the gateway.
     transport: str = "edit"
     chat_type: str = ""  # originating chat type; gates platform-specific drafts
+    # Keep an edit-based preview alive across tool boundaries (and mid-turn commentary)
+    # for the whole turn. The gateway enables this only for Telegram while text
+    # tool-progress is quiet (off/log). See #110564.
+    single_message_per_turn: bool = False
+    # Single-message extras: while the mode above is active, render a transient activity
+    # overlay under the evolving preview — tool-start lines and thinking snippets — that
+    # real text replaces and the final edit never carries. See #110564.
+    single_message_activity: bool = False
+    single_message_thinking: bool = False
+    # Single-message overflow policy: false (default) = deferred pagination — the preview
+    # is NOT cut while the turn runs; an over-limit turn-final is paged by the adapter's
+    # overflow split instead, so the live phase stays one message and pages only appear
+    # when the text genuinely overflows. true = eager ≤limit seals mid-stream (the reply
+    # arrives as several long messages). See #110564.
+    single_message_4096_split: bool = False
 
 
 @dataclass
@@ -286,18 +301,43 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             return False
 
     @property
+    def single_message_mode(self) -> bool:
+        """One evolving preview for the whole turn (opt-in; see #110564)."""
+        return bool(self.cfg.single_message_per_turn)
+
+    def _eager_overflow_split(self) -> bool:
+        """Whether over-limit content is sealed into separate messages mid-stream.
+
+        True for classic streaming. In single-message mode the default (``false``) defers
+        pagination to the turn-final adapter overflow split, so the live phase keeps one
+        message; opt back in with ``streaming_single_message_4096_split: true``."""
+        if not self.single_message_mode:
+            return True
+        return bool(self.cfg.single_message_4096_split)
+
+    @property
     def accepts_tool_progress(self) -> bool:
-        """True only when native streaming is active (gates in-stream tool progress). A tool line in
-        the bubble goes away again, which a prefix-stable stream cannot show."""
-        return self._use_native_streaming and not self._native_prefix_stable()
+        """True when the live surface renders tool progress in-stream: native streaming
+        (unless prefix-stable — a tool line goes away again, which a grow-only stream
+        cannot show); single-message mode when its activity overlay is enabled."""
+        return (self._use_native_streaming and not self._native_prefix_stable()) or (
+            self.single_message_mode and self.cfg.single_message_activity
+        )
 
     def _native_prefix_stable(self) -> bool:
         """The native bubble only ever grows (QQ C2C): each frame must start with the previous one, so
         frames carry the raw text, with no tool lines and no closing fence until the final one."""
         return self._use_native_streaming and self._grow_only
 
+    @property
+    def accepts_thinking_progress(self) -> bool:
+        """True when the live surface renders thinking snippets in-stream (single-message
+        mode with its thinking overlay enabled)."""
+        return self.single_message_mode and self.cfg.single_message_thinking
+
     def on_tool_progress(self, line: str, *, replace: bool = False) -> None:
-        """Thread-safe: overlay a tool-progress line in the native bubble until the next delta.
+        """Thread-safe: overlay a tool/thinking line in the evolving preview (native
+        streams and single-message mode) until the next real-text delta.
         ``replace``: instead of the lines already there."""
         if line:
             self._queue.put((_TOOL_PROGRESS, line, replace))
@@ -698,7 +738,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     self._accumulated = _strip_trailing_silence_marker(self._accumulated)
 
                 if self._should_edit(tick) and (
-                    self._accumulated or (self._use_native_streaming and self._tool_progress_active)
+                    self._accumulated
+                    or ((self._use_native_streaming or self.single_message_mode)
+                        and self._tool_progress_active)
                 ):
                     # Seal first: it clears the message id, so a remainder still over the limit
                     # is split again below. A plain first send would let the adapter split it and
@@ -727,6 +769,11 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                         self._signal_flush(tick.flush_event)
                         await asyncio.sleep(0.05)
                         continue
+                    # Overflow policy: eager seals cut finished head chunks into their own
+                    # ≤limit messages while the preview fills; single-message mode can defer
+                    # pagination to the turn-final (adapter overflow split) instead, keeping
+                    # the live phase as one message. See _eager_overflow_split().
+                    await self._maybe_seal_overflow_heads()
                     # The split tail goes out now, so a commentary or tool boundary drained in
                     # this tick still lands after it instead of being dropped.
                     await self._push_update(tick)
@@ -817,10 +864,19 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             if kind is _FINAL_TEXT:
                 self._adopt_final_text(item[1])
             elif kind is _TOOL_PROGRESS:  # keep draining to batch simultaneous lines
-                if self._use_native_streaming:
+                if self._use_native_streaming or self.single_message_mode:
                     if item[2]:
                         self._tool_progress_lines.clear()
-                    self._tool_progress_lines.append(item[1])
+                    line = item[1]
+                    if line.startswith("💭"):
+                        # Latest thinking only: a new snippet replaces the previous one.
+                        self._tool_progress_lines = [
+                            existing for existing in self._tool_progress_lines
+                            if not existing.startswith("💭")
+                        ]
+                    self._tool_progress_lines.append(line)
+                    if len(self._tool_progress_lines) > 6:
+                        del self._tool_progress_lines[:-6]  # defensive cap
                     self._tool_progress_active = True
             elif kind is _APPROVAL_BOUNDARY:
                 tick.approval_boundary = (item[1], item[2])
@@ -909,6 +965,15 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if self._use_native_streaming:
             # No platform edit-rate limit: push every delta immediately.
             should_edit = bool(self._accumulated) or self._tool_progress_active
+        elif self.single_message_mode:
+            # Same throttle as the edit path, but an activity-only preview (no text yet)
+            # is a valid update — that IS the transient overlay.
+            elapsed = time.monotonic() - self._last_edit_time
+            should_edit = bool(
+                (elapsed >= self._current_edit_interval
+                 and (self._accumulated or self._tool_progress_active))
+                or len(self._accumulated) >= self.cfg.buffer_threshold
+            )
         elif self._use_draft_streaming:
             should_edit = self._should_push_draft()
         else:
@@ -1030,6 +1095,11 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     def _first_send_overflows(self) -> bool:
         return self._message_id is None and self._overflows()
 
+    async def _maybe_seal_overflow_heads(self) -> None:
+        """Eager 4096 policy: seal finished head chunks before the next preview update."""
+        if self._eager_overflow_split():
+            await self._seal_overflow_heads()
+
     async def _seal_overflow_heads(self, *, final: bool = False, done: bool = False) -> bool:
         """Existing message overflowing: seal it with the head, start a new message for the rest.
         True when a head was sent; stops once /stop or /new invalidated the turn mid-seal.
@@ -1070,7 +1140,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         settled = self._redact_settled_text(done=self._tick_ends_text(tick))  # rewrites _accumulated
         display_text = self._accumulated[:settled]
         if tick.is_interim:
-            if self._use_native_streaming:
+            if self._use_native_streaming or self.single_message_mode:
                 display_text = self._compose_frame_content(display_text)
                 if display_text and self.cfg.cursor:
                     display_text += self.cfg.cursor
@@ -1164,15 +1234,18 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         return stream_draft or self._use_native_streaming
 
     async def _deliver_commentary(self, commentary_text: str) -> None:
-        """Post commentary as its own message.  Cumulative transports keep the stream going —
-        resetting _accumulated would break the append-only invariant / lose text."""
+        """Post commentary as its own message.  Cumulative transports and the single-message
+        mode keep the stream going — resetting _accumulated would break the append-only
+        invariant / lose the evolving preview."""
         cumulative = self._cumulative_transport()
+        keep_stream = cumulative or self.cfg.single_message_per_turn
         if not cumulative:
             await self._ceiling_segment_end()  # a reply being handed off as a file is complete here
+        if not keep_stream:
             self._reset_segment_state()
         await self._send_commentary(commentary_text)
         self._last_edit_time = time.monotonic()
-        if not cumulative:
+        if not keep_stream:
             self._reset_segment_state()
 
     async def _end_segment(self, tick: _Tick) -> None:
@@ -1181,10 +1254,13 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         non-prefix snapshot and the connector re-appends the whole answer.  preserve_no_edit:
         "__no_edit__" (platform never returned a real id — Signal, github_comment webhook)
         must keep its sentinel or every tool boundary posts a new message; the
-        continuation goes out once via _send_fallback_final."""
+        continuation goes out once via _send_fallback_final.  Single-message mode
+        (Telegram, quiet progress) skips the reset so one preview spans the turn."""
         if self._cumulative_transport():
             if self._accumulated[self._native_segments[-1]:].strip():
                 self._native_segments.append(len(self._accumulated))
+            return
+        if self.cfg.single_message_per_turn:
             return
         await self._ceiling_segment_end(tick)
         # If the segment-break edit or send didn't land (flood control / fallback mode, or a

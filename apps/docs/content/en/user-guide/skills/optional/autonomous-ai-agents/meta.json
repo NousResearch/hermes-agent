@@ -1,6 +1,7 @@
 {
   "title": "autonomous-ai-agents",
   "pages": [
+    "autonomous-ai-agents-adf-desktops",
     "autonomous-ai-agents-agent-merge-conflict-arbiter",
     "autonomous-ai-agents-antigravity-cli",
     "autonomous-ai-agents-blackbox",

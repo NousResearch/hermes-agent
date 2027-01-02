@@ -401,7 +401,10 @@ async def stage_client_session(authority, actor, params, **launch):
         return begun
     sid, policy, private_secrets, finish = begun
     if servers := private_secrets.pop(PRIVATE_KEY, None):
-        policy, _ = await asyncio.to_thread(rebind_editor_mcp, authority, sid, policy, servers)
+        # Held for the viewer this create attaches: closing them now made the first turn start them
+        # again, and a single-instance server (Xcode's ``mcpbridge``, #168213) hangs on that start.
+        # A create that fails first closes them (``AuthorityConnection.create``).
+        policy, _ = await asyncio.to_thread(rebind_editor_mcp, authority, sid, policy, servers, hold=True)
         authority._require_admission_open()  # a stop or a profile's retirement may have begun meanwhile
         attach_editor_mcp(authority, policy, servers)
     return finish(policy)

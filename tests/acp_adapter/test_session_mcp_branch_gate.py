@@ -41,9 +41,9 @@ def owner(tmp_path, monkeypatch, server_spec):
     discovered = []
     real = session_local_mcp.rebind_editor_mcp
 
-    def spy(authority, sid, policy, servers):
+    def spy(authority, sid, policy, servers, **kwargs):
         discovered.append(sid)
-        return real(authority, sid, policy, servers)
+        return real(authority, sid, policy, servers, **kwargs)
     monkeypatch.setattr(session_local_mcp, 'rebind_editor_mcp', spy)
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
@@ -159,11 +159,11 @@ async def test_create_starts_editor_servers_off_the_loop_and_once_per_request(ow
     entered, release = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
 
-    def slow(*args):
+    def slow(*args, **kwargs):
         assert threading.get_ident() != loop_thread, 'the editor servers start on the event loop'
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(30)
-        return discover(*args)
+        return discover(*args, **kwargs)
     monkeypatch.setattr(session_local_mcp, 'rebind_editor_mcp', slow)
     request = dict(request_id='slow', source='acp', cwd=str(tmp_path), model='frozen', toolsets=[], editor=editor)
     creates = [asyncio.create_task(client.rpc('session.create', **request)) for _ in range(2)]

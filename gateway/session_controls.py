@@ -774,28 +774,41 @@ class AuthorityConnection:
         return await readiness(self.authority, self.actor, params, runtime=True)
 
     async def create(self, ref, params):
+        """``session.create``: a new local session (or the one a title names), with the caller attached
+        as its viewer. The ``request_id`` is set first so that a create that fails before that viewer
+        attaches can name the session whose held editor servers it must close."""
         from gateway.session_local_title import validate_title
         title = validate_title(params.pop('title')) if 'title' in params else None
         # The client's terminal width (typed by the contract) is ignored as session.resume ignores it: it is
         # never part of the frozen launch request (#143653: the Hermes-Relay app sends it on every create).
         params.pop('cols', None)
-        if title is None:
-            if not (params.get('editor') or {}).get('mcp_servers'):
-                return await self._create(params, None)
-            # The editor's servers start off the loop: a retry of the same request waits for the first
-            # attempt and gets its session, instead of starting (and stopping) the same servers again.
-            params.setdefault('request_id', uuid.uuid4().hex)
-            locks = vars(self.authority).setdefault('_editor_create_locks', weakref.WeakValueDictionary())
-            lock = locks.setdefault((self.actor.subject, params['request_id']), asyncio.Lock())
+        params.setdefault('request_id', uuid.uuid4().hex)
+        try:
+            if title is None:
+                if not (params.get('editor') or {}).get('mcp_servers'):
+                    return await self._create(params, None)
+                # The editor's servers start off the loop: a retry of the same request waits for the first
+                # attempt and gets its session, instead of starting (and stopping) the same servers again.
+                locks = vars(self.authority).setdefault('_editor_create_locks', weakref.WeakValueDictionary())
+                lock = locks.setdefault((self.actor.subject, params['request_id']), asyncio.Lock())
+                async with lock:
+                    return await self._create(params, None)
+            # ``-c <title> --create-if-missing``: resolve -> create -> title is one owner step per
+            # authority (the commits run off the loop), so concurrent programmatic callers converge.
+            lock = getattr(self.authority, '_titled_create_lock', None)
+            if lock is None:
+                lock = self.authority._titled_create_lock = asyncio.Lock()
             async with lock:
-                return await self._create(params, None)
-        # ``-c <title> --create-if-missing``: resolve -> create -> title is one owner step per
-        # authority (the commits run off the loop), so concurrent programmatic callers converge.
-        lock = getattr(self.authority, '_titled_create_lock', None)
-        if lock is None:
-            lock = self.authority._titled_create_lock = asyncio.Lock()
-        async with lock:
-            return await self._create(params, title)
+                return await self._create(params, title)
+        except BaseException:
+            # The new session's editor servers stay open for the viewer this create attaches
+            # (``bind_editor_mcp``). A create that fails before attaching it, committed or not,
+            # leaves no one to close them, so they close here unless another viewer holds them.
+            from gateway.session_local_mcp import release_editor_mcp
+            from persistence.authority.bindings import local_session_id
+            sid = local_session_id(self.authority.profile_id, self.actor.subject, params['request_id'])
+            await asyncio.to_thread(release_editor_mcp, self.authority, [sid])
+            raise
 
     async def _create(self, params, title):
         from gateway.session_local import commit_local_session, stage_client_session, staged_creation_follows
@@ -831,7 +844,6 @@ class AuthorityConnection:
                 # request_id resumes the frozen policy and never re-renders).
                 from persistence.authority.bindings import local_session_id
                 from gateway.session_policy import render_launch_skills
-                params.setdefault('request_id', uuid.uuid4().hex)
                 sid = local_session_id(self.authority.profile_id, self.actor.subject, params['request_id'])
                 if store.sessions.get(sid) is None:
                     skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)

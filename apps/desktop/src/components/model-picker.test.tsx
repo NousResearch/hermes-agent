@@ -892,3 +892,50 @@ describe('opening on a long catalog', () => {
     layout.mockRestore()
   })
 })
+
+describe('ModelPickerDialog refresh models', () => {
+  const refreshed: ModelOptionsResult = {
+    ...OPTIONS,
+    providers: [
+      { ...OPTIONS.providers[0], models: ['Qwen3.6-27B-UD-Q4_K_XL', 'Qwen3.8-New'] },
+      OPTIONS.providers[1]
+    ]
+  }
+
+  it('asks the dialog owner with refresh:true, shows the new list and invalidates other catalogs', async () => {
+    vi.mocked(requestModelOptions).mockImplementation(async (args?: { refresh?: boolean }) =>
+      args?.refresh ? refreshed : OPTIONS
+    )
+    const request = vi.fn()
+    const fallbackKey = ['model-options', 'global', 'work']
+    client.setQueryData(fallbackKey, OPTIONS)
+    renderPicker({ profile: 'work', sessionId: 'runtime-1', ownerConnectionId: 'ultron', request: request as never })
+
+    expect(await screen.findByText('Qwen3.6-27B-UD-Q4_K_XL')).toBeTruthy()
+    fireEvent.click(screen.getByText('Refresh models'))
+
+    expect(await screen.findByText('Qwen3.8-New')).toBeTruthy()
+    expect(await screen.findByText('Model list updated.')).toBeTruthy()
+    expect(requestModelOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ refresh: true, profile: 'work', sessionId: 'runtime-1', request })
+    )
+    expect(client.getQueryState(fallbackKey)?.isInvalidated).toBe(true)
+  })
+
+  it('reports a failed refresh and keeps the list', async () => {
+    vi.mocked(requestModelOptions).mockImplementation(async (args?: { refresh?: boolean }) => {
+      if (args?.refresh) {
+        throw new Error('nope')
+      }
+
+      return OPTIONS
+    })
+    renderPicker()
+
+    expect(await screen.findByText('Qwen3.6-27B-UD-Q4_K_XL')).toBeTruthy()
+    fireEvent.click(screen.getByText('Refresh models'))
+
+    expect(await screen.findByText('Could not refresh models.')).toBeTruthy()
+    expect(screen.getByText('Qwen3.6-27B-UD-Q4_K_XL')).toBeTruthy()
+  })
+})

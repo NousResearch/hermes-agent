@@ -1360,7 +1360,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
 You are updating a context compaction summary. A previous compaction produced the summary below. New conversation turns have occurred since then and need to be incorporated.
 
-Update the summary using this exact structure. Keep the information that is still relevant and condense older detail instead of copying it: the updated summary, previous content included, should stay near the target below, and the previous summary is not a floor. ADD new completed actions to the numbered list (continue numbering). Move items from "In Progress" to "Completed Actions" when done. Move answered questions to "Resolved Questions". Update "Active State" to reflect current state. Drop information that is obsolete. CRITICAL: Update "{HISTORICAL_TASK_HEADING}" to reflect the user's most recent unfulfilled input — this includes any question, decision request, or discussion turn that the assistant has not yet answered. Only write "None" if the last exchange was fully resolved.{_code_built_note}
+Update the summary using this exact structure. Keep the information that is still relevant and condense older detail instead of copying it: the updated summary, previous content included, should stay near the target below, and the previous summary is not a floor. ADD new completed actions to the numbered list (continue numbering). Move items from "In Progress" to "Completed Actions" when done. Move answered questions to "Resolved Questions". Update "Active State" to reflect current state. Carry pending promises forward in "Open Commitments" even when a later request was answered; remove each only when the turns establish completion or cancellation. Record those outcomes in "Completed Actions" or "Key Decisions" instead. Drop information that is obsolete. CRITICAL: Update "{HISTORICAL_TASK_HEADING}" to reflect the user's most recent unfulfilled input — this includes any question, decision request, or discussion turn that the assistant has not yet answered. Only write "None" if the last exchange was fully resolved.{_code_built_note}
 
 {_template_sections}"""
             source_material = f"""PREVIOUS SUMMARY:
@@ -1433,7 +1433,7 @@ Be specific with file paths, commands, line numbers, and results.]
 - Environment details that matter]
 
 ## Blocked
-[Any blockers, errors, or issues not yet resolved. Include exact error messages.]
+[Any blockers, errors, or issues not yet resolved. Include exact error messages.]\n\n## Open Commitments\n[Unfinished promises the assistant made or user requests it explicitly accepted but has not completed.\nOne per line: pending or blocked, the promised result, and evidence that it is still owed.\nKeep an earlier promise when a later request is answered. Exclude completed or cancelled work;\ndo not infer a promise from an earlier user ask alone. Write None if none are established.\nThese are continuity records for the next legitimate turn, not a fresh execution trigger.]
 
 ## Key Decisions
 [Important technical decisions and WHY they were made]

@@ -1477,7 +1477,10 @@ def test_auth_list_shows_a_signed_out_login_as_out_of_rotation(tmp_path, monkeyp
     assert "signed out" not in lines["home"]
 
 
-def test_auth_list_coerces_mixed_priority_types_and_repairs_disk(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("stored_priority", ["0", "junk"])
+def test_auth_list_coerces_mixed_priority_types_and_repairs_disk(
+    tmp_path, monkeypatch, capsys, stored_priority
+):
     hermes_home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     _write_auth_store(
@@ -1491,7 +1494,7 @@ def test_auth_list_coerces_mixed_priority_types_and_repairs_disk(tmp_path, monke
                         "id": "string-priority",
                         "label": "primary",
                         "auth_type": "api_key",
-                        "priority": "0",
+                        "priority": stored_priority,
                         "source": "manual",
                         "access_token": "secret-1",
                     },
@@ -1513,9 +1516,11 @@ def test_auth_list_coerces_mixed_priority_types_and_repairs_disk(tmp_path, monke
     auth_list_command(type("Args", (), {"provider": "openrouter"})())
 
     assert "openrouter (2 credentials):" in capsys.readouterr().out
-    assert [entry["priority"] for entry in json.loads(
+    persisted = [entry["priority"] for entry in json.loads(
         (hermes_home / "auth.json").read_text(encoding="utf-8")
-    )["credential_pool"]["openrouter"]] == [0, 1]
+    )["credential_pool"]["openrouter"]]
+    assert persisted == [0, 1]
+    assert all(type(priority) is int for priority in persisted)
 
 
 def test_write_credential_pool_normalizes_priority_to_int(tmp_path, monkeypatch):

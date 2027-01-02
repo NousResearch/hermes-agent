@@ -1,3 +1,4 @@
+import { en } from "@/i18n/en";
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { KeyRound, Plus, Power, Server, Trash2, X, Zap } from "lucide-react";
 import { Badge } from "@nous-research/ui/ui/components/badge";
@@ -41,6 +42,7 @@ export default function McpPage() {
   const [loading, setLoading] = useState(true);
   const { toast, showToast } = useToast();
   const { t } = useI18n();
+  const mcpUi = t.mcpUi ?? en.mcpUi!;
   // The server whose new sign-in failed while an earlier one stays in use.
   const [keptSignIn, setKeptSignIn] = useState<string | null>(null);
   const { setEnd } = usePageHeader();
@@ -80,11 +82,11 @@ export default function McpPage() {
     return api
       .getMcpServers()
       .then((res) => setServers(res.servers))
-      .catch((e) => showToast(`Could not load MCP servers: ${errorMessage(e)}`, "error"));
-  }, [showToast]);
+      .catch((e) => showToast(mcpUi.loadServersFailed.replace("{error}", errorMessage(e)), "error"));
+  }, [mcpUi.loadServersFailed, showToast]);
 
   useEffect(() => {
-    loadServers().finally(() => setLoading(false));
+    void loadServers().finally(() => setLoading(false));
   }, [loadServers]);
 
   const handleCreate = async () => {
@@ -128,7 +130,7 @@ export default function McpPage() {
       setCreateModalOpen(false);
       loadServers();
     } catch (e) {
-      showToast(`Could not add MCP server: ${errorMessage(e)}`, "error");
+      showToast(mcpUi.addFailed.replace("{error}", errorMessage(e)), "error");
     } finally {
       setCreating(false);
     }
@@ -145,7 +147,7 @@ export default function McpPage() {
         showToast(`${server.name}: ${result.error ?? "Failed"}`, "error");
       }
     } catch (e) {
-      showToast(`Could not test the MCP server: ${errorMessage(e)}`, "error");
+      showToast(mcpUi.testFailed.replace("{error}", errorMessage(e)), "error");
     } finally {
       setTesting(null);
     }
@@ -167,7 +169,7 @@ export default function McpPage() {
       }));
       showToast(`${server.name}: OAuth authentication complete`, "success");
     } catch (e) {
-      showToast(`Could not sign in to the MCP server: ${errorMessage(e)}`, "error");
+      showToast(mcpUi.signInFailed.replace("{error}", errorMessage(e)), "error");
       if (await hasStoredMcpSignIn(server.name)) setKeptSignIn(server.name);
     } finally {
       setAuthenticating(null);
@@ -197,7 +199,7 @@ export default function McpPage() {
         "Enable/disable takes effect on the next gateway restart.",
       );
     } catch (e) {
-      showToast(`Could not update the MCP server: ${errorMessage(e)}`, "error");
+      showToast(mcpUi.updateFailed.replace("{error}", errorMessage(e)), "error");
     } finally {
       setTogglingName(null);
     }
@@ -216,11 +218,11 @@ export default function McpPage() {
           });
           loadServers();
         } catch (e) {
-          showToast(`Could not remove the MCP server: ${errorMessage(e)}`, "error");
+          showToast(mcpUi.removeFailed.replace("{error}", errorMessage(e)), "error");
           throw e;
         }
       },
-      [loadServers, showToast],
+      [loadServers, mcpUi.removeFailed, showToast],
     ),
   });
 
@@ -232,13 +234,13 @@ export default function McpPage() {
         size="sm"
         onClick={() => setCreateModalOpen(true)}
       >
-        Add Server
+        {mcpUi.addServer}
       </Button>,
     );
     return () => {
       setEnd(null);
     };
-  }, [setEnd, loading]);
+  }, [setEnd, loading, mcpUi.addServer]);
 
   if (loading) {
     return (
@@ -256,11 +258,11 @@ export default function McpPage() {
         open={serverDelete.isOpen}
         onCancel={serverDelete.cancel}
         onConfirm={serverDelete.confirm}
-        title="Remove MCP server"
+        title={mcpUi.removeServer}
         description={
           serverDelete.pendingId
             ? `"${truncateText(serverDelete.pendingId, 40)}" — this will remove the server.`
-            : "This will remove the server."
+            : mcpUi.removeDescription
         }
         loading={serverDelete.isDeleting}
       />
@@ -302,7 +304,7 @@ export default function McpPage() {
               size="icon"
               onClick={closeCreateModal}
               className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
-              aria-label="Close"
+              aria-label={mcpUi.close}
             >
               <X />
             </Button>
@@ -318,7 +320,7 @@ export default function McpPage() {
 
             <div className="p-5 grid gap-4">
               <div className="grid gap-2">
-                <Label htmlFor="mcp-name">Name</Label>
+                <Label htmlFor="mcp-name">{mcpUi.name}</Label>
                 <Input
                   id="mcp-name"
                   autoFocus
@@ -329,7 +331,7 @@ export default function McpPage() {
               </div>
 
               <div className="grid gap-2">
-                <Label htmlFor="mcp-transport">Transport</Label>
+                <Label htmlFor="mcp-transport">{mcpUi.transport}</Label>
                 <Select
                   id="mcp-transport"
                   value={transport}
@@ -347,7 +349,7 @@ export default function McpPage() {
               {transport === "http" ? (
                 <>
                   <div className="grid gap-2">
-                    <Label htmlFor="mcp-url">URL</Label>
+                    <Label htmlFor="mcp-url">{mcpUi.url}</Label>
                     <Input
                       id="mcp-url"
                       placeholder="https://example.com/mcp"
@@ -356,7 +358,7 @@ export default function McpPage() {
                     />
                   </div>
                   <div className="grid gap-2">
-                    <Label htmlFor="mcp-auth">Authentication</Label>
+                    <Label htmlFor="mcp-auth">{mcpUi.authentication}</Label>
                     <Select
                       id="mcp-auth"
                       value={httpAuth}
@@ -366,19 +368,19 @@ export default function McpPage() {
                         if (nextAuth !== "header") setBearerToken("");
                       }}
                     >
-                      <SelectOption value="none">None</SelectOption>
-                      <SelectOption value="header">Bearer token</SelectOption>
+                      <SelectOption value="none">{mcpUi.none}</SelectOption>
+                      <SelectOption value="header">{mcpUi.bearerToken}</SelectOption>
                       <SelectOption value="oauth">OAuth</SelectOption>
                     </Select>
                   </div>
                   {httpAuth === "header" && (
                     <div className="grid gap-2">
-                      <Label htmlFor="mcp-bearer-token">Bearer token</Label>
+                      <Label htmlFor="mcp-bearer-token">{mcpUi.bearerToken}</Label>
                       <Input
                         id="mcp-bearer-token"
                         type="password"
                         autoComplete="new-password"
-                        placeholder="Token or Bearer token"
+                        placeholder={mcpUi.tokenPlaceholder}
                         value={bearerToken}
                         onChange={(e) => setBearerToken(e.target.value)}
                       />
@@ -399,7 +401,7 @@ export default function McpPage() {
               ) : (
                 <>
                   <div className="grid gap-2">
-                    <Label htmlFor="mcp-command">Command</Label>
+                    <Label htmlFor="mcp-command">{mcpUi.command}</Label>
                     <Input
                       id="mcp-command"
                       placeholder="npx"
@@ -408,7 +410,7 @@ export default function McpPage() {
                     />
                   </div>
                   <div className="grid gap-2">
-                    <Label htmlFor="mcp-args">Args</Label>
+                    <Label htmlFor="mcp-args">{mcpUi.args}</Label>
                     <Input
                       id="mcp-args"
                       placeholder="-y @modelcontextprotocol/server-foo"
@@ -418,7 +420,7 @@ export default function McpPage() {
                   </div>
                   <div className="grid gap-2">
                     <Label htmlFor="mcp-env">
-                      Environment (KEY=VALUE per line)
+                      {mcpUi.environment}
                     </Label>
                     <textarea
                       id="mcp-env"
@@ -473,7 +475,7 @@ export default function McpPage() {
                 onClick={() => setCreateModalOpen(true)}
                 prefix={<Plus className="h-3.5 w-3.5" />}
               >
-                Add Server
+                {mcpUi.addServer}
               </Button>
             </CardContent>
           </Card>
@@ -503,11 +505,11 @@ export default function McpPage() {
                     </Badge>
                     {server.auth && (
                       <Badge tone="outline">
-                        auth:{" "}
+                        {mcpUi.authLabel}{" "}
                         {server.auth === "header" ? "bearer" : server.auth}
                       </Badge>
                     )}
-                    {!server.enabled && <Badge tone="outline">disabled</Badge>}
+                    {!server.enabled && <Badge tone="outline">{mcpUi.disabled}</Badge>}
                   </div>
                   <div className="flex items-center gap-4 text-xs text-muted-foreground">
                     {server.transport === "http" ? (
@@ -551,7 +553,7 @@ export default function McpPage() {
                     <Button
                       ghost
                       size="sm"
-                      title="Authenticate with OAuth"
+                      title={mcpUi.authenticateWithOAuth}
                       onClick={() => handleAuthenticate(server)}
                       disabled={authenticating === server.name}
                       prefix={
@@ -562,15 +564,15 @@ export default function McpPage() {
                         )
                       }
                     >
-                      Authenticate
+                      {mcpUi.authenticate}
                     </Button>
                   )}
 
                   <Button
                     ghost
                     size="sm"
-                    title={server.enabled ? "Disable" : "Enable"}
-                    aria-label={server.enabled ? "Disable" : "Enable"}
+                    title={server.enabled ? mcpUi.disable : mcpUi.enable}
+                    aria-label={server.enabled ? mcpUi.disable : mcpUi.enable}
                     onClick={() => handleToggleEnabled(server)}
                     disabled={togglingName === server.name}
                     prefix={
@@ -584,8 +586,8 @@ export default function McpPage() {
                   <Button
                     ghost
                     size="icon"
-                    title="Test connection"
-                    aria-label="Test connection"
+                    title={mcpUi.testConnection}
+                    aria-label={mcpUi.testConnection}
                     onClick={() => handleTest(server)}
                     disabled={testing === server.name}
                   >
@@ -596,8 +598,8 @@ export default function McpPage() {
                     ghost
                     destructive
                     size="icon"
-                    title="Delete"
-                    aria-label="Delete"
+                    title={mcpUi.delete}
+                    aria-label={mcpUi.delete}
                     onClick={() => serverDelete.requestDelete(server.name)}
                   >
                     <Trash2 />

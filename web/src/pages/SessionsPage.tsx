@@ -1,3 +1,4 @@
+import { en } from "@/i18n/en";
 import {
   useEffect,
   useLayoutEffect,
@@ -181,8 +182,8 @@ function SessionRow({
         ghost
         size="icon"
         className="text-muted-foreground hover:text-foreground"
-        aria-label="Rename session"
-        title="Rename session"
+        aria-label={(t.sessionsUi?.renameSession ?? en.sessionsUi!.renameSession)}
+        title={(t.sessionsUi?.renameSession ?? en.sessionsUi!.renameSession)}
         onClick={(e) => {
           e.stopPropagation();
           setRenameValue(
@@ -200,8 +201,8 @@ function SessionRow({
         ghost
         size="icon"
         className="text-muted-foreground hover:text-foreground"
-        aria-label="Export session"
-        title="Export session JSON"
+        aria-label={(t.sessionsUi?.exportSession ?? en.sessionsUi!.exportSession)}
+        title={(t.sessionsUi?.exportSessionJson ?? en.sessionsUi!.exportSessionJson)}
         onClick={(e) => {
           e.stopPropagation();
           onExport(session.id);
@@ -283,7 +284,7 @@ function SessionRow({
                         if (e.key === "Enter") void submitRename();
                         else if (e.key === "Escape") setRenaming(false);
                       }}
-                      placeholder="Session title"
+                      placeholder={(t.sessionsUi?.sessionTitle ?? en.sessionsUi!.sessionTitle)}
                       className="h-7 min-w-0 flex-1 py-0 text-sm"
                       disabled={renameSaving}
                     />
@@ -291,8 +292,8 @@ function SessionRow({
                       ghost
                       size="icon"
                       className="text-muted-foreground hover:text-success"
-                      aria-label="Save title"
-                      title="Save title"
+                      aria-label={(t.sessionsUi?.saveTitle ?? en.sessionsUi!.saveTitle)}
+                      title={(t.sessionsUi?.saveTitle ?? en.sessionsUi!.saveTitle)}
                       disabled={renameSaving}
                       onClick={() => void submitRename()}
                     >
@@ -306,8 +307,8 @@ function SessionRow({
                       ghost
                       size="icon"
                       className="text-muted-foreground hover:text-foreground"
-                      aria-label="Cancel rename"
-                      title="Cancel rename"
+                      aria-label={(t.sessionsUi?.cancelRename ?? en.sessionsUi!.cancelRename)}
+                      title={(t.sessionsUi?.cancelRename ?? en.sessionsUi!.cancelRename)}
                       disabled={renameSaving}
                       onClick={() => setRenaming(false)}
                     >
@@ -633,13 +634,13 @@ export default function SessionsPage() {
         onClick={() => setPruneOpen(true)}
         prefix={<Archive />}
       >
-        Prune old sessions
+        {(t.sessionsUi?.pruneOldSessions ?? en.sessionsUi!.pruneOldSessions)}
       </Button>,
     );
     return () => {
       setEnd(null);
     };
-  }, [setEnd]);
+  }, [setEnd, t.sessionsUi]);
 
   useEffect(() => {
     if (!sourceMenuOpen) return;
@@ -1058,6 +1059,7 @@ export default function SessionsPage() {
     showToast,
     t.sessions.failedToDeleteSelected,
     t.sessions.selectedSessionsDeleted,
+    t.sessions.selectedSessionsSkippedActive,
   ]);
 
   const handleDeleteEmpty = useCallback(async () => {
@@ -1107,13 +1109,13 @@ export default function SessionsPage() {
         setOverviewSessions((prev) =>
           prev.map((s) => (s.id === id ? { ...s, title } : s)),
         );
-        showToast("Session renamed", "success");
+        showToast((t.sessionsUi?.sessionRenamed ?? en.sessionsUi!.sessionRenamed), "success");
         loadStats();
       } catch {
-        showToast("Failed to rename session", "error");
+        showToast((t.sessionsUi?.sessionRenameFailed ?? en.sessionsUi!.sessionRenameFailed), "error");
       }
     },
-    [rowProfile, showToast, loadStats],
+    [rowProfile, showToast, loadStats, t.sessionsUi],
   );
 
   const handleExport = useCallback(
@@ -1138,16 +1140,16 @@ export default function SessionsPage() {
         a.click();
         URL.revokeObjectURL(url);
       } catch {
-        showToast("Failed to export session", "error");
+        showToast((t.sessionsUi?.sessionExportFailed ?? en.sessionsUi!.sessionExportFailed), "error");
       }
     },
-    [rowProfile, showToast],
+    [rowProfile, showToast, t.sessionsUi],
   );
 
   const handlePrune = useCallback(async () => {
     const days = parseInt(pruneDays, 10);
     if (!Number.isFinite(days) || days < 0) {
-      showToast("Enter a valid number of days", "error");
+      showToast((t.sessionsUi?.validNumberOfDays ?? en.sessionsUi!.validNumberOfDays), "error");
       return;
     }
     setPruning(true);
@@ -1159,11 +1161,11 @@ export default function SessionsPage() {
       setPage(0);
       loadStats();
     } catch {
-      showToast("Failed to prune sessions", "error");
+      showToast((t.sessionsUi?.sessionsPruneFailed ?? en.sessionsUi!.sessionsPruneFailed), "error");
     } finally {
       setPruning(false);
     }
-  }, [pruneDays, showToast, loadSessions, loadStats]);
+  }, [pruneDays, showToast, loadSessions, loadStats, t.sessionsUi]);
 
   const pendingSession = sessionDelete.pendingId
     ? sessions.find((s) => s.id === sessionDelete.pendingId)
@@ -1284,7 +1286,7 @@ export default function SessionsPage() {
       >
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Prune old sessions</DialogTitle>
+            <DialogTitle>{(t.sessionsUi?.pruneOldSessions ?? en.sessionsUi!.pruneOldSessions)}</DialogTitle>
             <DialogDescription>
               Permanently remove archived sessions whose last activity is older
               than the given number of days. Active sessions are never pruned.
@@ -1295,7 +1297,7 @@ export default function SessionsPage() {
               htmlFor="prune-days"
               className="text-xs font-medium text-muted-foreground"
             >
-              Older than (days)
+              {(t.sessionsUi?.olderThanDays ?? en.sessionsUi!.olderThanDays)}
             </label>
             <Input
               id="prune-days"
@@ -1324,7 +1326,7 @@ export default function SessionsPage() {
               className="gap-1.5"
             >
               {pruning && <Spinner className="text-sm" />}
-              Prune
+              {(t.sessionsUi?.prune ?? en.sessionsUi!.prune)}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1336,32 +1338,32 @@ export default function SessionsPage() {
             <span className="text-lg font-semibold tabular-nums leading-none">
               {stats.total}
             </span>
-            <span className="text-xs text-muted-foreground">Total</span>
+            <span className="text-xs text-muted-foreground">{(t.sessionsUi?.total ?? en.sessionsUi!.total)}</span>
           </div>
           <div className="flex flex-col">
             <span className="text-lg font-semibold tabular-nums leading-none text-success">
               {stats.active_store}
             </span>
-            <span className="text-xs text-muted-foreground">Active in store</span>
+            <span className="text-xs text-muted-foreground">{(t.sessionsUi?.activeInStore ?? en.sessionsUi!.activeInStore)}</span>
           </div>
           <div className="flex flex-col">
             <span className="text-lg font-semibold tabular-nums leading-none">
               {stats.archived}
             </span>
-            <span className="text-xs text-muted-foreground">Archived</span>
+            <span className="text-xs text-muted-foreground">{(t.sessionsUi?.archived ?? en.sessionsUi!.archived)}</span>
           </div>
           <div className="flex flex-col">
             <span className="text-lg font-semibold tabular-nums leading-none">
               {stats.messages}
             </span>
-            <span className="text-xs text-muted-foreground">Messages</span>
+            <span className="text-xs text-muted-foreground">{(t.sessionsUi?.messages ?? en.sessionsUi!.messages)}</span>
           </div>
           {Object.keys(stats.by_source).length > 0 && (
             <div className="flex flex-col">
               <span className="text-lg font-semibold tabular-nums leading-none">
                 {Object.keys(stats.by_source).length}
               </span>
-              <span className="text-xs text-muted-foreground">Sources</span>
+              <span className="text-xs text-muted-foreground">{(t.sessionsUi?.sources ?? en.sessionsUi!.sources)}</span>
             </div>
           )}
         </div>
@@ -1616,12 +1618,12 @@ export default function SessionsPage() {
                 className="shrink-0"
                 disabled={importingSessions}
                 onClick={() => importInputRef.current?.click()}
-                aria-label="Import exported sessions"
-                title="Import exported session JSON or JSONL"
+                aria-label={(t.sessionsUi?.importExportedSessions ?? en.sessionsUi!.importExportedSessions)}
+                title={(t.sessionsUi?.importExportedSessionsHint ?? en.sessionsUi!.importExportedSessionsHint)}
                 prefix={importingSessions ? <Spinner /> : <Upload />}
               >
                 <span className="font-mondwest normal-case text-xs">
-                  Import sessions
+                  {(t.sessionsUi?.importSessions ?? en.sessionsUi!.importSessions)}
                 </span>
               </Button>
             )}

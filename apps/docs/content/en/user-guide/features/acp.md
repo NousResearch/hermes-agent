@@ -101,6 +101,14 @@ Missing credentials refuse execution; a changed specification or secret refuses
 reattachment rather than silently changing the session. Start a new session when
 changing the server configuration. Commands and paths run on the gateway host.
 
+A call to an editor tool may take 30 seconds. To allow more (or less), set
+`timeouts.mcp.tool_call` in `config.yaml`; it applies when the server next connects.
+
+A server that is down when the chat opens is left out. Hermes tries it again when
+you send a message, at most every 30 seconds at first and every 10 minutes later.
+That message does not wait for it: the tools join with your next one, and the chat
+says so.
+
 ## Installation
 
 Install Hermes normally, then add the ACP extra from the install checkout:

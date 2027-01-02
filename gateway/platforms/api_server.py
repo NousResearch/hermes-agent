@@ -248,10 +248,11 @@ def _clean_request_string(value: Any) -> Optional[str]:
     return (value.strip() or None) if isinstance(value, str) else None
 
 
-# model_options decoding lives in the topical sibling (line-cap offset);
-# re-exported here so importers are unaffected.
+# model decoding (incl. provider::model splitting) lives in the topical sibling
+# (line-cap offset); re-exported here so importers are unaffected.
 from gateway.platforms.api_server_request_options import (
-    _request_agent_overrides, _request_reasoning_config, _request_service_tier)
+    _request_agent_overrides, _request_reasoning_config, _request_service_tier,
+    split_provider_prefixed_model)
 
 
 def _apply_runtime_agent_overrides(
@@ -1764,12 +1765,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     @classmethod
     def _split_provider_prefixed_model(cls, model: str) -> tuple[str, str]:
-        text = cls._clean_runtime_id(model)
-        if "::" in text:
-            provider, raw = text.split("::", 1)
-            if re.match(r"^[a-zA-Z0-9_.-]{2,64}$", provider) and raw.strip():
-                return provider, raw.strip()
-        return "", text
+        return split_provider_prefixed_model(cls._clean_runtime_id(model))
 
     @classmethod
     def _runtime_options_from_model_options(cls, model_options: Any) -> dict[str, Any]:

@@ -49,6 +49,7 @@ import { clearActiveSessionTodos } from '@/store/todos'
 
 import { continueStoppedReply } from '../interrupted-reply'
 import { segmentStamp } from '../segment-identity'
+import { sendsWaitingBehind } from '../waiting-sends'
 
 import { oweTurnEndReport } from './turn-end-report'
 import type { GatewayEventContext } from './types'
@@ -423,10 +424,20 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
   // Whether this window sent the turn (`followContinuedChat`).
   const submissionId = typeof payload?.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
 
-  if (submissionId && takeSentSubmission(submissionId)) {
+  const sentHere = Boolean(submissionId) && takeSentSubmission(submissionId)
+
+  if (sentHere) {
     turnsSentHere.add(sessionId)
   } else {
     turnsSentHere.delete(sessionId)
+  }
+
+  // Another client's turn that starts ahead of a message sent here is drawn above it.
+  const before = sessionStateByRuntimeIdRef.current.get(sessionId)
+  const waitingSendIds = sentHere ? [] : sendsWaitingBehind(before, submissionId)
+
+  if (waitingSendIds.length || before?.waitingSendIds?.length) {
+    updateSessionState(sessionId, state => ({ ...state, waitingSendIds }))
   }
 
   // Turn-boundary orphan drop (#119543): when no turn is live, anything

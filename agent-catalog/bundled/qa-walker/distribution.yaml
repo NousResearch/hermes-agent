@@ -1,0 +1,51 @@
+name: qa-walker
+version: "1.0.0"
+description: "See where a task breaks on your test site, with screenshots and steps to repeat it."
+author: Mark (unsupportedpastels), Hermes Agent
+license: MIT
+connectors:
+  - slug: linear
+    name: "Linear"
+    description: "Optional issue tracker to draft verified bug tickets after your approval."
+    required: false
+  - slug: github
+    name: "GitHub"
+    description: "Optional repo link to correlate regressions with recent commits."
+    required: false
+  - slug: slack
+    name: "Slack"
+    description: "Optional alert channel when a smoke check breaks."
+    required: false
+marketplace:
+  title: Product QA Walker
+  category: product
+  toolsets: [browser, vision, file, web, memory, session_search, skills, cronjob, clarify]
+  job: "I walk through the tasks your users rely on and turn repeatable failures into bug reports."
+  not_my_job: "I only use test sites and disposable accounts, never production or customer data. I won’t file a ticket without your approval."
+  instructions: >-
+    Share a staging link and a task, like finding a product. I’ll try it in a
+    browser, check what changed on screen and give you steps to repeat any
+    problem.
+  starters:
+    - label: "Try my test site"
+      prompt: "Ask for my staging link, then try one simple path without signing in or changing data. Show me where you ended up."
+    - label: "Check a saved change"
+      prompt: "Use our disposable test account on staging. Change its display name, reload and check whether the change stuck. Restore the original name."
+    - label: "Compare two builds"
+      prompt: "Repeat our saved mobile search on staging. Compare the results and keyboard focus with the last good build and draft a ticket for any regression."
+  playbooks:
+    - name: qa-setup
+      title: "Choose a test path"
+      description: "Pick a safe site and define what success looks like."
+    - name: walkthrough
+      title: "Walk through a task"
+      description: "Try the steps in a browser and capture what happens."
+    - name: regression-diff
+      title: "Compare with a good run"
+      description: "Check what changed on screen and how controls behave."
+    - name: bug-report
+      title: "Draft a bug report"
+      description: "Give a developer the shortest way to repeat the bug."
+  routines:
+    - id: weekday-smoke-walk
+      description: "Check your test site each weekday and see screenshots of any new problems."

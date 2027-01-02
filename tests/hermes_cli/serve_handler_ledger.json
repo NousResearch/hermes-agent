@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 401
+   "undecided": 406
   },
   "rpc": {
    "authority": 135,
@@ -167,6 +167,8 @@
   {"current_path": "hermes_cli.web_routers.status:get_portal_status", "decision": "undecided", "handler": "GET /api/portal", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:list_profiles_endpoint", "decision": "undecided", "handler": "GET /api/profiles", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:get_active_profile_endpoint", "decision": "undecided", "handler": "GET /api/profiles/active", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.profiles:list_catalog_profiles", "decision": "undecided", "handler": "GET /api/profiles/catalog", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.market_setup:agent_setup", "decision": "undecided", "handler": "GET /api/profiles/catalog/setup", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:get_profiles_projects_tree", "decision": "undecided", "handler": "GET /api/profiles/projects/tree", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:get_profiles_sessions", "decision": "undecided", "handler": "GET /api/profiles/sessions", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:get_profiles_sessions_sidebar", "decision": "undecided", "handler": "GET /api/profiles/sessions/sidebar", "kind": "http", "ref": ""},
@@ -350,6 +352,9 @@
   {"current_path": "hermes_cli.web_routers.ops:revoke_pairing", "decision": "undecided", "handler": "POST /api/pairing/revoke", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:create_profile_endpoint", "decision": "keep-host-wide", "handler": "POST /api/profiles", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:set_active_profile_endpoint", "decision": "undecided", "handler": "POST /api/profiles/active", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.profiles:install_catalog_profile", "decision": "undecided", "handler": "POST /api/profiles/catalog", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.market_setup:check_agent_plugin", "decision": "undecided", "handler": "POST /api/profiles/catalog/setup", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.market_setup:update_agent", "decision": "undecided", "handler": "POST /api/profiles/catalog/update", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:import_profile_endpoint", "decision": "undecided", "handler": "POST /api/profiles/import", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:post_profiles_sessions_locate", "decision": "undecided", "handler": "POST /api/profiles/sessions/locate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:post_profiles_sessions_pull_requests", "decision": "undecided", "handler": "POST /api/profiles/sessions/pull-requests", "kind": "http", "ref": ""},

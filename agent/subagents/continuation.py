@@ -21,6 +21,7 @@ from typing import Any, Iterator, Optional
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.background import ADMISSION_FAILED
 from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth
+from agent.subagents.slot_queue import QUEUE_FULL
 from persistence import StoreReplaced, StoreUnavailable, TransientStoreError
 from tools.registry import tool_error
 
@@ -281,7 +282,7 @@ def _start(
         detached_only=run_origin == "auto",
     )
     result = _run_batch(batch, background)
-    if any(entry.get("reason") == ADMISSION_FAILED for entry in batch.refused):
+    if any(entry.get("reason") in (ADMISSION_FAILED, QUEUE_FULL) for entry in batch.refused):
         _release_resume(sid, spec)
     return result, None
 

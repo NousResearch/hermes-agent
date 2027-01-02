@@ -229,7 +229,8 @@ def connector_describe(
             composed: {
                 "description": str(schema.get("description") or ""),
                 "parameters": model_parameters(composed, schema.get("input_schema") or {},
-                                               schema.get("file_downloadable"), task_id),
+                                               schema.get("file_downloadable"), task_id,
+                                               requires_context=schema.get("requires_context")),
             }
             for composed, schema in resolved.items()
         }

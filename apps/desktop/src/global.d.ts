@@ -9,6 +9,7 @@ import type { ScreenshotApi } from '../electron/command-screenshot-types'
 import type { RemoteLaunchTarget } from '../electron/feature-flags'
 import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
+import type { LocalAgentBridge } from '../electron/local-agent/types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
@@ -555,6 +556,7 @@ declare global {
         onChanged: (callback: (status: { enabled: boolean; available: boolean }) => void) => () => void
       }
       gatewayService?: GatewayServiceBridge
+      localAgent?: LocalAgentBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
       /** Tell main whether this window's plain F11 belongs to a renderer handler

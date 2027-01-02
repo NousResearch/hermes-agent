@@ -73,6 +73,9 @@ function clipSuggestionCells(text: string, maxCells: number): string {
   return `${out.trimEnd()}…`
 }
 
+const inlineSuggestionSuffix = (input: string, voicePartial: string, suggestion?: null | string) =>
+  input && !voicePartial && suggestion ? suggestion : undefined
+
 /** Blank-input hint: live STT text while dictating (stt.streaming) always wins; then the gateway's
  *  next-prompt suggestion; else a rotating placeholder on a fresh transcript, or the busy hint. */
 export const composerHint = (
@@ -564,6 +567,8 @@ const ComposerPane = memo(function ComposerPane({
                   color={ui.theme.color.text}
                   columns={inputColumns}
                   cursorSnapshotRef={cursorSnapshotRef}
+                  ghostApiRef={composer.ghostApiRef}
+                  ghostSuffix={inlineSuggestionSuffix(composer.input, voicePartial, composer.suggestion)}
                   liveValueRef={composer.liveInputRef}
                   mouseApiRef={inputMouseRef}
                   onChange={composer.updateInput}

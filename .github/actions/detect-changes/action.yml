@@ -87,6 +87,9 @@ outputs:
   plugin_catalog:
     description: Run the admission checks for plugin-catalog entries (schema and pinned source).
     value: ${{ steps.classify.outputs.plugin_catalog }}
+  agent_catalog:
+    description: Run the admission checks for agent-catalog entries (schema and pinned source).
+    value: ${{ steps.classify.outputs.agent_catalog }}
 
 runs:
   using: composite

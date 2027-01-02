@@ -137,7 +137,7 @@ def _delegations(scope: _Scope) -> list[dict]:
     from agent.subagents.background import list_async_delegations
     with suppress(Exception):
         return [d for d in list_async_delegations()
-                if d.get("status") in ("running", "stalling", "finalizing") and scope.lists(d.get("session_key") or "")]
+                if d.get("status") in ("queued", "running", "stalling", "finalizing") and scope.lists(d.get("session_key") or "")]
     return []
 
 

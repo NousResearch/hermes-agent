@@ -156,3 +156,60 @@ def test_without_a_gateway_session_nothing_is_painted(cli, monkeypatch):
     monkeypatch.setattr(gateway_tools_notify, "gateway_store", lambda _cli: None)
     assert prompt_suggestion.painted_suggestion(cli) is None
     assert SUGGESTED not in cli._tui_placeholder_text()
+
+
+def test_match_as_you_type_completes_matching_prefix_with_tab(cli):
+    async def script(pipe, editor):
+        prefix = SUGGESTED[:4].lower()
+        pipe.send_text(prefix)
+        await _until(lambda: editor.text == prefix)
+        assert prompt_suggestion.inline_suffix(cli, editor.buffer) == SUGGESTED[4:]
+        pipe.send_text("\t")
+        await _until(lambda: editor.text == prefix + SUGGESTED[4:])
+        assert not _sent(cli)
+    _drive(cli, script)
+
+
+def test_match_as_you_type_right_arrow_mid_draft_moves_caret_without_accepting(cli):
+    async def script(pipe, editor):
+        prefix = SUGGESTED[:4]
+        editor.buffer.text = prefix
+        editor.buffer.cursor_position = 1
+        pipe.send_text("\x1b[C")
+        await _until(lambda: editor.buffer.cursor_position == 2)
+        assert editor.text == prefix
+    _drive(cli, script)
+
+
+def test_match_as_you_type_right_arrow_at_end_accepts_inline_suffix(cli):
+    async def script(pipe, editor):
+        prefix = SUGGESTED[:4]
+        pipe.send_text(prefix)
+        await _until(lambda: editor.text == prefix)
+        pipe.send_text("\x1b[C")
+        await _until(lambda: editor.text == SUGGESTED)
+        assert not _sent(cli)
+    _drive(cli, script)
+
+
+def test_match_as_you_type_left_then_tab_never_inserts_cached_suffix_mid_draft(cli):
+    async def script(pipe, editor):
+        prefix = SUGGESTED[:4]
+        pipe.send_text(prefix)
+        await _until(lambda: editor.text == prefix)
+        pipe.send_text("\x1b[D\t")
+        await _until(lambda: editor.buffer.cursor_position == len(prefix) - 1)
+        assert editor.text == prefix
+    _drive(cli, script)
+
+
+def test_match_as_you_type_esc_dismisses_inline_suffix(cli):
+    async def script(pipe, editor):
+        prefix = SUGGESTED[:4]
+        pipe.send_text(prefix)
+        await _until(lambda: editor.text == prefix)
+        assert prompt_suggestion.inline_suffix_at_end(cli, editor.buffer) == SUGGESTED[4:]
+        pipe.send_text("\x1b")
+        await _until(lambda: prompt_suggestion.inline_suffix_at_end(cli, editor.buffer) is None)
+        assert editor.text == prefix
+    _drive(cli, script)

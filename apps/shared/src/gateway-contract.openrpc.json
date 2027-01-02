@@ -14540,6 +14540,11 @@
             ],
             "default": null,
             "title": "Device"
+          },
+          "control_refusal_generation": {
+            "default": false,
+            "title": "Control Refusal Generation",
+            "type": "boolean"
           }
         },
         "title": "ClientCapabilitiesParams",
@@ -14603,6 +14608,11 @@
           "device_bridge_hardware": {
             "default": false,
             "title": "Device Bridge Hardware",
+            "type": "boolean"
+          },
+          "control_refusal_generation": {
+            "default": false,
+            "title": "Control Refusal Generation",
             "type": "boolean"
           }
         },

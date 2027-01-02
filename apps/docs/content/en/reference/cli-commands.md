@@ -538,7 +538,7 @@ For bot-token platforms (Telegram, Discord, Slack, Signal, SMS, WhatsApp-CloudAP
 | Option | Description |
 |--------|-------------|
 | `-t`, `--to <TARGET>` | Delivery target. Formats: `platform` (uses home channel), `platform:chat_id`, `platform:chat_id:thread_id`, or `platform:#channel-name`. Examples: `telegram`, `telegram:-1001234567890`, `discord:#ops`, `slack:C0123ABCD`, `signal:+15551234567`. |
-| `-f`, `--file <PATH>` | Read the message body from `PATH` (text files only — logs, reports, markdown). Pass `-` to force reading from stdin. To send an image or other binary file, use `MEDIA:<path>` (see below). |
+| `-f`, `--file <PATH>` | Read the message body from `PATH` (text files only — logs, reports, markdown). Pass `-` to force reading from stdin. Files the agent's file tools refuse to read (credential files such as `.env` and `auth.json`, also another agent's, and the skills hub cache) are refused here too, with exit code 2. To send an image or other binary file, use `MEDIA:<path>` (see below). |
 | `-s`, `--subject <LINE>` | Prepend a subject/header line before the message body. |
 | `--mention <PHONE_OR_JID>` | WhatsApp only: add a native participant mention. Repeat for several people; bare phone numbers are normalized to JIDs. Put each matching `@<number>` near the start of the message text, e.g. `hermes send --to whatsapp:GROUP@g.us --mention 15551234567 "@15551234567 hello"`. |
 | `-l`, `--list [platform]` | List configured targets across all platforms (or only the given platform). |

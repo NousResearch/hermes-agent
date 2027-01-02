@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -79,6 +80,16 @@ def _store_reason(key: str, index: ReadDenyIndex) -> Optional[str]:
     return None
 
 
+def _names_along_links(path: str) -> Iterator[str]:
+    """The name of *path* and of every link it leads through, one link at a time."""
+    for _ in range(64):  # more links than any OS follows, so a loop ends here
+        yield os.path.basename(path)
+        try:
+            path = os.path.join(os.path.dirname(path), os.readlink(path))
+        except (OSError, ValueError):
+            return
+
+
 def read_block_error(path: str, index: Optional[ReadDenyIndex] = None, *,
                      resolved: Optional[str] = None) -> Optional[str]:
     """``file_safety.get_read_block_error(path)`` against *index* (default: the denylist as it is on disk now).
@@ -102,7 +113,12 @@ def read_block_error(path: str, index: Optional[ReadDenyIndex] = None, *,
                   "(environment, command line, memory layout)." + file_safety._DID_SUFFIX)
     else:
         reason = _store_reason(file_safety.deny_key(resolved), index)
-        if reason is None and file_safety.is_project_env_basename(os.path.basename(resolved)):
+        # Every name on the way: a project's ``.env`` may be a link to a secrets file that is called something
+        # else, and may itself be reached through a link. A sandbox path's links are not this host's to follow.
+        names = [os.path.basename(local), os.path.basename(resolved)]
+        if reason is None and lexical is None and local != resolved:
+            names.extend(_names_along_links(os.path.expanduser(local)))
+        if reason is None and any(map(file_safety.is_project_env_basename, names)):
             reason = ("is a secret-bearing environment file and cannot be read to prevent credential "
                       "leakage. If you need to check the file structure, read .env.example instead."
                       + file_safety._DID_SUFFIX)

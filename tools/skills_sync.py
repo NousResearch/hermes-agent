@@ -7,6 +7,7 @@ references (else user-customized -> SKIP). Additions survive updates; user-DELET
 re-added; upstream-REMOVED ones leave the manifest once no active or archived copy remains (the
 entry is that copy's only built-in provenance record)."""
 
+import errno
 import hashlib
 import json
 import logging
@@ -14,6 +15,7 @@ import os
 import shutil
 import stat
 import sys
+import uuid
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,7 +29,7 @@ for _stream in (sys.stdout, sys.stderr):
         with suppress(ValueError, TypeError):
             _reconfigure(encoding="utf-8", errors="replace")
 from hermes_constants import get_bundled_skills_dir, get_hermes_home, get_optional_skills_dir
-from agent.skill_utils import ESSENTIAL_SKILLS, is_excluded_skill_path, iter_installed_skill_mds
+from agent.skill_utils import DIST_SWAP_DIR, ESSENTIAL_SKILLS, is_excluded_skill_path, iter_installed_skill_mds
 from tools.skill_usage import read_skill_name
 from tools.skills_sync_optional import (
     _backfill_optional_provenance, _ignore_runtime_cache, _is_runtime_cache, _read_hub_install_paths,
@@ -420,12 +422,49 @@ def _install_new_skill(st: _SyncState, skill_name: str, skill_src: Path, dest: P
         st.say(f"  ! Failed to copy {skill_name}: {e}")  # not in manifest — next sync retries
 
 
+def _rename_dir(src: Path, dest: Path) -> None:
+    """Rename, or fail with nothing changed. ``shutil.move`` answers a refused rename (a file open on
+    Windows) by copying and deleting, which stops halfway at that same file; only a rename the filesystem
+    cannot do at all (EXDEV on an overlay) may take that way."""
+    try:
+        src.rename(dest)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        shutil.move(str(src), str(dest))
+
+
+def _discard_replaced(backup: Path) -> None:
+    """Delete the copy an update replaced. It leaves the skill's folder first, for the swap directory
+    skill scanners skip: a busy file in it must not leave a second copy of the skill that makes its name
+    ambiguous and blocks the next update."""
+    holder = backup.parent / DIST_SWAP_DIR
+    replaced = holder / f"{backup.stem}.old-{uuid.uuid4().hex}"
+    try:
+        holder.mkdir(exist_ok=True)
+        _rename_dir(backup, replaced)
+    except OSError:
+        replaced = backup
+    try:
+        _rmtree_writable(replaced)
+    except OSError as exc:
+        logger.warning("Could not remove the replaced skill copy %s (%s); it can be deleted by hand", replaced, exc)
+    with suppress(OSError):
+        holder.rmdir()  # kept while it still holds a leftover
+
+
 def _replace_skill_dir(skill_src: Path, dest: Path, local_references=()) -> None:
     """Replace ``dest`` with a fresh copy of ``skill_src`` via a .bak sibling; restore on failure."""
     backup = dest.with_suffix(".bak")
     if backup.exists() or backup.is_symlink():  # may hold the user's only copy of something: never delete it
         raise OSError(f"{backup} already exists; move it aside to resume updates")
-    shutil.move(str(dest), str(backup))
+    if not dest.is_symlink() and not os.access(dest, os.W_OK):
+        # Owned by root (one ``sudo hermes``), it could be renamed here but neither moved elsewhere nor deleted.
+        try:
+            os.chmod(dest, dest.stat().st_mode | stat.S_IWUSR)  # read-only but ours: Nix, deb, rpm
+        except OSError as exc:
+            raise OSError(f"{dest} belongs to another user; take ownership of it to resume updates") from exc
+    _rename_dir(dest, backup)
     try:
         # Copy additions first, before copytree installs read-only package directory modes.
         for rel in local_references:
@@ -449,10 +488,7 @@ def _replace_skill_dir(skill_src: Path, dest: Path, local_references=()) -> None
             if not dest.exists():
                 shutil.move(str(backup), str(dest))
         raise
-    try:
-        _rmtree_writable(backup)
-    except OSError:
-        logger.debug("Could not remove backup %s", backup, exc_info=True)
+    _discard_replaced(backup)
 
 
 def _update_existing_skill(st: _SyncState, skill_name: str, skill_src: Path, dest: Path, bundled_hash: str) -> None:

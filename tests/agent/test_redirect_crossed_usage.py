@@ -71,6 +71,32 @@ def test_redirect_crossed_attempt_is_booked_without_mutating_context_anchor(run,
     assert anchored_reading(result["messages"], agent._usage_anchor) == (4205, "provider_usage")
 
 
+def test_redirect_crossed_attempt_reaches_plugins(run):
+    """A plugin that opened a request on ``pre_api_request`` sees it end, with the billed usage."""
+    agent, *_ = run
+    replies = ["stop", "stop"]
+    hooks: list[tuple[str, dict]] = []
+
+    def call(kw, on_first_delta=None):
+        if len(replies) == 2:
+            agent.redirect("Actually answer with B.")
+        return _early_exit._reply(2 - len(replies), replies.pop(0))
+
+    agent._interruptible_api_call = agent._interruptible_streaming_api_call = call
+    with (
+        patch("agent.title_generator.maybe_auto_title", return_value=None),
+        patch("hermes_cli.lifecycle.has_hook", return_value=True),
+        patch("hermes_cli.lifecycle.invoke_hook", side_effect=lambda name, **kw: hooks.append((name, kw)) or []),
+    ):
+        assert agent.run_conversation("Task")["final_response"] == "Done."
+
+    opened = [kw["api_request_id"] for name, kw in hooks if name == "pre_api_request"]
+    closed = [kw for name, kw in hooks if name in ("post_api_request", "api_request_error")]
+    assert len(opened) == 2
+    assert [kw["api_request_id"] for kw in closed] == opened
+    assert closed[0]["usage"] == closed[1]["usage"] and closed[0]["usage"]["output_tokens"] == 5
+
+
 def test_redirect_survives_none_response_and_billing_errors(monkeypatch):
     agent = MagicMock()
     agent._disable_streaming = True

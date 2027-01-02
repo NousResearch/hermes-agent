@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import json
 import logging
 import re
+import time
 from typing import Any, Dict, Optional
 
 from agent.dsml_markup import strip_dsml_markup
@@ -183,6 +184,25 @@ def _fire_post_api_request_hook(
             )
     except Exception:
         pass
+
+
+def report_redirected_response(
+    agent: Any, response: Any, *, api_messages: Any, api_call_count: Any, api_start_time: Any,
+    api_request_id: Any, effective_task_id: Any, turn_id: Any,
+) -> None:
+    """``post_api_request`` for a response that a redirect discards: it is a finished, billed call, but
+    the loop rebuilds the request before ``normalize_model_response`` would fire the hook."""
+    if response is None:
+        return
+    try:
+        assistant_message = normalize_response_for_agent(agent, response)
+        _fire_post_api_request_hook(
+            agent, response, assistant_message, assistant_message.finish_reason, api_messages=api_messages,
+            api_call_count=api_call_count, api_duration=time.time() - api_start_time, api_start_time=api_start_time,
+            api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id,
+        )
+    except Exception:  # a malformed response must never drop the pending redirect
+        logger.debug("Redirected response hook failed", exc_info=True)
 
 
 def _reasoning_preview(agent: Any, content: str, assistant_message: Any = None) -> str:

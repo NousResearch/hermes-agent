@@ -86,7 +86,7 @@ def _automation_kind(row):
     return kind if kind in MACHINERY_DISPLAY_KINDS else INTERNAL_NOTIFICATION_DISPLAY_KIND
 
 
-def _bootstrap(authority, ref, row, policy, scope, text=None):
+def _bootstrap(authority, ref, row, policy, scope, text=None, detach=None):
     from gateway.session_ingress import row_turn_author
     from gateway.session_authorities import owner_scope
     from gateway.session_policy import later_backups, profile_read_scope, route_launch_key
@@ -140,13 +140,30 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     hydrated = replace(policy, model=model, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
                        request_json=json.dumps(request), terminal_json=json.dumps(terminal),
                        credential_ref=None, config_secret_ref=None)
-    return {'version': 1, 'home': authority.profile_id, 'scope': scope,
+    frame = {'version': 1, 'home': authority.profile_id, 'scope': scope,
             'policy': asdict(hydrated), 'api_key': route_launch_key(authority, policy, config),
             'text': row['payload']['text'] if text is None else text, 'route': live.route,
             **({'attachments_v1': row['payload']['attachments_v1']} if 'attachments_v1' in row['payload'] else {}),
             'user_id': live.source.user_id, 'chat_id': live.source.chat_id,
             'turn_author': row_turn_author(policy, row),
             'safe_mode': policy.safe_mode, 'ignore_user_config': policy.ignore_user_config}
+    if detach is not None:
+        frame['detach_v1'] = {'socket': detach}
+    if card:
+        from gateway.session_kanban import blocked_attempts
+        history = []
+        for previous in blocked_attempts(authority, ref, policy):
+            # Keep complete recent attempts only. Check the actual wire size,
+            # including the detach socket, before starting the worker.
+            history[:0] = previous
+            original = frame['policy']['request_json']
+            frame['policy']['request_json'] = json.dumps({**request, 'blocked_history': history})
+            try:
+                encode_frame(frame)
+            except ValueError:
+                frame['policy']['request_json'] = original
+                break
+    return frame
 
 
 def _worker_config(authority, policy):
@@ -1049,9 +1066,7 @@ async def execute_managed(authority, ref, row, policy):
                     worker_subject=owner_worker_subject(), detach_socket=detach))
         worker.worker = (scope['pid'], scope['birth'])
         # The child reads nothing else until the exact reservation has committed.
-        frame = await asyncio.to_thread(_bootstrap, authority, ref, row, policy, scope, text)
-        if detach is not None:
-            frame['detach_v1'] = {'socket': detach}
+        frame = await asyncio.to_thread(_bootstrap, authority, ref, row, policy, scope, text, detach)
         worker.secrets.extend(v for v in (frame['api_key'], scope['secret']) if isinstance(v, str) and v)
         await asyncio.to_thread(worker.send, frame)
         worker.detachable = detach is not None

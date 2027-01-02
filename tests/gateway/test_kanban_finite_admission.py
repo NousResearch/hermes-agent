@@ -113,6 +113,72 @@ def kanban_owner(tmp_path, monkeypatch):
 _CONFIG = {'model': {'default': 'loop-model', 'provider': 'custom'}, 'platform_toolsets': {'cli': ['terminal']}}
 
 
+@pytest.mark.parametrize('case', ['same', 'reassigned', 'no_stamp', 'other_session', 'large', 'repeat'])
+def test_unblocked_card_history_is_scoped_to_the_previous_worker(kanban_owner, case, monkeypatch):
+    import json
+    from gateway.session_authority import admission_row
+    from gateway.session_contract import SessionRef
+    from gateway.session_kanban import run_task
+    from gateway.session_managed_worker import _bootstrap
+    from gateway.session_policy import policy_for_source
+    from hermes_cli import kanban_db as kb
+    from hermes_cli.kanban_db_connect import connect
+    from tests.fixtures.storage_seed import seed_messages
+
+    owner = kanban_owner(_CONFIG)
+    authority = owner.authority
+
+    async def scenario():
+        try:
+            first = await run_task(owner.connection, owner.params)
+            sid = first['session_id']
+            note = 'prior work' if case != 'large' else 'x' * 4096
+            seed_messages(authority.persistence, sid, {'role': 'user', 'content': 'start'},
+                          {'role': 'assistant', 'content': note})
+            tid = owner.params['task_id']
+            with closing(connect(board='owned')) as conn:
+                stamp = 'unrelated' if case == 'other_session' else sid
+                metadata = {} if case == 'no_stamp' else {'worker_session_id': stamp}
+                assert kb.block_task(conn, tid, reason='pause', expected_run_id=owner.params['run_id'], metadata=metadata)
+                if case == 'reassigned':
+                    assert kb.assign_task(conn, tid, 'different')
+                assert kb.unblock_task(conn, tid)
+                task = kb.claim_task(conn, tid)
+            params = owner.params | {'run_id': task.current_run_id, 'claim_lock': task.claim_lock}
+            second = await run_task(owner.connection, params)
+            current = second['session_id']
+            assert current != sid
+            if case == 'repeat':
+                seed_messages(authority.persistence, current, {'role': 'user', 'content': 'continue'},
+                              {'role': 'assistant', 'content': 'second attempt'})
+                with closing(connect(board='owned')) as conn:
+                    assert kb.block_task(conn, tid, reason='different question', kind='needs_input',
+                                         expected_run_id=task.current_run_id, metadata={'worker_session_id': current})
+                    assert kb.unblock_task(conn, tid)
+                    task = kb.claim_task(conn, tid)
+                params.update(run_id=task.current_run_id, claim_lock=task.claim_lock)
+                third = await run_task(owner.connection, params)
+                current = third['session_id']
+            policy = policy_for_source(owner.runner, authority.sessions[current].source)
+            row, = authority.persistence.admissions.list(session_id=current)
+            frame = _bootstrap(authority, SessionRef(authority.profile_id, current), admission_row(row), policy,
+                               {'execution_id': 'probe', 'session_id': current})
+            if case == 'large':
+                from agent import managed_worker
+                monkeypatch.setattr(managed_worker, 'MAX_FRAME', len(managed_worker.encode_frame(frame)) + 5)
+                frame = _bootstrap(authority, SessionRef(authority.profile_id, current), admission_row(row), policy,
+                                   {'execution_id': 'probe', 'session_id': current}, detach='/worker.sock')
+                assert frame['detach_v1']['socket'] == '/worker.sock'
+                managed_worker.encode_frame(frame)
+            history = json.loads(frame['policy']['request_json']).get('blocked_history', [])
+            expected = {'same': ['start', note], 'repeat': ['start', note, 'continue', 'second attempt']}
+            assert [m['content'] for m in history] == expected.get(case, [])
+        finally:
+            await owner.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize('mode', ['deny', 'approve'])
 def test_durable_kanban_admission_preserves_headless_policy_in_worker(kanban_owner, mode):
     from gateway.session_authority import admission_row

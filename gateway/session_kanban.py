@@ -14,6 +14,69 @@ import sqlite3
 from persistence.core.errors import AuthorityRefusal
 
 
+def _blocked_predecessor(conn, task):
+    # Never scan past an intervening completion, failure, or reassignment.
+    from hermes_cli import kanban_db as kb
+    row = conn.execute(
+        'SELECT id, outcome, profile, step_key, metadata FROM task_runs '
+        'WHERE task_id=? AND id<? ORDER BY id DESC LIMIT 1', (task.id, task.current_run_id)).fetchone()
+    if (row and row['outcome'] == 'blocked' and row['profile'] == task.assignee
+            and row['step_key'] == task.current_step_key):
+        sid = kb._json_dict(row['metadata']).get('worker_session_id')
+        if sid and kb._latest_event(conn, task.id, 'blocked', row['id']):
+            return row['id'], sid
+    return None
+
+
+def _prior_binding(store, owner, context):
+    # The board is shared. Only consider the current principal's own preceding
+    # attempt on this card. An id in run metadata alone never selects a transcript.
+    from persistence.authority.bindings import local_session_id
+    run_id, stamp = context['blocked_predecessor']
+    request = 'kanban:' + json.dumps([context['board'], context['task_id'], run_id], separators=(',', ':'))
+    sid = local_session_id(owner.profile_id, owner.principal_id, request)
+    if not store.sessions.get(sid):
+        return None
+    prior = store.bindings.restorable(store.bindings.receipt(sid))
+    if stamp not in prior.lineage or prior.policy.get('source') != 'kanban':
+        return None
+    original = json.loads(prior.policy['kanban_json'])
+    if any(context[k] != original.get(k) for k in ('board', 'db', 'task_id', 'profile', 'tenant', 'workspace')):
+        return None
+    target = store.sessions.get(prior.current_target)
+    if target is None or target.archived:
+        return None
+    return prior
+
+
+def blocked_attempts(authority, ref, policy):
+    """Seed the next worker's first turn. Keep its claim, policy and writable session independent."""
+    from gateway.session_persistence import authority_persistence
+    from persistence.conversation.messages import ConversationRequest
+    from persistence.core.errors import PersistenceError
+
+    context = json.loads(policy.kanban_json)
+    if not context.get('blocked_predecessor'):
+        return
+    store = authority_persistence(authority)
+    try:
+        owner = store.bindings.receipt(ref.session_id)
+        # Each worker persists only its own messages. Keep earlier blocked
+        # attempts in order, but never follow an id forward or across a gap.
+        while context.get('blocked_predecessor') and context['blocked_predecessor'][0] < context['run_id']:
+            prior = _prior_binding(store, owner, context)
+            if prior is None:
+                break
+            rows = store.messages.read_conversation(prior.current_target, ConversationRequest(repair_alternation=True))
+            if not rows:
+                return
+            yield [msg.as_openai_message() for msg in rows if msg.role != 'session_meta']
+            context = json.loads(prior.policy['kanban_json'])
+    except PersistenceError:
+        # An expired or deleted predecessor must not strand the new claim.
+        return
+
+
 def build_kanban_policy(connection, params, config):
     from hermes_cli import kanban_db as kb
     from hermes_cli.profiles import resolve_profile_env
@@ -43,6 +106,7 @@ def build_kanban_policy(connection, params, config):
                                  (task.id, task.current_run_id)).fetchone()
             if bound and json.loads(bound[0])['request_id'] != 'kanban:' + json.dumps([board, task.id, task.current_run_id], separators=(',', ':')):
                 raise AuthorityRefusal('stale_kanban_claim')
+            predecessor = _blocked_predecessor(conn, task)
             context = kb.build_worker_context(conn, task.id)
             skills = list(task.skills or ())
             if kb._retry_status_for_run(conn, task.id, task.current_run_id) == 'review':
@@ -59,6 +123,8 @@ def build_kanban_policy(connection, params, config):
         goal_text='\n\n'.join(p for p in (task.title, task.body) if p), context=context,
         max_runtime_seconds=task.max_runtime_seconds, accept_hooks=True)
     context['db'] = str(path)
+    if predecessor:
+        context['blocked_predecessor'] = predecessor
     request = json.loads(policy.request_json)
     request.update(source='kanban', board=board, task_id=task.id, run_id=task.current_run_id)
     return replace(policy, source='kanban', platform='cli', toolsets=tuple(sorted(set(policy.toolsets) | {'kanban'})),
@@ -598,6 +664,8 @@ def _run_task_turns(agent, frame, history, context):
     if missing and not loaded:
         raise ValueError('kanban_skills_unavailable')
     prompt = '\n\n'.join(p for p in (skills, context['context'], frame['text']) if p)
+    if not history and context.get('blocked_predecessor'):
+        history = json.loads(frame['policy']['request_json']).get('blocked_history', history)
     result = _run_card_turn(agent, context, prompt, history, turn_author=KANBAN_TURN_AUTHOR)
 
     def recover(nudge):

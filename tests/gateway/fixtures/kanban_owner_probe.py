@@ -44,6 +44,12 @@ class Model(BaseHTTPRequestHandler):
             continuation = has_result
             message = {'role': 'assistant', 'content': None, 'tool_calls': [{'index': 0, 'id': 'owned-complete',
                 'type': 'function', 'function': {'name': 'kanban_complete' if continuation else 'kanban_comment', 'arguments': json.dumps({'summary': 'Owned probe complete'} if continuation else {'body': 'Owned first turn'})}}]}
+            if self.server.mode == 'unblock':
+                next_run = self.server.restarted
+                message['content'] = 'BACKLOG_NOTE' if not next_run else 'Resumed'
+                message['tool_calls'][0].update(id='continue' if next_run else 'wait', function={
+                    'name': 'kanban_complete' if next_run else 'kanban_block',
+                    'arguments': json.dumps({'summary': 'Finished'} if next_run else {'reason': 'Need confirmation'})})
             finish = 'tool_calls'
         payload = json.dumps({'id': 'owned', 'choices': [{'index': 0, 'message': message, 'finish_reason': finish}],
             'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}}).encode()
@@ -66,6 +72,7 @@ def main():
     os.environ['HERMES_KANBAN_HOME'] = str(home)
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.requests = []
+    peer.restarted = False
     peer.mode = os.environ.get('KANBAN_PROBE_MODE', 'complete')
     peer.blocked, peer.release = threading.Event(), threading.Event()
     threading.Thread(target=peer.serve_forever, daemon=True).start()
@@ -159,6 +166,19 @@ def main():
                     receipt.update(task_status=task.status, failures=task.consecutive_failures, run_outcome=run['outcome'],
                         run_metadata=kb._json_dict(run['metadata']), rate_limited=swept.rate_limited,
                         cooldown=dispatch.check_respawn_guard(conn, tid))
+                    if peer.mode == 'unblock':
+                        assert task.status == 'blocked', receipt
+                        assert kb.unblock_task(conn, tid)
+                        peer.restarted = True
+                        boundary = len(peer.requests)
+                        again = dispatch.dispatch_once(conn, board='owned', max_spawn=1)
+                        assert [s[0] for s in again.spawned] == [tid], again
+                        wait_for(lambda: clients[1].poll() is not None)
+                        receipt['task_status'] = kb.get_task(conn, tid).status
+                        continuation = next(r for r in peer.requests[boundary:] if r.get('tools'))
+                        receipt['continued'] = any(m['role'] == 'assistant' and m.get('content') == 'BACKLOG_NOTE'
+                                                   for m in continuation['messages'])
+                        return
                     if peer.mode in {'rate_limit', 'billing'}:
                         assert task.status == 'ready' and task.consecutive_failures == 0 and run['outcome'] == 'rate_limited', receipt
                         assert receipt['client_exit'] == ('rate_limited', kb.KANBAN_RATE_LIMIT_EXIT_CODE), receipt

@@ -1148,14 +1148,21 @@ def _persisted_session_id(session_id: Optional[str]) -> Optional[str]:
         return session_id if state.sessions.get(session_id) else None
 
 
+def _board_has_pool(board: Optional[str]) -> bool:
+    """Whether a card nobody is named on still runs: the board's pool takes it."""
+    from hermes_cli.kanban_db_self_claim import read_pool  # health: allow PLC0415 -- the board DB loads only when a kanban tool runs
+    return bool(read_pool(board))
+
+
 @_kanban_handler("kanban_create")
 def _handle_create(args: dict, **kw) -> str:
     """Create a (child) task; orchestrator workers use this to fan out."""
     _reject_delegated_child_mutation("kanban_create")
     title = _require_text(args, "title")
     assignee = args.get("assignee")
-    _check(assignee, "assignee is required — name the profile that should execute this "
-                     "task (the dispatcher will only spawn tasks with an assignee)")
+    _check(assignee or _board_has_pool(args.get("board")),
+           "assignee is required — name the profile that should execute this "
+           "task (the dispatcher will only spawn tasks with an assignee)")
     # Workspace sharing is always explicit: omitted fields mean a fresh scratch workspace
     # even for a dispatcher-spawned creator (reusing the parent's path would let a child
     # mutate review evidence or race its checkout). Project identity is the one safe thing
@@ -1194,7 +1201,7 @@ def _handle_create(args: dict, **kw) -> str:
                 project_id, project_source_task_id = self_task.project_id, self_task.id
         new_tid = kb.create_task(
             conn, title=_redact(str(title).strip()), body=_redact_opt(args.get("body")),
-            assignee=str(assignee),
+            assignee=str(assignee) if assignee else None,
             parents=tuple(parents), tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),
             priority=_opt_int(args.get("priority"), 0),
             workspace_kind=workspace_kind, workspace_path=workspace_path, project_id=project_id,

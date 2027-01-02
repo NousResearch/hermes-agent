@@ -426,6 +426,7 @@ def get_board(
         return {
             "columns": [{"name": name, "tasks": columns[name]} for name in columns], "tenants": tenants,
             "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time()),
+            "pool": kanban_db.pool_view(board, tasks),
             **({"cards": "compact"} if compact else {})}
 
 
@@ -522,9 +523,9 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
         ) if task else None}
         # Dispatcher-presence warning so the UI can banner a ready+assigned task that would
         # otherwise sit idle (no gateway / dispatch_in_gateway=false); triage/todo are expected
-        # to wait, unassigned tasks can't dispatch anyway. Probe the request's active home: the
+        # to wait, and an unassigned task only runs from the board's agent pool. Probe the request's active home: the
         # dashboard backend may run under a different HERMES_HOME than the board's profile.
-        if task and task.status == "ready" and task.assignee:
+        if task and task.status == "ready" and (task.assignee or kanban_db.pool_view(board, [])):
             try:
                 from hermes_cli.kanban import _check_dispatcher_presence
                 from hermes_constants import get_hermes_home

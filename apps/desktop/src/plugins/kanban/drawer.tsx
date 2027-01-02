@@ -59,6 +59,7 @@ import {
   useKanbanScope
 } from './api'
 import { ModelOverrideField, overridePatch } from './model-override'
+import { OpenCardCallout } from './open-card'
 import {
   type Diagnostic,
   type DiagnosticAction,
@@ -81,7 +82,6 @@ import {
   Section,
   shortId,
   StatusMenu,
-  useDefaultAssignee,
   useKanban
 } from './ui'
 
@@ -210,7 +210,6 @@ function AssigneeMenu({
   const k = useKanban()
   const scope = useKanbanScope()
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
-
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -740,7 +739,6 @@ export function TaskDrawer({
 
   const task = detail?.task
   const running = task?.status === 'running'
-  const defaultAssignee = useDefaultAssignee()
 
   const { data: log } = useQuery({
     enabled: query => !!id && routedToScope(query),
@@ -933,13 +931,7 @@ export function TaskDrawer({
             <div className="flex min-h-0 flex-1">
               <div className="min-w-0 flex-1 overflow-y-auto px-5 pb-5">
                 <div className="flex flex-col gap-5">
-                  {task.status === 'ready' && !task.assignee && !defaultAssignee && (
-                    <Callout title={k.readyUnassignedTitle} tone={SEVERITY_TONE.warning}>
-                      <p className="text-[0.6875rem] leading-relaxed text-(--ui-text-secondary)">
-                        {k.readyUnassignedBody}
-                      </p>
-                    </Callout>
-                  )}
+                  <OpenCardCallout task={task} />
 
                   {task.diagnostics && task.diagnostics.length > 0 && (
                     <Section label={k.diagnosticsN(task.diagnostics.length)}>

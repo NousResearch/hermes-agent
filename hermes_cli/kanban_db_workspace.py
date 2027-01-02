@@ -58,13 +58,14 @@ def _git(repo_root: Path, *args: str, timeout: int) -> subprocess.CompletedProce
     """``git -C repo_root args``; never raises on a non-zero exit.
 
     :func:`noninteractive_repo_git_env` (GHSA-7x36-8jrh-v4pw): the dispatcher runs ``worktree add``
-    unattended, which executes the repo's hooks, ``core.fsmonitor`` and smudge filters.
+    unattended, which executes the repo's hooks, ``core.fsmonitor`` and smudge filters. ``harden_git_argv``
+    closes what the env cannot: ``log`` verifying signatures with the repo's own ``gpg.program``.
     """
-    from hermes_cli._subprocess_compat import FILTER_DISCOVERY_FAILED, workspace_git
+    from hermes_cli._subprocess_compat import FILTER_DISCOVERY_FAILED, harden_git_argv, workspace_git
     guarded = workspace_git(repo_root, worktree_add=args[:2] == ("worktree", "add"))
     if guarded is None:
         return subprocess.CompletedProcess(["git", "-C", str(repo_root), *args], 1, "", FILTER_DISCOVERY_FAILED)
-    return run_git(["-C", str(repo_root), *args], cwd=None, env=guarded[1], timeout=timeout, git=guarded[0])
+    return run_git(["-C", str(repo_root), *harden_git_argv(args)], cwd=None, env=guarded[1], timeout=timeout, git=guarded[0])
 
 
 _RUNNING_PATHS_SQL = (
@@ -974,6 +975,18 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
         )
     _ensure_git_worktree(repo_root, requested, branch_name)
     return requested, branch_name
+
+
+def prepare_workspace(conn: sqlite3.Connection, task: Task, *, board: Optional[str] = None) -> Path:
+    """Resolve the workspace of a card that was just claimed and store its path (and a worktree's branch)."""
+    if task.workspace_kind != "worktree":
+        workspace = resolve_workspace(task, board=board)
+        set_workspace_path(conn, task.id, str(workspace))
+        return workspace
+    workspace, branch = _resolve_worktree_workspace(task, board=board)
+    set_workspace_path(conn, task.id, str(workspace))
+    set_branch_name(conn, task.id, branch or (task.branch_name or "").strip() or f"wt/{task.id}")
+    return workspace
 
 
 def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:

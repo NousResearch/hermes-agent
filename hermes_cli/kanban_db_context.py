@@ -15,6 +15,7 @@ import time
 from typing import TYPE_CHECKING, Any, Optional
 
 import hermes_cli.kanban_db as _kb
+from hermes_cli.kanban_db_pool_settle import handoff_lines
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Attachment, Comment, Task
@@ -252,6 +253,7 @@ def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool
         lines: list[str] = []
         _ctx_header(lines, task, capped)
         _ctx_attachments(lines, _kb.list_attachments(conn, task.id))
+        lines.extend(handoff_lines(conn, task.id))
         _ctx_prior_attempts(lines, conn, task.id, now, capped)
         _ctx_parent_results(lines, conn, task.id, now, capped)
         _ctx_role_history(lines, conn, task, now)

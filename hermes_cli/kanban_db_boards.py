@@ -73,7 +73,7 @@ def write_board_metadata(
     board: Optional[str], *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, archived: Optional[bool] = None,
     default_workdir: Optional[str] = None, project_id: Optional[str] = None,
-    project_profile: Optional[str] = None,
+    project_profile: Optional[str] = None, self_claim_pool: Optional[dict] = None,
 ) -> dict:
     """Create/update ``board.json``; unmentioned fields are preserved, ``created_at``
     set on first write. ``project_id``/``project_profile``/``default_workdir``: ``None`` =
@@ -96,6 +96,8 @@ def write_board_metadata(
                        ("project_profile", project_profile)):
         if value is not None:
             meta[key] = str(value) if value else None
+    if self_claim_pool is not None:  # opt-in team self-claim (kanban_db_self_claim); {} = off
+        meta["self_claim_pool"] = dict(self_claim_pool)
     if not meta.get("created_at"):
         meta["created_at"] = int(time.time())
     path = board_metadata_path(slug)
@@ -109,12 +111,16 @@ def write_board_metadata(
 
 def retarget_project_owner(old: str, new: str) -> list[str]:
     """Re-point every board whose project belongs to agent ``old`` at ``new`` (``hermes profile
-    rename`` moved that agent's ``projects.db`` with it). Only ``project_profile`` changes; returns
-    the slugs rewritten."""
+    rename`` moved that agent's ``projects.db`` with it), and keep its place in board pools. Only
+    ``project_profile`` and ``self_claim_pool`` change; returns the slugs rewritten."""
     changed = []
     for meta in list_boards(include_archived=True):
-        if meta.get("project_profile") == old:
-            write_board_metadata(meta["slug"], project_profile=new)
+        pool = meta.get("self_claim_pool")
+        renamed = ({new if name == old else name: caps for name, caps in pool.items()}
+                   if isinstance(pool, dict) and old in pool else None)
+        if meta.get("project_profile") == old or renamed is not None:
+            write_board_metadata(meta["slug"], self_claim_pool=renamed,
+                                 project_profile=new if meta.get("project_profile") == old else None)
             changed.append(meta["slug"])
     return changed
 

@@ -15,11 +15,11 @@ import {
   relativeTime,
   useQuery
 } from '@hermes/plugin-sdk'
-import { type ReactNode, useEffect, useState } from 'react'
+import { createContext, type ReactNode, useContext, useEffect, useState } from 'react'
 
 import { fetchOrchestration, orchestrationKey, useKanbanScope } from './api'
 import { columnLabel, useKanban } from './i18n'
-import { columnMeta, type KanbanTask } from './types'
+import { columnMeta, type KanbanPool, type KanbanTask } from './types'
 
 // Plugin-scoped i18n lives in ./i18n; re-exported so components import strings
 // and chrome from one place (./ui).
@@ -39,10 +39,15 @@ export function useOrchestration() {
   return useQuery({ queryKey: orchestrationKey(scope), queryFn: fetchOrchestration, staleTime: 60_000 }).data
 }
 
-/** The dispatcher's configured fallback for unassigned ready cards
- *  (`kanban.default_assignee`) — '' when unset, i.e. unassigned never runs. */
+/** The agent pool of the board on screen: null = none, undefined = an older gateway that does not say. */
+export const BoardPool = createContext<KanbanPool | null | undefined>(undefined)
+
+/** The dispatcher's configured fallback for unassigned ready cards (`kanban.default_assignee`) — '' when
+ *  unset, and on a board with an agent pool, which takes those cards instead. */
 export function useDefaultAssignee(): string {
-  return useOrchestration()?.default_assignee.trim() ?? ''
+  const fallback = useOrchestration()?.default_assignee.trim() ?? ''
+
+  return useContext(BoardPool) ? '' : fallback
 }
 
 // System-owned drop targets — you can drag a card OUT of these, never INTO
@@ -77,7 +82,6 @@ export function errText(err: unknown): string {
 export const ago = (seconds?: null | number): null | string => (seconds ? relativeTime(seconds * 1000) : null)
 
 const ELAPSED_SUFFIX = { day: 'd', hour: 'h', minute: 'm', second: 's' } as const
-
 /** Compact run duration ("42s", "3m") off the canonical elapsed bucketing. */
 export function duration(start?: null | number, end?: null | number): null | string {
   if (!start || !end || end < start) {

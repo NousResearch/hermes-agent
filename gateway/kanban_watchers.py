@@ -37,10 +37,13 @@ _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"}
 _GC_INTERVAL_SECONDS = 3600.0
 _HEALTH_WINDOW = 6
+_POOL_LOOK_SECONDS = 2.0
 
 
 class GatewayKanbanWatchersMixin:
     """Kanban watcher / notifier / dispatcher loops for GatewayRunner."""
+
+    _running: bool
 
     def _owns_kanban_dispatcher_lock(self) -> bool:
         return getattr(self, "_kanban_dispatcher_lock_handle", None) is not None
@@ -54,6 +57,21 @@ class GatewayKanbanWatchersMixin:
     async def _sleep_between_ticks(self, interval: float) -> None:
         """Sleep *interval* (floored to 1s); stop() ends it at once."""
         await interruptible_sleep(self, max(interval, 1.0))
+
+    async def _rest_until_next_tick(self, dispatcher: _KanbanDispatcher, interval: float, load_config: Any) -> None:
+        """Sleep *interval*. While it lasts, a board with an agent pool hands out open cards as soon as one of its
+        runs ends, so a freed agent does not sit idle; without such a board this is one plain sleep."""
+        deadline = time.monotonic() + max(interval, 1.0)
+        try:
+            pools = await _to_thread_process_service(dispatcher.pool_boards)
+            while pools and self._running and (left := deadline - time.monotonic()) > 0:
+                await self._sleep_between_ticks(min(left, _POOL_LOOK_SECONDS))
+                if self._running and _kanban_dispatch_allowed():
+                    _log_spawn_results(await _to_thread_process_service(dispatcher.tick_freed_pools, pools, load_config))
+        except Exception:  # health: allow BLE001 -- an extra look must never end the dispatcher loop; the regular tick goes on
+            logger.exception("kanban dispatcher: early look at the agent pools failed; waiting for the regular tick")
+        if self._running and (left := deadline - time.monotonic()) > 0:
+            await self._sleep_between_ticks(left)
 
     async def _kanban_notifier_watcher(self, interval: float = 5.0) -> None:
         """Poll ``kanban_notify_subs`` and deliver terminal events to users.
@@ -332,6 +350,6 @@ class GatewayKanbanWatchersMixin:
             except Exception:
                 logger.exception("kanban dispatcher: unexpected watcher error")
 
-            await self._sleep_between_ticks(interval)
+            await self._rest_until_next_tick(dispatcher, interval, _load_config)
 
         self._release_kanban_dispatcher_lock()

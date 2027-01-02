@@ -814,6 +814,12 @@ export const en: Translations = {
     needsAssignee: "Needs assignee",
     needsAssigneeHint:
       "Dependencies are satisfied, but the dispatcher skips this task until you assign a profile.",
+    poolTakes: "next free agent",
+    poolTakesHint: "The next free agent of this board's pool takes this task.",
+    poolNoFit: "No agent fits",
+    poolNoFitHint:
+      "No agent in this board's pool fits this task. Assign a profile, or remove its pinned model or skill.",
+    poolReadyHelp: "Dependencies satisfied; the next free agent takes unassigned tasks",
     untitled: "(untitled)",
     loadingDetail: "Loading…",
     addComment: "Add a comment… (Enter to submit)",

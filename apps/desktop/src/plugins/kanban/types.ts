@@ -49,6 +49,15 @@ export interface KanbanBoard {
   now: number
   /** Set when the gateway answered with drawn fields only (`body` is then a preview). */
   cards?: 'compact'
+  /** The agents that take this board's unassigned cards; null = the board has no pool. Absent from an older
+   *  gateway, where only texts that hold either way may be shown. */
+  pool?: null | KanbanPool
+}
+
+export interface KanbanPool {
+  members: string[]
+  /** Unassigned cards no member can take (pinned model or skill). */
+  no_fit: string[]
 }
 
 /** `GET /stats`: the counts the status bar reads (archived cards excluded). */
@@ -259,7 +268,6 @@ export const COLUMN_META: Record<string, { codicon: string; tone: string }> = {
 
 export const columnMeta = (name: string) =>
   COLUMN_META[name] ?? { codicon: 'circle-outline', tone: 'var(--ui-text-secondary)' }
-
 export const SEVERITY_TONE: Record<Diagnostic['severity'], string> = {
   critical: 'var(--destructive, #f87171)',
   error: 'var(--destructive, #f87171)',

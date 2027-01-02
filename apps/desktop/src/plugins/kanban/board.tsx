@@ -56,6 +56,7 @@ import {
   type CSSProperties,
   type DragEvent as ReactDragEvent,
   type ReactNode,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -87,6 +88,7 @@ import { BoardSwitcher } from './board-switcher'
 import { useBoard, useCardFilter } from './card-filter'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
+import { OpenCardChip, UnassignedOption } from './open-card'
 import { OrchestrationPanel } from './orchestration'
 import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate } from './types'
 import {
@@ -95,6 +97,7 @@ import {
   type ArcState,
   arcState,
   Avatar,
+  BoardPool,
   columnHelp,
   columnLabel,
   errText,
@@ -159,8 +162,9 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
   const fallback = useDefaultAssignee()
   const orchestrator = useOrchestration()?.resolved_orchestrator_profile ?? ''
   // Ready + no assignee: with a configured default assignee the dispatcher
-  // auto-assigns on its next tick (#27145) — say THAT, not "won't run". Only
-  // a board with no fallback has the genuine silent failure.
+  // auto-assigns on its next tick (#27145), and a board's agent pool takes the
+  // card itself — say THAT, not "won't run". Only a board with neither has the
+  // genuine silent failure.
   const unassignedReady = task.status === 'ready' && !task.assignee
 
   // The agent on the hook for a queued card: the explicit assignee, else the
@@ -218,14 +222,7 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
           </span>
         </Tip>
       )}
-      {unassignedReady && !fallback && (
-        <Tip label={k.wontRunTip}>
-          <span className="inline-flex shrink-0 cursor-help items-center gap-1 text-ds-warning">
-            <Codicon name="debug-disconnect" size="0.7rem" />
-            {k.wontRun}
-          </span>
-        </Tip>
-      )}
+      <OpenCardChip task={task} />
       <div className="ml-auto flex min-w-0 shrink items-center gap-2">
         {typeof task.priority === 'number' && task.priority > 0 && <PriorityGlyph priority={task.priority} />}
         {task.progress && task.progress.total > 0 && (
@@ -377,6 +374,7 @@ function Column({
   tenants: readonly string[]
 }) {
   const k = useKanban()
+  const pool = useContext(BoardPool)
   const [over, setOver] = useState(false)
   const meta = columnMeta(column.name)
   const label = columnLabel(k, column.name)
@@ -464,7 +462,7 @@ function Column({
     >
       <header className="mb-1.5 flex h-5 items-center gap-1.5 px-1">
         <span className="size-1.5 rounded-full" style={{ backgroundColor: meta.tone }} />
-        <Tip label={columnHelp(k, column.name)}>
+        <Tip label={pool && column.name === 'ready' ? k.readyHelpPool : columnHelp(k, column.name)}>
           <span className="cursor-help text-[0.6875rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)">
             {label}
           </span>
@@ -803,7 +801,9 @@ function NewTaskDialog({
                       {profile.name}
                     </SelectItem>
                   ))}
-                <SelectItem value={PARKED}>{k.parkedOption}</SelectItem>
+                <SelectItem value={PARKED}>
+                  <UnassignedOption />
+                </SelectItem>
               </SelectContent>
             </Select>
           </Field>
@@ -884,6 +884,7 @@ function NewTaskDialog({
 // not a todo list. Dismissal persists via plugin storage.
 function Intro() {
   const k = useKanban()
+  const pool = useContext(BoardPool)
   const dismissed = useValue($introDismissed)
 
   if (dismissed) {
@@ -895,7 +896,7 @@ function Intro() {
       className="mx-4 mb-2 flex flex-col items-start gap-1.5 rounded-lg bg-(--ui-bg-quinary) px-3 py-2.5 text-[0.75rem] leading-relaxed text-(--ui-text-secondary)"
       data-selectable-text="true"
     >
-      <p className="min-w-0">{k.introBody}</p>
+      <p className="min-w-0">{pool === null ? k.introBody : k.introBodyPool}</p>
       <Button onClick={() => $introDismissed.set(true)} size="inline" variant="textStrong">
         {k.introGotIt}
       </Button>
@@ -1007,7 +1008,6 @@ function SelectionBar({
   const qc = useQueryClient()
   const scope = useKanbanScope()
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
-
   const finish = (failed: Array<{ error?: string; id: string }>) => {
     void rereadBoards(scope)
 
@@ -1344,112 +1344,116 @@ export function KanbanBoardPage() {
   }
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden bg-(--ui-surface-background)">
-      <header className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2">
-        <h1 className="text-sm font-semibold text-foreground">{k.title}</h1>
-        <span className="rounded-full bg-(--ui-bg-quaternary) px-1.5 py-px text-[0.625rem] tabular-nums text-(--ui-text-tertiary)">
-          {total}
-        </span>
-        {/* The full page projects this into its page header; a split tile has
+    <BoardPool value={board?.pool}>
+      <div className="relative flex h-full flex-col overflow-hidden bg-(--ui-surface-background)">
+        <header className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2">
+          <h1 className="text-sm font-semibold text-foreground">{k.title}</h1>
+          <span className="rounded-full bg-(--ui-bg-quaternary) px-1.5 py-px text-[0.625rem] tabular-nums text-(--ui-text-tertiary)">
+            {total}
+          </span>
+          {/* The full page projects this into its page header; a split tile has
             none, so the switcher stays here in the row. */}
-        <WorkspacePageHeaderControl id="kanban:board-switcher">
-          <BoardSwitcher />
-        </WorkspacePageHeaderControl>
-        {board && (
-          <FilterMenu
-            archived={archived}
-            assignee={assignee}
-            board={board}
-            onArchived={setArchived}
-            onAssignee={setAssignee}
-            onTenant={setTenant}
-            tenant={tenant}
-          />
-        )}
-        <SearchField aria-label={k.filterCards} onChange={setSearch} placeholder={k.filterCards} value={search} />
-        <div className="ml-auto flex items-center gap-1">
-          <Tip label={k.orchestrationSettings}>
-            <Button
-              aria-label={k.orchestrationSettings}
-              className={cn(settingsOpen && 'bg-(--ui-control-active-background) text-foreground')}
-              onClick={() => setSettingsOpen(!settingsOpen)}
-              size="icon-xs"
-              variant="ghost"
-            >
-              <Codicon name="organization" size="0.85rem" />
-            </Button>
-          </Tip>
-          <Button onClick={() => setAddStatus('triage')} size="sm">
-            <Codicon name="add" size="0.8rem" />
-            {k.newTask}
-          </Button>
-        </div>
-      </header>
-
-      {settingsOpen && <OrchestrationPanel />}
-
-      {board && <Intro />}
-
-      {errorMessage && !filtered ? (
-        <div className="grid flex-1 place-items-center">
-          <ErrorState title={errorMessage} />
-        </div>
-      ) : !filtered ? (
-        <div className="grid flex-1 place-items-center">
-          <Loader type="lemniscate-bloom" />
-        </div>
-      ) : total === 0 ? (
-        <div className="grid flex-1 place-items-center px-4 text-center">
-          <div className="flex flex-col items-center gap-2">
-            <Codicon className="text-(--ui-text-quaternary)" name="project" size="1.25rem" />
-            <p className="text-xs text-(--ui-text-tertiary)">{search || tenant || assignee ? k.noMatch : k.noTasks}</p>
-            <Button className="mt-0.5" onClick={() => setAddStatus('triage')} size="sm" variant="outline">
-              <Codicon name="add" size="0.75rem" />
+          <WorkspacePageHeaderControl id="kanban:board-switcher">
+            <BoardSwitcher />
+          </WorkspacePageHeaderControl>
+          {board && (
+            <FilterMenu
+              archived={archived}
+              assignee={assignee}
+              board={board}
+              onArchived={setArchived}
+              onAssignee={setAssignee}
+              onTenant={setTenant}
+              tenant={tenant}
+            />
+          )}
+          <SearchField aria-label={k.filterCards} onChange={setSearch} placeholder={k.filterCards} value={search} />
+          <div className="ml-auto flex items-center gap-1">
+            <Tip label={k.orchestrationSettings}>
+              <Button
+                aria-label={k.orchestrationSettings}
+                className={cn(settingsOpen && 'bg-(--ui-control-active-background) text-foreground')}
+                onClick={() => setSettingsOpen(!settingsOpen)}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <Codicon name="organization" size="0.85rem" />
+              </Button>
+            </Tip>
+            <Button onClick={() => setAddStatus('triage')} size="sm">
+              <Codicon name="add" size="0.8rem" />
               {k.newTask}
             </Button>
           </div>
-        </div>
-      ) : (
-        <div
-          className={cn('flex flex-1 gap-2 overflow-x-auto px-4 pt-1 pb-3', grabbing && 'cursor-grabbing')}
-          onMouseDown={onMouseDown}
-          ref={lanesRef}
-        >
-          {filtered.columns.map(col => {
-            const auto = boardHasWork && col.tasks.length === 0
+        </header>
 
-            return (
-              <Column
-                collapsed={laneOverrides[col.name] ?? auto}
-                column={col}
-                columns={columnNames}
-                key={col.name}
-                onAdd={setAddStatus}
-                onDelete={id => deleteMut.mutate(id)}
-                onDropTask={onMove}
-                onMove={onMove}
-                onOpen={setOpenId}
-                onToggle={() => toggleLane(col.name, auto)}
-                onToggleSelect={toggleSelect}
-                selected={selected}
-                tenants={filtered.tenants}
-              />
-            )
-          })}
-        </div>
-      )}
+        {settingsOpen && <OrchestrationPanel />}
 
-      {selected.size > 0 && (
-        <SelectionBar
-          columns={columnNames}
-          onClear={() => setSelected(new Set())}
-          onDone={failed => setSelected(new Set(failed))}
-          selected={selected}
-        />
-      )}
+        {board && <Intro />}
 
-      <NewTaskDialog onClose={() => setAddStatus(null)} parents={parentOptions} target={addStatus} />
-      <TaskDrawer columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} />
-    </div>
+        {errorMessage && !filtered ? (
+          <div className="grid flex-1 place-items-center">
+            <ErrorState title={errorMessage} />
+          </div>
+        ) : !filtered ? (
+          <div className="grid flex-1 place-items-center">
+            <Loader type="lemniscate-bloom" />
+          </div>
+        ) : total === 0 ? (
+          <div className="grid flex-1 place-items-center px-4 text-center">
+            <div className="flex flex-col items-center gap-2">
+              <Codicon className="text-(--ui-text-quaternary)" name="project" size="1.25rem" />
+              <p className="text-xs text-(--ui-text-tertiary)">
+                {search || tenant || assignee ? k.noMatch : k.noTasks}
+              </p>
+              <Button className="mt-0.5" onClick={() => setAddStatus('triage')} size="sm" variant="outline">
+                <Codicon name="add" size="0.75rem" />
+                {k.newTask}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div
+            className={cn('flex flex-1 gap-2 overflow-x-auto px-4 pt-1 pb-3', grabbing && 'cursor-grabbing')}
+            onMouseDown={onMouseDown}
+            ref={lanesRef}
+          >
+            {filtered.columns.map(col => {
+              const auto = boardHasWork && col.tasks.length === 0
+
+              return (
+                <Column
+                  collapsed={laneOverrides[col.name] ?? auto}
+                  column={col}
+                  columns={columnNames}
+                  key={col.name}
+                  onAdd={setAddStatus}
+                  onDelete={id => deleteMut.mutate(id)}
+                  onDropTask={onMove}
+                  onMove={onMove}
+                  onOpen={setOpenId}
+                  onToggle={() => toggleLane(col.name, auto)}
+                  onToggleSelect={toggleSelect}
+                  selected={selected}
+                  tenants={filtered.tenants}
+                />
+              )
+            })}
+          </div>
+        )}
+
+        {selected.size > 0 && (
+          <SelectionBar
+            columns={columnNames}
+            onClear={() => setSelected(new Set())}
+            onDone={failed => setSelected(new Set(failed))}
+            selected={selected}
+          />
+        )}
+
+        <NewTaskDialog onClose={() => setAddStatus(null)} parents={parentOptions} target={addStatus} />
+        <TaskDrawer columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} />
+      </div>
+    </BoardPool>
   )
 }

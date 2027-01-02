@@ -2133,22 +2133,8 @@ def claim_task(
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
     with write_txn(conn):
-        if restore_loop_triage(conn, task_id, "ready"):
+        if not ready_to_claim(conn, task_id, now):
             return None
-        # Single enforcement point: never ready -> running with an undone
-        # parent, whichever writer set 'ready'. Demote to 'todo';
-        # recompute_ready re-promotes when the parents finish.
-        if not _parents_satisfied(conn, task_id):
-            conn.execute(
-                "UPDATE tasks SET status = 'todo' "
-                "WHERE id = ? AND status = 'ready'", (task_id,),
-            )
-            _append_event(conn, task_id, "claim_rejected", {"reason": "parents_not_done"})
-            return None
-        # Close a leaked prior run so the CAS below doesn't strand it.
-        _reclaim_dangling_run(
-            conn, task_id, statuses=("ready",), now=now, note="invariant recovery on re-claim",
-        )
         run_id = _claim_and_open_run(conn, task_id, "ready", lock, expires, now, expect_assignee=expect_assignee)
         if run_id is None:
             return None
@@ -4056,7 +4042,9 @@ from hermes_cli.kanban_db_workspace import (
     _scratch_workspace,
     add_workspace_waits, refuse_busy_workspace_claim,
 )
+from hermes_cli.kanban_db_claim_gate import ready_to_claim
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
+from hermes_cli.kanban_db_self_claim import pool_view
 from hermes_cli.kanban_worker_log import read_worker_log
 from hermes_cli.kanban_db_dispatch import (
     DEFAULT_FAILURE_LIMIT,

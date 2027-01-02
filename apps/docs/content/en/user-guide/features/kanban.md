@@ -210,6 +210,38 @@ chars, must start with alphanumeric. Uppercase input is auto-downcased.
 Anything else (slashes, spaces, dots, `..`) is rejected at the CLI layer
 so path-traversal tricks can't name a board.
 
+### Agent pool: free agents take the next card (opt-in)
+
+By default a card only runs when it names an assignee (or `kanban.default_assignee` fills one in). A board can instead have a **pool** of agents. Cards on it that name nobody go to whichever agent is free, until the board is empty:
+
+```bash
+hermes kanban pool add alice                          # alice works on one card at a time
+hermes kanban pool add bob --slots 3                  # bob may work on three at once
+hermes kanban create "port the parser"                # no --assignee: the first free agent takes it
+hermes kanban pool                                    # who is in the pool, how busy, how many cards wait
+hermes kanban pool rm bob
+```
+
+One agent is enough: `hermes kanban pool add default --slots 4` works through a board with four workers of the same agent.
+
+**How a card is taken.** The normal dispatcher does it, in its normal order: highest priority first, then oldest. `kanban.max_in_progress`, `kanban.max_in_progress_per_profile` and the other limits still apply. The dependency check, the assignment and the claim happen in one transaction, so a card never has two owners and never starts before its parents finished. Every card starts a new session, so a worker never carries over the conversation of its previous card. On a board with a pool the gateway hands out the next open card as soon as a run ends instead of waiting for `dispatch_interval_seconds`. Cards that name an agent, and reviews, still start on the regular interval; until then their agent, their folder and one slot each are kept free for them.
+
+**Cards you assign yourself** stay with that agent. Naming an assignee is how you keep one card out of the pool. On a board with a pool, `kanban.default_assignee` is not used.
+
+**When a worker dies**, runs out of time, stops sending heartbeats or hits its usage limit, its card goes back to the pool, and another free agent gets it first. The next worker's first prompt has a *Where the last worker stopped* section: who had the card, how the run ended, the last progress note, and the branch, commits and uncommitted files in the workspace (for a scratch workspace, the files in it). Secrets in it are masked and long entries are cut. A worker that is only slow keeps its card: the pool adds no time limit of its own and relies on the same liveness checks as every other card.
+
+That is the only case in which a card changes hands. A card that comes back from a review, from done, from a schedule or after your reply stays with the agent that had it.
+
+**An agent that cannot work is passed over.** While an agent's last run hit a usage limit that still holds, or its login or model was rejected and that card is still blocked, open cards go to the other agents. It gets cards again as soon as its settings, keys or login were saved after the failure, its card is unblocked, or any run of it succeeds.
+
+**Pinned cards.** A card pinned to a model (`--model`) or skill (`--skill`) only goes to an agent that declares it: `hermes kanban pool add alice --model m-fast --skill sdlc-review`. `hermes kanban pool` lists waiting cards that fit nobody.
+
+An agent running outside the dispatcher can take a card itself with `hermes kanban claim-next --as alice`. It follows the same rules, limits and holds as the dispatcher and says why when it gets nothing: `not_in_pool`, `profile_not_dispatchable`, `no_free_slot`, `at_limit` (a concurrency limit, or a pause with `max_spawn: 0`), `assigned_work_waits` (what is free is needed by cards that already have an agent), `agent_on_hold`, `cards_on_hold`, `no_eligible_card` or `board_busy`. If the card's workspace cannot be set up, the agent is free again at once and the failure counts toward the card's retry limit. Such a claim has no worker process Hermes can watch, so it lasts for `--ttl` seconds (15 minutes by default), like `hermes kanban claim`.
+
+**Update first.** If several machines or Hermes versions share a board, update every gateway before you add a pool. An older gateway does not know pools: it skips unassigned cards, or gives them to `kanban.default_assignee` when that is set.
+
+Boards without a pool behave exactly as before. The pool is stored in the board's `board.json` under `self_claim_pool`.
+
 ### Managing boards from the dashboard
 
 `hermes dashboard` → Kanban tab shows a board switcher at the top as soon
@@ -511,7 +543,7 @@ off in the worker.
 | `kanban_attach` | Attach a file to a task by passing its bytes inline (base64); stored under the task's attachments dir (25 MB cap). | file bytes + name |
 | `kanban_attach_url` | Attach a file to a task by URL. | `url` |
 | `kanban_attachments` | List a task's attachments. | — |
-| `kanban_create` | (Orchestrators) fan out into child tasks with an `assignee`, optional `parents`, `skills`, etc. Returns `gated: true` + `gated_by` when an open parent parked the new card in `todo`. | `title`, `assignee` |
+| `kanban_create` | (Orchestrators) fan out into child tasks with an `assignee`, optional `parents`, `skills`, etc. Returns `gated: true` + `gated_by` when an open parent parked the new card in `todo`. | `title`; `assignee` unless the board has an [agent pool](#agent-pool-free-agents-take-the-next-card-opt-in) |
 | `kanban_link` | (Orchestrators) add a `parent_id → child_id` dependency edge after the fact. Returns `gated: true` when the child was `ready` and got demoted back to `todo` because the parent is not done — the child will only run after the parent completes. Refused with `child is already running` when the child is already claimed — an edge added after the claim cannot serialise the run (a worker may still link its *own* running card ahead of a `kind=dependency` block). | `parent_id`, `child_id` |
 | `kanban_unblock` | (Orchestrators) restore a blocked task to its source phase (`review` or `ready`), or `todo` while a parent remains open. | `task_id` |
 
@@ -1018,6 +1050,8 @@ hermes kanban diagnostics [--json]                     # board health snapshot (
 hermes kanban link <parent_id> <child_id>
 hermes kanban unlink <parent_id> <child_id>
 hermes kanban claim <id> [--ttl SECONDS]
+hermes kanban claim-next --as NAME [--ttl SECONDS]     # take the next open card as a pool agent
+hermes kanban pool [list | add NAME [--slots N] [--model M]... [--skill S]... | rm NAME]
 hermes kanban comment <id> "<text>" [--author NAME]
 
 # Bulk verbs — accept multiple ids:
@@ -1560,6 +1594,8 @@ Every transition appends a row to `task_events`. Each row carries an optional `r
 | Kind | Payload | When |
 |---|---|---|
 | `assigned` | `{assignee}` | Assignee changed (including unassignment). |
+| `self_claimed` | `{assignee, source}` | An [agent pool](#agent-pool-free-agents-take-the-next-card-opt-in) gave the open card to this agent. |
+| `pool_returned` | `{worker, outcome, last_note?, branch?, commits?, uncommitted?, files?}` | The pool agent's run ended without a result and the card is open again. The fields are what the next worker is told. |
 | `edited` | `{fields}` | Title or body updated. |
 | `reprioritized` | `{priority}` | Priority changed. |
 | `status` | `{status}` | Dashboard drag-drop wrote a status directly (e.g. `todo → ready`). Carries the `run_id` of the run that was reclaimed when dragging off `running`; otherwise `run_id` is NULL. |

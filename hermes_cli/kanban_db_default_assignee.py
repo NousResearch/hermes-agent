@@ -17,6 +17,21 @@ if TYPE_CHECKING:
 _log = logging.getLogger("hermes_cli.kanban_db")
 
 
+def resolve_default_assignee(default_assignee: Optional[str]) -> Optional[str]:
+    """``kanban.default_assignee`` when it names a real profile this home may
+    claim (``kanban.dispatch_profiles`` gated, same predicate as the spawn
+    gate). Otherwise ``None`` so an unassigned shared-board card is never
+    written to. Profiles unimportable: trust the config if no allowlist is set
+    (the downstream check still buckets a missing profile as nonspawnable),
+    else ``None`` — the fail-closed gate claims nothing (#147531)."""
+    name = (default_assignee or "").strip() or None
+    if name:
+        profile_exists = _kbd._profile_exists_fn()
+        if profile_exists is not None and not profile_exists(name):
+            return None
+    return name
+
+
 def apply_default_assignee(
     conn: sqlite3.Connection, task_id: str, assignee: str, *, dry_run: bool,
 ) -> bool:
@@ -76,3 +91,4 @@ def fill_default_assignee(
 
 # Late-bound origin namespace (see module docstring).
 from hermes_cli import kanban_db as _kb
+from hermes_cli import kanban_db_dispatch as _kbd

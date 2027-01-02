@@ -407,12 +407,12 @@ KANBAN_CREATE_SCHEMA = _schema(
         "tasks on its next tick and spawns the assigned profiles."
     ),
     {
-        "title": _prop("string", "Short task title (required)."),
+        "title": _prop("string", "Short task title."),
         "assignee": _prop("string", (
                 "Profile name that should execute this task "
                 "(e.g. 'researcher-a', 'reviewer', 'writer'). "
-                "Required — tasks without an assignee are never "
-                "dispatched."
+                "Required, except on a board with an agent pool: "
+                "omit it there and the next free agent takes it."
         )),
         "body": _prop("string", (
                 "Opening post: full spec, acceptance criteria, "
@@ -432,7 +432,7 @@ KANBAN_CREATE_SCHEMA = _schema(
         },
         "tenant": _prop("string", (
                 "Optional namespace for multi-project isolation. "
-                "Defaults to HERMES_TENANT env if set."
+                "Defaults to HERMES_TENANT."
         )),
         "priority": _prop("integer", (
                 "Dispatcher tiebreaker. Higher = picked sooner "
@@ -532,7 +532,7 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "to a different one. Requires 'model'."
         )),
     },
-    ["title", "assignee"],
+    ["title"],
 )
 
 KANBAN_UNBLOCK_SCHEMA = _schema(

@@ -2925,6 +2925,7 @@
           key: col.name,
           column: col,
           boardMeta: props.boardMeta,
+          pool: props.board.pool,
           laneByProfile: props.laneByProfile,
           selectedIds: props.selectedIds,
           failedIds: props.failedIds,
@@ -3002,7 +3003,9 @@
       });
     }, [props.column, props.laneByProfile]);
 
-    const colHelp = getColumnHelp(t, props.column.name);
+    const colHelp = props.pool && props.column.name === "ready"
+      ? tx(t, "poolReadyHelp", "Dependencies satisfied; the next free agent takes unassigned tasks")
+      : getColumnHelp(t, props.column.name);
     const colLabel = getColumnLabel(t, props.column.name);
 
     return h("div", {
@@ -3065,7 +3068,7 @@
                   ),
                   lane.tasks.map(function (tk) {
                     return h(TaskCard, {
-                      key: tk.id, task: tk,
+                      key: tk.id, task: tk, pool: props.pool,
                       selected: props.selectedIds.has(tk.id),
                       failed: props.failedIds && props.failedIds.has(tk.id),
                       draggingTaskId: props.draggingTaskId,
@@ -3079,7 +3082,7 @@
               })
             : props.column.tasks.map(function (tk) {
                 return h(TaskCard, {
-                  key: tk.id, task: tk,
+                  key: tk.id, task: tk, pool: props.pool,
                   selected: props.selectedIds.has(tk.id),
                   failed: props.failedIds && props.failedIds.has(tk.id),
                   draggingTaskId: props.draggingTaskId,
@@ -3171,7 +3174,15 @@
     };
 
     const progress = t.progress;
-    const needsAssignee = t.status === "ready" && !t.assignee;
+    const open = t.status === "ready" && !t.assignee;
+    // On a board with an agent pool an open card runs without an assignee, unless no member fits it.
+    const poolTakes = open && !!props.pool && !props.pool.no_fit.includes(t.id);
+    const needsAssignee = open && !poolTakes;
+    const openHint = poolTakes
+      ? tx(i18n, "poolTakesHint", "The next free agent of this board's pool takes this task.")
+      : props.pool
+        ? tx(i18n, "poolNoFitHint", "No agent in this board's pool fits this task. Assign a profile, or remove its pinned model or skill.")
+        : tx(i18n, "needsAssigneeHint", "Dependencies are satisfied, but the dispatcher skips this task until you assign a profile.");
 
     return h("div", {
       ref: cardRef,
@@ -3245,8 +3256,10 @@
               ? h(Badge, {
                   variant: "outline",
                   className: "hermes-kanban-needs-assignee",
-                  title: tx(i18n, "needsAssigneeHint", "Dependencies are satisfied, but the dispatcher skips this task until you assign a profile."),
-                }, tx(i18n, "needsAssignee", "Needs assignee"))
+                  title: openHint,
+                }, props.pool
+                  ? tx(i18n, "poolNoFit", "No agent fits")
+                  : tx(i18n, "needsAssignee", "Needs assignee"))
               : null,
           ),
           h("div", { className: "hermes-kanban-card-title" },
@@ -3256,10 +3269,8 @@
               ? h("span", { className: "hermes-kanban-assignee",
                             title: `Assigned to Hermes profile @${t.assignee}` }, "@", t.assignee)
               : h("span", { className: "hermes-kanban-unassigned",
-                            title: needsAssignee
-                              ? tx(i18n, "needsAssigneeHint", "Dependencies are satisfied, but the dispatcher skips this task until you assign a profile.")
-                              : "No profile assigned." },
-                  tx(i18n, "unassigned", "unassigned")),
+                            title: open ? openHint : "No profile assigned." },
+                  poolTakes ? tx(i18n, "poolTakes", "next free agent") : tx(i18n, "unassigned", "unassigned")),
             t.comment_count > 0
               ? h("span", { className: "hermes-kanban-count",
                             title: `${t.comment_count} comment${t.comment_count === 1 ? "" : "s"} on this task` }, "💬 ", t.comment_count)

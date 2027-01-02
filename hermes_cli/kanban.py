@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -20,6 +21,7 @@ from agent.runtime_cwd import process_cwd
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_self_claim as kbsc
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_swarm as ks
@@ -216,7 +218,7 @@ _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "schedule", "unblock", "promote", "archive", "dispatch", "daemon", "repair",
     "heartbeat", "notify-subscribe", "notify-unsubscribe", "specify", "decompose",
     "request-review", "request-changes", "reopen-review",
-    "gc",
+    "gc", "claim-next", "pool",
 })
 
 _DELEGATED_CHILD_DENIED_BOARD_ACTIONS: frozenset[str] = frozenset({
@@ -423,10 +425,15 @@ def _cmd_create(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         _print_json(_task_to_dict(task))
     else:
-        print(f"Created {task_id}  ({task.status}, assignee={task.assignee or '-'})")
+        pool = kbsc.pool_view(None, [task]) if task is not None and not task.assignee else None
+        open_to = ", ".join(pool["members"]) if pool and not pool["no_fit"] else ""
+        print(f"Created {task_id}  ({task.status}, assignee={task.assignee or '-'})"
+              + (f"\nOpen to the first free agent of this board's pool: {open_to}" if open_to else "")
+              + ("\nNo agent in this board's pool fits this card; `hermes kanban pool` shows who is in it."
+                 if pool and pool["no_fit"] else ""))
         # Warn only for ready+assigned tasks that would sit without a dispatcher (triage/todo idle
         # by design, unassigned can't dispatch); skipped under --json so stdout stays parseable.
-        if task.status == "ready" and task.assignee:
+        if task.status == "ready" and (task.assignee or open_to):
             running, message = _check_dispatcher_presence()
             if not running and message:
                 print(f"\n⚠  {message}", file=sys.stderr)
@@ -788,6 +795,60 @@ def _cmd_claim(args: argparse.Namespace) -> int:
         workspace = kbw.resolve_workspace(task)
         kbw.set_workspace_path(conn, task.id, str(workspace))
     print(f"Claimed {task.id}\nWorkspace: {workspace}")
+    return 0
+
+
+def _cmd_claim_next(args: argparse.Namespace) -> int:
+    board = kb.get_current_board()
+    with kbc.connect_closing(board=board) as conn:
+        outcome = kbsc.claim_next(conn, args.profile, board=board, ttl_seconds=args.ttl)
+        if outcome.task is None:
+            return _err(f"{args.profile} claimed nothing on board {board}: {outcome.reason}")
+        try:
+            workspace = kbw.prepare_workspace(conn, outcome.task, board=board)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            # As the dispatcher books it: the slot is free again and the card's own retry limit counts.
+            kbd._record_task_failure(
+                conn, outcome.task.id, f"workspace: {exc}", outcome="spawn_failed",
+                failure_limit=kbd._positive_int(_kanban_config().get("failure_limit"), kbd.DEFAULT_FAILURE_LIMIT),
+                release_claim=True, end_run=True)
+            return _err(f"{args.profile} could not start {outcome.task.id} ({outcome.task.title}): workspace: {exc}")
+    print(f"Claimed {outcome.task.id} as {outcome.task.assignee} ({outcome.task.title})\nWorkspace: {workspace}")
+    return 0
+
+
+def _cmd_pool(args: argparse.Namespace) -> int:
+    board = kb.get_current_board()
+    if args.pool_action in ("add", "rm"):
+        if not args.profile:
+            return _err(f"kanban pool {args.pool_action}: a profile name is required", 2)
+        try:
+            if args.pool_action == "add":
+                exists = kbd._profile_exists_fn()
+                if exists is not None and not exists(args.profile):
+                    return _err(f"kanban pool add: this Hermes cannot run an agent named {args.profile!r} "
+                                "(see `hermes profile list` and kanban.dispatch_profiles)")
+                kbsc.set_pool_member(board, args.profile, models=args.model, skills=args.skill, slots=args.slots)
+            else:
+                kbsc.remove_pool_member(board, args.profile)
+        except ValueError as exc:
+            return _err(f"kanban pool {args.pool_action}: {exc}", 2)
+    pool = kbsc.read_pool(board)
+    if not pool:
+        print(f"Board {board}: no pool. Cards without an assignee stay where they are. "
+              "Add an agent with `hermes kanban pool add NAME`.")
+        return 0
+    with kbc.connect_closing(board=board) as conn:
+        print(f"Board {board} pool (cards without an assignee go to whoever is free):")
+        for name, caps in sorted(pool.items()):
+            print(f"  {name}  working on {kbsc.running_count(conn, name)} of {caps['slots']}"
+                  f"  models={','.join(caps['models']) or '-'}  skills={','.join(caps['skills']) or '-'}")
+        cards = kbsc.open_cards(conn)
+    usable = kbsc.usable_pool(board)
+    print(f"Waiting: {len(cards)}")
+    for card in cards:
+        if not any(kbsc.card_fits(card, caps) for caps in usable.values()):
+            print(f"  {card['id']} ({card['title']}) fits nobody: no member has its pinned model and skills")
     return 0
 
 
@@ -1419,6 +1480,7 @@ _HANDLERS = {
     "reclaim": _cmd_reclaim, "reassign": _cmd_reassign,
     "diagnostics": _cmd_diagnostics, "diag": _cmd_diagnostics,
     "link": _cmd_link, "unlink": _cmd_unlink, "claim": _cmd_claim,
+    "claim-next": _cmd_claim_next, "pool": _cmd_pool,
     "comment": _cmd_comment, "attach": _cmd_attach,
     "attachments": _cmd_attachments, "attach-rm": _cmd_attach_rm,
     "complete": _cmd_complete, "edit": _cmd_edit, "block": _cmd_block,

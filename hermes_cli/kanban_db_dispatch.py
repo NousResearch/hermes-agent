@@ -8,6 +8,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import re
 import signal
@@ -70,6 +71,8 @@ class DispatchResult:
     skipped_unassigned: list[str] = field(default_factory=list)
     """Ready task ids with no assignee at all — operator-actionable (usually a
     misfiled task waiting for routing)."""
+    pool_waiting: list[str] = field(default_factory=list)
+    """Open cards on a pool board whose members are all busy; taken when one is free."""
     auto_assigned_default: list[str] = field(default_factory=list)
     """Unassigned task ids that had ``kanban.default_assignee`` applied this
     tick before spawning, so telemetry/CLI/dashboard can show the dispatcher
@@ -944,6 +947,13 @@ _PROTOCOL_VIOLATION_ERROR = (
 )
 
 
+def _stopped_without_result(runs: int) -> str:
+    """What the blocked card says once the budget above is spent (the runs keep the text for the retry worker)."""
+    return (f"Stopped after {runs} run{'s in a row' if runs != 1 else ''} without a result: the agent ended its turn "
+            "normally but never completed, blocked or handed over the card. If the work is done, complete the card "
+            "yourself; otherwise say what is missing and unblock it.")
+
+
 # Rich panel/rule chrome around the rendered response, and the CLI's own preamble lines.
 _LOG_CHROME = re.compile(r"[─━═╭╮╰╯│┃┌┐└┘]+|☤\s*Hermes")
 
@@ -1232,7 +1242,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
             # already made against the violation streak above.
             tripped = _record_task_failure(
                 conn, tid,
-                error=error_text,
+                error=error_text.replace(_PROTOCOL_VIOLATION_ERROR, _stopped_without_result(streak)),
                 outcome="crashed",
                 failure_limit=violation_limit,
                 force_trip=True,
@@ -1808,6 +1818,7 @@ def dispatch_once(
     default_assignee: Optional[str] = None,
     max_in_progress_per_profile: Optional[int] = None,
     reconcile_orphans: bool = True,
+    pool_only: bool = False,
 ) -> DispatchResult:
     """Run one dispatcher tick under the board's single-writer lock.
 
@@ -1815,7 +1826,8 @@ def dispatch_once(
     so two dispatchers on one ``kanban.db`` never race a write tick on WAL
     frames. The loser returns an empty ``DispatchResult`` with
     ``skipped_locked=True`` and writes nothing; the lock is keyed on the
-    resolved DB path so unrelated boards tick in parallel.
+    resolved DB path so unrelated boards tick in parallel. ``pool_only`` is the
+    look between two regular ticks: it starts nothing but a pool's open cards.
     """
     def _locked_tick() -> DispatchResult:
         return _dispatch_once_locked(
@@ -1831,6 +1843,7 @@ def dispatch_once(
             default_assignee=default_assignee,
             max_in_progress_per_profile=max_in_progress_per_profile,
             reconcile_orphans=reconcile_orphans,
+            pool_only=pool_only,
         )
 
     try:
@@ -1903,21 +1916,15 @@ def _dispatch_lane_task(
         return False
     # Per-profile cap: one profile's local model / API quota / browser pool
     # must not be overwhelmed by a fan-out even with global headroom.
-    if per_profile_cap is not None:
-        current = per_profile_running.get(assignee, 0)
-        if current >= per_profile_cap:
-            result.skipped_per_profile_capped.append((task_id, assignee, current))
-            return False
-    guard_reason = check_respawn_guard(conn, task_id, lane=lane, board=board)
+    current = per_profile_running.get(assignee, 0)
+    guard_reason = _kbcg.start_refusal(
+        conn, task_id, lane=lane, board=board, per_profile_cap=per_profile_cap, running=current)
+    if guard_reason == _kbcg.PER_PROFILE_CAP:
+        result.skipped_per_profile_capped.append((task_id, assignee, current))
+        return False
     if guard_reason is not None:
         result.respawn_guarded.append((task_id, guard_reason))
         # Event so ``hermes kanban tail`` shows why the task looks stuck.
-        # Honour kanban.default_assignee: when the dispatcher hits an unassigned ready task and an
-        # operator-configured fallback exists, persist the assignment and proceed. This removes the
-        # dashboard footgun where a task created without an assignee parks in 'ready' forever even though
-        # the operator's intent ("default") was perfectly clear (#27145). Mutating the row (not just the
-        # in-memory view) keeps diagnostics and the board state consistent: the task is now legitimately
-        # owned by ``kanban.default_assignee``, not "unassigned but secretly routed".
         if not dry_run:
             with _kb.write_txn(conn):
                 _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
@@ -1935,17 +1942,14 @@ def _dispatch_lane_task(
         result.spawned.append((task_id, assignee, ""))
         _count_spawn(assignee)
         return True
-    claim = _kb.claim_review_task if lane == "review" else _kb.claim_task  # reassigned since the gates: CAS loses (#147534)
+    claims = {"review": _kb.claim_review_task, "pool": functools.partial(_kbsc.claim_from_pool, board=board)}
+    claim = claims.get(lane, _kb.claim_task)  # reassigned since the gates: CAS loses (#147534)
     claimed = claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee)
     if claimed is None:
         _note_busy(result, task_id, _kbw.workspace_holder(conn, task_id) is not None)
         return False
     try:
-        resolved_branch_name = None
-        if claimed.workspace_kind == "worktree":
-            workspace, resolved_branch_name = _kbw._resolve_worktree_workspace(claimed, board=board)
-        else:
-            workspace = _kbw.resolve_workspace(claimed, board=board)
+        workspace = _kbw.prepare_workspace(conn, claimed, board=board)
     except Exception as exc:
         if _record_task_failure(
             conn, claimed.id, f"workspace: {exc}",
@@ -1953,9 +1957,6 @@ def _dispatch_lane_task(
         ):
             result.auto_blocked.append(claimed.id)
         return False
-    _kbw.set_workspace_path(conn, claimed.id, str(workspace))
-    if claimed.workspace_kind == "worktree":
-        _kbw.set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
     _kbw._maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
     if lane == "review":
         # Force-load sdlc-review; the kanban lifecycle is already in every
@@ -2103,7 +2104,7 @@ def _spawnable_reviews(
     respawn-guarded, directory held by a running card) is passed over.
     """
     profile_exists = _profile_exists_fn()
-    running = per_profile_running or {}
+    running = {} if per_profile_running is None else per_profile_running  # the live dict, also while empty
     for row in review_rows:
         assignee = row["assignee"]
         if not assignee:
@@ -2115,21 +2116,6 @@ def _spawnable_reviews(
         if (check_respawn_guard(conn, row["id"], lane="review", board=board) is None
                 and _kbw.workspace_holder(conn, row["id"]) is None):
             yield row
-
-
-def _resolve_default_assignee(default_assignee: Optional[str]) -> Optional[str]:
-    """``kanban.default_assignee`` when it names a real profile this home may
-    claim (``kanban.dispatch_profiles`` gated, same predicate as the spawn
-    gate). Otherwise ``None`` so an unassigned shared-board card is never
-    written to. Profiles unimportable: trust the config if no allowlist is set
-    (the downstream check still buckets a missing profile as nonspawnable),
-    else ``None`` — the fail-closed gate claims nothing (#147531)."""
-    name = (default_assignee or "").strip() or None
-    if name:
-        profile_exists = _profile_exists_fn()
-        if profile_exists is not None and not profile_exists(name):
-            return None
-    return name
 
 
 # The dispatch lock has been released here. Fire the tick observer strictly OUTSIDE the single-writer
@@ -2149,6 +2135,7 @@ def _dispatch_once_locked(
     default_assignee: Optional[str] = None,
     max_in_progress_per_profile: Optional[int] = None,
     reconcile_orphans: bool = True,
+    pool_only: bool = False,
 ) -> DispatchResult:
     """One dispatcher tick: reclaim stale/crashed running tasks, promote
     todo -> ready, then atomically claim each spawnable ready/review row and
@@ -2160,6 +2147,7 @@ def _dispatch_once_locked(
         conn, result, stale_timeout_seconds=stale_timeout_seconds,
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,
     )
+    pool = _kbpd.open_tick(conn, board, result, per_profile_cap=max_in_progress_per_profile, dry_run=dry_run)
     may_spawn, spawn_budget = _tick_spawn_budget(
         conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
     )
@@ -2182,41 +2170,37 @@ def _dispatch_once_locked(
         isinstance(max_in_progress_per_profile, int)
         and max_in_progress_per_profile > 0
     ) else None
-    per_profile_running: dict[str, int] = {}
-    if per_profile_cap is not None:
-        for prow in conn.execute(
-            "SELECT assignee, COUNT(*) AS n FROM tasks "
-            "WHERE status = 'running' AND assignee IS NOT NULL "
-            "GROUP BY assignee"
-        ):
-            per_profile_running[prow["assignee"]] = int(prow["n"])
+    per_profile_running = _kbcg.running_by_agent(conn) if per_profile_cap is not None else {}
     lane_kwargs: dict[str, Any] = dict(
         dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
         failure_limit=failure_limit, spawn_fn=spawn_fn,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running, preview_dirs=set(),
     )
-    default_assignee = _resolve_default_assignee(default_assignee)
+    default_assignee = _kbda.resolve_default_assignee(default_assignee)
     spawned = 0
     # One startable review goes first, and so does any whose directory a ready card is after: a
     # sustained ready backlog would otherwise take the whole budget, or that directory, every tick.
     ready_dirs = {_kbw.stored_dir(conn, row["id"]) for row in ready_rows} - {None} if review_rows else set()
     tried: set[str] = set()
-    for row in _spawnable_reviews(conn, review_rows, board=board, per_profile_cap=per_profile_cap,
-                                  per_profile_running=per_profile_running):
+    gates: dict[str, Any] = dict(board=board, per_profile_cap=per_profile_cap)
+    if pool_only:  # cards that have an agent wait for the regular tick, and keep what they need to start then
+        held = _kbcg.reserve(conn, review_rows, ready_rows, running=per_profile_running, **gates)
+        ready_rows, review_rows = [row for row in ready_rows if pool and not row["assignee"]], []
+        spawned = held.agents.total()
+    for row in _spawnable_reviews(conn, review_rows, per_profile_running=per_profile_running, **gates):
         if spawn_budget is not None and spawned >= spawn_budget:
             break
         if not tried or _kbw.stored_dir(conn, row["id"]) in ready_dirs:
             tried.add(row["id"])
             spawned += _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs)
+    if pool is not None:  # on a regular tick ready cards go by priority, and only later reviews need their agent kept
+        pool.reserved = held if pool_only else _kbcg.reserve(
+            conn, [row for row in review_rows if row["id"] not in tried], [], running=per_profile_running, **gates)
     for row in ready_rows:
         if spawn_budget is not None and spawned >= spawn_budget:
             break
-        row_assignee = row["assignee"]
-        if not row_assignee:
-            row_assignee = _kbda.fill_default_assignee(conn, row["id"], default_assignee, result, dry_run=dry_run)
-            if not row_assignee:
-                continue
-        if _dispatch_lane_task(conn, row, row_assignee, result, lane="ready", **lane_kwargs):
+        row_assignee, lane = _kbpd.route_ready(conn, row, pool, default_assignee, result, dry_run=dry_run)
+        if row_assignee and _dispatch_lane_task(conn, row, row_assignee, result, lane=lane, **lane_kwargs):
             spawned += 1
 
     # A review agent (sdlc-review) approves (→ done) or requests changes
@@ -2700,7 +2684,10 @@ def run_daemon(
 # module is fully populated before ``kanban_db`` imports from it.
 from hermes_cli import kanban_db as _kb
 from hermes_cli import kanban_db_connect as _kbc
+from hermes_cli import kanban_db_claim_gate as _kbcg
 from hermes_cli import kanban_db_default_assignee as _kbda
+from hermes_cli import kanban_db_pool_dispatch as _kbpd
+from hermes_cli import kanban_db_self_claim as _kbsc
 from hermes_cli import kanban_db_workspace as _kbw
 # Sibling import is last too: ``kanban_db_respawn_guard`` defers its own
 # ``_kb`` import, so this binds even while ``kanban_db`` is mid-import, and it

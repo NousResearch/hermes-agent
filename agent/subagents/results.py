@@ -190,7 +190,7 @@ def _spill_summary_to_file(task_index: int, summary: str, name: str = "") -> Opt
         cache_dir.mkdir(parents=True, exist_ok=True)
         stamp = name or f"subagent-summary-{task_index}-{_dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
         path = cache_dir / f"{stamp}.txt"
-        if name and path.is_file() and not path.is_symlink() and path.read_text(encoding="utf-8") == content:
+        if name and path.is_file() and not path.is_symlink() and path.read_text(encoding="utf-8-sig") == content:
             return str(path)
         from utils.spill_safety import write_text_exclusive
         # Exclusive symlink-refusing create; not private because cache/delegation is bind-mounted read-only into
@@ -222,7 +222,7 @@ def spilled_text(agent_path: str) -> Optional[str]:
     not on this machine (a per-session container)."""
     try:
         from hermes_constants import get_hermes_dir
-        return (get_hermes_dir("cache/delegation", "delegation_cache") / Path(agent_path).name).read_text(encoding="utf-8")
+        return (get_hermes_dir("cache/delegation", "delegation_cache") / Path(agent_path).name).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return None
 

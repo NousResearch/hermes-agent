@@ -77,7 +77,7 @@ def test_large_delivery_names_every_problem_and_keeps_every_report_on_disk():
         assert fact in text
     saved = [Path(line.rsplit("full report: ", 1)[1]) for line in text.splitlines() if "full report: " in line]
     assert len(saved) == 30
-    assert all(path.read_text(encoding="utf-8").startswith(results[i]["summary"] + "\n") for i, path in enumerate(saved))
+    assert all(path.read_text(encoding="utf-8-sig").startswith(results[i]["summary"] + "\n") for i, path in enumerate(saved))
     assert evt["results"][0]["summary"] == results[0]["summary"]  # the stored outcome keeps what it always had
 
 
@@ -207,7 +207,7 @@ def test_a_failed_check_is_named_until_the_same_check_passes(steps, listed):
     row = next(line for line in text.splitlines() if "GOAL-0." in line)
     assert ("NEEDS ATTENTION" in text) is bool(listed) and row.lstrip().startswith("-" if listed else "✓")
     assert (listed or "") in text
-    saved = Path(re.search(r"full(?: report)?: (\S+\.txt)", row)[1]).read_text(encoding="utf-8")
+    saved = Path(re.search(r"full(?: report)?: (\S+\.txt)", row)[1]).read_text(encoding="utf-8-sig")
     assert saved.startswith("All tests pass.") and (listed or "") in saved
     for run in checks["runs"]:  # all that an uncondensed delivery says about the checks
         assert f"exit {run['exit_code']}: `{run['command']}`" in saved

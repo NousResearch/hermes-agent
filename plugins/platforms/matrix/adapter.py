@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import time
+from weakref import WeakValueDictionary
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from dataclasses import dataclass, field
 
@@ -86,6 +87,7 @@ from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
 from plugins.platforms.matrix.rooms.membership import is_joined_member, room_member_count
+from plugins.platforms.matrix.rooms.receipts import schedule_read_receipt
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 from plugins.platforms.matrix import crypto_backend as _crypto_backend
@@ -723,6 +725,8 @@ class MatrixAdapter(BasePlatformAdapter):
         self._warned_encrypted_drop_rooms: set[str] = set()
         self._threads = ThreadParticipationTracker("matrix")  # require_mention bypass
         self._parked_voices = ParkedVoices()  # unmentioned voice awaiting a bare @mention
+        # room_id -> lock: its read receipts leave in arrival order; dropped with the last pending one
+        self._receipt_order: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._require_mention: bool = self._parse_require_mention(config)
         self._thread_require_mention: bool = self._parse_thread_require_mention(config)
         self._free_rooms: set[str] = _extra_csv_set(config, "free_response_rooms", "MATRIX_FREE_RESPONSE_ROOMS")
@@ -1941,17 +1945,17 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _resolve_message_context(
         self, room_id: str, sender: str, event_id: str, body: str, source_content: dict,
-        relates_to: dict, mention_claimed: bool = False,
+        relates_to: dict, claimed_by: Optional[str] = None,
         voice_gate: Optional[VoiceGate] = None) -> Optional[tuple]:
         """Shared mention/thread/DM gating. Returns (body, is_dm, chat_type, thread_id,
-        display_name, source) or None when the message should be dropped. ``mention_claimed``
-        marks a parked voice claimed by the sender's follow-up bare @mention; ``voice_gate`` is
+        display_name, source) or None when the message should be dropped. ``claimed_by``
+        is the bare @mention event that claimed this parked voice, read along with it; ``voice_gate`` is
         the in-flight mark of a parkable voice, released once the park decision is made."""
         identity = await self._resolve_room_identity(room_id)
         is_dm = await self._is_dm_room(room_id)
         chat_type = "dm" if is_dm else "group"
         thread_id = _thread_root(relates_to)
-        is_mentioned = mention_claimed or self._content_mentions_bot(body, source_content)
+        is_mentioned = bool(claimed_by) or self._content_mentions_bot(body, source_content)
         if not is_dm:
             # Whitelist first: non-listed rooms are dropped even when @mentioned (DMs exempt).
             if self._allowed_rooms and room_id not in self._allowed_rooms:
@@ -2016,7 +2020,9 @@ class MatrixAdapter(BasePlatformAdapter):
         source.shared_session, source.shared_session_assumed = members is None or members > 2, members is None
         if thread_id:
             await self._threads.mark_async(thread_id)  # covers real roots and synthetic ones alike
-        self._background_read_receipt(room_id, event_id)
+        self._background_read_receipt(source, event_id)
+        if claimed_by:  # the newest event last: the read marker must end on the mention
+            self._background_read_receipt(source, claimed_by)
         return body, is_dm, chat_type, thread_id, display_name, source
 
     async def _extract_reply_context(
@@ -2080,8 +2086,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 voice_id, voice_content, voice_relates = parked
                 await self._handle_media_message(
                     room_id, sender, voice_id, event_ts, voice_content, voice_relates, "m.audio",
-                    mention_claimed=True)
-                self._background_read_receipt(room_id, event_id)  # the claim receipted the voice
+                    claimed_by=event_id)
                 return
         msg_event = await self._build_inbound_event(
             room_id, sender, event_id, _normalize_matrix_bang_command(body), source_content, relates_to)
@@ -2094,7 +2099,7 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _handle_media_message(
         self, room_id: str, sender: str, event_id: str, event_ts: float, source_content: dict,
-        relates_to: dict, msgtype: str, mention_claimed: bool = False) -> None:
+        relates_to: dict, msgtype: str, claimed_by: Optional[str] = None) -> None:
         body = source_content.get("body", "") or ""
         url = source_content.get("url", "")
         if url and not str(url).startswith("mxc://"):
@@ -2125,10 +2130,10 @@ class MatrixAdapter(BasePlatformAdapter):
         # non-allowlisted room must not pull media onto the host only to drop it.
         # First await: mark a voice that may park in-flight so a concurrent bare mention waits for it.
         gate = self._parked_voices.begin(room_id, sender) if self._voice_may_park(
-            room_id, body, source_content, relates_to, mention_claimed) else None
+            room_id, body, source_content, relates_to, bool(claimed_by)) else None
         try:
             ctx = await self._resolve_message_context(
-                room_id, sender, event_id, body, source_content, relates_to, mention_claimed=mention_claimed,
+                room_id, sender, event_id, body, source_content, relates_to, claimed_by=claimed_by,
                 voice_gate=gate)
         finally:
             if gate is not None:
@@ -2557,14 +2562,8 @@ class MatrixAdapter(BasePlatformAdapter):
             except Exception as exc:
                 logger.debug("Matrix: failed to redact model picker reaction %s: %s", emoji, exc)
 
-    def _background_read_receipt(self, room_id: str, event_id: str) -> None:
-
-        async def _send() -> None:
-            try:
-                await self.send_read_receipt(room_id, event_id)
-            except Exception as exc:  # pragma: no cover — defensive
-                logger.debug("Matrix: background read receipt failed: %s", exc)
-        asyncio.ensure_future(_send())
+    def _background_read_receipt(self, source: Any, event_id: str) -> None:
+        schedule_read_receipt(self, source, event_id)
 
     async def send_read_receipt(self, room_id: str, event_id: str) -> bool:
         if not self._client:

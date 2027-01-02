@@ -905,6 +905,8 @@ def _lock_in_submit_turn(
         session["_turn_claim"] = TurnClaim(session, take_attachments=take_attachments)  # ty: ignore[unresolved-reference]  # server globals
         session["_turn_cancel_requested"] = False
         session["last_active"] = time.time()
+        # A turn is starting: any queue-sparing grace an earlier detached wait spent is settled, not carried.
+        _reset_ws_orphan_queued_budget(session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         if hosted_task is not None:
             session["_hosted_room_task"] = dict(hosted_task)
         _start_inflight_turn(session, text, display_kind=display_kind)

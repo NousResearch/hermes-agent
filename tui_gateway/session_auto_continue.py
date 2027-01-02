@@ -614,8 +614,13 @@ def _drain_queued_prompt(rid, sid: str, session: dict, *, unready_error: str | N
         if not admitted or session.get("_closing") or not session.get("queued_prompt") or session.get("running"):
             return False
         queue_generation = int(session.get("_queued_prompt_generation", 0))
-        batch = _ac_claim_batch(session)
+        # running before the head is cleared: the WS orphan reaper reads both without history_lock, and
+        # must never see an idle session with an empty queue between the two writes.
         session["running"] = True
+        batch = _ac_claim_batch(session)
+        # Claiming the queue ends the detached wait that was sparing it: polls spent there must not shorten the
+        # wait a later detachment gets for whatever is queued by then.
+        _reset_ws_orphan_queued_budget(session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         # The exception release below frees only this claim.
         session["_turn_claim"] = claim = TurnClaim(session)  # ty: ignore[unresolved-reference]  # server globals
         claim.unready_error = unready_error

@@ -86,16 +86,17 @@ def test_stamp_version_info_reads_nix_stamp(tmp_path, monkeypatch):
     assert info == VersionInfo("0.19.0", "0.19.0+3", 3, "a" * 40, "feature/version", "nix", distribution="nix")
 
 
-def test_stamp_version_info_preserves_ci_provenance_and_docker_distribution(tmp_path, monkeypatch):
-    stamp = {"commit": "d" * 40, "source": "ci", "distribution": "docker", "updateMechanism": "external"}
+@pytest.mark.parametrize(("source", "distribution"), [("ci", "docker"), ("freebsd-ports", None)])
+def test_stamp_version_info_keeps_provenance_separate_from_distribution(tmp_path, monkeypatch, source, distribution):
+    stamp = {"commit": "d" * 40, "source": source, "distribution": distribution, "updateMechanism": "external"}
     stamp_file = tmp_path / "install-stamp.json"
     stamp_file.write_text(json.dumps(stamp))
     monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: stamp_file)
 
     info = get_version_info()
 
-    assert info.source == "ci"
-    assert info.distribution == "docker"
+    assert info.source == source
+    assert info.distribution == distribution
 
 
 def test_stamp_version_info_preserves_missing_branch(tmp_path, monkeypatch):

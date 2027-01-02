@@ -30,6 +30,7 @@ STEWARD_DESKTOP = "desktop-app"
 STEWARD_DOCKER = "docker"
 STEWARD_NIX = "nix"
 STEWARD_APT_TERMUX = "apt-termux"
+STEWARD_FREEBSD_PORTS = "freebsd-ports"
 
 # What `hermes update` says in a sealed tree, per steward — the refusal
 # table shared by the update admission gate. The fallback covers stewards
@@ -54,6 +55,11 @@ STEWARD_UPDATE_MESSAGES = {
         "\n"
         "The package manager owns the code tree. Update with:\n"
         "  pkg upgrade hermes-agent"
+    ),
+    STEWARD_FREEBSD_PORTS: (
+        "✗ This Hermes installation is managed by FreeBSD ports.\n"
+        "\n"
+        "Upgrade the package with pkg or rebuild it from the ports tree."
     ),
 }
 
@@ -219,7 +225,15 @@ def sealed_steward(project_root: Path) -> Optional[str]:
     root = Path(project_root)
     if (root / ".git").exists():
         return None
-    distribution = read_install_stamp(root).get("distribution")
+    stamp = read_install_stamp(root)
+    distribution = stamp.get("distribution")
+    # The FreeBSD port sets --source, but the stamp writer has no FreeBSD distribution.
+    if (
+        distribution is None
+        and stamp.get("updateMechanism") == "external"
+        and stamp.get("source") == STEWARD_FREEBSD_PORTS
+    ):
+        return STEWARD_FREEBSD_PORTS
     return distribution if isinstance(distribution, str) and distribution else "unknown"
 
 

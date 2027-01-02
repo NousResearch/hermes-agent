@@ -46,6 +46,21 @@ class TestStampDrivenDetection:
         assert sealed_steward(root) == distribution
         assert classify_install(root) == (distribution, False)
 
+    @pytest.mark.parametrize(
+        ("source", "mechanism", "distribution", "expected"),
+        [
+            ("freebsd-ports", "external", None, "freebsd-ports"),
+            ("freebsd-ports", "self", None, "unknown"),
+            ("freebsd-ports", "external", "docker", "docker"),
+            ("ci", "external", None, "unknown"),
+        ],
+    )
+    def test_ports_source_only_identifies_an_external_tree_without_a_distribution(
+        self, tmp_path, source, mechanism, distribution, expected
+    ):
+        _stamp(tmp_path, source=source, mechanism=mechanism, distribution=distribution)
+        assert sealed_steward(tmp_path) == expected
+
     def test_git_checkout_is_not_steward_owned(self, tmp_path):
         root = tmp_path / "checkout"
         root.mkdir()
@@ -143,6 +158,36 @@ class TestUpdateAdmission:
         assert refusal is not None
         assert refusal.code == "docker"
         assert "docker pull" in refusal.update_command
+
+    def test_freebsd_ports_stamp_names_the_package_manager(self, tmp_path):
+        from hermes_cli.config import detect_install_method, recommended_update_command_for_method
+        from hermes_cli.update_contract import evaluate_update_admission
+
+        root = tmp_path / "install"
+        _stamp(root, source="freebsd-ports", distribution=None)
+        method = detect_install_method(root)
+        assert method == "freebsd-ports"
+        assert "FreeBSD" in recommended_update_command_for_method(method)
+        refusal = evaluate_update_admission(root)
+        assert refusal is not None
+        assert refusal.code == method
+        assert "FreeBSD" in refusal.message and "pkg" in refusal.message
+        assert refusal.update_command == recommended_update_command_for_method(method)
+
+    @pytest.mark.asyncio
+    async def test_freebsd_ports_dashboard_check_gives_package_guidance(self, tmp_path, monkeypatch):
+        pytest.importorskip("fastapi")
+        from hermes_cli.web_routers import actions
+
+        root = tmp_path / "install"
+        _stamp(root, source="freebsd-ports", distribution=None)
+        monkeypatch.setattr(actions, "_server_path", lambda _name: root)
+        monkeypatch.setattr(actions, "_dashboard_local_update_managed_externally", lambda: False)
+        monkeypatch.setattr("hermes_cli.config.get_project_root", lambda: root)
+
+        check = await actions.check_hermes_update()
+        assert check["can_apply"] is False
+        assert "FreeBSD" in check["message"] and "pkg" in check["message"]
 
     def test_git_checkout_is_admitted(self, tmp_path, monkeypatch):
         from hermes_cli.update_contract import evaluate_update_admission

@@ -124,13 +124,27 @@ async def test_sub_threshold_split_command_merges_with_continuation():
     assert not adapter._pending_text_batches
 
 
+QUEUE, SKILL, TAIL = "/queue " + "x" * 1540, "/skill " + "x" * 4089, "y" * 1013
+
+
 @pytest.mark.asyncio
-async def test_paste_sized_command_is_not_folded_into_text_already_waiting():
-    # Folded behind earlier text it would lose its leading slash and never run as a command.
+@pytest.mark.parametrize("sent, runs", [
+    # Two commands in a row run as two, in order, and a second piece belongs to the one it follows.
+    ([QUEUE, SKILL], [QUEUE, SKILL]),
+    ([QUEUE, SKILL[:1650], TAIL], [QUEUE, SKILL[:1650] + "\n" + TAIL]),
+    ([QUEUE, "/stop"], [QUEUE, "/stop"]),
+    # Behind earlier text a command would lose its leading slash and never run.
+    (["z" * 1500, SKILL[:2000]], ["z" * 1500, SKILL[:2000]]),
+    (["z" * 1500, SKILL], ["z" * 1500, SKILL]),
+    # A second piece that opens with a path is no command (Telegram sends it as text): it stays.
+    ([QUEUE, "/home/me/notes.md " + TAIL], [QUEUE + "\n/home/me/notes.md " + TAIL]),
+])
+async def test_a_new_command_never_joins_what_is_waiting(sent, runs):
     adapter = _make_adapter()
-    await adapter._handle_text_message(_make_update("z" * 1500), SimpleNamespace())
-    await adapter._handle_command(_make_update("/skill " + "x" * 2000), SimpleNamespace())
+    for text in sent:
+        command = text.startswith("/") and not text.startswith("/home/")  # Telegram's own bot_command rule
+        handler = adapter._handle_command if command else adapter._handle_text_message
+        await handler(_make_update(text), SimpleNamespace())
     await asyncio.gather(*adapter._pending_text_batch_tasks.values())
 
-    texts = sorted(call.args[0].text[:6] for call in adapter.handle_message.await_args_list)
-    assert texts == ["/skill", "zzzzzz"]
+    assert [call.args[0].text for call in adapter.handle_message.await_args_list] == runs

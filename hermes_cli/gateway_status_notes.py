@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from typing import TYPE_CHECKING
 
@@ -64,12 +65,23 @@ def print_standalone_by_config() -> None:
         print(f"standalone by config (temporary compatibility shim): {', '.join(names)}")
 
 
+# The launcher runs as ``python -c <~150-line script>`` (``_launchers._launcher_script``) and
+# ``systemctl status`` prints that argv in the CGroup tree: systemd 249+ quotes it on one line with
+# literal ``\n``, older systemd prints it raw across many lines. Fold either form.
+_LAUNCHER_ARGV = re.compile(
+    r'-c (?:"import os, re, sys\\n[^\n]*?\\nsys\.exit\(\w+\(\)\)\\n"'
+    r"|import os, re, sys\n.*?\nsys\.exit\(\w+\(\)\)\n)",
+    re.DOTALL,
+)
+
+
 def print_scrubbed_output(result) -> None:
     """Print a captured status command's stdout/stderr through the support-text redactor.
     ``systemctl status`` renders the unit's CGroup tree with every child's full argv, so an MCP
     server launched with ``--api-key <value>`` would otherwise leak into shared status output."""
     from hermes_cli.debug_redaction import redact_debug_support_text
     if result.stdout:
-        print(redact_debug_support_text(result.stdout), end="")
+        stdout = _LAUNCHER_ARGV.sub("-c <hermes launcher>", result.stdout)
+        print(redact_debug_support_text(stdout), end="")
     if result.stderr:
         print(redact_debug_support_text(result.stderr), end="", file=sys.stderr)

@@ -104,7 +104,8 @@ def _validated_runtime_venv(env: dict) -> Path | None:
 def _get_hermes_site_packages(env: dict) -> list[Path]:
     """Exact site-packages dirs owned by the Hermes runtime (cached):
     ``site.getsitepackages()`` with a ``sys.prefix`` fallback, plus a validated
-    Windows base-interpreter launch's ``VIRTUAL_ENV/Lib/site-packages``."""
+    Windows base-interpreter launch's ``VIRTUAL_ENV/Lib/site-packages``, plus the
+    generation this process activated (``pm.environments.activated_site_packages``)."""
     local = _state()
     if local._hermes_site_packages is None:
         result: list[Path] = []
@@ -127,6 +128,12 @@ def _get_hermes_site_packages(env: dict) -> list[Path]:
         runtime_site_packages = site_packages(runtime_venv)
         if not any(_same_path(runtime_site_packages, existing) for existing in result):
             result.append(runtime_site_packages)
+    # The generation this process itself activated: after a dependency update ``selected_venv`` names
+    # a newer one, so the exported (older) site-packages would otherwise reach children (#141767).
+    from pm.environments import activated_site_packages
+    activated = activated_site_packages()
+    if activated is not None and not any(_same_path(activated, existing) for existing in result):
+        result.append(activated)
     return result
 
 

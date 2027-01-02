@@ -465,6 +465,13 @@ lower limit applies. Foreground commands have no limit of their own.
 The limit is per worker, so several at once can still fill the machine. For that case every
 command and worker started in its own scope is marked as the first thing the kernel should
 kill (`oom_score_adj` 1000, set with `choom` from util-linux), so the gateway keeps running.
+Where no systemd runs the machine, as in a Docker or Podman container, the commands the agent runs
+without a scope get the same mark. They do not get it on a systemd machine, where by default a service
+or a user scope stops as a whole when the kernel kills one of its processes, or in a cgroup with
+`memory.oom.group`, which Kubernetes sets on its containers. A container that has no cgroup of its own
+(for example Podman with `--cgroups=disabled`) stays in the unit that started it. Hermes cannot see that
+unit and still marks the commands there, so set `OOMPolicy=continue` on it.
+A command that itself runs a Hermes server command, such as `hermes gateway run`, does not get it.
 If `choom` is missing or refused, commands run normally and the gateway logs one warning.
 Programs a command leaves running, such as `tmux`, a dev server or a browser, keep that mark. To
 clear it for one of them, run `choom -n 200 -p <pid>`.

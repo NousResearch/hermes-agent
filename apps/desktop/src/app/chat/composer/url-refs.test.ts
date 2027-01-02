@@ -145,6 +145,15 @@ describe('linkifyUrls', () => {
     )
   })
 
+  it('ends a chipped link at CJK and typographic punctuation, keeping CJK path text', () => {
+    expect(linkifyUrls('看这里：https://example.com/foo，还有')).toBe('看这里：@url:`https://example.com/foo`，还有')
+    expect(linkifyUrls('https://a.com、https://b.com！')).toBe('@url:`https://a.com`、@url:`https://b.com`！')
+    expect(linkifyUrls('“https://example.com/a”…')).toBe('“@url:`https://example.com/a`”…')
+    expect(linkifyUrls('https://example.com/a—然后')).toBe('@url:`https://example.com/a`—然后')
+    expect(linkifyUrls('https://example.com/a—b')).toBe('@url:`https://example.com/a—b`')
+    expect(linkifyUrls('见https://zh.wikipedia.org/wiki/人工智能。')).toBe('见@url:`https://zh.wikipedia.org/wiki/人工智能`。')
+  })
+
   // 150k spans: quadratic pairing took over ten seconds here, then the ranges overflowed the call stack.
   it('rewrites a link after a very long run of code spans', () => {
     const spans = '`a` '.repeat(150_000)

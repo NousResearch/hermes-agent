@@ -13,6 +13,7 @@ import {
 } from '@/lib/media'
 import type { ToolCallLike } from '@/lib/tool-media-renderers'
 import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
+import { URL_EM_DASH_STOP, URL_PROSE_BOUNDARY } from '@/lib/url-boundary'
 import { notifyError } from '@/store/notifications'
 import type { SessionInfo, SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
@@ -57,7 +58,7 @@ const MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS = 32_000_000
 const MARKDOWN_DESTINATION = String.raw`\(\s*(?:<([^<>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)`
 const MARKDOWN_IMAGE_RE = new RegExp(String.raw`!\[([^\]]*)\]` + MARKDOWN_DESTINATION, 'g')
 const MARKDOWN_LINK_RE = new RegExp(String.raw`\[([^\]]+)\]` + MARKDOWN_DESTINATION, 'g')
-const URL_RE = /https?:\/\/[^\s<>"')`]+/g
+const URL_RE = new RegExp(`https?:\\/\\/(?:${URL_EM_DASH_STOP}[^\\s<>"')\`${URL_PROSE_BOUNDARY}])+`, 'g')
 const PATH_RE = /(^|[\s("'`])((?:\/|~[\\/]|\.\.?[\\/]|\\\\)[^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
 const WINDOWS_PATH_RE = /(^|[\s("'`])([A-Za-z]:[\\/][^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|bmp)(?:\?.*)?$/i

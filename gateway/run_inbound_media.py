@@ -192,6 +192,68 @@ def unprepared_user_text(event: Any) -> str:
     return "\n".join(part for part in (text, *refs) if part)
 
 
+_HERMES_CACHE_MARKERS = frozenset({"native-inputs", *(f"{k}_cache" for k in _OBSERVED_DIRS)})
+_HERMES_CACHE_SUBDIRS = frozenset(_OBSERVED_DIRS.values())
+_ABS_OR_HOME_RE = re.compile(r"^(?:/|\\\\|~[/\\]|[A-Za-z]:[/\\])")
+_ATTACHMENT_REF_RE = re.compile(r"^(?:\[[^\[\]\n]+\] )?@(?:image|file):(.+)$")
+_GATEWAY_NOTE_RE = re.compile(
+    r"^(?:\[[^\[\]\n]+\] )?\[(?:"
+    r"(?P<voice>voice message could not be transcribed|The user sent a voice message: )"
+    r"|User sent (?:an image|audio|a video|a file): "
+    r"|The user sent (?:an audio file|a video) attachment: "
+    r"|The user sent a (?:text )?document: "
+    r"|The user attached (?:an image with this message\. |(?:an audio file|a video) at: )"
+    r"|User attached file: "
+    r"|(?:Replied-to )?(?:image|video|audio|document) (?>'[^\n]*?' (?:saved at: |unavailable in this sandbox))"
+    r"|(?:Image|Audio|Video) attached at: "
+    r"|Video frames from (?>[^\n]+? \| )"
+    r"|The user sent an image(?> but [^\n]*?vision_analyze|\. File unavailable)"
+    r"|If you need a closer look, use vision_analyze "
+    r")[^\n]*\][^\n]*$"
+)
+
+
+def _is_hermes_cache_ref(line: str) -> bool:
+    """True when *line* is a standalone ``@image:``/``@file:`` ref into Hermes' attachment cache."""
+    match = _ATTACHMENT_REF_RE.match(line)
+    if not match:
+        return False
+    raw = match.group(1)
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in '`"\'' and raw[0] not in raw[1:-1]:
+        path = raw[1:-1]
+    elif any(ch.isspace() for ch in raw) and not all(q in raw for q in '`"\''):
+        return False
+    else:
+        path = raw
+    if not _ABS_OR_HOME_RE.match(path):
+        return False
+    parents = [p.lower() for p in path.replace("\\", "/").split("/") if p][:-1]
+    return bool(
+        _HERMES_CACHE_MARKERS.intersection(parents)
+        or any(parents[i] == "cache" and parents[i + 1] in _HERMES_CACHE_SUBDIRS for i in range(len(parents) - 1))
+    )
+
+
+def undo_preview_text(text: str) -> str:
+    """Strip gateway attachment notes and Hermes cache refs for the ``/undo`` preview."""
+    if not text:
+        return text
+    removed: set[str] = set()
+    kept: list[str] = []
+    for line in text.split("\n"):
+        candidate = line.rstrip("\r")
+        if match := _GATEWAY_NOTE_RE.match(candidate):
+            removed.add("voice" if match.group("voice") else "attachment")
+        elif _is_hermes_cache_ref(candidate):
+            removed.add("attachment")
+        else:
+            kept.append(line)
+    if not removed:
+        return text
+    body = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    return body or ("[voice message]" if removed == {"voice"} else "[attachment]")
+
+
 async def clarify_reply(runner: Any, event: MessageEvent, source: Any, pending: Any) -> tuple[str, str, bool]:
     """``(typed, answer, has_file)`` for a reply to the question *pending*. *typed*, the sender's own words,
     decides whether it is a pick or a command and is what the answered card shows. *answer* is for the

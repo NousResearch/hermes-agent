@@ -17,6 +17,7 @@ import pytest
 import approval.context as ac
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tools import process_manage_tool as pm
+from terminal_backends import process_owner
 from terminal_backends import process_registry as pr
 from terminal_backends import process_registry_results as results
 from terminal_backends.process_registry import ProcessRegistry, ProcessSession
@@ -236,14 +237,15 @@ _WAITS = f"{shlex.quote(sys.executable)} -c 'import threading; threading.Event()
 
 @pytest.fixture()
 def two_profiles(tmp_path):
-    """``bound(name)`` runs a block as that profile of one gateway process."""
+    """``bound(name)`` runs a block as that profile of one gateway process. Under ``.hermes``, as only the
+    ``profiles`` of a Hermes root hold named homes, which no late writer may recreate."""
     from contextlib import contextmanager
 
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
     @contextmanager
     def bound(name):
-        home = tmp_path / "profiles" / name
+        home = tmp_path / ".hermes" / "profiles" / name
         home.mkdir(parents=True, exist_ok=True)
         token = set_hermes_home_override(str(home))
         try:
@@ -343,6 +345,8 @@ def test_a_renamed_profile_keeps_its_jobs(reg, monkeypatch, two_profiles, old_na
                 assert _status(monkeypatch, running, done) == ["not_found", "not_found"]
             token = set_hermes_home_override(str(old))
             try:
+                reg._write_checkpoint()  # as a job's reader does when the job ends after the rename
+                assert not old.exists()
                 assert _status(monkeypatch, running, done) == ["running", "exited"]
             finally:
                 reset_hermes_home_override(token)
@@ -358,8 +362,6 @@ def test_a_renamed_profile_keeps_its_jobs(reg, monkeypatch, two_profiles, old_na
 def _directory_ids(monkeypatch, answer):
     """Profile homes report ``answer(path) -> (device, inode)``."""
     from types import SimpleNamespace
-
-    from terminal_backends import process_owner
 
     def stat(path):
         device, inode = answer(path)
@@ -537,6 +539,20 @@ def test_result_of_a_renamed_profile_is_saved_under_its_new_name_only(reg, monke
             assert _reread(monkeypatch, sess.id) == ("not_found", [])
     with two_profiles("renamed"):
         assert _reread(monkeypatch, sess.id) == ("exited", [sess.id])
+
+
+def test_result_saved_during_a_rename_does_not_recreate_the_old_home(reg, monkeypatch, two_profiles):
+    with two_profiles("alice") as alice:
+        sess = _finished(reg, owner_task_id="main", session_key="main")
+        sess.owner_home = process_owner.profile_record()
+    make_dir = results.make_user_dir
+
+    def renamed_just_before(path, **kwargs):
+        alice.rename(alice.with_name("renamed"))
+        make_dir(path, **kwargs)
+    monkeypatch.setattr(results, "make_user_dir", renamed_just_before)
+    results.save_completed_result(sess)
+    assert not alice.exists()
 
 
 def test_saving_a_result_from_another_profile_prunes_where_it_wrote(reg, monkeypatch, two_profiles):

@@ -693,7 +693,7 @@ def run_data_uninstall(args):
     from hermes_cli.data_cleanup_holders import quiescent_home
 
     try:
-        with quiescent_home(plan.home):
+        with quiescent_home(plan.home, make_home=plan.missing_root):
             removed, failed = remove_data(plan)
     except (OSError, ValueError, RuntimeError) as exc:
         log_warn(f"No data removed: {exc}")

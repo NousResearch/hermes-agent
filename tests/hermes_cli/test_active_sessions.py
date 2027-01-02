@@ -775,3 +775,40 @@ def test_snapshot_prunes_after_lock_release_and_keeps_concurrent_lease(tmp_path,
     assert [e["lease_id"] for e in live] == ["live-1"]
     persisted = active_sessions._read_entries(state_path, strict=True)
     assert sorted(e["lease_id"] for e in persisted) == ["live-1", "new-1"]
+
+
+@pytest.mark.parametrize("subdir", [".", "runtime"])
+def test_file_lock_makes_its_folder_but_never_a_missing_named_profile(tmp_path, subdir):
+    """A lock taken by work still bound to a renamed or deleted home must not bring the home back."""
+    root = tmp_path / ".hermes"
+    with active_sessions._FileLock(root / subdir / "x.lock"):
+        assert (root / subdir / "x.lock").exists()
+    gone = root / "profiles" / "gone"
+    with pytest.raises(FileNotFoundError), active_sessions._FileLock(gone / subdir / "x.lock"):
+        pass
+    assert not gone.exists()
+    gone.mkdir(parents=True)
+    with active_sessions._FileLock(gone / subdir / "x.lock"):
+        assert (gone / subdir / "x.lock").exists()
+
+
+def test_file_lock_for_an_existing_dir_neither_makes_nor_repairs_it(tmp_path, monkeypatch):
+    """The opt-in of an explicit cleanup. Without it a retired home refuses its lock."""
+    import hermes_dir_acl
+    from hermes_constants import mark_named_profile_deleted
+
+    runtime = tmp_path / ".hermes" / "profiles" / "retired" / "runtime"
+    runtime.mkdir(parents=True)
+    mark_named_profile_deleted(runtime.parent, incomplete=True)
+    touched = []
+    for name in ("make_user_dir", "repair_user_dir"):
+        monkeypatch.setattr(hermes_dir_acl, name, lambda path, **_: touched.append(path))
+    with pytest.raises(FileNotFoundError), active_sessions._FileLock(runtime / "x.lock"):
+        pass
+    with active_sessions._FileLock(runtime / "x.lock", existing_dir=True):
+        with pytest.raises(RuntimeError), active_sessions._FileLock(runtime / "x.lock", existing_dir=True, timeout=0):
+            pass
+    missing = runtime / "missing"
+    with pytest.raises(FileNotFoundError), active_sessions._FileLock(missing / "x.lock", existing_dir=True):
+        pass
+    assert not missing.exists() and touched == []

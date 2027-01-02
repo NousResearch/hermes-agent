@@ -184,3 +184,18 @@ def test_restore_keeps_its_target_alive_while_taking_the_safety_snapshot(history
     result = manager.restore(str(project), target)
     assert result["success"], result
     assert (project / "old.bin").stat().st_size == 1_300_000
+
+
+def test_store_lock_makes_a_fresh_home_unless_it_must_exist(tmp_path):
+    from agent.checkpoints.pruning import PruneError, store_lock
+
+    base = tmp_path / "home" / "checkpoints"
+    with pytest.raises(FileNotFoundError), store_lock(base, existing_dir=True):
+        pass
+    assert not base.parent.exists()
+    with store_lock(base):
+        for existing_dir in (False, True):
+            with pytest.raises(PruneError, match="busy"), store_lock(base, existing_dir=existing_dir):
+                pass
+    with store_lock(base, existing_dir=True):
+        assert not base.exists()

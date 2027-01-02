@@ -137,8 +137,10 @@ def _refuse_multiplexer(home: Path) -> None:
 
 
 @contextmanager
-def quiescent_home(home: Path):
-    """Hold existing writer locks through deletion; do not remove their inodes."""
+def quiescent_home(home: Path, *, make_home: bool = False):
+    """Hold existing writer locks through deletion; do not remove their inodes. A named home an interrupted
+    delete left is locked like any other. A home that is gone, or goes meanwhile, is not made again.
+    ``make_home``: only for a plan's ``missing_root``, to hold the locks while desktop data left without it goes."""
     from gateway.status import _release_file_lock, _try_acquire_file_lock
     from hermes_cli.active_sessions import _FileLock, _prune_dead, _read_entries
     from hermes_cli.runtime_state import _lock
@@ -149,18 +151,20 @@ def quiescent_home(home: Path):
     _refuse_multiplexer(home)
     _drain_manual_gateway(home)
     with ExitStack() as stack:
-        stack.enter_context(store_lock(home / "checkpoints"))
+        stack.enter_context(store_lock(home / "checkpoints", existing_dir=not make_home))
         gateway_lock = stack.enter_context((home / "gateway.lock").open("a+", encoding="utf-8"))
         if not _try_acquire_file_lock(gateway_lock):
             raise RuntimeError(f"gateway is still active for {home}")
         stack.callback(_release_file_lock, gateway_lock)
-        stack.enter_context(_FileLock(home / "runtime" / "active_sessions.lock"))
+        registry_lock = home / "runtime" / "active_sessions.lock"
+        registry_lock.parent.mkdir(exist_ok=True)  # no parents, here and below: the home may be gone
+        stack.enter_context(_FileLock(registry_lock, existing_dir=True))
         sessions = _prune_dead(_read_entries(home / "runtime" / "active_sessions.json", strict=True), strict=True)
         if sessions:
             pids = sorted({entry["pid"] for entry in sessions})
             raise RuntimeError(f"live chat sessions still own {home} (PIDs {pids}); close them before retrying")
+        (home / "cron").mkdir(exist_ok=True)
         for path in (home / ".backup.lock", home / "cron" / ".tick.lock"):
-            path.parent.mkdir(parents=True, exist_ok=True)
             handle = stack.enter_context(path.open("a+b"))
             if not _lock(handle.fileno(), wait=False):
                 raise RuntimeError(f"an active writer still owns {path}")

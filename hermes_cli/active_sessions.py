@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from hermes_constants import get_default_hermes_root, get_hermes_home, named_profile_is_live
+from hermes_constants import get_default_hermes_root, get_hermes_home, mkdir_under_hermes_home, named_profile_is_live
 from utils import atomic_json_write, default_new_file_mode
 
 logger = logging.getLogger(__name__)
@@ -243,13 +243,18 @@ def _flock(fh, *, lock: bool, timeout: Optional[float] = None) -> None:
 
 
 class _FileLock:
-    def __init__(self, path: Path, *, timeout: Optional[float] = None):
+    """``existing_dir``: only for the explicit cleanup of a home, which may be retired (an interrupted
+    delete). It locks in the folder it finds and never makes one or changes its access."""
+
+    def __init__(self, path: Path, *, timeout: Optional[float] = None, existing_dir: bool = False):
         self.path = path
+        self.existing_dir = existing_dir
         self.timeout = timeout
         self._fh = None
 
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.existing_dir:
+            mkdir_under_hermes_home(self.path.parent)  # a dead profile home raises instead of coming back
         self._fh = open(self.path, "a+b")
         try:
             _flock(self._fh, lock=True, timeout=self.timeout)

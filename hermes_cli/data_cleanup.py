@@ -14,6 +14,7 @@ class DataRemovalPlan:
     home: Path
     remove: tuple[Path, ...]
     keep: tuple[Path, ...]
+    missing_root: bool = False  # ``home`` is a root, not a named profile, and was absent when planned
 
 
 # State Hermes writes on purpose. Launching any ``hermes`` command seeds SOUL.md and the
@@ -190,7 +191,8 @@ def plan_data_removal(home: Path, project: Path, userdata: Path | None = None) -
         else:
             remove.append(path)
 
-    if home.is_dir():
+    present = home.is_dir()
+    if present:
         for child in sorted(home.iterdir()):
             visit(child)
     if home != machine:
@@ -199,7 +201,7 @@ def plan_data_removal(home: Path, project: Path, userdata: Path | None = None) -
         if userdata.resolve() == Path.home().resolve() or home.is_relative_to(userdata.resolve()):
             raise ValueError(f"desktop data directory must not contain the Hermes or user home: {userdata}")
         visit(userdata.parent.resolve() / userdata.name)
-    return DataRemovalPlan(home, tuple(remove), tuple(sorted(keep)))
+    return DataRemovalPlan(home, tuple(remove), tuple(sorted(keep)), missing_root=home == machine and not present)
 
 
 def remove_data(plan: DataRemovalPlan) -> tuple[list[Path], list[tuple[Path, str]]]:

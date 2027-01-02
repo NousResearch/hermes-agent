@@ -15,7 +15,7 @@ from hermes_dir_acl import make_user_dir
 from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, Hide, seal
 from gateway.session_detached import detached_key
-from hermes_constants import assert_named_profile_home_live
+from hermes_constants import mkdir_under_hermes_home
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from persistence import STORE_FAILURES
 from gateway.session_context import get_session_env
@@ -175,8 +175,8 @@ def save_completed_result(session) -> None:
             logger.warning("Completed process result %s not retained: its profile is gone", session.id)
             return
         try:
-            assert_named_profile_home_live(directory)
-            make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
+            mkdir_under_hermes_home(directory.parent)  # a home renamed since the lookup is not made again
+            make_user_dir(directory, mode=0o700, exist_ok=True)
             atomic_json_write(directory / f"{session.id}.json", record, mode=0o600)
             _result_paths(directory)
         except OSError:

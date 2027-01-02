@@ -6,6 +6,7 @@ scope (``groups.peer.revoke``). The room's home binds the grant to the room's pi
 service like any other member (``CanonicalHostedRoomService`` inherits the peer transport).
 """
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 from persistence.core.errors import AuthorityRefusal
@@ -104,6 +105,7 @@ def register(service, params):
         GatewayRoomCatalog, HostedRoomPeerError, PROTOCOL_VERSION,
         room_grant_matches_scope, saved_machine_url, validate_room_link_url)
     from gateway.hosted_rooms import room_state
+    from gateway.hosted_room_links import load_room_links, save_room_link
     from persistence.gateway.hosted_rooms import RoomNotFoundError
     from tui_gateway.hosted_room_peer_http import PeerRunsHTTPClient
     room_id, member_id, profile, grant = (params.get(k) for k in ('room_id', 'member_id', 'target_profile', 'grant'))
@@ -135,6 +137,24 @@ def register(service, params):
         ended, disbanding = None, exc
     member = next((m for m in room['members'] if m['member_id'] == member_id), {})
     target = member.get('target') or {}
+    # A member whose capabilities changed keeps its seat: same machine, same profile, same
+    # endpoint, only the digest moved. Repin that seat here rather than refusing, or the new
+    # digest can never be adopted: repin_member below only runs after this gate passes, so a
+    # stale pin would otherwise keep the seat refusing forever.
+    stale_digest_only = (
+        target.get('kind') == 'peer' and target.get('installation_id') == catalog.installation_id
+        and target.get('profile') == profile == catalog.execution_policy.target_profile
+        and target.get('capability_digest') != catalog.catalog_digest
+        and (connection_id or target_url == catalog.endpoint_url))
+    if stale_digest_only:
+        stored = next((link for link in load_room_links(service.store, placement=service.placement)
+                       if link.room_id == room_id and link.member_id == member_id), None)
+        if stored is not None:
+            save_room_link(service.store, replace(stored, catalog=catalog),
+                           placement=service.placement, repin_member=True)
+        room = service._room(room_id)
+        member = next((m for m in room['members'] if m['member_id'] == member_id), {})
+        target = member.get('target') or {}
     if (target.get('kind') != 'peer' or target.get('installation_id') != catalog.installation_id
             or target.get('capability_digest') != catalog.catalog_digest
             or target.get('profile') != profile or profile != catalog.execution_policy.target_profile
@@ -166,7 +186,7 @@ def register(service, params):
         'room_id': room_id, 'home_install_id': gateway_id, 'authority_gateway_id': gateway_id,
         'authority_epoch': epoch, 'member_id': member_id, 'target_profile': profile})
     publish_route(service, (gateway_id, epoch), room_id=room_id, member_id=member_id, profile=profile, grant=grant,
-                  client=client, catalog=catalog)
+                  client=client, catalog=catalog, repin_member=True)
     return {'registered': True, 'mode': 'relay' if connection_id else 'direct', 'transport_security': security,
             'target_install_id': catalog.installation_id, 'target_profile': profile}
 

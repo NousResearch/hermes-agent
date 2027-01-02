@@ -425,7 +425,7 @@ def _(rid, params: dict, service) -> dict:
             try:
                 service.register_peer_route(
                     room_id=room_id, member_id=member_id, route=route, client=client, target_url=target_url,
-                    catalog=catalog)
+                    catalog=catalog, repin_member=True)
             except OwedRevokesFullError as exc:  # the replaced grant's revoke found no room
                 refused = exc
         else:  # ended or moved after the probe, which showed the member this grant

@@ -102,6 +102,37 @@ def _scoped_grant(room):
     return f"{payload}.c2ln"
 
 
+def test_direct_peer_register_re_pins_changed_capability_digest(home, monkeypatch):
+    """A direct peer's fresh catalog replaces the room's stale pinned digest atomically."""
+    import json
+    import sqlite3
+
+    from gateway import hosted_room_links
+
+    room = _result(srv._methods["groups.create"](1, {
+        "room_id": "room-1", "name": "Release room",
+        "members": [
+            {"member_id": "default", "profile": "default", "handle": "hermes"},
+            {"member_id": "member-peer", "profile": "reviewer", "handle": "peer",
+             "target": {"kind": "peer", "peer_id": "member-peer",
+                        "installation_id": "install-peer", "profile": "reviewer",
+                        "capability_digest": "0" * 64}},
+        ],
+        "authority_gateway_id": "gateway-a",
+    }))["room"]
+    params, _ = _serve_peer_client(monkeypatch, room)
+    service = methods_groups._service
+    result = _result(srv._methods["groups.peer.register"](3, params))
+    assert "error" not in result
+
+    (link,) = hosted_room_links.load_room_links(service.store, placement=service.placement)
+    assert link.catalog.catalog_digest == params["catalog"]["catalog_digest"]
+    with sqlite3.connect(hosted_rooms_default_db_path()) as conn:
+        row = conn.execute("SELECT members_json FROM hosted_rooms WHERE room_id=?", ("room-1",)).fetchone()
+    (member,) = (m for m in json.loads(row[0]) if m["member_id"] == "member-peer")
+    assert member["target"]["capability_digest"] == params["catalog"]["catalog_digest"]
+
+
 @pytest.mark.parametrize("disband_at", ["before", "probe", "publication"])
 def test_serve_disband_and_register_never_leave_a_route_or_a_grant_behind(home, monkeypatch, disband_at):
     """`hermes serve` publishes a route only while its room is live. A grant handed in for a room

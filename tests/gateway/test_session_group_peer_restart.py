@@ -148,3 +148,48 @@ async def test_restart_stop_requires_the_members_exact_confirmation(
     finally:
         with _profile_runtime_scope(member_home):
             await _close_fixture(client, adapters, store, tasks)
+
+
+@pytest.mark.asyncio
+async def test_a_changed_capability_digest_re_pins_the_member_seat(gateway, linked_peer, monkeypatch):
+    """A member whose toolsets changed keeps its seat: same machine, new digest.
+
+    The room pins the member's capability digest. When the member's toolsets change,
+    its catalog digest moves and the pinned digest goes stale. ``register`` must repin
+    the seat rather than refuse: the repin only runs after the target gate, so a stale
+    pin would otherwise keep the seat refusing forever.
+    """
+    from gateway.hosted_room_peer import catalog_mapping
+    from gateway.hosted_room_execution_policy import execution_policy_mapping
+    from gateway.platforms import api_server_room_grants as room_grants
+
+    _server, url, catalog, room = linked_peer
+    # Seat the member first so a link record exists; then the member's capabilities
+    # change and it re-registers. The stale digest is the only mismatch the repin absorbs.
+    await peers._seat(gateway, room, url, catalog)
+    # The member's advertised capabilities change: same machine, same profile, same
+    # endpoint, one extra protocol version. The member gateway serves this new catalog
+    # from its capabilities route, so the probe in ``register`` sees it live.
+    changed = catalog_mapping(
+        installation_id=catalog['installation_id'],
+        protocol_versions=[1, 2],
+        endpoint=catalog['endpoint'], link_modes=catalog['link_modes'],
+        persistent_process=catalog['persistent_process'], text=catalog['text'],
+        attachments=catalog['attachments'],
+        target_profile=catalog['execution_policy']['target_profile'],
+        execution_policy=execution_policy_mapping(
+            target_profile=catalog['execution_policy']['target_profile']))
+    assert changed['catalog_digest'] != catalog['catalog_digest'], changed['catalog_digest']
+    monkeypatch.setattr(room_grants, '_local_room_catalog',
+                        lambda self, profile, installation_id: (
+                            execution_policy_mapping(target_profile=profile), changed))
+
+    invitation = await peers.invite(gateway, room)
+    registered = await peers.call(gateway.owner, 'groups.peer.register', room_id='linked', member_id='reviewer',
+                                  target_url=url, target_profile='default',
+                                  grant=invitation['grant'], catalog=changed)
+    assert isinstance(registered, dict) and registered.get('registered') is True, registered
+
+    state = await peers.call(gateway.owner, 'groups.state', room_id='linked')
+    member = next(m for m in state['room']['members'] if m['member_id'] == 'reviewer')
+    assert member['target']['capability_digest'] == changed['catalog_digest']

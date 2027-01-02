@@ -1335,7 +1335,7 @@ _LIVE_SEND_CONFIRM_TIMEOUT_SECS = 60
 
 def _live_send_text(
     t: _TargetDelivery, text_to_send: str, route_thread_id: Optional[str], route_metadata: dict, *,
-    target_errors: list, delivery_errors: list, unverified_targets: list,
+    target_errors: list, delivery_errors: list, unverified_targets: list, attachments: Optional[list[str]] = None,
 ) -> tuple[bool, bool, Any]:
     """Schedule the text send on the gateway loop; returns ``(adapter_ok, timed_out, message_id)``.
     Re-raises a real send error so the caller falls through to standalone."""
@@ -1362,7 +1362,8 @@ def _live_send_text(
                 return None
             dispatch["started"] = True
         return await recording_cron_delivery(router._deliver_to_platform(
-            route_target, text_to_send, route_metadata, transport=t.transport), record_ids)
+            route_target, text_to_send, route_metadata, transport=t.transport,
+            **({"attachments": attachments} if attachments else {})), record_ids)
 
     future = safe_schedule_threadsafe(_send_once(), t.loop)
     if future is None:
@@ -1563,6 +1564,7 @@ def _deliver_via_live_adapter(
         # the same platform routing as live messages (Telegram's three-mode topic routing).
         text_to_send = cleaned_text.strip()
         adapter_ok, timed_out, delivered_message_id = True, False, None
+        combined_attachments = [path for path, _ in media_files] if text_to_send and media_files and getattr(t.runtime_adapter, "combines_reply_attachments", False) is True else None
         if not text_to_send and not media_files:
             # Fail closed so the run reports the empty payload.
             _note_target_error(job, f"live adapter send skipped (empty text and no media) for {t.where}", target_errors)
@@ -1570,7 +1572,7 @@ def _deliver_via_live_adapter(
         elif text_to_send:
             adapter_ok, timed_out, delivered_message_id = _live_send_text(
                 t, text_to_send, route_thread_id, route_metadata, target_errors=target_errors,
-                delivery_errors=delivery_errors, unverified_targets=unverified_targets)
+                delivery_errors=delivery_errors, unverified_targets=unverified_targets, attachments=combined_attachments)
 
         # Match the text send's DM-topic routing (#22773). After a confirmation timeout the
         # contended loop would also stall each media send for 30s (#38922): assume the text
@@ -1578,9 +1580,9 @@ def _deliver_via_live_adapter(
         if (topic_name := _named_dm_topic(t)) is not None and adapter_ok and not timed_out:
             adapter_ok = _resolve_named_dm_topic(
                 t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False) or bool(text_to_send)
-        if adapter_ok and not timed_out and media_files:
+        if adapter_ok and not timed_out and media_files and combined_attachments is None:
             _live_send_media(t, media_metadata, media_files, delivery_errors, unverified_targets, topic_name)
-        elif timed_out and media_files:
+        elif timed_out and media_files and combined_attachments is None:
             _note_target_error(job, f"{len(media_files)} media attachment(s) not delivered to {t.where} "
                                "(live adapter confirmation timed out)", delivery_errors)
 

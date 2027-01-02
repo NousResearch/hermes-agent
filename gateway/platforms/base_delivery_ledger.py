@@ -37,7 +37,8 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
 
 async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_content: str,
                               metadata: dict[str, Any], *, reply_to: Optional[str],
-                              is_ephemeral_response: bool) -> "tuple[Any, Any]":
+                              is_ephemeral_response: bool,
+                              attachments: Optional[list[str]] = None) -> "tuple[Any, Any]":
     async def _send(delivery_adapter: Any, obligation_id: Optional[str],
                     send_metadata: dict[str, Any]) -> Any:
         logger.info("[%s] Sending response (%d chars) to %s", delivery_adapter.name,
@@ -45,7 +46,8 @@ async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_c
         if obligation_id is not None:
             await adapter._release_turn_marker(event)  # the ledger now owns the crash recovery
         result = await delivery_adapter._send_with_retry(
-            chat_id=event.source.chat_id, content=text_content, reply_to=reply_to, metadata=send_metadata)
+            chat_id=event.source.chat_id, content=text_content, reply_to=reply_to, metadata=send_metadata,
+            attachments=attachments)
         stop_reply_clock(delivery_adapter, event.source.chat_id, result)
         return result
 

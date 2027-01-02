@@ -57,8 +57,11 @@ class DeliveryTransport:
         return self.transport_platform == Platform.RELAY
 
     async def send(self, logical_platform: Platform, chat_id: str, content: str,
-                   metadata: Optional[dict[str, Any]]) -> Any:
+                   metadata: Optional[dict[str, Any]], *, attachments: Optional[list[str]] = None) -> Any:
         """Send through this transport while preserving the logical platform."""
+        if attachments and not self.is_relay:
+            return await self.adapter.send_with_attachments(
+                chat_id, content, attachments, metadata=metadata)
         return await (self.adapter.send_for_platform(logical_platform, chat_id, content, metadata=metadata)
                       if self.is_relay else self.adapter.send(chat_id, content, metadata=metadata))
 
@@ -300,6 +303,7 @@ class DeliveryRouter:
     async def _deliver_to_platform(self, target: DeliveryTarget, content: str,
                                    metadata: Optional[dict[str, Any]],
                                    transport: Optional[DeliveryTransport] = None,
+                                   attachments: Optional[list[str]] = None,
                                    ) -> dict[str, Any]:
         """Deliver content to a messaging platform.
 
@@ -359,7 +363,12 @@ class DeliveryRouter:
                     send_metadata["telegram_dm_topic_reply_fallback"] = True
 
         for retry in (False, True):
-            result = await transport.send(target.platform, target.chat_id, content, metadata=send_metadata or None)
+            if attachments:
+                result = await transport.send(target.platform, target.chat_id, content,
+                                              metadata=send_metadata or None, attachments=attachments)
+            else:
+                result = await transport.send(target.platform, target.chat_id, content,
+                                              metadata=send_metadata or None)
             error = _send_result_error(result)
             if retry or error is None or not named_topic or "thread not found" not in error.lower():
                 break

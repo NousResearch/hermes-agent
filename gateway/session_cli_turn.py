@@ -99,13 +99,6 @@ def cli_turn(message_id):
     return {} if bound is None else bound[1]
 
 
-def admission_turn_author(event):
-    """``{'turn_author': ...}`` the client named for the admission ``event`` executes, ``{}`` for any other
-    event. A display label only: the claim is the submitting client's and grants nothing."""
-    author = cli_turn(getattr(event, 'message_id', None)).get('turn_author')
-    return {'turn_author': dict(author)} if author else {}
-
-
 def computer_prelude(message_id, policy, tools, history):
     """Admit an ordinary tool round, never an out-of-band desktop read. Check the
     frozen *request* (not just effective toolsets) and the actual agent schema.

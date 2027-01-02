@@ -341,6 +341,7 @@ def test_admission_submission_matches_native_event_via_admission_id():
 
     native_event = SimpleNamespace(message_id="telegram-provider-msg-99", _admission_id="adm-1")
     other_event = SimpleNamespace(message_id="other-msg")
-    with submission_turn_scope("adm-1", "req-mobile-1"):
-        assert admission_submission(native_event) == {"submission_id": "req-mobile-1"}
+    alice = {"id": "alice", "name": "Alice", "is_bot": False}
+    with submission_turn_scope("adm-1", "req-mobile-1", turn_author=alice):
+        assert admission_submission(native_event) == {"submission_id": "req-mobile-1", "turn_author": alice}
         assert admission_submission(other_event) == {}

@@ -8,6 +8,7 @@ mid-line log text and JSON-serialized request dumps.
 import re
 
 from agent.redaction.gates import COOKIE_LITERALS, CURL_HEADER_LITERALS, SECRET_HEADER_LITERALS, FoldedText
+from agent.redaction.header_names import SECRET_HEADER_ARG_NAMES, SECRET_HEADER_NAMES as _SECRET_HEADER_NAMES
 from agent.redaction.quoted_authorization import redact_quoted_authorization
 
 # A header value that only names where the credential lives (a shell or env reference, a
@@ -117,10 +118,10 @@ def redact_authorization_headers(text: str, mask, is_opaque) -> str:
 # value: ``re`` otherwise stores 100 to 300 bytes per character of a long one, for the same match.
 # API-key style headers (single opaque value, no scheme word): non-vendor-prefix
 # values would otherwise leak when a curl command is echoed into tool output.
-SECRET_HEADER_NAME_LIST = ("x-api-key", "x-goog-api-key", "api-key", "apikey", "x-api-token", "x-auth-token", "x-access-token")
-_SECRET_HEADER_NAMES = rf"(?:{'|'.join(SECRET_HEADER_NAME_LIST)})"
+# The names: agent/redaction/header_names.py.
+# ``5|`` in front is read_file's line number: a quoted header value behind it matched no rule.
 _SECRET_HEADER_LINE_RE = re.compile(
-    rf"(^[ \t]*(?:[<>][ \t]+)?{_SECRET_HEADER_NAMES}[ \t]*:[ \t]*)([^\r\n]+)",
+    rf"(^[ \t]*(?:[0-9]+\|[ \t]*)?(?:[<>][ \t]+)?{_SECRET_HEADER_NAMES}[ \t]*:[ \t]*)([^\r\n]+)",
     re.IGNORECASE | re.MULTILINE,
 )
 _SECRET_HEADER_INLINE_RE = re.compile(
@@ -134,20 +135,20 @@ _SECRET_HEADER_INLINE_RE = re.compile(
 )
 _SECRET_HEADER_DOUBLE_QUOTED_RE = re.compile(
     rf'((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)'
-    rf'|--header(?:(?:[ \t]|\\\r?\n)+|=))")'
+    rf'|--header(?:(?:[ \t]|\\\r?\n)+|=))"|(?<!\\)"(?:-H[ \t]*|--header(?:[ \t]+|=)))'  # the quote may open before the flag
     rf'({_SECRET_HEADER_NAMES}:[ \t]*)'
     r'((?:\\\r?\n|\\.|[^"\\\r\n])++)(")',
     re.IGNORECASE,
 )
 _SECRET_HEADER_SINGLE_QUOTED_RE = re.compile(
     rf"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
-    rf"|--header(?:(?:[ \t]|\\\r?\n)+|=))')"
+    rf"|--header(?:(?:[ \t]|\\\r?\n)+|=))'|'(?:-H[ \t]*|--header(?:[ \t]+|=)))"
     rf"({_SECRET_HEADER_NAMES}:[ \t]*)([^'\r\n]+)(')",
     re.IGNORECASE,
 )
 _SECRET_HEADER_UNQUOTED_CURL_RE = re.compile(
     rf"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
-    rf"|--header(?:(?:[ \t]|\\\r?\n)+|=)){_SECRET_HEADER_NAMES}:)"
+    rf"|--header(?:(?:[ \t]|\\\r?\n)+|=)){SECRET_HEADER_ARG_NAMES}:)"
     r"((?:\\[^\r\n]|[^ \t\r\n;&|<>()$`\\])++)",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -251,9 +252,10 @@ _MASKED_VALUE_RE = re.compile(r"(?:\*{3}|«redacted(?::[^»\s]*|-secret)»|\[RED
 
 
 def _redact_inline_secret_header(m: re.Match) -> str:
-    """Mask an inline header token without stealing an empty curl header's URL."""
+    """Mask an inline header token without stealing an empty curl header's URL. A quote that opens
+    before the flag (``"-Hx-api-key: …"``) ends the argument itself, so no URL can follow in it."""
     before = m.string[max(0, m.start() - 32):m.start()]
-    if re.search(r"(?:-H|--header)(?:[ \t]*|=)[\"']?$", before, re.IGNORECASE):
+    if re.search(r"(?<![\"'])(?:-H|--header)(?:[ \t]*|=)[\"']?$", before, re.IGNORECASE):
         return m.group(0)
     if is_reference_value(m.group(2)) or _reference_at(m.string, m.start(2)):
         return m.group(0)
@@ -283,7 +285,7 @@ def _redact_header_line_value(m: re.Match) -> str:
 
 
 def _mask_quoted_header_value(m: re.Match) -> str:
-    if is_reference_value(m.group(3)):
+    if not m.group(3).strip() or is_reference_value(m.group(3)):
         return m.group(0)
     return m.group(1) + m.group(2) + "***" + m.group(4)
 

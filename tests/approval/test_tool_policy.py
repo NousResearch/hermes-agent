@@ -301,6 +301,12 @@ def test_prompt_masks_a_credential_field_by_its_name(probe, monkeypatch):
     ({"env": [{"Key": "DB_PASSWORD", "Value": "plain-1"}]}, {"env": [{"Key": "DB_PASSWORD", "Value": "***"}]}),
     ({"headers": [["Authorization", "Basic plain-1"], ("Accept", "a/b")]},
      {"headers": [["Authorization", "***"], ["Accept", "a/b"]]}),
+    # a header a service names itself
+    ({"headers": {"x-acme-key": "plain-1", "X-Functions-Key": 12345678, "x-cache-key": "app-v12"}},
+     {"headers": {"x-acme-key": "***", "X-Functions-Key": "***", "x-cache-key": "app-v12"}}),
+    ({"headers": [{"name": "x-acme-key", "value": "plain-1"}, ["x-acme-key", "plain-1"]]},
+     {"headers": [{"name": "x-acme-key", "value": "***"}, ["x-acme-key", "***"]]}),
+    ({"x_key": "date", "headers": {"x-acme-key": "${ACME_KEY}", "x-shard-key": 42}}, None),
     # a destination, an account or a variable's name beside or instead of the credential
     ({"credentials": {"host": "prod-db:5432", "account": "ops@prod", "plain-1": 1, "password": "plain-1"}},
      {"credentials": {"host": "prod-db:5432", "account": "ops@prod", "***": "***"}}),

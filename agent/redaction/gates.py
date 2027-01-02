@@ -34,7 +34,7 @@ class FoldedText:
 
 # Literals (folded), one of which every match of the named pattern contains. A new alternative in one of those
 # patterns belongs here too; tests/agent/redaction/test_gates.py expands the patterns and fails when one is missing.
-SECRET_HEADER_LITERALS = ("api-key", "apikey", "api-token", "auth-token", "access-token")
+SECRET_HEADER_LITERALS = ("-key", "apikey", "api-token", "auth-token", "access-token")
 COOKIE_LITERALS = ("cookie",)
 CURL_HEADER_LITERALS = ("-h",)  # ``-H`` and ``--header``
 # JSON / Python repr / bare-number / YAML fields: the key policies of _redact_assignments' ``:`` passes.

@@ -100,6 +100,9 @@ def test_trust_gate_masks_secret_arguments() -> None:
     # Spellings of a credential field other than snake_case, and a bearer-suffixed name.
     respelt = _mask_secret_fields({"secretValue": "abc", "keyMaterial": "abc", "x_bearer": "abc", "secretName": "abc"})
     assert respelt == {"secretValue": "***", "keyMaterial": "***", "x_bearer": "***", "secretName": "abc"}
+    headers = {"X-Acme-Key": 4711, "x-api-key": 4712, "x-cache-key": 4713, "max-key": 4714}
+    assert _mask_secret_fields({"headers": headers}) == {
+        "headers": {"X-Acme-Key": "***", "x-api-key": "***", "x-cache-key": 4713, "max-key": 4714}}
 
 
 def test_tool_include_exclude_and_glob_filters_on_real_server(hermes_home) -> None:

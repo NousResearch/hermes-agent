@@ -34,6 +34,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.header_names import is_secret_header_name
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redaction.shell_assignment import env_sub
@@ -1068,7 +1069,7 @@ def _is_qualified_key_name(key: str) -> bool:
 def is_secret_field_name(key: object) -> bool:
     """True when a mapping field named ``key`` holds a credential — the repr-field policy, for callers
     that mask structured config by field instead of by text."""
-    return isinstance(key, str) and _is_python_repr_secret_key(key)
+    return isinstance(key, str) and (_is_python_repr_secret_key(key) or is_secret_header_name(key))
 
 
 def _redact_python_repr_fields(text: str) -> str:

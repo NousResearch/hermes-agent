@@ -20,8 +20,10 @@ def _is_credential_name(key: str) -> bool:
     """Whether a field with this name holds a credential. Every check here uses it, and it sees only the
     name, so a value is masked the same whatever its length, type or depth."""
     from agent.redact import _is_numeric_secret_key  # health: allow PLC0415 -- keep CLI startup lean
+    from agent.redaction.header_names import is_secret_header_name  # health: allow PLC0415 -- keep CLI startup lean
     name = key.strip(" :=")  # {"Cookie:": "..."}
-    return name.casefold() in _CREDENTIAL_HEADERS or _is_numeric_secret_key(name.replace("-", "_"))
+    return (name.casefold() in _CREDENTIAL_HEADERS or is_secret_header_name(name)
+            or _is_numeric_secret_key(name.replace("-", "_")))
 
 
 def _redacted(text: str) -> str:

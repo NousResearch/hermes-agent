@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from agent import shell_hooks
-from agent.redact_headers import SECRET_HEADER_NAME_LIST
+from agent.redaction.header_names import SECRET_HEADER_NAME_LIST
 from hermes_cli import hooks as hooks_cli
 
 
@@ -487,13 +487,13 @@ def test_redaction_opt_out_shows_exact_lists_in_mixed_text(monkeypatch):
 
 
 def test_masking_leaves_ordinary_output_alone():
-    text = json.dumps({"action": "block", "message": "no", "max_tokens": 100, "password": None, "key_id": "k1"}, indent=1)
+    text = json.dumps({"action": "block", "message": "no", "max_tokens": 100, "password": None, "key_id": "k1", "x-cache-key": "v1"}, indent=1)
     assert f"stdout: {text}\n" in _printed(stdout=text)
     policy = {"action": "modify", "args": {"password": {"min_length": 8, "required": True}, "X-Api-Key": {"max_age": 9}}}
     assert json.dumps(policy) in _printed(parsed=policy)
 
 
-@pytest.mark.parametrize("name", SECRET_HEADER_NAME_LIST)
+@pytest.mark.parametrize("name", [*SECRET_HEADER_NAME_LIST, "x-acme-key"])
 def test_every_header_the_text_redactor_knows_is_a_credential_name(name):
     directive = {"action": "modify", "args": {name.title(): {"v": "s3cr3t"}}}
     assert "s3cr3t" not in _printed(parsed=directive, stdout=json.dumps(directive))

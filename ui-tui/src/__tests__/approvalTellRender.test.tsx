@@ -199,3 +199,60 @@ it.each([
     instance.cleanup()
   }
 })
+
+const UP = '\x1b[A'
+const COMMAND = { command: 'rm -rf build', description: 'recursive delete', requestId: 'r1' }
+
+const BATCH = {
+  choices: ['once', 'deny'],
+  command: '',
+  description: 'Schedule 2 jobs',
+  jobs: [1, 2].map(index => ({ index, name: `job ${index}`, summary: `job ${index}` })),
+  kind: 'schedule',
+  requestId: 'r1'
+}
+
+const EARLY = 0
+const LATER = APPROVAL_KEY_GRACE_MS
+
+it.each([
+  { keys: ['n', 'o', '\r'], answers: [['deny']] },
+  { keys: ['no\x1b[13u'], answers: [['deny']] }, // text and Enter in one read
+  { keys: ['no', '\r'], req: BATCH, answers: [['deny']] },
+  { keys: ['\r'], answers: [['once']] }, // nothing typed: Enter confirms the highlighted row, as before
+  { keys: ['no', UP, '\r'], answers: [['always']] }, // one row above Deny, picked on purpose
+  { keys: ['no\r'], answers: [['deny']] }, // the same with a plain Enter, which Ink releases once input is quiet
+  { keys: ['lo', '\r'], age: EARLY, answers: [] } // the end of a message the card interrupted
+])('text typed at a required approval never lets Enter allow it: $keys', async ({ age = LATER, answers, keys, req = COMMAND }) => {
+  const onChoice = vi.fn()
+  const stdin = new FakeTty()
+  patchOverlayState({ approval: req })
+  const start = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
+
+  const instance = renderSync(
+    <ApprovalPrompt cols={80} onChoice={onChoice} onTell={vi.fn()} req={req} t={DEFAULT_THEME} />,
+    {
+      patchConsole: false,
+      stderr: new PassThrough() as any,
+      stdin: stdin as any,
+      stdout: Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 40 }) as any
+    }
+  )
+
+  try {
+    await settle()
+    clock.mockReturnValue(start + age)
+
+    for (const key of keys) {
+      stdin.send(key)
+      await settle()
+    }
+
+    await vi.waitFor(() => expect(onChoice.mock.calls).toEqual(answers), 2000)
+  } finally {
+    clock.mockRestore()
+    instance.unmount()
+    instance.cleanup()
+  }
+})

@@ -307,6 +307,8 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: 
   const jobs = req.jobs ?? []
   // The cursor starts on the first choice; on a batched card the job rows sit above it.
   const [sel, setSel] = useState(jobs.length)
+  // The cursor as the last key left it: keys that share a read arrive before the render that `sel` waits for.
+  const cursor = useRef(sel)
   const [page, setPage] = useState(0)
   const [telling, setTelling] = useState(false)
   const [instruction, setInstruction] = useState('')
@@ -316,14 +318,22 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: 
   const wroteAt = useRef(-REPEAT_ENTER_MS)
   // Keys that share a read with the first typed one arrive here before the composer takes the keyboard.
   const passing = useRef(false)
+  // Text typed at a required card since the cursor was last moved; it put the cursor on Deny.
+  const typed = useRef(false)
   const termRows = useStdout().stdout?.rows ?? 24
   // Mounted once per request (keyed by requestId in appOverlays), so a queued approval replacing
   // this one starts its own grace window and its own first-choice selection.
   const [shownAt] = useState(() => Date.now())
 
+  const moveTo = (row: number) => {
+    cursor.current = row
+    setSel(row)
+  }
+
   useEffect(() => {
     setPage(0)
-    setSel(req.jobs?.length ?? 0)
+    typed.current = false
+    moveTo(req.jobs?.length ?? 0)
     setKept(new Set(req.jobs?.map(j => j.index)))
   }, [req])
 
@@ -341,6 +351,21 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: 
 
       return next
     })
+
+  /** Text answers nothing here, but whoever types "no" and presses Enter must not run the command (#164738). */
+  const takesText = (ch: string, key: ApprovalKey & { ctrl: boolean; meta: boolean }, ageMs: number): boolean => {
+    const deny = opts.indexOf('deny')
+
+    if (!req.optional && !key.ctrl && !key.meta && !key.escape && deny >= 0 && startsMessage(ch, true)) {
+      typed.current = true
+      moveTo(jobs.length + deny)
+
+      return true
+    }
+
+    // The end of a message that was being typed as the card appeared: it answers neither way.
+    return Boolean(key.return) && typed.current && ageMs < APPROVAL_KEY_GRACE_MS
+  }
 
   const choose = (choice: ApprovalChoice) => {
     const include = approvalInclude(req.jobs, kept, choice)
@@ -378,19 +403,24 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: 
 
     const ageMs = Date.now() - shownAt
 
+    if (takesText(ch, key, ageMs)) {
+      return
+    }
+
     const action = jobs.length
-      ? batchApprovalAction(ch, key, sel, jobs.length, opts, ageMs)
-      : approvalAction(ch, key, sel, opts, ageMs)
+      ? batchApprovalAction(ch, key, cursor.current, jobs.length, opts, ageMs)
+      : approvalAction(ch, key, cursor.current, opts, ageMs)
 
     if (action.kind === 'toggle') {
       toggle(jobs[action.job]!.index)
     } else if (action.kind === 'choose' && action.choice === 'tell') {
-      setSel(jobs.length + opts.indexOf('tell'))
+      moveTo(jobs.length + opts.indexOf('tell'))
       setTelling(true)
     } else if (action.kind === 'choose') {
       choose(action.choice)
     } else if (action.kind === 'move') {
-      setSel(s => s + action.delta)
+      typed.current = false
+      moveTo(cursor.current + action.delta)
       setPage(0) // a job's own text starts at its top
     } else if (action.kind === 'page') {
       setPage(p => p + 1)

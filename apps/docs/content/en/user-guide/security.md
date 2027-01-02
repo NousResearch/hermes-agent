@@ -355,7 +355,7 @@ session, or a turn a Kanban wake, a background process or a delegation result st
 - `gh issue delete` and `gh issue transfer`
 - `gh workflow run`, and `gh run rerun` / `cancel` / `delete` (its own rule key)
 - `gh release create` / `gh release delete`, and `gh release edit` (its own rule key)
-- `gh api` writes: `-X`/`--method` POST, PUT, PATCH or DELETE, field flags (`-f`/`-F`/`--input`) on a REST endpoint, and GraphQL mutations
+- `gh api` writes: `-X`/`--method` POST, PUT, PATCH or DELETE, field flags (`-f`/`-F`/`--input`) on a REST endpoint, GraphQL mutations, and any GraphQL query read from a file or stdin (`--input`, `-F query=@<file>`, `-f query="$(cat <file>)"`), which can't be checked for a mutation; a read-only query written in the command (`-f query='query { ... }'`) still runs
 - `git push` to `main` or `master` (including `HEAD:main`, `+main`, `:main` and `--delete main`), `git push --all` and `--mirror`, past any git global options (`git --git-dir=<repo>/.git push origin main`)
 
 A `-q` run counts as yours unless a Hermes turn launched it. A `hermes chat -q` that a Hermes turn

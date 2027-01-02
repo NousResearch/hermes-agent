@@ -375,11 +375,20 @@ def hardline_detection_variants(command: str, capped: list[str] | None = None):
                 yield candidate
 
 
+# A here-document that is a GraphQL query field's value: `query="$(cat <<'EOF'`, with or without `\\` escapes.
+_QUERY_HEREDOC_RE = re.compile(r"""query["'\\]*=["'\\]*[$`]\W*+(?:[\w.~-]++/)*+cat\b[^\n)`]*\n\Z""")
+
+
 def _blank_literal_heredoc_bodies(command: str) -> str:
-    """*command* with literal heredoc bodies blanked (newlines kept, so offsets and lines survive)."""
+    """*command* with literal heredoc bodies blanked (newlines kept, so offsets and lines survive).
+    A body that is a GraphQL query keeps the word ``mutation``: the remote-write rule must tell a
+    write from a read behind a wrapper too. No other rule reads that word."""
     spans = literal_heredoc_bodies(command)
     for start, end in reversed(spans):
-        command = command[:start] + re.sub(r"[^\n]", " ", command[start:end]) + command[end:]
+        line = command.rfind("\n", 0, start - 1)  # one line further back too: `query="$(`, then `cat` on its own line
+        is_query = _QUERY_HEREDOC_RE.search(command, command.rfind("\n", 0, max(line, 0)) + 1, start)
+        kept = re.split(r"\bmutation\b", command[start:end]) if is_query else [command[start:end]]
+        command = command[:start] + "mutation".join(re.sub(r"[^\n]", " ", text) for text in kept) + command[end:]
     return command
 
 

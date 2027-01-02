@@ -100,6 +100,20 @@ _PUSH_TO_REPO = (r'(?:(?:' + _PUSH_OPTION + r')*+\s++(?!-)' + _ARG_WORD
 # `refs/heads/master`. `feature-main` and `main-fix` are other branches.
 _DEFAULT_BRANCH_REFSPEC = (r"""\s++["']?\+?(?:[^\s:;&|<>'"]*+:)?(?:refs/heads/)?(?:main|master)["']?"""
                            + _WORD_END)
+_GRAPHQL_ENDPOINT = _GH_OPTS + r'''["']?graphql["']?''' + _WORD_END
+# GraphQL queries read from a file or stdin cannot be inspected for `mutation`: fail closed. Only `-F` reads
+# `@file` (`-f` sends it as text); it may follow `-i` in one word (`-iF`) and take its value glued or after `=`.
+_GRAPHQL_OPAQUE_QUERY = (
+    r'''\s["']?(?:--input(?:["']?(?:\s|$)|=)'''
+    r'''|(?:(?-i:-i*F)(?:["']?\s++|=|(?=["']?query["']?=))|--field(?:["']?\s++|=))["']?query["']?=["']?@)'''
+)
+# The shell reads the file for every field flag: `-f query="$(cat FILE)"`, `$(<FILE)`, backticks. Text in single
+# quotes stays text, and a here-document (`$(cat <<EOF`) keeps the query in the command: refused only
+# when the word `mutation` follows.
+_GRAPHQL_SHELL_READ_QUERY = (
+    r'''\s["']?(?:-i*f(?:["']?\s++|=|(?=["']?query["']?=))|--(?:raw-)?field(?:["']?\s++|=))'''
+    r'''(?:"?query"?|'query')="?(?:\$\(|`)\s*+(?:<(?!<)|(?:[\w.~-]*+/)*+cat\b(?:(?!\s*+(?:--?\s++|-)*+<<)|[\s\S]*?\bmutation\b))'''
+)
 
 REMOTE_WRITE_PATTERNS = [
     (_GH + r'pr' + _GH_VERB_OPTS + r'merge\b', GH_PR_MERGE_DESCRIPTION),
@@ -116,12 +130,15 @@ REMOTE_WRITE_PATTERNS = [
     (_GH + r'api\b' + _SEGMENT + r'''\s["']?(?:-X|--method)(?:\s++|=)?["']?(?:post|put|patch|delete)\b''',
      GH_API_WRITE_DESCRIPTION),
     (_GH + r'api\b[^;&|\n]*?\bgraphql\b[^\n]*?\bmutation\b', GH_API_WRITE_DESCRIPTION),
+    (_GH + r'api(?=' + _GRAPHQL_ENDPOINT + r')' + _SEGMENT
+     + r'(?:' + _GRAPHQL_OPAQUE_QUERY + r'|' + _GRAPHQL_SHELL_READ_QUERY + r')',
+     GH_API_WRITE_DESCRIPTION),
     # Fields make `gh api` send a POST unless the method says otherwise. The `graphql` endpoint takes its
     # query as a field too, so that endpoint (the first word past the options, never a field's value) is
-    # left to the mutation rule.
-    (_GH + r'api(?!' + _GH_OPTS + r'''["']?graphql["']?''' + _WORD_END + r')(?!' + _ARGS + r'\s' + _API_READ_METHOD
+    # left to the GraphQL rules above.
+    (_GH + r'api(?!' + _GRAPHQL_ENDPOINT + r')(?!' + _ARGS + r'\s' + _API_READ_METHOD
      + r')' + _SEGMENT
-     + r'\s(?:-[fF]|--field|--raw-field|--input)', GH_API_WRITE_DESCRIPTION),
+     + r'\s(?:-i*[fF]|--field|--raw-field|--input)', GH_API_WRITE_DESCRIPTION),
     (_CMDPOS + _GIT_ANCHORED_PUSH + _PUSH_DRY_RUN + _PUSH_TO_REPO + r'(?:' + _PUSH_ARG + r')*?' + _DEFAULT_BRANCH_REFSPEC,
      GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION),
     (_CMDPOS + _GIT_ANCHORED_PUSH + _PUSH_DRY_RUN + _GIT_PUSH_ARGS + r'''\s["']?--(?:all|mirror|branches)\b''',

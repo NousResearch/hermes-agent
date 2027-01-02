@@ -17,7 +17,6 @@ from __future__ import annotations
 import contextvars
 import copy
 import logging
-import os
 import threading
 import time
 import uuid
@@ -91,11 +90,12 @@ class _Audit:
 def _process_runs_own_tools(provider: str) -> bool:
     """Whether an external-process provider's CLI may execute tools itself. A user's argv override replaces the
     whole argv, and with it whatever turned the CLI's tools off, so the profile's word no longer holds."""
+    from hermes_cli.auth_external_process import launch_env_value
     from providers import get_provider_profile
 
     profile = get_provider_profile(provider)
     args_env_var = getattr(profile, "process_args_env_var", "")
-    return getattr(profile, "process_runs_own_tools", True) or bool(args_env_var and os.getenv(args_env_var, "").strip())
+    return getattr(profile, "process_runs_own_tools", True) or bool(args_env_var and launch_env_value(args_env_var))
 
 
 def _agent_provider_refusal(agent: Any) -> Optional[str]:

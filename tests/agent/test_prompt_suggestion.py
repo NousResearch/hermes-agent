@@ -136,14 +136,7 @@ def test_a_provider_that_declares_its_cache_keeps_the_request_on_a_local_address
     assert take_capture(parent) is not None
 
 
-@pytest.mark.parametrize("declared, args_override, expected", [
-    ({}, "", None),
-    ({"process_runs_own_tools": True}, "", None),
-    ({"process_runs_own_tools": False}, "", "now write the tests"),
-    ({"process_runs_own_tools": False}, "--tools Bash", None),
-])
-def test_an_external_process_predicts_only_when_it_runs_no_tools_of_its_own(
-        provider, monkeypatch, declared, args_override, expected):
+def _register_process_provider(provider, monkeypatch, declared, args_override):
     import providers
     from providers.base import ProviderProfile
 
@@ -159,6 +152,17 @@ def test_an_external_process_predicts_only_when_it_runs_no_tools_of_its_own(
     for name, value in declared.items():  # as an out-of-tree plugin declares it: after construction
         setattr(profile, name, value)
     monkeypatch.setitem(providers._REGISTRY, "test-process", profile)
+
+
+@pytest.mark.parametrize("declared, args_override, expected", [
+    ({}, "", None),
+    ({"process_runs_own_tools": True}, "", None),
+    ({"process_runs_own_tools": False}, "", "now write the tests"),
+    ({"process_runs_own_tools": False}, "--tools Bash", None),
+])
+def test_an_external_process_predicts_only_when_it_runs_no_tools_of_its_own(
+        provider, monkeypatch, declared, args_override, expected):
+    _register_process_provider(provider, monkeypatch, declared, args_override)
     parent = _local_parent(provider="test-process", base_url="process://test-process")
     _run_parent_turn(parent, provider)
     capture = take_capture(parent)
@@ -168,6 +172,42 @@ def test_an_external_process_predicts_only_when_it_runs_no_tools_of_its_own(
 
     assert predict(capture) == expected
     assert len(provider.requests) - sent == (0 if expected is None else 1)
+
+
+@pytest.mark.parametrize("served_env, launch_args, expected", [
+    ("TEST_PROCESS_ARGS=--tools Bash\n", "", None),
+    ("", "--tools Bash", "now write the tests"),
+], ids=["served-override-refuses", "launch-override-is-not-borrowed"])
+def test_a_served_profiles_own_argv_override_decides_whether_it_predicts(
+        provider, monkeypatch, tmp_path, served_env, launch_args, expected):
+    """The launch takes its argv from the served profile's scope, so the tool-free check must too. The
+    prediction runs after the turn's scope is gone, in the capture's context, as the gateway runs it."""
+    import agent.secret_scope as ss
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    _register_process_provider(provider, monkeypatch, {"process_runs_own_tools": False}, launch_args)
+    home = tmp_path / "profiles" / "served"
+    home.mkdir(parents=True)
+    (home / ".env").write_text(served_env, encoding="utf-8")
+    ss.set_multiplex_active(True)
+    try:
+        home_token = set_hermes_home_override(str(home))
+        scope_token = ss.set_secret_scope(ss.build_profile_secret_scope(home), profile_home=str(home))
+        try:
+            parent = _local_parent(provider="test-process", base_url="process://test-process")
+            _run_parent_turn(parent, provider)
+            capture = take_capture(parent)
+        finally:
+            ss.reset_secret_scope(scope_token)
+            reset_hermes_home_override(home_token)
+        assert capture is not None
+        sent = len(provider.requests)
+        provider.replies.append(_response("now write the tests", usage=_usage()))
+
+        assert capture.context.run(predict, capture) == expected
+        assert len(provider.requests) - sent == (0 if expected is None else 1)
+    finally:
+        ss.set_multiplex_active(False)
 
 
 def test_a_later_turn_voids_the_earlier_capture(provider):

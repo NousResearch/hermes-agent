@@ -9,7 +9,6 @@ machine, and a changing value would rebuild cached prompts.
 from __future__ import annotations
 
 import functools
-import os
 import platform
 import re
 import subprocess
@@ -28,7 +27,9 @@ _MARK = "HERMES_FACT "
 
 # Runs under ``sh`` on the machine. A probe that is missing or fails prints nothing: a fact is left out,
 # never guessed. ``nvidia-smi`` reports failures on stdout, so its text counts only on success.
-_FACTS_SH = r"""
+# ``@CGROUP@`` is the cgroup mount: inside a container /proc/meminfo and nproc report the host, the
+# memory.max/cpu.max limits on the process's cgroup and its ancestors are what the machine grants.
+_FACTS_SH_TEMPLATE = r"""
 p() { printf "HERMES_FACT %s=%s\n" "$1" "$2"; }
 p username "$(id -un)"; p home "$HOME"
 if [ "$(uname -s)" = Darwin ]; then
@@ -38,7 +39,27 @@ if [ "$(uname -s)" = Darwin ]; then
 else
   cpu=$(sed -n "s/^model name[^:]*: *//p" /proc/cpuinfo | sed -n 1p)
   [ -n "$cpu" ] || cpu=$(LC_ALL=C lscpu | sed -n "s/^Model name: *//p" | paste -sd / -)
-  p cpu "$cpu"; p cores "$(nproc)"; p memory_kb "$(sed -n "s/^MemTotal: *\([0-9]*\).*/\1/p" /proc/meminfo)"
+  p cpu "$cpu"
+  mem=$(sed -n "s/^MemTotal: *\([0-9]*\).*/\1/p" /proc/meminfo); mem=${mem:-0}; cores=$(nproc)
+  cg=$(sed -n "s/^0:://p" @SELF_CGROUP@); cg=${cg#/}
+  while :; do
+    dir=@CGROUP@${cg:+/$cg}
+    for f in "$dir/memory.max" @CGROUP@/memory/memory.limit_in_bytes; do
+      [ -r "$f" ] || continue
+      read -r limit < "$f" || continue
+      case "$limit" in ''|*[!0-9]*) continue;; esac
+      [ "$limit" -gt 0 ] && [ "$limit" -lt $((mem * 1024)) ] && mem=$((limit / 1024))
+    done
+    if [ -r "$dir/cpu.max" ] && read -r quota period < "$dir/cpu.max"; then
+      case "$quota:$period" in *[!0-9:]*|:*) ;; *)
+        [ "$quota" -gt 0 ] && [ "$period" -gt 0 ] && c=$(( (quota + period - 1) / period ))
+        [ "${c:-0}" -gt 0 ] && [ "$c" -lt "$cores" ] && cores=$c;;
+      esac
+    fi
+    [ -z "$cg" ] && break
+    case "$cg" in */*) cg=${cg%/*};; *) cg="";; esac
+  done
+  p cores "$cores"; p memory_kb "$mem"
   limit=$(command -v timeout >/dev/null && echo "timeout 5")
   if gpus=$($limit nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits); then
     echo "$gpus" | while IFS= read -r gpu; do p gpu "$gpu"; done
@@ -48,6 +69,12 @@ else
   done
 fi
 """
+
+
+def _facts_sh(cgroup_root: str = "/sys/fs/cgroup", self_cgroup: str = "/proc/self/cgroup") -> str:
+    """The probe script for ``sh``; *cgroup_root* and *self_cgroup* are the mount and membership
+    file the cgroup limits are read from."""
+    return _FACTS_SH_TEMPLATE.replace("@CGROUP@", cgroup_root).replace("@SELF_CGROUP@", self_cgroup)
 
 
 def clean_text(value: Any, limit: int = _TEXT_MAX) -> str:
@@ -79,7 +106,7 @@ def facts_probe_command() -> str:
     """The remote command that prints the ``HERMES_FACT`` lines; it never fails the command it follows."""
     from terminal_backends.remote_common import login_shell_quote
 
-    return f"sh -c {login_shell_quote(_FACTS_SH)} 2>/dev/null || true"
+    return f"sh -c {login_shell_quote(_facts_sh())} 2>/dev/null || true"
 
 
 def split_probe_output(stdout: str) -> tuple[list[str], list[str]]:
@@ -135,7 +162,7 @@ def this_host_facts() -> dict[str, Any]:
 
     ram, arch = host.ram_total_bytes(), host.native_arch()
     return normalize_facts({
-        "os": "Windows", "arch": _ARCH_NAMES.get(arch, arch), "cpu": host.cpu_model(), "cores": os.cpu_count(),
+        "os": "Windows", "arch": _ARCH_NAMES.get(arch, arch), "cpu": host.cpu_model(), "cores": host.cpu_count(),
         "memory_gb": round(ram / 2**30) if ram else 0, "gpus": [gpu.name for gpu in host.nvidia_gpus()],
     })
 

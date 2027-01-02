@@ -11,6 +11,7 @@ import os
 import platform
 import sys
 import sysconfig
+from pathlib import Path
 from typing import NamedTuple
 
 from hermes_platform.host import darwin_pci
@@ -252,17 +253,139 @@ def _windows_ram_total() -> int | None:
     return int(status.ullTotalPhys) or None
 
 
+def _finite_cgroup_bytes(text: str) -> int | None:
+    """A cgroup memory limit file's value in bytes when it is a real cap; None for ``max``,
+    empty or unreadable content and the near-2^63 cgroup-v1 "unlimited" sentinel."""
+    raw = text.strip()
+    if not raw.isdigit():
+        return None
+    limit = int(raw)
+    return limit if 0 < limit < (1 << 62) else None
+
+
+def _cgroup_v2_dirs(root: str = "/sys/fs/cgroup") -> list[str]:
+    """This process's cgroup-v2 directory and every ancestor up to *root*: a systemd unit's
+    limit sits on a parent slice, a container's limit on the cgroup namespace root."""
+    relative = next((line[3:].lstrip("/") for line in _read_text("/proc/self/cgroup", 4096).splitlines()
+                     if line.startswith("0::")), None)
+    if relative is None:
+        return []
+    base = Path(root)
+    directory = base / relative
+    directories: list[str] = []
+    while directory == base or directory.is_relative_to(base):
+        directories.append(str(directory))
+        if directory == base:
+            break
+        directory = directory.parent
+    return directories
+
+
+@functools.cache
+def cgroup_memory_limit_bytes() -> int | None:
+    """Smallest finite memory limit enclosing this process: cgroup-v2 ``memory.max`` on its
+    cgroup and ancestors, else the v1 root limit. None when uncapped.
+
+    ``/proc/meminfo`` and sysconf are not namespaced and report the host's RAM inside a
+    container; this is the memory the kernel actually grants.
+    """
+    limits = [limit for directory in _cgroup_v2_dirs()
+              if (limit := _finite_cgroup_bytes(_read_text(f"{directory}/memory.max", 64))) is not None]
+    if limits:
+        return min(limits)
+    return _finite_cgroup_bytes(_read_text("/sys/fs/cgroup/memory/memory.limit_in_bytes", 64))
+
+
+def _cgroup_stat_bytes(text: str, key: str) -> int:
+    """One ``<key> <bytes>`` figure from a cgroup ``memory.stat``, 0 when absent."""
+    for line in text.splitlines():
+        name, _, value = line.partition(" ")
+        if name == key and value.strip().isdigit():
+            return int(value)
+    return 0
+
+
+@functools.cache
+def cgroup_memory_available_bytes() -> int | None:
+    """Memory the enclosing cgroup can still grant, None when uncapped or unreadable.
+
+    ``memory.current`` counts reclaimable page cache as used, so ``inactive_file`` is added
+    back — the kubelet working-set convention.
+    """
+    limit = cgroup_memory_limit_bytes()
+    if limit is None:
+        return None
+    directories = _cgroup_v2_dirs()
+    if directories:
+        current = _read_text(f"{directories[0]}/memory.current", 64).strip()
+        if current.isdigit():
+            inactive = _cgroup_stat_bytes(_read_text(f"{directories[0]}/memory.stat", 1 << 16), "inactive_file")
+            return max(limit - int(current) + inactive, 0)
+    usage = _read_text("/sys/fs/cgroup/memory/memory.usage_in_bytes", 64).strip()
+    if usage.isdigit():
+        inactive = _cgroup_stat_bytes(_read_text("/sys/fs/cgroup/memory/memory.stat", 1 << 16),
+                                      "total_inactive_file")
+        return max(limit - int(usage) + inactive, 0)
+    return None
+
+
+def _cgroup_cpu_quota(text: str) -> int | None:
+    """CPUs a ``cpu.max``-style quota ("``<quota> <period>``", quota may be ``max``) grants,
+    rounded up like GOMAXPROCS; None when unlimited or unreadable."""
+    fields = text.split()
+    if len(fields) != 2 or not fields[0].isdigit() or not fields[1].isdigit():
+        return None
+    quota, period = int(fields[0]), int(fields[1])
+    if quota <= 0 or period <= 0:
+        return None
+    return -(-quota // period)
+
+
+@functools.cache
+def cgroup_cpu_limit() -> int | None:
+    """CPUs the cgroup grants this process (v2 ``cpu.max`` on its cgroup and ancestors, else
+    v1 ``cpu.cfs_quota_us``/``cpu.cfs_period_us``), or None when uncapped."""
+    limits = [limit for directory in _cgroup_v2_dirs()
+              if (limit := _cgroup_cpu_quota(_read_text(f"{directory}/cpu.max", 64))) is not None]
+    if limits:
+        return min(limits)
+    for directory in ("/sys/fs/cgroup/cpu,cpuacct", "/sys/fs/cgroup/cpu"):
+        quota = _read_text(f"{directory}/cpu.cfs_quota_us", 32).strip()
+        period = _read_text(f"{directory}/cpu.cfs_period_us", 32).strip()
+        if quota.isdigit() and period.isdigit():
+            return _cgroup_cpu_quota(f"{quota} {period}")
+    return None
+
+
+@functools.cache
+def cpu_count() -> int:
+    """CPUs this process can run on: its affinity, clamped to the cgroup CPU quota."""
+    try:
+        available = len(os.sched_getaffinity(0))
+    except AttributeError:  # Windows, macOS
+        available = os.cpu_count() or 1
+    limit = cgroup_cpu_limit()
+    return max(1, min(available, limit) if limit is not None else available)
+
+
 @functools.cache
 def ram_total_bytes() -> int | None:
-    """Return the physical memory visible to this OS, or ``None`` when unavailable."""
+    """Return the memory available to this OS, or ``None`` when unavailable.
+
+    Physical RAM, clamped to the enclosing cgroup's limit when this process runs in a
+    container: procfs and sysconf report the host's RAM there.
+    """
     try:
         if sys.platform == "win32":
-            return _windows_ram_total()
-        if sys.platform == "darwin":
-            return _sysctl_u64(b"hw.memsize") or None
+            total = _windows_ram_total()
+        elif sys.platform == "darwin":
+            total = _sysctl_u64(b"hw.memsize") or None
+        else:
+            total = parse_meminfo_total(_read_text("/proc/meminfo", 4096))
     except (AttributeError, OSError, TypeError, ValueError):
         return None
-    return parse_meminfo_total(_read_text("/proc/meminfo", 4096))
+    limit = cgroup_memory_limit_bytes()
+    return min(total, limit) if total and limit is not None else total
 
 
 # PCI vendor ids; a discrete vendor wins over an integrated one on hybrid machines.
@@ -466,5 +589,6 @@ def interactive_session() -> bool:
 def clear_caches() -> None:
     """Clear every cached host fact."""
     for fact in (os_family, machine_name, process_arch, native_arch, cpu_model, cpu_vendor, ram_total_bytes, gpu_class,
-                 nvidia_gpus, _windows_display_adapters):
+                 nvidia_gpus, _windows_display_adapters, cgroup_memory_limit_bytes, cgroup_memory_available_bytes,
+                 cgroup_cpu_limit, cpu_count):
         fact.cache_clear()

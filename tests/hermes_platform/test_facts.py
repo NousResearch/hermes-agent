@@ -140,3 +140,83 @@ def test_machine_name_normalizes_case_and_clears_cache(cleared_fact_caches, monk
     assert facts.machine_name() == "aarch64"
     facts.clear_caches()
     assert facts.machine_name() == "riscv64"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("4294967296\n", 4 * 1024**3),
+        ("max\n", None),
+        ("", None),
+        ("-1\n", None),
+        ("9223372036854771712\n", None),  # cgroup-v1 "unlimited" sentinel
+    ],
+)
+def test_finite_cgroup_bytes(text: str, expected: int | None) -> None:
+    assert facts._finite_cgroup_bytes(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("800000 100000\n", 8),
+        ("150000 100000\n", 2),  # rounded up like GOMAXPROCS
+        ("max 100000\n", None),
+        ("0 100000\n", None),
+        ("", None),
+    ],
+)
+def test_cgroup_cpu_quota(text: str, expected: int | None) -> None:
+    assert facts._cgroup_cpu_quota(text) == expected
+
+
+@pytest.mark.platforms("linux")
+def test_cgroup_limits_clamp_memory_and_cpus(cleared_fact_caches, monkeypatch) -> None:
+    """Inside a container /proc/meminfo and sysconf report the host; the smallest limit on the
+    process's cgroup and its ancestors is what the machine grants (#177902)."""
+    gib = 1024**3
+    files = {
+        "/proc/meminfo": "MemTotal:       16202632 kB\n",
+        "/proc/self/cgroup": "0::/a.slice/gateway.service\n",
+        "/sys/fs/cgroup/a.slice/gateway.service/memory.max": "max\n",
+        "/sys/fs/cgroup/a.slice/gateway.service/memory.current": f"{6 * gib}\n",
+        "/sys/fs/cgroup/a.slice/gateway.service/memory.stat": f"anon 1\ninactive_file {3 * gib}\n",
+        "/sys/fs/cgroup/a.slice/gateway.service/cpu.max": "300000 100000\n",
+        "/sys/fs/cgroup/a.slice/memory.max": f"{8 * gib}\n",
+        "/sys/fs/cgroup/a.slice/cpu.max": "800000 100000\n",
+    }
+    monkeypatch.setattr(facts, "_read_text", lambda path, limit=65536: files.get(path, ""))
+    monkeypatch.setattr(facts.os, "sched_getaffinity", lambda _pid: set(range(12)))
+
+    assert facts.cgroup_memory_limit_bytes() == 8 * gib
+    assert facts.cgroup_memory_available_bytes() == 5 * gib
+    assert facts.cgroup_cpu_limit() == 3
+    assert facts.ram_total_bytes() == 8 * gib
+    assert facts.cpu_count() == 3
+
+
+@pytest.mark.platforms("linux")
+def test_cgroup_limit_on_the_container_root_and_v1(cleared_fact_caches, monkeypatch) -> None:
+    gib = 1024**3
+    files = {
+        "/proc/meminfo": "MemTotal:       16202632 kB\n",
+        "/proc/self/cgroup": "0::/\n",
+        "/sys/fs/cgroup/memory.max": f"{4 * gib}\n",
+        "/sys/fs/cgroup/cpu.max": "800000 100000\n",
+    }
+    monkeypatch.setattr(facts, "_read_text", lambda path, limit=65536: files.get(path, ""))
+    assert facts.cgroup_memory_limit_bytes() == 4 * gib
+    assert facts.cgroup_cpu_limit() == 8
+    assert facts.ram_total_bytes() == 4 * gib
+
+    files.clear()
+    files.update({
+        "/proc/meminfo": "MemTotal:       16202632 kB\n",
+        "/proc/self/cgroup": "12:memory:/docker/abc\n",  # v1: no "0::" line
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes": f"{2 * gib}\n",
+        "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us": "150000\n",
+        "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us": "100000\n",
+    })
+    facts.clear_caches()
+    assert facts.cgroup_memory_limit_bytes() == 2 * gib
+    assert facts.cgroup_cpu_limit() == 2

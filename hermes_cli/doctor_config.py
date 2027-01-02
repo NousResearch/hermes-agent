@@ -710,9 +710,21 @@ def _drift_legacy_custom_providers(f: Finding, should_fix: bool, config_path) ->
             f"{_endpoint_url(entry)}` and delete it from the list — the v12 list migration ran once and does not re-fire")
 
 
+def _drift_fallback_endpoints(f: Finding, should_fix: bool, config_path) -> None:
+    """Keyless fallback entries whose ``base_url`` is another provider's endpoint (ignored at runtime)."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.fallback import describe_other_provider_endpoints
+    from hermes_cli.fallback_config import get_fallback_chain
+    chain = get_fallback_chain(load_config_readonly())
+    for index, text in describe_other_provider_endpoints(chain).items():
+        label = f"Fallback entry {index + 1} ({chain[index]['provider']} / {chain[index]['model']})"
+        check_warn(label, text)
+        f.manual_issues.append(f"{label}: {text}")
+
+
 _CONFIG_DRIFT_STEPS = (
     _drift_config_version, _drift_stale_root_keys, _drift_max_iterations_ghost, _drift_deprecations, _drift_structure,
-    _drift_legacy_custom_providers,
+    _drift_legacy_custom_providers, _drift_fallback_endpoints,
 )
 
 

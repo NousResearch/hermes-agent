@@ -479,11 +479,13 @@ def listed_canonical_providers() -> list[ProviderEntry]:
 
 
 # ---------------------------------------------------------------------------
-# Provider groups — DISPLAY ONLY. Vendors with several slugs (global API, China API, OAuth plan,
+# Provider groups, for display. Vendors with several slugs (global API, China API, OAuth plan,
 # ...) fold under one top-level row in the INTERACTIVE PICKERS (``hermes model``, setup wizard,
 # Telegram ``/model``). They do NOT change CANONICAL_PROVIDERS, slug identity, ``--provider``,
 # ``/model <provider:model>`` or any typed path — every member slug stays individually addressable.
 # ``group_providers()`` is the single fold used by all three surfaces.
+# One reader is not a picker: ``hermes_cli/fallback/endpoint.py`` takes members of a group for one vendor, so a
+# keyless fallback entry may use a sibling's endpoint. Never group two vendors that do not share accounts.
 #   group_id -> (display_label, group_description shown on the collapsed row, [member_slug, ...])
 # Member order is the order shown inside the group submenu; member detail lives in ``tui_desc``.
 # ---------------------------------------------------------------------------

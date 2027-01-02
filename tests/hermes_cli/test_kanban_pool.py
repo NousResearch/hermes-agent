@@ -156,6 +156,19 @@ def test_agent_out_of_quota_does_not_run_through_the_board(board, workers):
     assert who(tick(board, workers)) == {cards[0]: "bob"}
 
 
+def test_agent_with_a_rejected_login_is_passed_over_until_its_card_is_unblocked(board, workers):
+    sc.remove_pool_member(BOARD, "bob")
+    broken, waiting = (kb.create_task(board, title=t, priority=p, board=BOARD) for t, p in (("a", 1), ("b", 0)))
+    assert who(tick(board, workers)) == {broken: "alice"}
+    workers.kill(broken)
+    _end_run(board, broken, "crashed", {"terminal_provider": True})
+    kb._record_task_failure(board, broken, "login rejected", outcome="crashed", force_trip=True)
+    held = tick(board, workers)
+    assert not held.spawned and held.pool_waiting == [waiting]
+    assert kb.unblock_task(board, broken)
+    assert who(tick(board, workers)) == {broken: "alice"}
+
+
 def test_slots_bound_one_agent_for_both_ways_of_taking(board, workers):
     sc.remove_pool_member(BOARD, "bob")
     sc.set_pool_member(BOARD, "alice", slots=2)

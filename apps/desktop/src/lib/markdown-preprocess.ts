@@ -964,8 +964,10 @@ function isEscapedAt(text: string, index: number): boolean {
 // literal backslash (`$260.02` read `\$260.02`). The dollar escapes still
 // read the whole line, because the math parser pairs `$` across code spans,
 // but they never write inside one.
+const INLINE_CODE_RUN_RE = /(?<![`\\])(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g
+
 function insideInlineCode(text: string): (index: number) => boolean {
-  const spans = [...text.matchAll(INLINE_CODE_SPLIT_RE)].map(m => [m.index, m.index + m[0].length] as const)
+  const spans = [...text.matchAll(INLINE_CODE_RUN_RE)].map(m => [m.index, m.index + m[0].length] as const)
 
   return index => spans.some(([start, end]) => index > start && index < end)
 }

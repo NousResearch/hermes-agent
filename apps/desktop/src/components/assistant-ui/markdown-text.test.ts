@@ -542,7 +542,27 @@ describe('preprocessMarkdown', () => {
     ['- $5\n- **$x$2**', []],
     ['| a | b |\n| - | - |\n| $5 | **$x$2** |', []],
     ['| $5 per seat, **$x$2** promo |\n| - |', []],
-    ['صرف 259.70$ خلال 7 أيام، والبيعة 21.64$', []]
+    ['صرف 259.70$ خلال 7 أيام، والبيعة 21.64$', []],
+    ['$TSLA up, $AAPL down', []],
+    ['$TSLA/$AAPL and $NVDA-$AMD', []],
+    ['($TSLA) and ($AAPL), **$NVDA** and **$AMD**', []],
+    ['export PATH=$HOME/bin:$PATH', []],
+    ['`x` "$HOME" "$PATH", then \'$A\' and \'$B\'', []],
+    ['${HOME}/${USER}', []],
+    ['costs 5 $ and 10 $ each', []],
+    ['$ 4 per seat or $ 5 per desk', []],
+    ['$x^2$, $\\alpha$, $n$ and the $n$th', ['x^2', '\\alpha', 'n', 'n']],
+    ["$x$/$y$, $N$-$M$, ($a$):($b$), $f'$s", ['x', 'y', 'N', 'M', 'a', 'b', "f'"]],
+    ['$A^*$algebra and $Cl^-$ions', ['A^*', 'Cl^-']],
+    ['$ x^2 $ and $ n $', ['x^2', 'n']],
+    ['- More $ 1/2 $ and $ 3 - 2 $.', ['1/2', '3 - 2']],
+    ['$ f(x) $, $ n / 2 $ and $ 42 $', ['f(x)', 'n / 2', '42']],
+    ['from 5 $ - 10 $, 5 $ + 10 $ or 5 $ a 10 $ each', []],
+    ['$ 5 - $ 10 per seat, 5 $ and/or 10 $ each', []],
+    ['$ x ≤ 5 $, $ a ± b $, $ x ∈ A $, $ a, b $ and $ f(x, y) $', ['x ≤ 5', 'a ± b', 'x ∈ A', 'a, b', 'f(x, y)']],
+    ['5 $ − 10 $, 5 $ → 10 $ or 5 $ ~ 10 $', []],
+    ['An $n-$dimensional space, $C*$algebras and the $-$sign', ['n-', 'C*', '-']],
+    ['使用``env``查看$HOME和$PATH，再用`echo`', []]
   ])('renders %j with inline math %j and every other dollar as text', (input, math) => {
     expect(renderedInlineMath(preprocessMarkdown(input))).toEqual(math)
   })
@@ -551,6 +571,7 @@ describe('preprocessMarkdown', () => {
     const input = "the carrier's `$260.02` invoice is `$185.73` weight charge plus `$74.29` fuel"
 
     expect(preprocessMarkdown(input)).toBe(input)
+    expect(preprocessMarkdown('run `` `echo $5` `` now')).toContain('`echo $5`')
   })
 
   it('leaves spaced inline math alone — a space-then-digit is only currency after a letter', () => {

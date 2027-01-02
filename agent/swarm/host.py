@@ -71,16 +71,17 @@ def build_host(cwd: str) -> Any:
     pool = runtime.get("credential_pool") or load_route_pool(
         str(runtime.get("provider") or "").lower(), runtime.get("base_url"), runtime.get("requested_provider"))
     routing = cfg.get("provider_routing") or {}
+    fallbacks: Any = get_fallback_chain(cfg)  # the agent takes the whole chain; its annotation names one entry
     store = open_persistence(profile_scope(), eager=True)
     token = set_session_cwd(cwd)
     try:
-        host = AIAgent(
+        host: Any = AIAgent(
             model=model, api_key=runtime.get("api_key"), base_url=runtime.get("base_url"),
             provider=runtime.get("provider"), requested_provider=runtime.get("requested_provider"),
             api_mode=runtime.get("api_mode"), request_overrides=runtime.get("request_overrides"),
             acp_command=runtime.get("command"), acp_args=runtime.get("args"),
             credential_pool=pool if pool is not None and pool.has_credentials() else None,
-            reasoning_config=resolve_reasoning_config(cfg, model), fallback_model=get_fallback_chain(cfg),
+            reasoning_config=resolve_reasoning_config(cfg, model), fallback_model=fallbacks,
             providers_allowed=routing.get("only"), providers_ignored=routing.get("ignore"),
             providers_order=routing.get("order"), provider_sort=routing.get("sort"),
             provider_require_parameters=routing.get("require_parameters", False),

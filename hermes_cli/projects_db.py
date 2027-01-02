@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -280,7 +281,8 @@ CREATE TABLE IF NOT EXISTS profile_repos (
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9\-_]{0,63}$")
 # Deterministic branch slug: lowercase, separators collapsed, capped.
 _BRANCH_SAFE_RE = re.compile(r"[^a-z0-9._-]+")
-_INITIALIZED_PATHS: set[str] = set()
+_INITIALIZED_PATHS: dict[str, tuple[int, int]] = {}
+_INIT_LOCK = threading.RLock()
 # TEXT columns added to `projects` after v1; re-applied idempotently on every open so a legacy DB
 # upgrades in place.
 _OPTIONAL_PROJECT_COLUMNS = ("board_slug", "primary_path", "icon", "color")
@@ -331,7 +333,7 @@ def connect(
     read-only exports); *profile* only scopes which agent's rows that file is read as.
 
     WAL with DELETE fallback for network filesystems (``hermes_state`` helper). Schema init is
-    idempotent (``CREATE TABLE IF NOT EXISTS`` + additive migrations) and cached per-path
+    idempotent (``CREATE TABLE IF NOT EXISTS`` + additive migrations) and cached per file identity
     per-process; the additive legacy migration runs on every open (bounded by its stat marker).
     """
     if db_path is not None:
@@ -345,7 +347,13 @@ def connect(
     resolved = str(path.resolve())
 
     def _initialize(conn: sqlite3.Connection) -> None:
-        if resolved not in _INITIALIZED_PATHS:
+        # A restore can replace projects.db without changing its path.
+        try:
+            stat = path.stat()
+            identity = (stat.st_dev, stat.st_ino) if stat.st_ino else None
+        except OSError:
+            identity = None
+        if identity is None or _INITIALIZED_PATHS.get(resolved) != identity:
             conn.executescript(SCHEMA_SQL)
             if _table_exists(conn, "discovered_repos") and not _get_meta(conn, "repos_imported"):
                 with write_txn(conn):
@@ -359,12 +367,14 @@ def connect(
             for col in _OPTIONAL_PROJECT_COLUMNS:
                 if col not in cols:
                     _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
-            _INITIALIZED_PATHS.add(resolved)
+            if identity is not None:
+                _INITIALIZED_PATHS[resolved] = identity
         _backfill_legacy_rows(conn)
         if migrate:
             _maybe_migrate_profile(conn, host_root, active_profile)
 
-    return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
+    with _INIT_LOCK:
+        return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
 
 
 @contextlib.contextmanager

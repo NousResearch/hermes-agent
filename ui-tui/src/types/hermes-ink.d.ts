@@ -27,8 +27,16 @@ declare module '@hermes/ink' {
 
   export type InputEvent = {
     readonly input: string
+    /** `input` is a ctrl chord's binding name, not typed text (#115284). */
+    readonly isControlChord: boolean
     readonly key: Key
-    readonly keypress: { readonly isPasted?: boolean; readonly raw?: string }
+    readonly keypress: {
+      readonly isPasted?: boolean
+      readonly name?: string
+      readonly raw?: string
+      readonly sequence?: string
+    }
+    readonly stopImmediatePropagation?: () => void
   }
 
   export type InputHandler = (input: string, key: Key, event: InputEvent) => void
@@ -77,6 +85,7 @@ declare module '@hermes/ink' {
   }
 
   export type ScrollBoxHandle = {
+    readonly adjustScrollTop: (dy: number) => void
     readonly scrollTo: (y: number) => void
     readonly scrollBy: (dy: number) => void
     readonly scrollToElement: (el: unknown, offset?: number) => void
@@ -88,6 +97,9 @@ declare module '@hermes/ink' {
     readonly getViewportHeight: () => number
     readonly getViewportTop: () => number
     readonly getLastManualScrollAt: () => number
+    readonly getScrollIntent: () => number
+    readonly getViewportWidth: () => number
+    readonly restoreScrollTop: (y: number) => void
     readonly isSticky: () => boolean
     readonly subscribe: (listener: () => void) => () => void
     readonly setClampBounds: (min: number | undefined, max: number | undefined) => void
@@ -104,9 +116,17 @@ declare module '@hermes/ink' {
   export const NoSelect: React.ComponentType<any>
   export const ScrollBox: React.ComponentType<any>
   export const Text: React.ComponentType<any>
+  export function setDimFallbackColor(color: string | undefined): void
   export const TextInput: React.ComponentType<any>
+  export const colorize: (str: string, color: string | undefined, type: 'foreground' | 'background') => string
   export const stringWidth: (s: string) => number
   export function isXtermJs(): boolean
+  export function onTerminalBackground(listener: (hex: string) => void): void
+  export function onTerminalBackgroundChange(listener: (hex: string) => void): void
+  export function terminalBackgroundHex(): string | undefined
+  export function onTerminalForeground(listener: (hex: string) => void): void
+  export function terminalForegroundHex(): string | undefined
+  export function parseOscColor(data: string): string | undefined
 
   export type ScrollFastPathStats = {
     captured: number
@@ -161,7 +181,11 @@ declare module '@hermes/ink' {
     readonly write: (data: string) => boolean
   }
   export function useTerminalFocus(): boolean
-  export function useTerminalTitle(title: string | null): void
+  export function useTerminalTitle(title: string | TerminalTitlePair | null): void
+  export interface TerminalTitlePair {
+    tab?: string
+    window?: string
+  }
   export function useDeclaredCursor(args: {
     readonly line: number
     readonly column: number

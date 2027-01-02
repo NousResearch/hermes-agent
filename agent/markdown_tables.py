@@ -1,81 +1,192 @@
 """CJK/wide-character-aware re-alignment of model-emitted markdown tables.
 
-Models pad markdown tables assuming each character occupies one terminal
-cell. CJK glyphs and most emoji render as two cells, so the model's
-spacing collapses into drift the moment a table reaches a real terminal —
-header pipes line up, every body row drifts right by N cells per CJK
-char.
-
-This module rebuilds row padding using ``wcwidth.wcswidth`` (display
-columns), preserving the table's pipes and dashes so it still reads as a
-plain-text table in ``strip`` / unrendered display modes. Standard Rich
-markdown rendering already aligns CJK correctly inside a wide enough
-panel; this helper is for the paths that print the model's text more or
-less verbatim.
-
-The helper is deliberately conservative:
-
-* Only contiguous ``| ... |`` blocks with a divider line are rewritten.
-* Anything that does not look like a table is passed through unchanged.
-* Single-line / mid-stream fragments are left alone — callers buffer
-  table rows and flush them once the block is complete.
-
-There is a small, intentional caveat: ``wcwidth`` returns ``-1`` for some
-emoji-with-variation-selector sequences (e.g. ``⚠️``); we clamp those to
-0 so they do not corrupt the column width math. The 1-cell drift on
-those specific glyphs is preferable to silently widening every table
-that contains one.
+Models pad tables assuming one cell per character; CJK glyphs and most emoji
+take two, so body rows drift right on real terminals. This rebuilds padding
+with ``wcwidth.wcswidth`` while preserving pipes/dashes (Rich already aligns CJK).
+Deliberately conservative: only contiguous ``| ... |`` blocks with a divider are
+rewritten; single-line/mid-stream fragments pass through (callers buffer rows and
+flush complete blocks). ``wcswidth`` returns ``-1`` for some emoji+variation-selector
+sequences (``⚠️``); those clamp to 0 — a 1-cell drift beats widening every table.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_left
 import re
 from typing import List
 
 from wcwidth import wcswidth
 
-__all__ = [
-    "is_table_divider",
-    "looks_like_table_row",
-    "realign_markdown_tables",
-    "split_table_row",
-]
+__all__ = ["cell_rows", "is_table_divider", "looks_like_table_row", "mark_line_breaks", "realign_markdown_tables",
+           "split_cell_lines", "split_table_row", "unmark_cell_breaks"]
 
 
 _DIVIDER_CELL_RE = re.compile(r"^\s*:?-{3,}:?\s*$")
 _MIN_COL_WIDTH = 3  # matches the divider's minimum dash run.
+_SPACED_PIPE_RE = re.compile(r"(?<=\s)\|(?=\s)")
+# A code span (kept as written) or an HTML line break, the only one a GFM cell can hold.
+_CODE_OR_BR_RE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<br\s*/?>", re.IGNORECASE)
+# A code span, or real bold: ``**`` beside a word on its outer side (``2**10``) is not a marker.
+_CODE_OR_BOLD_RE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|(?<![\w*])\*\*(?=\S)(.+?)(?<=\S)\*\*(?![\w*])")
+_FENCE_RUN_RE = re.compile(r"\s*(`{3,}|~{3,})")
+# Stands in for ``<br>`` inside a table row until the row is laid out (a private-use character: a
+# newline would end the row, and a control character would not survive ANSI parsing).
+_CELL_BREAK = "\ue00b"
 
 
 def _disp_width(s: str) -> int:
-    """``wcswidth`` clamped to a non-negative integer.
-
-    ``wcswidth`` returns ``-1`` when it encounters a control char or an
-    unknown sequence; treat those as zero-width rather than letting a
-    negative number flow into ``max`` and break the column-width math.
-    """
-
-    w = wcswidth(s)
-    return w if w > 0 else 0
+    """``wcswidth`` clamped to >= 0 (it returns -1 for control/unknown sequences)."""
+    return max(wcswidth(s), 0)
 
 
-def _pad_to_width(s: str, target: int) -> str:
-    return s + " " * max(0, target - _disp_width(s))
+def _fills_cell(row: str, start: int, end: int) -> bool:
+    """The backtick run ``row[start:end]`` is a whole cell: whitespace, then a pipe or the row edge, on
+    both sides. A run touching a pipe (`` `| grep` ``, `` `cat |` ``) opens or closes code holding it."""
+    left = start
+    while left > 0 and row[left - 1].isspace():
+        left -= 1
+    right = end
+    while right < len(row) and row[right].isspace():
+        right += 1
+    return ((left == 0 or (row[left - 1] == "|" and left < start))
+            and (right == len(row) or (row[right] == "|" and right > end)))
 
 
-def split_table_row(row: str) -> List[str]:
-    """Split ``| a | b | c |`` into ``["a", "b", "c"]`` with trims."""
+# The letters an English contraction leaves after its apostrophe (don`t, it`s, we`ll, you`re).
+_CONTRACTION_TAIL_RE = re.compile(r"(?:[stdm]|ll|re|ve)(?![A-Za-z])", re.IGNORECASE)
 
-    s = row.strip()
-    if s.startswith("|"):
-        s = s[1:]
-    if s.endswith("|"):
-        s = s[:-1]
-    return [c.strip() for c in s.split("|")]
+
+def _is_apostrophe(row: str, start: int, end: int) -> bool:
+    """``row[start:end]`` is one backtick typed for an apostrophe inside an ASCII word (``don`t``)."""
+    return (end - start == 1 and start > 0 and row[start - 1].isascii() and row[start - 1].isalpha()
+            and _CONTRACTION_TAIL_RE.match(row, end) is not None)
+
+
+def _is_space(row: str, pos: int) -> bool:
+    return pos < 0 or pos >= len(row) or row[pos].isspace()
+
+
+def _crossing_span(row: str, opener: int, opener_end: int, closing_end: int) -> bool:
+    """A pair of non-apostrophe ticks across a spaced pipe is code unless a tick faces the wrong way:
+    an opener ending the word before it (``foo` | ``), a closer starting the word after it
+    (`` | `x``), or both runs alone in their cells (`` `` | x | `` ``). Symmetric padding
+    (``执行` ls | grep py `即可``) is legal inside a span whatever surrounds it."""
+    closer = closing_end - (opener_end - opener)
+    if _fills_cell(row, opener, opener_end) and _fills_cell(row, closer, closing_end):
+        return False
+    left, right = opener_end, closer - 1
+    while left < closer and row[left].isspace():
+        left += 1
+    while right >= opener_end and row[right].isspace():
+        right -= 1
+    if (left > opener_end and right < closer - 1 and left < right
+            and row[left] != "|" and row[right] != "|"):
+        return True
+    return not ((_is_space(row, opener_end) and not _is_space(row, opener - 1) and row[opener - 1] != "|")
+                or (_is_space(row, closer - 1) and not _is_space(row, closing_end)))
+
+
+def _split_plain_row(row: str) -> list[str]:
+    """Every pipe separates cells. Remove only the optional outer borders."""
+    cells = [cell.strip() for cell in row.split("|")]
+    if len(cells) > 1 and not cells[-1]:
+        cells.pop()
+    if len(cells) > 1 and not cells[0]:
+        del cells[0]
+    return cells
+
+
+def split_table_row(row: str) -> list[str]:
+    """Split a GFM row on unescaped pipes outside matched inline-code spans."""
+    if "`" not in row and "\\" not in row:
+        return _split_plain_row(row)
+
+    # Pre-index runs by delimiter width: unmatched backticks must not rescan
+    # the rest of a long, model-generated table row.
+    next_run: dict[int, int] = {}
+    matching_ends: dict[int, int] = {}
+    scan = len(row) - 1
+    while scan >= 0:
+        if row[scan] != "`":
+            scan -= 1
+            continue
+        end = scan + 1
+        while scan >= 0 and row[scan] == "`":
+            scan -= 1
+        start = scan + 1
+        width = end - start
+        if width > 1 and width - 1 in next_run:
+            matching_ends[start + 1] = next_run[width - 1]  # the opener left after an escaped first tick
+        if width in next_run:
+            matching_ends[start] = next_run[width]
+        next_run[width] = end
+
+    # A span may hold a spaced pipe (`` `ls | grep x` ``), but backticks used
+    # as apostrophes in two cells (``don`t | it`s``) never pair across one. Any whitespace
+    # counts (tab, NBSP, ideographic space), and adjacent delimiters (`` | | ``) each count.
+    cell_edges = [m.start() for m in _SPACED_PIPE_RE.finditer(row)]
+
+    def pairs_as_code(opener: int, opener_end: int, closing_end: int) -> bool:
+        closer = closing_end - (opener_end - opener)
+        edge = bisect_left(cell_edges, opener_end)
+        if edge == len(cell_edges) or cell_edges[edge] >= closer:
+            return True  # no spaced pipe between them
+        if _is_apostrophe(row, closer, closing_end):
+            return not _is_apostrophe(row, opener, opener_end) and _crossing_span(row, opener, opener_end, closing_end)
+        if not _is_apostrophe(row, opener, opener_end):
+            return _crossing_span(row, opener, opener_end, closing_end)
+        # A closing tick must touch the code on its left. Its right side may
+        # be a suffix or the end of the cell. Prefer a valid following span.
+        if _is_space(row, closer - 1):
+            return False
+        following = matching_ends.get(closer)
+        return (following is None or _is_apostrophe(row, following - (opener_end - opener), following)
+                or not pairs_as_code(closer, closing_end, following))
+
+    separators: list[int] = []
+    i = 0
+    while i < len(row):
+        if row[i] == "\\":
+            slash_start = i
+            while i < len(row) and row[i] == "\\":
+                i += 1
+            if (i - slash_start) % 2 and i < len(row):
+                i += 1  # the next character is escaped, including a pipe or backtick
+            continue
+        if row[i] == "`":
+            end = i + 1
+            while end < len(row) and row[end] == "`":
+                end += 1
+            closing_end = matching_ends.get(i)
+            if closing_end is not None and pairs_as_code(i, end, closing_end):
+                i = closing_end
+                continue
+            i = end  # unmatched or cross-cell backticks are literal
+            continue
+        if row[i] == "|":
+            separators.append(i)
+        i += 1
+
+    start, end = 0, len(row)
+    if separators and not row[: separators[0]].strip():
+        start = separators[0] + 1
+    if separators and not row[separators[-1] + 1 :].strip():
+        end = separators[-1]
+    if start > end:
+        return [""]
+
+    cells: list[str] = []
+    cell_start = start
+    for separator in separators:
+        if start <= separator < end:
+            cells.append(row[cell_start:separator].strip())
+            cell_start = separator + 1
+    cells.append(row[cell_start:end].strip())
+    return cells
 
 
 def is_table_divider(row: str) -> bool:
     """True when ``row`` is a markdown table separator line."""
-
     cells = split_table_row(row)
     return len(cells) > 1 and all(_DIVIDER_CELL_RE.match(c) for c in cells)
 
@@ -83,227 +194,204 @@ def is_table_divider(row: str) -> bool:
 def looks_like_table_row(row: str) -> bool:
     """True when ``row`` could plausibly be a markdown table row.
 
-    Used by streaming callers to decide whether to buffer an in-flight
-    line. We are intentionally permissive here — the realigner itself
-    only rewrites blocks that are accompanied by a divider, so a false
-    positive here at most delays the print of one line.
+    Intentionally permissive for streaming callers deciding whether to buffer a
+    line (a false positive at most delays printing one line). A leading pipe is
+    the strongest signal; without it we accept >= 2 pipes so models that omit
+    the leading pipe still match.
     """
-
-    if "|" not in row:
-        return False
     stripped = row.strip()
-    if not stripped:
-        return False
-    # A leading pipe is the strongest signal; without it we still allow
-    # rows with at least two pipes so models that omit the leading pipe
-    # don't slip past us.
-    if stripped.startswith("|"):
-        return True
-    return stripped.count("|") >= 2
+    return bool(stripped) and (stripped.startswith("|") or stripped.count("|") >= 2)
 
 
-def _render_block(rows: List[List[str]], available_width: int | None = None) -> List[str]:
+def mark_line_breaks(text: str, newline: str = "\n") -> str:
+    """Turn ``<br>`` into real line breaks, leaving fenced and inline code as written.
+
+    Prose gets ``newline``. A line that may be a table row keeps its breaks in place for
+    ``realign_markdown_tables`` (call this BEFORE stripping backticks, which hides what was code).
+    """
+    if "<" not in text:
+        return text
+    out: list[str] = []
+    fence = ""
+    for line in text.split("\n"):
+        run = _FENCE_RUN_RE.match(line)
+        if run and not fence:
+            fence = run[1]
+        elif run and run[1].startswith(fence) and not line[run.end():].strip():
+            fence = ""  # only a bare run at least as long closes: a shorter one inside is content
+        elif not fence:
+            mark = _CELL_BREAK if "|" in line else newline
+            line = _CODE_OR_BR_RE.sub(lambda m: m[0] if m[1] else mark, line)
+        out.append(line)
+    return "\n".join(out)
+
+
+def unmark_cell_breaks(text: str) -> str:
+    """Give back the tag on a marked line that was not laid out as a table: splitting a row there
+    would put one column's second line under another column."""
+    return text.replace(_CELL_BREAK, "<br>")
+
+
+def _reopen_bold(m: re.Match[str]) -> str:
+    if m[1]:
+        return m[0]  # a code span: its stars are text
+    return _CELL_BREAK.join(f"**{part.strip()}**" if part.strip() else "" for part in m[2].split(_CELL_BREAK))
+
+
+def _marked_lines(cell: str) -> list[str]:
+    if _CELL_BREAK not in cell:
+        return [cell]
+    # Bold that runs across a break is closed and reopened, so every line stays valid by itself.
+    cell = _CODE_OR_BOLD_RE.sub(_reopen_bold, cell)
+    return [part.strip() for part in cell.split(_CELL_BREAK)]
+
+
+def split_cell_lines(cell: str) -> list[str]:
+    """The lines of one raw table cell, split at its ``<br>`` tags."""
+    return _marked_lines(mark_line_breaks(cell, _CELL_BREAK))
+
+
+def cell_rows(cells: list[list[str]]) -> list[list[str]]:
+    """One logical row, given as the lines of each cell, as the physical rows that show it."""
+    height = max(map(len, cells), default=1)
+    return [[lines[i] if i < len(lines) else "" for lines in cells] for i in range(height)]
+
+
+def _render_block(rows: list[list[str]], available_width: int | None = None) -> list[str]:
     """Render ``rows`` (header + body, divider implied) at uniform widths.
 
-    If ``available_width`` is given and the rebuilt horizontal table
-    would exceed it, fall back to a vertical key-value rendering so
-    rows do not soft-wrap mid-cell — terminal soft-wrap destroys
-    column alignment visually even when the underlying bytes are
-    perfectly padded, which is exactly the "tables look broken"
-    user report this code path is meant to address.
+    When the horizontal table would exceed ``available_width`` fall back to a
+    vertical key-value rendering: terminal soft-wrap mid-cell destroys alignment
+    visually even when the bytes are perfectly padded.
     """
-
     ncols = max(len(r) for r in rows)
-    rows = [r + [""] * (ncols - len(r)) for r in rows]
+    logical = [[_marked_lines(c) for c in r + [""] * (ncols - len(r))] for r in rows]
+    # The header stays one row: the divider must follow it.
+    rows = [[" ".join(c) for c in logical[0]], *(line for r in logical[1:] for line in cell_rows(r))]
+    widths = [max(_MIN_COL_WIDTH, *(_disp_width(r[c]) for r in rows)) for c in range(ncols)]
+    # `| ` + cell + ` ` per column, plus the closing `|`.
+    if available_width is not None and sum(widths) + 3 * ncols + 1 > max(available_width, 20):
+        return _render_vertical(rows[0], logical[1:], available_width)
 
-    widths = [
-        max(_MIN_COL_WIDTH, *(_disp_width(r[c]) for r in rows))
-        for c in range(ncols)
-    ]
+    def _row(cells: list[str]) -> str:
+        return "| " + " | ".join(c + " " * max(0, widths[k] - _disp_width(c)) for k, c in enumerate(cells)) + " |"
 
-    # Total horizontal width for the rendered row:
-    #   `| ` + cell + ` ` for each column, plus the final closing `|`.
-    horizontal_width = sum(widths) + 3 * ncols + 1
-
-    if available_width is not None and horizontal_width > max(available_width, 20):
-        return _render_vertical(rows, ncols, available_width)
-
-    def _row(cells: List[str]) -> str:
-        return (
-            "| "
-            + " | ".join(_pad_to_width(c, widths[k]) for k, c in enumerate(cells))
-            + " |"
-        )
-
-    out = [_row(rows[0])]
-    out.append("|" + "|".join("-" * (w + 2) for w in widths) + "|")
-    for r in rows[1:]:
-        out.append(_row(r))
+    out = [_row(rows[0]), "|" + "|".join("-" * (w + 2) for w in widths) + "|"]
+    out.extend(_row(r) for r in rows[1:])
     return out
 
 
-def _wrap_to_width(text: str, width: int) -> List[str]:
-    """Soft-wrap ``text`` at word boundaries to fit ``width`` display cells.
+def _hard_break(word: str, w: int) -> list[str]:
+    """Split a single over-wide word into display-width-``w`` chunks."""
+    out: list[str] = []
+    buf, bw = "", 0
+    for ch in word:
+        cw = _disp_width(ch) or 1
+        if bw + cw > w and buf:
+            out.append(buf)
+            buf, bw = ch, cw
+        else:
+            buf, bw = buf + ch, bw + cw
+    return out + [buf] if buf else out
 
-    Falls back to hard-breaking the longest word if a single token is
-    wider than ``width``.  Empty input yields a single empty string so
-    the caller's row count stays predictable.
+
+def _wrap_to_width(text: str, width: int) -> list[str]:
+    """Soft-wrap ``text`` at word boundaries to ``width`` display cells.
+
+    Words wider than ``width`` are hard-broken. Empty input yields a single
+    empty string so the caller's row count stays predictable.
     """
-
     if width <= 0 or not text:
         return [text]
-
     words = text.split()
     if not words:
         return [""]
+    lines: list[str] = []
+    current, current_w = "", 0
 
-    lines: List[str] = []
-    current = ""
-    current_w = 0
-
-    def _hard_break(word: str, w: int) -> List[str]:
-        out: List[str] = []
-        buf = ""
-        bw = 0
-        for ch in word:
-            cw = _disp_width(ch) or 1
-            if bw + cw > w and buf:
-                out.append(buf)
-                buf = ch
-                bw = cw
-            else:
-                buf += ch
-                bw += cw
-        if buf:
-            out.append(buf)
-        return out
+    def _start(word: str, ww: int) -> None:
+        nonlocal current, current_w
+        if ww <= width:
+            current, current_w = word, ww
+        else:
+            pieces = _hard_break(word, width)
+            lines.extend(pieces[:-1])
+            current = pieces[-1] if pieces else ""
+            current_w = _disp_width(current)
 
     for word in words:
         ww = _disp_width(word)
         if not current:
-            if ww <= width:
-                current = word
-                current_w = ww
-            else:
-                pieces = _hard_break(word, width)
-                lines.extend(pieces[:-1])
-                current = pieces[-1] if pieces else ""
-                current_w = _disp_width(current)
-            continue
-        if current_w + 1 + ww <= width:
+            _start(word, ww)
+        elif current_w + 1 + ww <= width:
             current += " " + word
             current_w += 1 + ww
         else:
             lines.append(current)
-            if ww <= width:
-                current = word
-                current_w = ww
-            else:
-                pieces = _hard_break(word, width)
-                lines.extend(pieces[:-1])
-                current = pieces[-1] if pieces else ""
-                current_w = _disp_width(current)
+            _start(word, ww)
     if current:
         lines.append(current)
     return lines or [""]
 
 
-def _render_vertical(
-    rows: List[List[str]], ncols: int, available_width: int
-) -> List[str]:
-    """Render a too-wide table as vertical ``Header: value`` rows.
+def _render_vertical(header: list[str], body: list[list[list[str]]], available_width: int) -> list[str]:
+    """Render a too-wide table as ``Header: value`` blocks (Claude Code's narrow fallback).
 
-    Mirrors Claude Code's narrow-terminal fallback in
-    ``MarkdownTable.tsx``: each body row becomes a small block of
-    ``Header: cell-value`` lines (continuation lines indented two
-    spaces) separated by a thin ``─`` divider between rows.  Keeps
-    every line narrower than ``available_width`` so the terminal does
-    not soft-wrap mid-cell.
+    Each body row becomes one block with continuation lines indented two spaces,
+    blocks separated by a thin ``─`` rule; every line stays under ``available_width``.
     """
-
-    if not rows:
-        return []
-
-    headers = rows[0] + [""] * (ncols - len(rows[0]))
-    body = rows[1:]
-
-    labels = [h or f"Column {i + 1}" for i, h in enumerate(headers)]
-
-    sep_width = max(20, min(40, available_width - 2)) if available_width else 30
-    separator = "─" * sep_width
-    indent = "  "
-    indent_w = _disp_width(indent)
-
-    out: List[str] = []
+    labels = [h or f"Column {i + 1}" for i, h in enumerate(header)]
+    separator = "─" * (max(20, min(40, available_width - 2)) if available_width else 30)
+    cont_budget = max(10, available_width - 2)  # continuation lines are indented two spaces
+    out: list[str] = []
     for ri, row in enumerate(body):
         if ri > 0:
             out.append(separator)
-        for ci in range(ncols):
-            label = labels[ci]
-            value = row[ci] if ci < len(row) else ""
-            label_w = _disp_width(label)
-            first_budget = max(10, available_width - label_w - 2)
-            cont_budget = max(10, available_width - indent_w)
-            if not value:
+        for ci, label in enumerate(labels):
+            value, *more = row[ci]
+            if not value and not more:
                 out.append(f"{label}:")
                 continue
-            wrapped = _wrap_to_width(value, first_budget)
+            wrapped = _wrap_to_width(value, max(10, available_width - _disp_width(label) - 2))
             out.append(f"{label}: {wrapped[0]}")
-            if len(wrapped) > 1:
-                # Re-flow continuation text at the wider continuation
-                # budget — words split across the narrower first-line
-                # budget should re-pack greedily for the rest.
-                cont_text = " ".join(wrapped[1:])
-                for cl in _wrap_to_width(cont_text, cont_budget):
-                    if cl.strip():
-                        out.append(f"{indent}{cl}")
+            # Re-flow continuation text at the wider continuation budget.
+            for cl in _wrap_to_width(" ".join(wrapped[1:]), cont_budget) if len(wrapped) > 1 else ():
+                if cl.strip():
+                    out.append(f"  {cl}")
+            out.extend(f"  {cl}" for line in more for cl in _wrap_to_width(line, cont_budget) if cl.strip())
     return out
 
 
-def realign_markdown_tables(text: str, available_width: int | None = None) -> str:
+def realign_markdown_tables(text: str, available_width: int | None = None, *, line_breaks: bool = False) -> str:
     """Rewrite every ``| ... |`` + divider block with wcwidth-aware padding.
 
-    Lines that are not part of a recognised table are returned verbatim,
-    so this is safe to apply to arbitrary assistant prose.
-
-    If ``available_width`` is given (terminal cells available for the
-    rendered table), tables wider than that are rendered as vertical
-    key-value pairs instead of a horizontal pipe-bordered grid.  This
-    avoids the terminal soft-wrapping mid-cell, which destroys column
-    alignment visually even when the bytes are perfectly padded.
+    Non-table lines are returned verbatim, so this is safe on arbitrary prose.
+    With ``available_width`` (terminal cells), tables wider than that render as
+    vertical key-value pairs instead of soft-wrapping mid-cell. Breaks marked by
+    ``mark_line_breaks`` become extra rows under their cell; ``line_breaks`` marks *text* here.
     """
-
+    if line_breaks:
+        text = mark_line_breaks(text)
     if "|" not in text:
-        return text
-
+        return unmark_cell_breaks(text)
     lines = text.split("\n")
-    out: List[str] = []
-    i = 0
-    n = len(lines)
-
+    out: list[str] = []
+    i, n = 0, len(lines)
     while i < n:
         line = lines[i]
         # A table starts with a header row whose next line is a divider.
-        if (
-            "|" in line
-            and i + 1 < n
-            and is_table_divider(lines[i + 1])
-        ):
+        if "|" in line and i + 1 < n and is_table_divider(lines[i + 1]):
             header = split_table_row(line)
-            body: List[List[str]] = []
+            body: list[list[str]] = []
             j = i + 2
             while j < n and "|" in lines[j] and lines[j].strip():
-                if is_table_divider(lines[j]):
-                    j += 1
-                    continue
-                body.append(split_table_row(lines[j]))
+                if not is_table_divider(lines[j]):
+                    body.append(split_table_row(lines[j]))
                 j += 1
-
-            if any(c for c in header) or body:
+            if any(header) or body:
                 out.extend(_render_block([header] + body, available_width))
                 i = j
                 continue
         out.append(line)
         i += 1
-
-    return "\n".join(out)
+    return unmark_cell_breaks("\n".join(out))

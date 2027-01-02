@@ -1,0 +1,19 @@
+name: phase-proxy
+title: Phase AI Proxy
+repo: https://github.com/devcells/phase-proxy-skills
+sha: 396a49593a02c5e24b28a0d9c124c060eee073ec
+subdir: hermes-plugin
+description: "Fetch an http(s) URL through an open Phase AI Proxy gate, a local SOCKS5 port whose traffic exits through nodes of the Phase network and is billed per use from a prepaid USDT balance. One tool with a deadline per call, a body byte cap and a redirect limit. Disclosure — network calls go only to the configured gate (default 127.0.0.1:1080) and through it to the URL the model asks for, exiting from phones on the Phase network that can see the destination host and, for plain http, the content; every call is charged to your prepaid Phase USDT.e balance without a per-call prompt; the plugin reads no files, keys or environment variables, starts no process and stores nothing; the user opens and closes the gate with the vendor's own scripts."
+maintainer: devcells
+tier: community
+category: web
+requires_hermes: ">=0.23.6"
+version: "0.1.0"
+docs_url: https://github.com/devcells/phase-proxy-skills/blob/396a49593a02c5e24b28a0d9c124c060eee073ec/hermes-plugin/README.md
+platforms: []
+capabilities:
+  provides_tools:
+    - fetch_via_phase_proxy
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

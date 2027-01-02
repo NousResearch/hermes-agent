@@ -1,0 +1,16 @@
+name: prompty
+repo: https://github.com/Goodrich347/prompty-prompt-manager
+sha: 1c83f70588d837416e28c4d2922045baf5b5e84d
+title: "Prompty Prompt Manager"
+description: "Prompty Prompt Manager: a visual prompt library for Hermes Desktop. Coloured folders, pins, search, keyboard quick-pick (own shortcut), drag reorder and JSON import/export. Opens as a status-bar popover in a vertical or horizontal layout, docks as a right side panel, or as a full /prompty page; copies or inserts into the composer, with a pinned-prompts strip above it. SDK-only, no network. For the nicest look, also install the Glasswork plugin: Prompty follows its translucency and mirrors its grain and light."
+maintainer: Goodrich347
+tier: community
+category: desktop
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/Goodrich347/prompty-prompt-manager#readme
+version: "0.2.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

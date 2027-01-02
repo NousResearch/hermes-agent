@@ -1,0 +1,37 @@
+name: uniichat-recall
+repo: https://github.com/DevvGwardo/uniichat-recall
+sha: 9a1e4575369782ad82465f9fc21a4847dc99d51e
+version: "0.1.5"
+description: >-
+  Uniichat memory provider — the chat log IS the memory. Append-only JSONL log
+  with a binary summary tree, coverage + BM25-lite ranking, query expansion,
+  optional dense recall, and strict zero-leak abstention over every past turn.
+  Disclosure — stores the append-only log, derived summary tree, vectors/, and
+  misses.jsonl locally under the served profile's hermes_home / "uniichat"
+  (bound in initialize(); configurable via root for a shared log), using fcntl
+  on POSIX and msvcrt byte-range locks on Windows, with a background thread that
+  rebuilds the summary tree after turns are appended. Chat, summarization,
+  recall routing/answering, and query-expansion calls use the user's configured
+  Hermes provider via ctx.llm (no hardcoded third-party endpoint or API key;
+  runs offline when summarize: false). Optional dense_recall embeddings send
+  redacted record excerpts (first 4,000 characters) and query text to a
+  user-configured OpenAI-compatible embeddings endpoint using a secret resolved
+  from embedding_api_key_env (plaintext embedding_api_key is ignored); a
+  configured key is sent only over HTTPS and redirects away from the configured
+  origin are refused (disabled/no-op when unconfigured; nothing stored
+  remotely). Optional agy second-opinion CLI is opt-in (second_opinion: false by
+  default); when enabled and agy is present, spawns agy on semantic misses with
+  a minimal environment (via -p= since agy does not accept plain-text stdin).
+  Credential-shaped tokens are masked in transcripts before transmission.
+maintainer: DevvGwardo
+tier: community
+category: memory
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/DevvGwardo/uniichat-recall#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

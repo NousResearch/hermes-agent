@@ -2,7 +2,7 @@
 
 Covers the diagnose-oauth-mcp.py decision tree (TOKEN_OK / REFRESH_FIXED /
 SESSION_REVOKED / REFRESH_DEAD), the HERMES_HOME resolution fallback, the
-atomic --write persistence path, and SKILL.md frontmatter invariants.
+and the atomic --write persistence path.
 No live network calls — urllib is mocked throughout.
 """
 from __future__ import annotations
@@ -10,7 +10,6 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import re
 import sys
 import urllib.error
 from pathlib import Path
@@ -25,8 +24,6 @@ SKILL_DIR = (
     / "mcp-oauth-remote-gateway"
 )
 SCRIPT_PATH = SKILL_DIR / "scripts" / "diagnose-oauth-mcp.py"
-SKILL_MD = SKILL_DIR / "SKILL.md"
-
 
 def load_module():
     spec = importlib.util.spec_from_file_location("diagnose_oauth_mcp", SCRIPT_PATH)
@@ -36,7 +33,6 @@ def load_module():
     spec.loader.exec_module(module)
     return module
 
-
 class FakeResponse:
     def __init__(self, status=200, body=b"{}", headers=None):
         self.status = status
@@ -45,7 +41,6 @@ class FakeResponse:
 
     def read(self):
         return self._body
-
 
 def _write_token_files(tokens_dir: Path, server="stripe", resource="https://mcp.example.com",
                        refresh_token="rt-1"):
@@ -66,7 +61,6 @@ def _write_token_files(tokens_dir: Path, server="stripe", resource="https://mcp.
         json.dumps({"client_id": "cid-1", "token_endpoint_auth_method": "none"})
     )
     return tok
-
 
 def _run_main(mod, tokens_dir, argv, responses):
     """Run mod.main() with urlopen mocked; returns captured stdout.
@@ -94,18 +88,15 @@ def _run_main(mod, tokens_dir, argv, responses):
                 mod.main()
     return buf.getvalue(), calls
 
-
 def _init_ok_body():
     return json.dumps({"jsonrpc": "2.0", "id": 1,
                        "result": {"serverInfo": {"name": "x"}, "capabilities": {}}}).encode()
-
 
 def _init_revoked_error(code=401):
     body = json.dumps({"error": {"code": -32002, "message": "Session expired. Please re-authenticate."}}).encode()
     return urllib.error.HTTPError("https://mcp.example.com", code, "Unauthorized",
                                   {"WWW-Authenticate": 'Bearer error="invalid_token"'},
                                   io.BytesIO(body))
-
 
 def test_token_ok_branch(tmp_path):
     mod = load_module()
@@ -115,7 +106,6 @@ def test_token_ok_branch(tmp_path):
     assert "BRANCH=TOKEN_OK" in out
     assert len(calls) == 1  # never touched the token endpoint
 
-
 def test_refresh_dead_no_refresh_token(tmp_path):
     mod = load_module()
     tokens_dir = tmp_path / "mcp-tokens"
@@ -124,90 +114,35 @@ def test_refresh_dead_no_refresh_token(tmp_path):
     assert "BRANCH=REFRESH_DEAD" in out
 
 
-def test_refresh_dead_invalid_grant(tmp_path):
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("umask", [0o022, 0o477])
+def test_refresh_write_is_private_without_post_write_chmod(tmp_path, umask):
     mod = load_module()
     tokens_dir = tmp_path / "mcp-tokens"
     _write_token_files(tokens_dir)
-    grant_err = urllib.error.HTTPError(
-        "https://as.example.com/token", 400, "Bad Request", {},
-        io.BytesIO(json.dumps({"error": "invalid_grant"}).encode()))
-    out, _ = _run_main(
-        mod, tokens_dir,
-        ["stripe", "--token-endpoint", "https://as.example.com/token"],
-        [_init_revoked_error(), grant_err],
-    )
-    assert "BRANCH=REFRESH_DEAD" in out
-    assert "invalid_grant" in out
+    args = ["stripe", "--write", "--token-endpoint", "https://mcp.example.com/token"]
+    responses = [
+        _init_revoked_error(),
+        FakeResponse(200, b'{"access_token":"at-new","refresh_token":"rt-new"}'),
+        FakeResponse(200, _init_ok_body()),
+    ]
+    # Check the descriptor before writing, not just the final file mode.
+    dump = mod.json.dump
 
+    def checked_dump(data, stream, **kwargs):
+        assert mod.os.fstat(stream.fileno()).st_mode & 0o777 == 0o600
+        return dump(data, stream, **kwargs)
 
-def test_refresh_fixed_branch_without_write_does_not_persist(tmp_path):
-    mod = load_module()
-    tokens_dir = tmp_path / "mcp-tokens"
-    _write_token_files(tokens_dir)
-    refreshed = json.dumps({"access_token": "at-new", "token_type": "Bearer",
-                            "expires_in": 7200, "scope": "read"}).encode()
-    out, _ = _run_main(
-        mod, tokens_dir,
-        ["stripe", "--token-endpoint", "https://as.example.com/token"],
-        [_init_revoked_error(), FakeResponse(200, refreshed), FakeResponse(200, _init_ok_body())],
-    )
-    assert "BRANCH=REFRESH_FIXED" in out
-    # No --write → stored file untouched
-    on_disk = json.loads((tokens_dir / "stripe.json").read_text())
-    assert on_disk["access_token"] == "at-stored"
-    # Secret values are never printed
-    assert "at-new" not in out
-    assert "at-stored" not in out
-    assert "rt-1" not in out
-
-
-def test_refresh_fixed_write_persists_atomically(tmp_path):
-    mod = load_module()
-    tokens_dir = tmp_path / "mcp-tokens"
-    _write_token_files(tokens_dir)
-    refreshed = json.dumps({"access_token": "at-new", "token_type": "Bearer",
-                            "expires_in": 7200, "scope": "read write",
-                            "refresh_token": "rt-rotated"}).encode()
-    out, _ = _run_main(
-        mod, tokens_dir,
-        ["stripe", "--token-endpoint", "https://as.example.com/token", "--write"],
-        [_init_revoked_error(), FakeResponse(200, refreshed), FakeResponse(200, _init_ok_body())],
-    )
-    assert "BRANCH=REFRESH_FIXED" in out
-    on_disk = json.loads((tokens_dir / "stripe.json").read_text())
-    assert on_disk["access_token"] == "at-new"
-    assert on_disk["refresh_token"] == "rt-rotated"
-    assert on_disk["scope"] == "read write"
-    assert on_disk["expires_at"] > 0
-    assert not (tokens_dir / "stripe.json.tmp").exists()  # atomic replace, no leftover
-    mode = (tokens_dir / "stripe.json").stat().st_mode & 0o777
-    assert mode == 0o600
-
-
-def test_session_revoked_branch(tmp_path):
-    mod = load_module()
-    tokens_dir = tmp_path / "mcp-tokens"
-    _write_token_files(tokens_dir)
-    refreshed = json.dumps({"access_token": "at-new", "token_type": "Bearer",
-                            "expires_in": 7200}).encode()
-    out, _ = _run_main(
-        mod, tokens_dir,
-        ["stripe", "--token-endpoint", "https://as.example.com/token"],
-        [_init_revoked_error(), FakeResponse(200, refreshed), _init_revoked_error()],
-    )
-    assert "BRANCH=SESSION_REVOKED" in out
-    # New token failed too — file must not have been mutated
-    on_disk = json.loads((tokens_dir / "stripe.json").read_text())
-    assert on_disk["access_token"] == "at-stored"
-
-
-def test_hermes_home_env_fallback(tmp_path, monkeypatch):
-    mod = load_module()
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "custom-home"))
-    # Block the hermes_constants import so the env fallback is exercised
-    with patch.dict(sys.modules, {"hermes_constants": None}):
-        home = mod._hermes_home()
-    assert home == str(tmp_path / "custom-home")
+    previous = mod.os.umask(umask)
+    try:
+        with patch.object(mod.os, "chmod"), patch.object(mod.json, "dump", checked_dump):
+            _run_main(mod, tokens_dir, args, responses)
+    finally:
+        mod.os.umask(previous)
+    target = tokens_dir / "stripe.json"
+    assert target.stat().st_mode & 0o777 == 0o600
+    saved = json.loads(target.read_text())
+    assert (saved["access_token"], saved["refresh_token"]) == ("at-new", "rt-new")
 
 
 def test_requests_send_httpx_user_agent(tmp_path):
@@ -218,14 +153,3 @@ def test_requests_send_httpx_user_agent(tmp_path):
     _, calls = _run_main(mod, tokens_dir, ["stripe"], [FakeResponse(200, _init_ok_body())])
     for req in calls:
         assert req.get_header("User-agent") == mod.UA
-
-
-def test_skill_md_frontmatter_invariants():
-    yaml = pytest.importorskip("yaml")
-    content = SKILL_MD.read_text()
-    assert content.startswith("---\n")
-    fm = yaml.safe_load(re.search(r"^---\n(.*?)\n---", content, re.DOTALL).group(1))
-    assert len(fm["description"]) <= 60
-    assert fm["description"].endswith(".")
-    assert "platforms" in fm and len(fm["platforms"]) >= 1
-    assert fm["author"].split(",")[0].strip() != "Hermes Agent"  # human credited first

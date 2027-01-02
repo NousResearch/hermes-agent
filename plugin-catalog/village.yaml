@@ -1,0 +1,22 @@
+name: village
+title: Village
+repo: https://github.com/VillageHQ/skills
+sha: 9f95a70d1083920bda96d97ed15d6c7a5a585f9f
+description: "Find the warmest intro path to anyone through your own network, search and enrich people and companies, and find work emails through Village's hosted MCP server. Includes the village-outreach-project skill, which turns one outreach goal into a screened shortlist, the warmest intro path to each person and a drafted ask for every one; it never sends messages. Disclosure — MCP requests send search queries, LinkedIn URLs, domains and email addresses to Village (mcp.village.ai); a Village account is required (free sign-up) and searches, intro paths and live profile fetches use Village credits; the skill can save lists and projects in the user's Village account; no local executable code, background service or telemetry is bundled; OAuth is handled by Hermes through the separate sign-in command."
+maintainer: Village
+tier: community
+category: tools
+version: "1.0.0"
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/VillageHQ/skills/blob/9f95a70d1083920bda96d97ed15d6c7a5a585f9f/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "OAuth needs explicit configuration after plugin installation: hermes mcp add village --url https://mcp.village.ai/mcp --auth oauth. This config takes precedence over the portable MCP entry."
+  - "plugin.json marks the village server trust: untrusted, so Hermes applies its approval policy. On older versions the OAuth step can replace the entry including trust: set trust: untrusted on the village server in config.yaml to keep the prompts."
+  - "Both manifests pass the Agent Plugins 1.0.0 JSON schemas; end-to-end OAuth, search and intro paths in Hermes have not been tested by the submitter."

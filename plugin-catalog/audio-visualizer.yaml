@@ -1,0 +1,40 @@
+name: audio-visualizer
+title: Audio Visualizer
+repo: https://github.com/tony-simons-aiowa/hermes-audio-visualizer
+sha: 927b5e2f3f194d1a3d799e886a63613f851d24d8
+version: "1.0.0"
+maintainer: tony-simons-aiowa
+tier: community
+category: desktop
+requires_hermes: ">=1.1.1"
+platforms: [macos]
+description: >-
+  Works only in chats with Hermes' original `default` profile, even if you've set another agent as your default.
+  Animate the right-hand timeline with playback on this Mac from your first question.
+  Hermes handles previews, jumps and keyboard navigation. Choose Classic, Pearl, Peak
+  or Ember and customize colors. Hidden in secondary and remote chats.
+  Enable Desktop in Hermes Market and opt in via the plugin gear.
+  Disclosure — Captures system playback from all apps including calls in memory, sends only
+  24 frequency levels over a native-only loopback Desktop WebSocket, compiles a temporary
+  Core Audio helper with swiftc and runs it while an eligible chat is listening, and reads
+  the focused chat's display transcript (including compacted history) to count questions,
+  keeping only counts, cursors and session IDs between reads; rejects browsers, non-loopback
+  peers and connections without a native grant; no microphone access, saved audio, uploads or
+  telemetry.
+docs_url: https://github.com/tony-simons-aiowa/hermes-audio-visualizer/blob/927b5e2f3f194d1a3d799e886a63613f851d24d8/README.md
+image: https://raw.githubusercontent.com/tony-simons-aiowa/hermes-audio-visualizer/927b5e2f3f194d1a3d799e886a63613f851d24d8/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-audio-visualizer/927b5e2f3f194d1a3d799e886a63613f851d24d8/docs/rail.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-audio-visualizer/927b5e2f3f194d1a3d799e886a63613f851d24d8/docs/settings.png
+known_issues:
+  - Requires macOS 14.2+, Xcode Command Line Tools, system audio recording permission and a local primary gateway with in-process plugins.
+  - Core Audio can prevent idle sleep during playback. The tap resets after about 30 seconds of silence. Apps holding an audio stream open may reactivate it.
+  - Requires a docked composer. Keep Hermes’ thread timeline enabled for previews and jumps.
+  - In very long chats, scrolling the timeline can put ticks between audio bars. New bars can lag while Hermes saves questions.
+  - Live compaction can duplicate native ticks until Desktop reloads. Audio bars count each question once.
+  - When compaction rotates sessions beyond the resume limit (20,000 stored messages by default), only the latest segment is counted. The audio layer may be too short. Default in-place compaction is unaffected.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

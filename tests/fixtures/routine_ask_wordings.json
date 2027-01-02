@@ -1,0 +1,25 @@
+{
+  "_": "The words the Desktop Routines page puts before a person's own. routine-ask-copy.test.ts checks they are the app's; tests/tools/test_cronjob_quote_review.py that they never count as consent.",
+  "request": {
+    "en": "Set up a routine: {0}",
+    "de": "Richte eine Routine ein: {0}",
+    "es": "Configura una rutina: {0}",
+    "fr": "Crée une routine : {0}",
+    "ja": "ルーティンを設定して：{0}",
+    "ru": "Настрой регулярную задачу: {0}",
+    "zh": "设置一个例行任务：{0}",
+    "zh-hant": "設定一個例行任務：{0}",
+    "ar": "أعدّ لي مهمة روتينية: {0}"
+  },
+  "starter": {
+    "en": "Set up a routine: ",
+    "fr": "Crée une routine qui ",
+    "de": "Richte eine Routine ein, die ",
+    "es": "Configura una rutina que ",
+    "ja": "次のことをするルーティンを作って：",
+    "zh": "帮我设置一个例行任务：",
+    "zh-hant": "幫我設定一個例行任務：",
+    "ru": "Настрой регулярную задачу, которая ",
+    "ar": "أعدّ لي مهمة روتينية "
+  }
+}

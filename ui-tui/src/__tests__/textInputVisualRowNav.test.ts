@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { shouldStopVisualRowNavPropagation, visualRowNav } from '../components/textInput.js'
+import { cursorLayout } from '../lib/inputMetrics.js'
 
 describe('visualRowNav', () => {
   // ── Hard-newline cases (parity with lineNav) ──────────────────────────
@@ -74,6 +75,59 @@ describe('visualRowNav', () => {
     expect(visualRowNav('abcdefgh', 4, 1, 5)).toBe(8)
   })
 
+  it('clamps Up from end of exact-width soft-wrapped line onto row 0 (not shared wrap boundary)', () => {
+    // "abcdefghij" at cols=5 → row 0: "abcde" (0..5), row 1: "fghij" (5..10).
+    // offsetFromPosition(..., 0, 5, 5) returns 5, which cursorLayout assigns to row 1.
+    // visualRowNav must clamp back to offset 4 so the cursor actually moves to row 0.
+    const next = visualRowNav('abcdefghij', 10, -1, 5)
+
+    expect(next).toBe(4)
+    expect(cursorLayout('abcdefghij', next!, 5).line).toBe(0)
+    // Up again from row 0 must return null (fall through to history).
+    expect(visualRowNav('abcdefghij', next!, -1, 5)).toBeNull()
+  })
+
+  it('climbs step by step from the end of a 3-row exact-width soft-wrapped line', () => {
+    const text = 'abcdefghijklmno'
+    const row1 = visualRowNav(text, 15, -1, 5)
+
+    expect(row1).toBe(9)
+    expect(cursorLayout(text, row1!, 5).line).toBe(1)
+
+    const row0 = visualRowNav(text, row1!, -1, 5)
+
+    expect(row0).toBe(4)
+    expect(cursorLayout(text, row0!, 5).line).toBe(0)
+    expect(visualRowNav(text, row0!, -1, 5)).toBeNull()
+  })
+
+  it('clamps Up into a shorter word-wrapped destination row without staying on the current row', () => {
+    // "hi world" at cols=6 wraps as row 0: "hi " (0..3), row 1: "world" (3..8).
+    // Up from col 4 on row 1 (offset 7, 'd') overshoots row 0; offsetFromPosition
+    // returns 3 (start of row 1), so visualRowNav must clamp to offset 2 on row 0.
+    const text = 'hi world'
+    const next = visualRowNav(text, 7, -1, 6)
+
+    expect(next).toBe(2)
+    expect(cursorLayout(text, next!, 6).line).toBe(0)
+
+    const fromEnd = visualRowNav(text, text.length, -1, 6)
+
+    expect(fromEnd).toBe(2)
+    expect(cursorLayout(text, fromEnd!, 6).line).toBe(0)
+  })
+
+  it('clamps Down into a shorter word-wrapped middle row instead of skipping to the next row', () => {
+    // "123456 hi world" at cols=7 wraps as:
+    // row 0: "123456 " (0..7), row 1: "hi " (7..10), row 2: "world" (10..15).
+    // Down from row 0 col 6 (offset 6) overshoots row 1 and must land on row 1 (offset 9), not row 2 (offset 10).
+    const text = '123456 hi world'
+    const next = visualRowNav(text, 6, 1, 7)
+
+    expect(next).toBe(9)
+    expect(cursorLayout(text, next!, 7).line).toBe(1)
+  })
+
   // ── Mixed: hard newlines + soft wraps ─────────────────────────────────
 
   it('navigates down from a soft-wrapped row into a hard-newline row', () => {
@@ -119,6 +173,49 @@ describe('visualRowNav', () => {
     expect(visualRowNav('abcde', 5, 1, 5)).toBeNull()
     expect(visualRowNav('abcde', 5, -1, 5)).toBeNull()
   })
+
+  it('handles fail-closed boundary inputs (out-of-range cursor and cols <= 1)', () => {
+    const beyond = visualRowNav('abcdefghij', 999, -1, 5)
+
+    expect(beyond).toBe(4)
+    expect(cursorLayout('abcdefghij', beyond!, 5).line).toBe(0)
+    expect(visualRowNav('abcdefghij', -5, -1, 5)).toBeNull()
+    expect(visualRowNav('abc', 1, -1, 0)).toBe(0)
+    expect(visualRowNav('abc', 1, 1, -3)).toBe(2)
+    expect(visualRowNav('abc', 1, -1, Number.NaN)).toBe(0)
+  })
+
+  it('clamps wide CJK graphemes onto a valid grapheme boundary on the target row', () => {
+    // "你好世界" at cols=5 wraps as row 0: "你好" (0..2, width 4), row 1: "世界" (2..4, width 4).
+    const text = '你好世界'
+    const next = visualRowNav(text, text.length, -1, 5)
+
+    expect(next).toBe(1)
+    expect(cursorLayout(text, next!, 5).line).toBe(0)
+
+    // Wide char at cols=1 produces a leading empty wrap line with no representable
+    // offset; visualRowNav fails closed by returning null instead of throwing or looping.
+    expect(visualRowNav('你a', 0, -1, 1)).toBeNull()
+  })
+
+  it('clamps combining-mark graphemes onto a grapheme start on the target row', () => {
+    // Non-precomposable combining marks so wrap-ansi preserves code units verbatim:
+    // "b\u0301d\u0301f\u0301h\u0301" at cols=2 splits at offset 3 (mid-grapheme inside "d\u0301").
+    // visualRowNav must snap onto the grapheme boundary at offset 2 on row 0, never mid-grapheme.
+    const hardWrapped = 'b\u0301d\u0301f\u0301h\u0301'
+    const nextHard = visualRowNav(hardWrapped, hardWrapped.length, -1, 2)
+
+    expect(nextHard).toBe(2)
+    expect(cursorLayout(hardWrapped, nextHard!, 2).line).toBe(0)
+
+    // Word-wrapped combining-mark row: "x\u0301b\u0301 d\u0301f\u0301h\u0301j\u0301" at cols=5
+    // wraps as row 0: "x\u0301b\u0301 " (0..5, width 3), row 1: "d\u0301f\u0301h\u0301j\u0301" (5..13, width 4).
+    const wordWrapped = 'x\u0301b\u0301 d\u0301f\u0301h\u0301j\u0301'
+    const nextWord = visualRowNav(wordWrapped, wordWrapped.length, -1, 5)
+
+    expect(nextWord).toBe(4)
+    expect(cursorLayout(wordWrapped, nextWord!, 5).line).toBe(0)
+  })
 })
 
 describe('shouldStopVisualRowNavPropagation — plain arrows vs Shift+Arrow scroll', () => {
@@ -135,6 +232,8 @@ describe('shouldStopVisualRowNavPropagation — plain arrows vs Shift+Arrow scro
   it('does NOT stop propagation for Shift+Up/Down (transcript scroll)', () => {
     expect(shouldStopVisualRowNavPropagation(shiftUp)).toBe(false)
     expect(shouldStopVisualRowNavPropagation(shiftDown)).toBe(false)
+    expect(shouldStopVisualRowNavPropagation(plainUp, { keypress: { raw: '\x1b[1;2A' } })).toBe(false)
+    expect(shouldStopVisualRowNavPropagation(plainDown, { keypress: { raw: '\x1b[1;2B' } })).toBe(false)
   })
 
   it('does NOT stop propagation for non-arrow keys', () => {

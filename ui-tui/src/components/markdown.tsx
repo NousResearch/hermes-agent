@@ -2,7 +2,7 @@ import { Box, Link, stringWidth, Text } from '@hermes/ink'
 import { Fragment, memo, type ReactNode, useMemo } from 'react'
 
 import { ensureEmojiPresentation } from '../lib/emoji.js'
-import { normalizeExternalUrl, urlSlugTitleLabel, useLinkTitle } from '../lib/externalLink.js'
+import { normalizeExternalUrl } from '../lib/externalLink.js'
 import { BOX_CLOSE, BOX_OPEN, texToUnicode } from '../lib/mathUnicode.js'
 import { highlightLine, isHighlightable } from '../lib/syntax.js'
 import type { Theme } from '../theme.js'
@@ -57,8 +57,10 @@ const renderMath = (text: string): ReactNode => {
   return out
 }
 
-const FENCE_RE = /^\s*(`{3,}|~{3,})(.*)$/
-const FENCE_CLOSE_RE = /^\s*(`{3,}|~{3,})\s*$/
+// Exported so the streaming scanner (streamingMarkdown.tsx) opens and closes fences by the same rule.
+// A backtick fence's info string cannot contain a backtick, so "```a``` is inline" is a code span.
+export const FENCE_RE = /^\s*(`{3,}(?![^`]*`)|~{3,})(.*)$/
+export const FENCE_CLOSE_RE = /^\s*(`{3,}|~{3,})\s*$/
 const HR_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
 const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+\s*)?$/
 const SETEXT_RE = /^\s{0,3}(=+|-+)\s*$/
@@ -126,10 +128,22 @@ export const INLINE_RE = new RegExp(
     //                                MdInline dispatcher would treat them as
     //                                bare URLs and render them as autolinks.
     `(?<!\\$)\\$([^\\s$](?:[^$\\n]*?[^\\s$])?)\\$(?!\\$)`, // 17   inline math $...$
-    `\\\\\\(([^\\n]+?)\\\\\\)` // 18   inline math \(...\)
+    `\\\\\\(([^\\n]+?)\\\\\\)`, // 18   inline math \(...\)
+    `(<[bB][rR]\\s*/?>)` // 19   HTML line break
   ].join('|'),
   'g'
 )
+
+// Tokens drawn as a short piece of plain text: INLINE_RE group → what it shows.
+const SHORT_TOKENS: Array<[number, (inner: string) => string]> = [
+  [13, ref => `[${ref}]`],
+  [14, sup => `^${sup}`],
+  [15, sub => `_${sub}`],
+  [19, () => '\n']
+]
+
+/** Nothing to show: whitespace, or only `<br>` tags. */
+const isBlankLine = (line: string) => !line.replace(/<br\s*\/?>/gi, '').trim()
 
 const indentDepth = (s: string) => Math.floor(s.replace(/\t/g, '  ').length / 2)
 
@@ -147,45 +161,40 @@ const isTableDivider = (row: string) => {
   return cells.length > 1 && cells.every(c => TABLE_DIVIDER_CELL_RE.test(c))
 }
 
+// Same rule as the ink OSC 8 sinks, applied to the label too: an autolink renders its raw URL
+// as text, where an embedded escape sequence would reach the terminal.
+// eslint-disable-next-line no-control-regex -- stripping controls is the point
+const sanitizeTerminalText = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+
 const autolinkUrl = (raw: string) =>
   raw.startsWith('mailto:') || raw.startsWith('http') || !raw.includes('@') ? raw : `mailto:${raw}`
 
-const defaultLinkLabel = (url: string) =>
-  url.startsWith('mailto:') ? url.replace(/^mailto:/, '') : /^https?:\/\//i.test(url) ? urlSlugTitleLabel(url) : url
+// A bare URL renders as itself. The target IS the message for connect links,
+// one-time tokens and signed URLs, so a derived slug label or a fetched page
+// title ("Composio") hides the only string the reader has to copy — and a
+// terminal that ignores OSC 8 leaves nothing behind at all. `mailto:` is the
+// one scheme whose useful text is the address, not the URL.
+const urlAsText = (url: string) => (url.startsWith('mailto:') ? url.replace(/^mailto:/, '') : url)
 
-const pickFallbackLabel = (label: string | undefined, target: string): string | undefined => {
-  const trimmed = label?.trim()
+// An authored markdown label may stand in for the URL, because the OSC 8
+// wrapper below keeps the target reachable by click. A blank label
+// (`[](url)`) says nothing, so the URL itself becomes the text.
+const authoredLabel = (label: string | undefined): string | undefined => label?.trim() || undefined
 
-  if (!trimmed) {
-    return undefined
-  }
-
-  return normalizeExternalUrl(trimmed) === target ? undefined : trimmed
-}
-
-interface ResolvedLinkProps {
-  fallbackLabel?: string
-  t: Theme
-  url: string
-}
-
-function ResolvedLink({ fallbackLabel, t, url }: ResolvedLinkProps) {
-  const fetched = useLinkTitle(url)
-  const display = fetched || fallbackLabel || defaultLinkLabel(url)
+// `Link` emits the OSC 8 hyperlink unconditionally and the renderer also
+// records it per cell, so a label never strands its target: terminals that
+// speak OSC 8 make it clickable, and the in-process click dispatcher covers
+// the ones that don't.
+const renderLink = (k: number, t: Theme, rawUrl: string, label?: string) => {
+  const target = sanitizeTerminalText(normalizeExternalUrl(rawUrl))
 
   return (
-    <Link url={url}>
+    <Link key={k} url={target}>
       <Text color={t.color.accent} underline>
-        {display}
+        {sanitizeTerminalText(authoredLabel(label) ?? urlAsText(target))}
       </Text>
     </Link>
   )
-}
-
-const renderResolvedLink = (k: number, t: Theme, rawUrl: string, label?: string) => {
-  const target = normalizeExternalUrl(rawUrl)
-
-  return <ResolvedLink fallbackLabel={pickFallbackLabel(label, target)} key={k} t={t} url={target} />
 }
 
 export const stripInlineMarkup = (v: string) =>
@@ -206,6 +215,118 @@ export const stripInlineMarkup = (v: string) =>
     .replace(/(?<!\$)\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?!\$)/g, '$1')
     .replace(/\\\(([^\n]+?)\\\)/g, '$1')
 
+// `<br>` is the only line break a GFM table cell can hold; inside a code span it is text.
+const CODE_OR_BREAK_RE = /(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<br\s*\/?>/gi
+const CELL_BREAK = '\ue00b' // survives stripInlineMarkup, so a bold run may span the break
+
+// Table cells are laid out as plain strings: measured, wrapped and padded by display width. A link
+// travels through that as an OSC 8 run, which `stringWidth` counts as zero, and `linkedText` turns
+// the finished line back into <Link>s.
+const TABLE_LINK_RE = new RegExp(
+  '`[^`]+`' + // code spans keep their text and never link
+    `|(?<!!)\\[((?:[^\\[\\]]|\\[[^\\[\\]]*\\])+)\\]\\(${MD_URL_RE}\\)` +
+    '|<((?:https?:\\/\\/|mailto:)[^>\\s]+)>' +
+    `|(https?:\\/\\/[^\\s<\`${CELL_BREAK}]+)`,
+  'g'
+)
+
+/** Where a bare URL ends, by prose's rule: before closing punctuation, and before the mark of an emphasis around it. */
+const bareUrlEnd = (before: string, run: string): string => {
+  const trim = (value: string) => value.replace(/[),.;:!?]+$/g, '')
+  const url = trim(run)
+  const mark = /(?:\*{1,2}|_{1,2}|~~|==)$/.exec(url)?.[0]
+  const opened = mark && new RegExp(`(?<![\\w*_~=])${mark.replaceAll('*', '\\*')}(?=[^\\s*_~=]|$)`).test(before)
+
+  return opened ? trim(url.slice(0, -mark.length)) : url
+}
+
+const linkRun = (url: string, label: string) => `\x1b]8;;${url}\x07${label}\x1b]8;;\x07`
+
+type CellLine = { text: string; urls: (string | undefined)[] }
+
+/** A cell's visible text, one entry per line, with the link target of each of its non-blank characters in order. */
+const tableCell = (raw: string): CellLine[] => {
+  const targets: string[] = []
+
+  // `ESC <index>;label ESC` marks a link while the rest of the markup is stripped; no ESC can come from the reply.
+  // The index travels along because stripping may drop a whole marked link. A URL shown as itself has no label
+  // here, so stripping cannot take the `__` out of `#object.__init__`.
+  const marked = raw
+    .replaceAll('\x1b', '')
+    .replace(CODE_OR_BREAK_RE, (span, ticks?: string) => (ticks ? span : CELL_BREAK))
+    .replace(TABLE_LINK_RE, (match, label, href, auto, bare, offset: number, cell: string) => {
+      if (match.startsWith('`')) {
+        return match
+      }
+
+      const url = bare ? bareUrlEnd(cell.slice(0, offset), bare) : (href ?? auto)
+      const authored = authoredLabel(label)
+      targets.push(sanitizeTerminalText(normalizeExternalUrl(url)))
+
+      return `\x1b${targets.length - 1}${authored ? `;${authored}` : ''}\x1b${bare ? bare.slice(url.length) : ''}`
+    })
+
+  const lines: CellLine[] = [{ text: '', urls: [] }]
+
+  stripInlineMarkup(marked)
+    .split('\x1b')
+    .forEach((part, i) => {
+      const [, index, label] = (i % 2 && /^(\d+)(?:;([^]*))?$/.exec(part)) || []
+      const url = index ? targets[Number(index)] : undefined
+      const shown = label ?? (url ? urlAsText(url) : part)
+
+      shown.split(CELL_BREAK).forEach((text, li) => {
+        if (li) {
+          lines.push({ text: '', urls: [] })
+        }
+
+        const line = lines.at(-1)!
+        line.text += text
+        line.urls.push(...Array<string | undefined>(text.replace(/\s/g, '').length).fill(url))
+      })
+    })
+
+  return lines.map(({ text, urls }) => ({ text: text.trim(), urls }))
+}
+
+/** A cell's plain text, one entry per line. */
+const cellLines = (raw: string): string[] => tableCell(raw).map(line => line.text)
+
+/** Put a cell's links back on its wrapped lines. Wrapping only moves blanks, so the n-th non-blank matches. */
+const relink = (lines: string[], urls: (string | undefined)[]): string[] => {
+  let at = 0
+
+  return lines.map(line => {
+    const runs: { text: string; url?: string }[] = []
+
+    for (const word of line.split(/(\s+)/)) {
+      const blank = !word.trim()
+
+      for (const ch of blank ? [word] : word.split('')) {
+        const url = blank ? (urls[at - 1] === urls[at] ? urls[at] : undefined) : urls[at++]
+        const last = runs.at(-1)
+
+        if (last && last.url === url) {
+          last.text += ch
+        } else {
+          runs.push({ text: ch, url })
+        }
+      }
+    }
+
+    return runs.map(run => (run.url ? linkRun(run.url, run.text) : run.text)).join('')
+  })
+}
+
+const linkedText = (line: string, t: Theme): ReactNode =>
+  // eslint-disable-next-line no-control-regex -- matching our own OSC 8 runs is the point
+  line.split(/(\x1b\]8;;[^\x07]+\x07[^\x1b]*\x1b\]8;;\x07)/).map((part, k) => {
+    // eslint-disable-next-line no-control-regex
+    const run = /^\x1b\]8;;([^\x07]+)\x07([^\x1b]*)/.exec(part)
+
+    return run ? renderLink(k, t, run[1]!, run[2]) : part
+  })
+
 const SAFETY_MARGIN = 4
 const MIN_COL_WIDTH = 3
 const COL_GAP = 2 // the '  ' between columns
@@ -217,12 +338,13 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
     return null
   }
 
-  const cellDisplayWidth = (raw: string) => stringWidth(stripInlineMarkup(raw))
+  const cellDisplayWidth = (raw: string) => Math.max(...cellLines(raw).map(line => stringWidth(line)))
 
   // Minimum width: longest word in a cell (to avoid breaking words)
   const minCellWidth = (raw: string) => {
-    const text = stripInlineMarkup(raw)
-    const words = text.split(/\s+/).filter(w => w.length > 0)
+    const words = cellLines(raw)
+      .flatMap(line => line.split(/\s+/))
+      .filter(w => w.length > 0)
 
     if (words.length === 0) {
       return MIN_COL_WIDTH
@@ -265,7 +387,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
   const totalMin = minWidths.reduce((a, b) => a + b, 0)
 
   let columnWidths: number[]
-  let needsWrap = false
+  let needsWrap = normalizedRows.some(row => row.some(cell => cellLines(cell).length > 1))
 
   if (totalIdeal <= availableWidth) {
     // Tier 1: everything fits at ideal widths
@@ -330,9 +452,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
 
   // Word-wrap plain text to fit within `width` display columns.
   // Operates on stripped text for correct width measurement.
-  const wrapCell = (raw: string, width: number, hard: boolean): string[] => {
-    const text = stripInlineMarkup(raw)
-
+  const wrapLine = (text: string, width: number, hard: boolean): string[] => {
     if (width <= 0) {
       return [text]
     }
@@ -384,18 +504,19 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
     return lines.length > 0 ? lines : ['']
   }
 
+  const wrapCell = (raw: string, width: number, hard: boolean): string[] =>
+    tableCell(raw).flatMap(({ text, urls }) => relink(wrapLine(text, width, hard), urls))
+
   const isHard = totalMin > availableWidth // tier 3 needs hard word breaks
   const sep = columnWidths.map(w => '─'.repeat(Math.max(1, w))).join('  ')
 
   // When wrapping isn't needed, build single-line strings per row.
-  // All cells render as plain text via stripInlineMarkup.
-  // TODO: follow-up — format to ANSI then wrap with wrapAnsi for inline markdown preservation.
-  // See free-code/src/components/MarkdownTable.tsx L44-L62 for approach.
+  // Links survive (see `relink`); other inline markup renders as plain text.
   if (!needsWrap) {
     const buildRowString = (row: string[]): string =>
       row
         .map((cell, ci) => {
-          const text = stripInlineMarkup(cell)
+          const [text = ''] = wrapCell(cell, Infinity, false)
           const pad = ' '.repeat(Math.max(0, columnWidths[ci]! - stringWidth(text)))
           const gap = ci < numCols - 1 ? '  ' : ''
 
@@ -408,7 +529,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
         {normalizedRows.map((row, ri) => (
           <Fragment key={ri}>
             <Text bold={ri === 0} color={ri === 0 ? t.color.accent : undefined} wrap="truncate-end">
-              {buildRowString(row)}
+              {linkedText(buildRowString(row), t)}
             </Text>
             {ri === 0 && normalizedRows.length > 1 ? (
               <Text color={t.color.muted} dimColor wrap="truncate-end">
@@ -425,9 +546,9 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
   type LineEntry = { text: string; kind: 'header' | 'separator' | 'body' }
 
   const buildRowLines = (row: string[]): string[] => {
-    const cellLines = row.map((cell, ci) => wrapCell(cell, columnWidths[ci]!, isHard))
+    const wrapped = row.map((cell, ci) => wrapCell(cell, columnWidths[ci]!, isHard))
 
-    const maxLines = Math.max(...cellLines.map(l => l.length), 1)
+    const maxLines = Math.max(...wrapped.map(l => l.length), 1)
 
     const result: string[] = []
 
@@ -435,7 +556,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
       let line = ''
 
       for (let ci = 0; ci < numCols; ci++) {
-        const cl = cellLines[ci] ?? ['']
+        const cl = wrapped[ci] ?? ['']
         const cellText = li < cl.length ? cl[li]! : ''
         const pad = ' '.repeat(Math.max(0, columnWidths[ci]! - stringWidth(cellText)))
         line += cellText + pad
@@ -483,7 +604,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
       return (
         <Box flexDirection="column" key={k} paddingLeft={TABLE_PADDING_LEFT}>
           <Text bold color={t.color.accent} wrap="wrap-trim">
-            {normalizedRows[0]!.map(h => stripInlineMarkup(h)).join(' · ')}
+            {linkedText(normalizedRows[0]!.map(h => wrapCell(h, Infinity, false).join(' ')).join(' · '), t)}
           </Text>
         </Box>
       )
@@ -504,14 +625,14 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
             ) : null}
             {headers.map((header, ci) => {
               const cell = row[ci] ?? ''
-              const label = stripInlineMarkup(header) || `Col ${ci + 1}`
+              const label = cellLines(header).join(' ') || `Col ${ci + 1}`
 
               return (
                 <Text key={ci} wrap="wrap-trim">
                   <Text bold color={t.color.accent}>
                     {label}:
                   </Text>{' '}
-                  {stripInlineMarkup(cell)}
+                  {linkedText(wrapCell(cell, Infinity, false).join('\n  '), t)}
                 </Text>
               )
             })}
@@ -532,14 +653,21 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
           key={i}
           wrap="truncate-end"
         >
-          {entry.text}
+          {linkedText(entry.text, t)}
         </Text>
       ))}
     </Box>
   )
 }
 
-function MdInline({ t, text }: { t: Theme; text: string }) {
+// `color` anchors the prose runs to a palette tone. Block callers that
+// already wrap MdInline in a colored <Text> (headings, quotes, footnotes)
+// leave it unset and inherit that parent; body-prose callers pass
+// `t.color.text` so plain words are themed instead of falling through to
+// the terminal's default foreground. Without it a single line mixes
+// themed spans (code, links, math) with unthemed prose — and because an
+// inline token can match mid-word, so can a single word.
+function MdInline({ color, t, text }: { color?: string; t: Theme; text: string }) {
   const parts: ReactNode[] = []
 
   let last = 0
@@ -547,6 +675,7 @@ function MdInline({ t, text }: { t: Theme; text: string }) {
   for (const m of text.matchAll(INLINE_RE)) {
     const i = m.index ?? 0
     const k = parts.length
+    const short = SHORT_TOKENS.find(([group]) => m[group])
 
     if (i > last) {
       parts.push(<Text key={k}>{text.slice(last, i)}</Text>)
@@ -559,9 +688,9 @@ function MdInline({ t, text }: { t: Theme; text: string }) {
         </Text>
       )
     } else if (m[3] && m[4]) {
-      parts.push(renderResolvedLink(parts.length, t, m[4], m[3]))
+      parts.push(renderLink(parts.length, t, m[4], m[3]))
     } else if (m[5]) {
-      parts.push(renderResolvedLink(parts.length, t, autolinkUrl(m[5]), m[5].replace(/^mailto:/, '')))
+      parts.push(renderLink(parts.length, t, autolinkUrl(m[5]), m[5].replace(/^mailto:/, '')))
     } else if (m[6]) {
       parts.push(
         <Text key={parts.length} strikethrough>
@@ -600,22 +729,12 @@ function MdInline({ t, text }: { t: Theme; text: string }) {
           <MdInline t={t} text={m[12]} />
         </Text>
       )
-    } else if (m[13]) {
+    } else if (short) {
+      const [group, show] = short
+
       parts.push(
         <Text color={t.color.muted} key={parts.length}>
-          [{m[13]}]
-        </Text>
-      )
-    } else if (m[14]) {
-      parts.push(
-        <Text color={t.color.muted} key={parts.length}>
-          ^{m[14]}
-        </Text>
-      )
-    } else if (m[15]) {
-      parts.push(
-        <Text color={t.color.muted} key={parts.length}>
-          _{m[15]}
+          {show(m[group]!)}
         </Text>
       )
     } else if (m[16]) {
@@ -623,7 +742,7 @@ function MdInline({ t, text }: { t: Theme; text: string }) {
       // so `see https://x.com/, which…` keeps the comma outside the link.
       const url = m[16].replace(/[),.;:!?]+$/g, '')
 
-      parts.push(renderResolvedLink(parts.length, t, url))
+      parts.push(renderLink(parts.length, t, url))
 
       if (url.length < m[16].length) {
         parts.push(<Text key={parts.length}>{m[16].slice(url.length)}</Text>)
@@ -650,7 +769,11 @@ function MdInline({ t, text }: { t: Theme; text: string }) {
     parts.push(<Text key={parts.length}>{text.slice(last)}</Text>)
   }
 
-  return <Text wrap="wrap-trim">{parts.length ? parts : text}</Text>
+  return (
+    <Text {...(color ? { color } : {})} wrap="wrap-trim">
+      {parts.length ? parts : text}
+    </Text>
+  )
 }
 
 // Cross-instance parsed-children cache: useMemo's per-instance cache dies
@@ -726,7 +849,7 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
       const line = lines[i]!
       const key = nodes.length
 
-      if (!line.trim()) {
+      if (isBlankLine(line)) {
         if (!compact) {
           gap()
         }
@@ -881,7 +1004,7 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
 
         if (closeIdx < 0) {
           start('paragraph')
-          nodes.push(<MdInline key={key} t={t} text={line} />)
+          nodes.push(<MdInline color={t.color.text} key={key} t={t} text={line} />)
           i++
 
           continue
@@ -998,7 +1121,7 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
           nodes.push(
             <Text key={`${key}-def-${i}`} wrap="wrap-trim">
               <Text color={t.color.muted}> · </Text>
-              <MdInline t={t} text={def} />
+              <MdInline color={t.color.text} t={t} text={def} />
             </Text>
           )
           i++
@@ -1019,7 +1142,7 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
           <Box key={key} paddingLeft={indentDepth(bullet[1]!) * 2}>
             <Text wrap="wrap-trim">
               <Text color={t.color.muted}>{marker} </Text>
-              <MdInline t={t} text={task ? task[2]! : bullet[2]!} />
+              <MdInline color={t.color.text} t={t} text={task ? task[2]! : bullet[2]!} />
             </Text>
           </Box>
         )
@@ -1036,7 +1159,7 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
           <Box key={key} paddingLeft={indentDepth(numbered[1]!) * 2}>
             <Text wrap="wrap-trim">
               <Text color={t.color.muted}>{numbered[2]}. </Text>
-              <MdInline t={t} text={numbered[3]!} />
+              <MdInline color={t.color.text} t={t} text={numbered[3]!} />
             </Text>
           </Box>
         )
@@ -1141,7 +1264,7 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
       }
 
       start('paragraph')
-      nodes.push(<MdInline key={key} t={t} text={line} />)
+      nodes.push(<MdInline color={t.color.text} key={key} t={t} text={line} />)
       i++
     }
 

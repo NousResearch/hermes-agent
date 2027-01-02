@@ -1,0 +1,24 @@
+name: bibliotheque
+repo: https://github.com/dyiapanis/bibliotheque
+sha: 1ceec8a89d0a355f540ec8120ce8a4e5fd8a093e
+description: "Local, offline semantic search across your documents, notes, images, audio and subtitles: one index you query by meaning from Hermes or any MCP client, with snippets, timestamps and thumbnails from PDFs, Office files, photos and recordings. Disclosure — downloads about 480 MB of EmbeddingGemma-2 ONNX model weights from Hugging Face at a pinned revision on first setup. Reads the folders you point it at, including email archives (.eml, mbox, Maildir), and keeps the index in ~/.bibliotheque, shared by all Hermes profiles unless you set another folder. If you set bookmarks: true, it also copies bookmarks from every browser profile it can read into that index. Uses the ffmpeg bundled with a Python package, and samples video at 0.5 frames per second (first 240 frames). Source adapters run as local programs that inherit Hermes' environment. Raindrop and Notion send their token to their own APIs; the rclone adapter downloads from the remotes you configured. The dashboard search tab starts a local search process that keeps running. With BIBLIOTHEQUE_AUTO_BOOTSTRAP=1, the standalone MCP launcher installs about 1.7 GB of Python packages from PyPI."
+maintainer: dyiapanis
+tier: community
+category: tools
+docs_url: https://github.com/dyiapanis/bibliotheque#readme
+version: 0.1.35
+image: https://raw.githubusercontent.com/dyiapanis/mediarag/8b2423d52d3ef1e8da9e0418fd7218c8b899f05c/assets/banner.jpg
+readme: true
+platforms:
+- linux
+- macos
+- windows
+capabilities:
+  provides_tools:
+  - bibliotheque_search
+  - bibliotheque_ingest_dir
+  - bibliotheque_add_source
+  - bibliotheque_status
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

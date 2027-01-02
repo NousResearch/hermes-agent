@@ -1,15 +1,22 @@
-import type { ReactNode } from 'react'
+import './panel.css'
 
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
+
+import { ActionsContextMenu, ActionsMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { EmptyState } from '@/components/ui/empty-state'
 import { RowButton } from '@/components/ui/row-button'
 import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
-import { translateNow } from '@/i18n'
+import { useResizeObserver } from '@/hooks/use-resize-observer'
+import { translateNow, useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
 
-import { OverlayView } from './overlay-view'
+import { PageHeader } from '../redesign/page-header'
+
+import { OVERLAY_TOP_CLEARANCE, OverlayView } from './overlay-view'
 
 // Overlay "panel" primitive — the centered, capped card + framed chrome lifted
 // straight from the trace / agents overlay so every non-settings overlay (cron,
@@ -34,6 +41,7 @@ interface PanelProps {
   className?: string
   closeLabel?: string
   contentClassName?: string
+  hideClose?: boolean
   onClose: () => void
 }
 
@@ -42,18 +50,20 @@ export function Panel({
   className,
   closeLabel = translateNow('common.close'),
   contentClassName,
+  hideClose = false,
   onClose
 }: PanelProps) {
   return (
     <OverlayView
       closeLabel={closeLabel}
-      // Top pad aligns the header title's center with the floating close button
-      // (which sits at 0.1875rem + titlebar/2, -translate-y-1/2). The X is
-      // absolute so it costs no layout space — the header rides up next to it.
+      // Header title rides up next to the floating close button — see
+      // OVERLAY_TOP_CLEARANCE, the shared clearance every overlay column uses.
       contentClassName={cn(
-        'flex h-full min-h-0 flex-col px-4 pb-4 pt-[calc(var(--titlebar-height)/2-0.4375rem)] sm:px-5',
+        'management-panel flex h-full min-h-0 flex-col px-4 pb-4 sm:px-5',
+        OVERLAY_TOP_CLEARANCE,
         contentClassName
       )}
+      hideClose={hideClose}
       onClose={onClose}
       rootClassName={cn('flex h-full w-full flex-col', className)}
     >
@@ -67,16 +77,55 @@ interface PanelHeaderProps {
   actions?: ReactNode
   subtitle?: ReactNode
   title: ReactNode
+  simplifiedTitle?: ReactNode
+  /** Classic empty states omit chrome; V2 pages keep their heading. */
+  hideInClassic?: boolean
+  /** A quiet count or status at the heading row's end ("3 schedules"), never jammed under the H1. */
+  meta?: ReactNode
 }
 
-export function PanelHeader({ actions, subtitle, title }: PanelHeaderProps) {
+export function PanelHeader({ actions, meta, subtitle, title, simplifiedTitle, hideInClassic }: PanelHeaderProps) {
+  const simplified = usePortalShell()
+
+  if (simplified) {
+    return (
+      <PageHeader
+        actions={
+          (meta || actions) && (
+            <>
+              {meta && <span className="panel-header-meta">{meta}</span>}
+              {actions}
+            </>
+          )
+        }
+        description={subtitle}
+        title={simplifiedTitle ?? title}
+      />
+    )
+  }
+
+  if (hideInClassic) {
+    return null
+  }
+
   return (
-    <header className="mb-3 flex shrink-0 items-start justify-between gap-3">
+    // The overlay's close (X) is absolutely positioned at right-3 and costs no
+    // layout space, so header actions would otherwise slide right up against it.
+    // Reserve clearance (button footprint from the card edge + a small gap) on
+    // the right whenever actions are present.
+    <header
+      className={cn('panel-header mb-3 flex shrink-0 items-start justify-between gap-3', actions ? 'pr-8' : undefined)}
+    >
       <div className="min-w-0">
         <h2 className="text-sm font-semibold text-foreground">{title}</h2>
         {subtitle ? <p className="truncate text-xs text-muted-foreground/80">{subtitle}</p> : null}
       </div>
-      {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
+      {meta ? <span className="panel-header-meta">{meta}</span> : null}
+      {actions ? (
+        // The header rides up under the classic overlay's titlebar drag band;
+        // its controls carve themselves out (they never scroll here).
+        <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">{actions}</div>
+      ) : null}
     </header>
   )
 }
@@ -122,10 +171,14 @@ export function PanelList({
   searchHints,
   searchValue
 }: PanelListProps) {
+  const redesign = usePortalShell()
+
   return (
     // Full-width and height-capped when stacked (narrow); a fixed 13rem rail
     // beside the detail when wide.
-    <div className={cn('flex w-full shrink-0 flex-col max-[47.5rem]:max-h-[40%] min-[47.5rem]:w-52', className)}>
+    <div
+      className={cn('panel-list flex w-full shrink-0 flex-col max-[47.5rem]:max-h-[40%] min-[47.5rem]:w-52', className)}
+    >
       {onSearchChange ? (
         <SearchField
           aria-label={searchLabel ?? searchPlaceholder ?? ''}
@@ -134,6 +187,8 @@ export function PanelList({
           onChange={onSearchChange}
           placeholder={searchPlaceholder ?? ''}
           value={searchValue ?? ''}
+          // The redesign's page search is the 36px boxed field (877:5952), as on Library and Capabilities.
+          variant={redesign ? 'box' : undefined}
         />
       ) : null}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">{children}</div>
@@ -143,14 +198,19 @@ export function PanelList({
 
 interface PanelListRowProps {
   active: boolean
-  // Leading status dot color class (e.g. 'bg-emerald-500'); omit for none.
+  // Leading status dot color class (e.g. 'bg-ds-success'); omit for none.
   dotClassName?: string
   // Leading codicon glyph name (used when there's no lead/dot).
   icon?: string
   // Custom leading element (colored swatch, avatar, …). Wins over dot/icon.
   lead?: ReactNode
-  // Trailing per-row kebab menu (pass a <PanelRowMenu/>). Reveals on hover/focus.
+  // Per-row actions. Pass `menuItems` to get BOTH the hover kebab and a matching
+  // right-click menu from one array (preferred). `menu` takes a raw node for the
+  // rare custom trigger; it gets no right-click parity.
   menu?: ReactNode
+  menuItems?: PanelMenuItem[]
+  // aria/tooltip label for the kebab + right-click menu built from `menuItems`.
+  menuLabel?: string
   // Short always-visible trailing meta (a tag/time, like the trace label's duration).
   meta?: ReactNode
   onSelect: () => void
@@ -160,27 +220,31 @@ interface PanelListRowProps {
 
 // A row is a container (not a <button>) so it can host both the select target
 // and a kebab menu without nesting interactive elements. Hover/active bg lives
-// on the wrapper so the whole row highlights as one.
+// on the wrapper so the whole row highlights as one. When `menuItems` is passed,
+// the whole row also answers right-click with the same actions as its kebab.
 export function PanelListRow({
   active,
   dotClassName,
   icon,
   lead,
   menu,
+  menuItems,
+  menuLabel,
   meta,
   onSelect,
   rowKey,
   title
 }: PanelListRowProps) {
-  return (
+  const row = (
     <div
       className={cn(
-        'group/row row-hover relative flex h-7 w-full items-center rounded-md text-[0.78rem] hover:text-foreground',
+        'panel-row group/row row-hover relative flex h-7 w-full items-center rounded-md text-[0.78rem] hover:text-foreground',
         active ? 'bg-(--ui-row-active-background) text-foreground' : 'text-(--ui-text-secondary)'
       )}
       data-panel-row={rowKey}
     >
       <RowButton
+        aria-current={active || undefined}
         className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md pl-2 pr-1 text-left"
         onClick={onSelect}
       >
@@ -192,9 +256,34 @@ export function PanelListRow({
           ) : null)}
         <span className="min-w-0 flex-1 truncate font-medium text-foreground/85">{title}</span>
       </RowButton>
-      {meta ? <span className="shrink-0 pr-2 text-[0.62rem] tabular-nums text-muted-foreground/45">{meta}</span> : null}
-      {menu ? <div className="shrink-0 pr-1">{menu}</div> : null}
+      {meta ? (
+        <span className="panel-row-meta shrink-0 pr-2 text-[0.62rem] tabular-nums text-muted-foreground/45">
+          {meta}
+        </span>
+      ) : null}
+      {menuItems ? (
+        <div className="shrink-0 pr-1">
+          <PanelRowMenu items={menuItems} label={menuLabel} />
+        </div>
+      ) : menu ? (
+        <div className="shrink-0 pr-1">{menu}</div>
+      ) : null}
     </div>
+  )
+
+  // Right-click parity: same items as the kebab. `disabled` (no actionable
+  // items) renders the row bare.
+  return menuItems ? (
+    <ActionsContextMenu
+      ariaLabel={menuLabel}
+      contentClassName="w-40"
+      disabled={menuItems.length === 0}
+      items={renderPanelMenuItems(menuItems)}
+    >
+      {row}
+    </ActionsContextMenu>
+  ) : (
+    row
   )
 }
 
@@ -204,6 +293,22 @@ export interface PanelMenuItem {
   label: string
   onSelect: () => void
   tone?: 'danger' | 'default'
+}
+
+// Bridge PanelMenuItem[] → the shared actions-menu render fn, so a panel row's
+// kebab and its right-click menu render from one source.
+export function renderPanelMenuItems(items: PanelMenuItem[]) {
+  return (kit: MenuKit) =>
+    items.map(item =>
+      renderActionItem(kit, {
+        disabled: item.disabled,
+        icon: item.icon,
+        key: item.label,
+        label: item.label,
+        onSelect: item.onSelect,
+        variant: item.tone === 'danger' ? 'destructive' : 'default'
+      })
+    )
 }
 
 // Per-row "⋮" actions menu — mirrors the sidebar session row's settled pattern
@@ -216,33 +321,16 @@ export function PanelRowMenu({ items, label = 'Actions' }: { items: PanelMenuIte
   }
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Tip label={label}>
-          <Button
-            aria-label={label}
-            className="size-5 rounded-[4px] bg-transparent text-(--ui-text-tertiary) opacity-0 transition-colors duration-100 hover:bg-(--ui-control-active-background) hover:text-foreground focus-visible:opacity-100 focus-visible:ring-0 group-hover/row:opacity-100 data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground data-[state=open]:opacity-100 [&_svg]:size-3.5!"
-            size="icon"
-            variant="ghost"
-          >
-            <Codicon name="kebab-vertical" size="0.875rem" />
-          </Button>
-        </Tip>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-40" sideOffset={6}>
-        {items.map(item => (
-          <DropdownMenuItem
-            disabled={item.disabled}
-            key={item.label}
-            onSelect={item.onSelect}
-            variant={item.tone === 'danger' ? 'destructive' : undefined}
-          >
-            {item.icon ? <Codicon name={item.icon} size="0.875rem" /> : null}
-            <span>{item.label}</span>
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <ActionsMenu ariaLabel={label} contentClassName="w-40" items={renderPanelMenuItems(items)}>
+      <Button
+        aria-label={label}
+        className="size-5 rounded-[4px] bg-transparent text-(--ui-text-tertiary) opacity-0 transition-colors duration-100 hover:bg-(--ui-control-active-background) hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100 data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground data-[state=open]:opacity-100 [&_svg]:size-3.5!"
+        size="icon"
+        variant="ghost"
+      >
+        <Codicon name="kebab-vertical" size="0.875rem" />
+      </Button>
+    </ActionsMenu>
   )
 }
 
@@ -250,7 +338,7 @@ export function PanelRowMenu({ items, label = 'Actions' }: { items: PanelMenuIte
 // trace inspector), so the content stretches the full available width.
 export function PanelDetail({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', className)}>
+    <div className={cn('panel-detail min-h-0 flex-1 overflow-y-auto overscroll-contain', className)}>
       <div className="space-y-4 pb-6 pl-1 pr-2">{children}</div>
     </div>
   )
@@ -265,6 +353,17 @@ interface PanelEmptyProps {
 }
 
 export function PanelEmpty({ action, description, icon = 'inbox', title }: PanelEmptyProps) {
+  const redesign = usePortalShell()
+
+  // The redesign's one empty card, at the top of the content instead of floating mid-page.
+  if (redesign) {
+    return (
+      <div className="panel-empty">
+        <EmptyState action={action} description={description} title={title} />
+      </div>
+    )
+  }
+
   return (
     <div className="grid flex-1 place-items-center px-6 py-10 text-center">
       <div className="flex flex-col items-center gap-2">
@@ -281,7 +380,12 @@ export function PanelEmpty({ action, description, icon = 'inbox', title }: Panel
 
 export function PanelSectionLabel({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn('text-[0.6rem] font-medium uppercase tracking-wider text-muted-foreground/50', className)}>
+    <div
+      className={cn(
+        'panel-section-label text-[0.6rem] font-medium uppercase tracking-wider text-muted-foreground/50',
+        className
+      )}
+    >
       {children}
     </div>
   )
@@ -295,7 +399,7 @@ export interface PanelMetaRow {
 
 export function PanelMeta({ className, rows }: { className?: string; rows: PanelMetaRow[] }) {
   return (
-    <dl className={cn('grid grid-cols-[5rem_1fr] gap-x-2 gap-y-1 text-[0.7rem]', className)}>
+    <dl className={cn('panel-meta grid grid-cols-[5rem_1fr] gap-x-2 gap-y-1 text-[0.7rem]', className)}>
       {rows.map((row, i) => (
         <div className="contents" key={typeof row.label === 'string' ? row.label : i}>
           <dt className="truncate text-muted-foreground/55">{row.label}</dt>
@@ -307,17 +411,75 @@ export function PanelMeta({ className, rows }: { className?: string; rows: Panel
 }
 
 // Monospace content block (job prompt, etc.) — mirrors the inspector's
-// input/output <pre> blocks: subtle bg, no border.
+// input/output <pre> blocks: subtle bg, no border. A block taller than its
+// collapsed frame gets an Expand/Collapse control instead of leaving its tail
+// trapped behind an inner scroll (HADESK-575); short prompts render whole.
 export function PanelBlock({ children, className }: { children: ReactNode; className?: string }) {
+  const { t } = useI18n()
+  const [expanded, setExpanded] = useState(false)
+  const [overflowing, setOverflowing] = useState(false)
+  const blockRef = useRef<HTMLPreElement>(null)
+  const expandedRef = useRef(expanded)
+  expandedRef.current = expanded
+  const renderedChildren = useRef(children)
+
+  // Only the collapsed frame exposes real overflow: expanded is at natural
+  // height, where scrollHeight === clientHeight and would read as "fits". A
+  // re-measure therefore waits for the next collapsed layout, and the layout
+  // effect below runs it whenever the prompt or expanded state changes.
+  const measure = useCallback(() => {
+    const element = blockRef.current
+
+    if (!element || expandedRef.current) {
+      return
+    }
+
+    setOverflowing(element.scrollHeight > element.clientHeight + 1)
+  }, [])
+
+  useResizeObserver(measure, blockRef)
+
+  // Both callers keep one block mounted while the selected job changes, so a
+  // new prompt must reopen collapsed and re-measure. Layout effects run before
+  // paint, so the previous job's expanded frame never flashes.
+  useLayoutEffect(() => {
+    if (renderedChildren.current !== children) {
+      renderedChildren.current = children
+      setExpanded(false)
+    }
+
+    measure()
+  }, [children, expanded, measure])
+
+  const showToggle = overflowing || expanded
+
   return (
-    <pre
-      className={cn(
-        'max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-foreground/5 p-2.5 text-[0.68rem] leading-relaxed text-foreground/80',
-        className
+    <div className="min-w-0">
+      <pre
+        className={cn(
+          'panel-block whitespace-pre-wrap break-words rounded bg-foreground/5 p-2.5 text-[0.68rem] leading-relaxed text-foreground/80',
+          // `overflow-x-auto` stays on when expanded so a caller that does not
+          // wrap cannot bleed past the panel's inline edge; with no height cap
+          // there is nothing to scroll vertically.
+          expanded ? 'max-h-none overflow-x-auto' : 'max-h-48 overflow-auto',
+          className
+        )}
+        ref={blockRef}
+      >
+        {children}
+      </pre>
+      {showToggle && (
+        <Button
+          aria-expanded={expanded}
+          className="mt-1"
+          onClick={() => setExpanded(value => !value)}
+          size="inline"
+          variant="textStrong"
+        >
+          {expanded ? t.common.collapse : t.common.expand}
+        </Button>
       )}
-    >
-      {children}
-    </pre>
+    </div>
   )
 }
 
@@ -327,7 +489,7 @@ const PILL_TONE: Record<PanelPillTone, string> = {
   bad: 'bg-destructive/10 text-destructive',
   good: 'bg-primary/10 text-primary',
   muted: 'bg-foreground/10 text-muted-foreground',
-  warn: 'bg-amber-500/10 text-amber-600 dark:text-amber-300'
+  warn: 'bg-ds-warning/10 text-ds-warning'
 }
 
 export function PanelPill({ children, tone = 'muted' }: { children: ReactNode; tone?: PanelPillTone }) {
@@ -369,27 +531,39 @@ export function PanelAddButton({
   )
 }
 
-// Visible ghost action for a detail header (cron pause/resume/trigger, …).
+// Visible action for a detail header (cron pause/resume/trigger, …). Ghost by
+// default; `primary` promotes the header's main action to a filled button.
 export function PanelAction({
   children,
   disabled,
   icon,
-  onClick
+  onClick,
+  primary,
+  size = 'sm',
+  spinning
 }: {
   children: ReactNode
   disabled?: boolean
   icon: string
   onClick: () => void
+  primary?: boolean
+  /** `lg` is the page heading's 36px control (a redesign stage heading). */
+  size?: 'lg' | 'sm'
+  spinning?: boolean
 }) {
   return (
     <Button
-      className="gap-1.5 text-muted-foreground hover:bg-(--ui-row-hover-background) hover:text-foreground"
+      aria-busy={spinning || undefined}
+      className={cn(
+        'gap-1.5',
+        !primary && 'text-muted-foreground hover:bg-(--ui-row-hover-background) hover:text-foreground'
+      )}
       disabled={disabled}
       onClick={onClick}
-      size="sm"
-      variant="ghost"
+      size={size}
+      variant={primary ? 'default' : 'ghost'}
     >
-      <Codicon name={icon} size="0.875rem" />
+      <Codicon name={icon} size="0.875rem" spinning={spinning} />
       {children}
     </Button>
   )

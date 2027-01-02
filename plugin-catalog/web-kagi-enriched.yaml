@@ -1,0 +1,20 @@
+name: web-kagi-enriched
+repo: https://github.com/fastfinge/hermes-kagi-plugin
+sha: 0683974d0958332e2859b511fe2a8a14f32b5c7a
+description: "Kagi as the backend for Hermes' web_search and web_extract, using Kagi's paid v1 Search and Extract APIs (premium results, markdown page extraction), plus a kagi_enriched_search tool that returns the enrichment data the standard search contract drops — infoboxes, adjacent questions, direct answers, related searches, interesting finds, and categorized news/images/videos/podcasts. Disclosure — sends search queries and the URLs passed to web_extract to kagi.com with your KAGI_API_KEY, and Kagi bills each call to your account; reads KAGI_API_KEY through Hermes' profile-scoped get_provider_env, never a .env file or another credential store. Registers one web provider and one tool, with no hooks, middleware, background processes, file writes, shell commands, telemetry, or self-updater, and no Python dependencies beyond Hermes (uses its httpx). Independent community plugin, not affiliated with Kagi. Registers the web provider name kagi, which the listed web-kagi entry also registers: install one or the other."
+maintainer: fastfinge
+tier: community
+category: web
+title: Kagi Web Search (enriched)
+requires_hermes: ">=0.18.0"
+version: "1.2.0"
+docs_url: https://github.com/fastfinge/hermes-kagi-plugin#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - kagi_enriched_search
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - KAGI_API_KEY

@@ -76,8 +76,10 @@ export const StreamingAssistant = memo(function StreamingAssistant({
             detailsModeCommandOverride={detailsModeCommandOverride}
             isStreaming={block.isStreaming}
             key={block.key}
+            liveDetails
             msg={block.msg}
             prev={prev}
+            reasoningActive={block.msg.isLiveReasoning === true}
             sections={sections}
             t={ui.theme}
             {...(block.tools ? { tools: block.tools } : {})}
@@ -85,7 +87,7 @@ export const StreamingAssistant = memo(function StreamingAssistant({
         )
 
         // Advance the grouping predecessor only past blocks that actually
-        // paint, so a trail hidden by /details stays transparent here too
+        // paint, so a trail hidden by /verbose details stays transparent here too
         // (active tools live in the prop, so fold them into the check).
         const checkMsg = block.tools?.length ? { ...block.msg, tools: block.tools.map(tool => tool.name) } : block.msg
 

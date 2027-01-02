@@ -1,50 +1,46 @@
 """CapabilityDescriptor — the relay handshake payload. EXPERIMENTAL.
 
-The connector hands a ``CapabilityDescriptor`` to the gateway's ``RelayAdapter``
-at handshake time; it tells the adapter which platform it is fronting and which
-capabilities to advertise to the ``GatewayStreamConsumer`` (char limit,
-draft-streaming, edit/threading support, markdown dialect, length unit). It is
-the linchpin of the generalization: one gateway adapter serves Discord,
-Telegram, Matrix, Signal, ... without per-platform branching.
-
-EXPERIMENTAL: this schema MAY CHANGE without a deprecation cycle until at least
-two real Class-1 platforms have validated it. Evolution during the experimental
-phase is additive-only, gated by ``contract_version`` (see
-docs/relay-connector-contract.md).
-
-Field origins (most are a wire-serializable projection of ``PlatformEntry`` plus
-the per-instance capability methods on ``BasePlatformAdapter``):
-
-- ``max_message_length`` -> ``PlatformEntry.max_message_length`` / adapter
-  ``MAX_MESSAGE_LENGTH`` attribute (read by stream_consumer).
-- ``len_unit``           -> selects which ``message_len_fn`` the adapter installs
-  ("chars" = builtin len; "utf16" = Telegram-style UTF-16 code-unit counting).
-- ``supports_draft_streaming`` -> adapter ``supports_draft_streaming()`` probe.
-- ``supports_edit``      -> whether edit-based streaming is possible (Discord/
-  Telegram yes; Signal/SMS no -> consumer degrades to one-message-per-segment).
-- ``supports_threads``   -> ``create_handoff_thread`` capability flag.
-- ``markdown_dialect``   -> presentation hint (e.g. "markdown_v2", "discord").
-- ``emoji`` / ``platform_hint`` / ``pii_safe`` -> ``PlatformEntry`` fields of the
-  same name.
+The connector hands one to the gateway's ``RelayAdapter`` at handshake: which
+platform it fronts and which capabilities to advertise to the stream consumer
+(char limit, draft streaming, edit/threading, markdown dialect, length unit), so
+one adapter serves every platform without per-platform branching. Schema evolution
+is additive-only, gated by ``contract_version`` (apps/docs/content/en/developer-guide/relay-connector-contract.md).
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import MISSING, Field, asdict, dataclass, fields as dataclass_fields
+from typing import Any
 
-# Bump additively (never reinterpret an existing field) during the experimental
-# phase; a breaking change requires updating both repos in lockstep.
+# Bump additively (never reinterpret an existing field); a breaking change
+# requires updating both repos in lockstep.
 CONTRACT_VERSION = 1
+
+# Documented chunk size when a connector sends no usable length ("no limit", or
+# hostile): the adapter must always be able to chunk.
+_DEFAULT_LENGTH = 4096
+
+# Safe placeholder for each REQUIRED field: a frame that omits one, or sends the
+# wrong type, takes this so one bad frame degrades the advertised capabilities
+# instead of failing the handshake. Optional fields use their own dataclass
+# default (see _placeholder), so adding one needs no change here.
+_REQUIRED_DEFAULTS: dict[str, Any] = {
+    "contract_version": CONTRACT_VERSION,
+    "platform": "",
+    "label": "",
+    "max_message_length": _DEFAULT_LENGTH,
+    "supports_draft_streaming": False,
+    "supports_edit": False,
+    "supports_threads": False,
+    "markdown_dialect": "plain",
+    "len_unit": "chars",
+}
 
 
 @dataclass(frozen=True)
 class CapabilityDescriptor:
-    """Immutable capability descriptor negotiated at relay handshake.
-
-    Frozen so a descriptor cannot be mutated after handshake — the adapter
-    advertises a fixed capability profile for the life of the connection.
-    """
+    """Immutable capability profile negotiated at relay handshake (frozen: fixed for the connection)."""
 
     contract_version: int
     platform: str
@@ -55,83 +51,108 @@ class CapabilityDescriptor:
     supports_threads: bool
     markdown_dialect: str
     len_unit: str  # "chars" | "utf16"
-    emoji: str = "\U0001f50c"  # 🔌 default (matches PlatformEntry default)
+    emoji: str = "\U0001f50c"  # 🔌 (matches PlatformEntry default)
     platform_hint: str = ""
     pii_safe: bool = False
-    # Whether the connector can supply surrounding channel/group CONTEXT for an
-    # addressed turn (Model A pull / Model B buffer, per platform). Optional +
-    # defaults False so an older connector that never sends it is treated as
-    # "no context" — additive within contract_version 1. from_json filters
-    # unknown keys, so a connector sending this to an older gateway is safe too.
+    # Optional bits default False/empty so an older connector that never sends
+    # them reads as "not supported" — additive within contract_version 1
+    # (from_json drops unknown keys, so newer connectors are safe against older gateways).
+    # Connector can supply surrounding channel/group CONTEXT for an addressed turn.
     supports_context: bool = False
+    # Platform can host a FLAT continuable cron surface (native Slack's
+    # ``cron_continuable_surface: in_channel``); the scheduler fails safe to
+    # thread mode when False (D6 gate).
+    supports_inchannel_continuable: bool = False
+    # Platform sender renders block-level formatting from raw markdown; when True
+    # AND the operator enables rich_blocks/markdown_blocks, the gateway stamps
+    # ``format_hints`` on outbound send/edit metadata.
+    supports_block_formatting: bool = False
+    # Outbound op names the connector implements for this platform. Empty = the
+    # connector predates the field; callers MUST treat that as LEGACY_OPS, not
+    # "nothing supported". Tuple keeps the frozen dataclass hashable.
+    supported_ops: tuple = ()
+
+    # Assumed capability set when a legacy connector sends no supported_ops.
+    LEGACY_OPS = ("send", "edit", "typing", "follow_up")
+
+    def supports_op(self, op: str) -> bool:
+        """Whether the connector advertises ``op`` (legacy set when none advertised).
+
+        A NEW op is therefore only True when explicitly advertised — capability
+        can be probed without trying the op and parsing an error.
+        """
+        return op in (self.supported_ops or self.LEGACY_OPS)
 
     def to_json(self) -> str:
-        """Serialize to a compact, stable JSON string for the handshake frame."""
+        """Compact, stable JSON for the handshake frame."""
         return json.dumps(asdict(self), sort_keys=True, ensure_ascii=False)
 
     @classmethod
-    def from_json(cls, data: str) -> "CapabilityDescriptor":
-        """Deserialize from a handshake JSON string.
+    def from_json(cls, data: str) -> CapabilityDescriptor:
+        """Deserialize a handshake JSON string; unknown keys ignored, missing keys default.
 
-        Unknown keys are ignored (forward-compat: a newer connector may send
-        fields this gateway does not know yet); missing optional keys fall back
-        to dataclass defaults.
+        Trust-boundary normalization (malformed input never breaks the handshake):
+        an unparseable frame or a non-object payload (``null``, ``[]``, ``3``) reads
+        as all placeholders; a non-positive/garbage ``max_message_length`` ("no
+        limit", or hostile) maps to the documented 4096 default so the adapter can
+        always chunk; ``supported_ops`` becomes a tuple of non-empty strings, or ()
+        (legacy fallback) when malformed; every other field that is missing or of
+        the wrong type takes its placeholder, so a hostile frame cannot raise here.
         """
+        raw = _claimed(data)
+        if "max_message_length" in raw:
+            raw["max_message_length"] = _positive_length(raw["max_message_length"])
+        if "supported_ops" in raw:
+            raw_ops = raw["supported_ops"]
+            raw["supported_ops"] = (
+                tuple(str(op) for op in raw_ops if isinstance(op, str) and op)
+                if isinstance(raw_ops, (list, tuple))
+                else ()
+            )
+        values: dict[str, Any] = {}
+        for spec in dataclass_fields(cls):
+            placeholder = _placeholder(spec)
+            value = raw.get(spec.name, placeholder)
+            values[spec.name] = value if _is_type(value, type(placeholder)) else placeholder
+        return cls(**values)
+
+
+def _claimed(data: str) -> dict[str, Any]:
+    """The frame's payload; {} when it is not a JSON object at all."""
+    try:
         raw = json.loads(data)
-        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
-        filtered = {k: v for k, v in raw.items() if k in known}
-        # Normalize the chunking bound at the trust boundary. A connector may
-        # advertise max_message_length 0 ("no limit"), and a buggy/hostile one
-        # may send 0 or a negative; either is a degenerate value that would flow
-        # straight into the adapter's MAX_MESSAGE_LENGTH and truncate_message().
-        # Map it to the documented 4096 default (docs/relay-connector-contract.md;
-        # mirrors from_platform_entry's `or 4096`) so from_json never yields a
-        # descriptor that can't chunk a real message.
-        if "max_message_length" in filtered:
-            try:
-                if int(filtered["max_message_length"]) <= 0:
-                    filtered["max_message_length"] = 4096
-            except (TypeError, ValueError):
-                filtered["max_message_length"] = 4096
-        return cls(**filtered)
+    except (TypeError, ValueError, RecursionError):
+        # ValueError covers a 4300+ digit int (and JSONDecodeError); RecursionError
+        # a pathologically nested payload. Neither may break the handshake.
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
-    @classmethod
-    def from_platform_entry(
-        cls,
-        entry,
-        *,
-        len_unit: str = "chars",
-        supports_draft_streaming: bool = False,
-        supports_edit: bool = True,
-        supports_threads: bool = False,
-        markdown_dialect: str = "plain",
-    ) -> "CapabilityDescriptor":
-        """Project a ``gateway.platform_registry.PlatformEntry`` into a descriptor.
 
-        Demonstrates the descriptor is a *subset/projection* of what
-        ``PlatformEntry`` already encodes, not a parallel concept: ``label``,
-        ``max_message_length``, ``emoji``, ``platform_hint``, ``pii_safe`` and
-        the platform name come straight off the entry. The runtime capability
-        bits that ``PlatformEntry`` does NOT encode (length unit, draft/edit/
-        thread/markdown behavior) are supplied by the caller — in production
-        the connector fills these from the live adapter's capability methods.
+def _placeholder(spec: Field[Any]) -> Any:
+    """The safe placeholder for one descriptor field.
 
-        ``max_message_length`` of 0 on a ``PlatformEntry`` means "no limit";
-        we map that to the stream_consumer default of 4096 so the descriptor
-        always carries a concrete chunking bound.
-        """
-        max_len = getattr(entry, "max_message_length", 0) or 4096
-        return cls(
-            contract_version=CONTRACT_VERSION,
-            platform=entry.name,
-            label=entry.label,
-            max_message_length=max_len,
-            supports_draft_streaming=supports_draft_streaming,
-            supports_edit=supports_edit,
-            supports_threads=supports_threads,
-            markdown_dialect=markdown_dialect,
-            len_unit=len_unit,
-            emoji=getattr(entry, "emoji", "\U0001f50c"),
-            platform_hint=getattr(entry, "platform_hint", ""),
-            pii_safe=getattr(entry, "pii_safe", False),
-        )
+    An optional field keeps its dataclass default, so a new one is honored here
+    with no change; every required field has an entry in ``_REQUIRED_DEFAULTS``.
+    """
+    if spec.default is not MISSING:
+        return spec.default
+    if spec.default_factory is not MISSING:
+        return spec.default_factory()
+    return _REQUIRED_DEFAULTS[spec.name]
+
+
+def _positive_length(value: Any) -> int:
+    """``value`` as a positive char count; "no limit" (<=0) or garbage is the default."""
+    if isinstance(value, bool):
+        return _DEFAULT_LENGTH
+    try:
+        length = int(value)
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: JSON accepts 1e309/Infinity, whose int() has no bound.
+        return _DEFAULT_LENGTH
+    return length if length > 0 else _DEFAULT_LENGTH
+
+
+def _is_type(value: Any, kind: type) -> bool:
+    """``value`` is ``kind`` — a bool is not an int (True is not length 1)."""
+    return isinstance(value, kind) and not (kind is int and isinstance(value, bool))

@@ -7,11 +7,14 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { SegmentedControl } from '@/components/ui/segmented-control'
+import { SearchField } from '@/components/ui/search-field'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Slider } from '@/components/ui/slider'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { Download, Loader2, PawPrint, Pencil, Trash2 } from '@/lib/icons'
+import { isSubmitEnter } from '@/lib/ime'
 import { selectableCardClass } from '@/lib/selectable-card'
 import { cn } from '@/lib/utils'
 import { $petInfo, $petRoam, setPetRoam } from '@/store/pet'
@@ -28,6 +31,7 @@ import {
   PET_SCALE_DEFAULT,
   PET_SCALE_MAX,
   PET_SCALE_MIN,
+  petChangeRefusal,
   rankedGalleryPets,
   removePet as removePetAction,
   renamePet as renamePetAction,
@@ -36,7 +40,7 @@ import {
 } from '@/store/pet-gallery'
 import { $gatewayState } from '@/store/session'
 
-import { ListRow, SectionHeading } from './primitives'
+import { ListRow, SectionHeading, ToggleRow } from './primitives'
 
 /**
  * Appearance opt-in for the floating petdex mascot. A thin view over the shared
@@ -60,6 +64,7 @@ export function PetSettings() {
   const [confirmDelete, setConfirmDelete] = useState<GalleryPet | null>(null)
   const [renameTarget, setRenameTarget] = useState<GalleryPet | null>(null)
   const [renameValue, setRenameValue] = useState('')
+  const [renameRefusal, setRenameRefusal] = useState<null | string>(null)
   const scale = petInfo.scale ?? PET_SCALE_DEFAULT
 
   useEffect(() => {
@@ -92,6 +97,14 @@ export function PetSettings() {
       return
     }
 
+    // Refused: the dialog stays, with the typed name and the reason.
+    const refusal = petChangeRefusal()
+    setRenameRefusal(refusal)
+
+    if (refusal) {
+      return
+    }
+
     // Optimistic: the rename paints instantly, so close now and let the RPC
     // settle in the background (it rolls back + surfaces an error on failure).
     const { slug } = renameTarget
@@ -114,7 +127,7 @@ export function PetSettings() {
 
   return (
     <div>
-      <SectionHeading icon={PawPrint} title={copy.title} />
+      <SectionHeading icon={PawPrint} page title={copy.title} />
       <p className="max-w-2xl text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
         {copy.intro}
       </p>
@@ -126,20 +139,34 @@ export function PetSettings() {
       )}
 
       <div className="mt-2">
-        <ListRow
+        <ToggleRow
           below={
             <>
-              <input
-                className="mt-3 w-full rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) px-3 py-1.5 text-[length:var(--conversation-caption-font-size)] outline-none placeholder:text-(--ui-text-tertiary) focus:border-(--ui-stroke-secondary)"
-                onChange={event => setQuery(event.target.value)}
+              <SearchField
+                containerClassName="mt-3 w-full"
+                inputClassName="flex-1"
+                onChange={setQuery}
                 placeholder={copy.searchPlaceholder}
-                spellCheck={false}
                 value={query}
               />
               {/* Fixed-height scroll area so filtering never grows/shrinks the
                   page (no layout thrash); the grid scrolls inside it. */}
               <div className="mt-3 h-72 overflow-y-auto pr-1">
-                {pets.length === 0 ? (
+                {status === 'loading' && pets.length === 0 ? (
+                  // First load keeps the grid's shape rather than flashing the
+                  // "unreachable" copy before the gallery has even arrived.
+                  <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                    {Array.from({ length: 6 }, (_, i) => (
+                      <div className="flex items-center gap-2.5 px-2.5 py-2" key={i}>
+                        <Skeleton className="size-10 shrink-0 rounded-md" />
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <Skeleton className="h-3.5 w-24 max-w-full" />
+                          <Skeleton className="h-3 w-16 max-w-full" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : pets.length === 0 ? (
                   <p className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
                     {copy.unreachable}
                   </p>
@@ -196,6 +223,7 @@ export function PetSettings() {
                                   label={copy.rename(pet.displayName)}
                                   onClick={() => {
                                     setRenameValue(pet.displayName)
+                                    setRenameRefusal(null)
                                     setRenameTarget(pet)
                                   }}
                                 />
@@ -237,20 +265,10 @@ export function PetSettings() {
               </p>
             </>
           }
+          checked={enabled}
           description={copy.chooseDesc}
-          title={
-            <div className="flex items-center justify-between gap-3">
-              <span>{copy.chooseTitle}</span>
-              <SegmentedControl
-                onChange={id => void toggle(id === 'on')}
-                options={[
-                  { id: 'off', label: copy.off },
-                  { id: 'on', label: copy.on }
-                ]}
-                value={enabled ? 'on' : 'off'}
-              />
-            </div>
-          }
+          label={copy.chooseTitle}
+          onChange={toggle}
           wide
         />
 
@@ -258,9 +276,8 @@ export function PetSettings() {
           <ListRow
             action={
               <div className="flex items-center gap-3">
-                <input
+                <Slider
                   aria-label={copy.scaleTitle}
-                  className="h-1 w-40 cursor-pointer appearance-none rounded-full bg-(--ui-stroke-tertiary)"
                   max={PET_SCALE_MAX}
                   min={PET_SCALE_MIN}
                   onChange={event => {
@@ -268,8 +285,6 @@ export function PetSettings() {
                     setPetScale(requestGateway, Number(event.target.value))
                   }}
                   step={0.05}
-                  style={{ accentColor: 'var(--dt-primary)' }}
-                  type="range"
                   value={scale}
                 />
                 <span className="w-9 text-right text-[length:var(--conversation-caption-font-size)] tabular-nums text-(--ui-text-tertiary)">
@@ -283,23 +298,7 @@ export function PetSettings() {
         )}
 
         {enabled && (
-          <ListRow
-            action={
-              <SegmentedControl
-                onChange={id => {
-                  setPetRoam(id === 'on')
-                  triggerHaptic('crisp')
-                }}
-                options={[
-                  { id: 'off', label: copy.off },
-                  { id: 'on', label: copy.on }
-                ]}
-                value={roam ? 'on' : 'off'}
-              />
-            }
-            description={copy.roamDesc}
-            title={copy.roamTitle}
-          />
+          <ToggleRow checked={roam} description={copy.roamDesc} label={copy.roamTitle} onChange={setPetRoam} />
         )}
       </div>
 
@@ -317,7 +316,7 @@ export function PetSettings() {
             )
 
             if (!ok) {
-              throw new Error(copy.uninstallFailed(confirmDelete.slug))
+              throw new Error(petChangeRefusal() ?? copy.uninstallFailed(confirmDelete.slug))
             }
 
             triggerHaptic('crisp')
@@ -336,7 +335,7 @@ export function PetSettings() {
             autoFocus
             onChange={event => setRenameValue(event.target.value)}
             onKeyDown={event => {
-              if (event.key === 'Enter') {
+              if (isSubmitEnter(event)) {
                 event.preventDefault()
                 saveRename()
               }
@@ -344,6 +343,11 @@ export function PetSettings() {
             placeholder={copy.renamePlaceholder}
             value={renameValue}
           />
+          {renameRefusal && (
+            <p className="text-[length:var(--conversation-caption-font-size)] text-(--ui-red)" role="alert">
+              {renameRefusal}
+            </p>
+          )}
           <DialogFooter>
             <Button onClick={() => setRenameTarget(null)} type="button" variant="ghost">
               {t.common.cancel}

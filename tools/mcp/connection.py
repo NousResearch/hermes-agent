@@ -45,6 +45,7 @@ from tools.mcp.errors import (
     _handshake_answered_with_unsupported_version,
     _is_method_not_found_error,
     _is_streamable_http_rejection,
+    _jsonrpc_matches,
     _resolve_client_cert,
     liveness_for,
     node_abi_error,
@@ -1185,6 +1186,16 @@ class MCPServerTask:
         except Exception as exc:
             if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded() or self._rate_limited():
                 raise
+            # discover() already retried any shared modern version. Only initialize if
+            # the peer offers a version the SDK can negotiate through a legacy handshake.
+            root = _unwrap_exception_group(exc)
+            if _jsonrpc_matches(root, (-32022,), ()):
+                from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS  # health: allow PLC0415 -- keep the optional SDK lazy
+
+                data = getattr(getattr(root, "error", None), "data", None)
+                supported = data.get("supported") if isinstance(data, dict) else None
+                if not isinstance(supported, list) or not any(v in supported for v in HANDSHAKE_PROTOCOL_VERSIONS):
+                    raise
             logger.info("MCP server '%s': server/discover rejected (%s) under protocol=%s — falling back to legacy initialize", self.name, exc, mode)
             try:
                 return await call("initialize")

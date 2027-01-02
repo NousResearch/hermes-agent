@@ -328,17 +328,17 @@ def _stamp_manual_recovery_slots(
     now: float,
 ) -> list[str]:
     """Attach manual-continue metadata to cut-off batch slots (or return per-ID hints when no results exist)."""
-    non_done = {
-        r["task_index"]: r for r in recovered_results or ()
-        if r.get("status") not in ("completed", "done", "success")
-    }
+    slots = {r["task_index"]: r for r in recovered_results or ()}
     hints: list[str] = []
     for sid, record in records.items():
         expires = record.get("expires_at")
         if record.get("resume_mode") != AUTO_ON_BOOT or not isinstance(expires, (int, float)) or expires <= now:
             continue
         has_wt = bool(record.get("worktree"))
-        if entry := non_done.get(record.get("task_index")):
+        if entry := slots.get(record.get("task_index")):
+            # A worker can outlive its recorded timeout. Keep that outcome, even in the unit error.
+            if entry.get("status") != "unknown" and entry.get("resume_mode") != AUTO_ON_BOOT:
+                continue
             entry.update(subagent_id=sid, resume_mode=AUTO_ON_BOOT, resumable_until=expires)
             if has_wt:
                 entry["has_worktree"] = True

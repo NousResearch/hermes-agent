@@ -6,6 +6,8 @@ import queue
 import time
 from types import SimpleNamespace
 
+import pytest
+
 
 def _write_cfg(home, data: dict) -> None:
     (home / "config.yaml").write_text(json.dumps(data), encoding="utf-8")
@@ -128,10 +130,7 @@ def test_mixed_batch_crash_recovery_names_cutoff_subagent_id_and_utc_expiry(tmp_
     assert rendered.count("action='continue'") == 2
 
 
-def test_no_finished_siblings_crash_recovery_names_actual_subagent_ids(tmp_path):
-    """When NO sibling finished before a crash (single helper or whole batch cut off), the notice names
-    each actual subagent_id and UTC expiry instead of a literal 'subagent_id=...' placeholder."""
-    from agent.completion_notices.rendering import format_process_notification
+def _recover_running_pair(tmp_path, *, ttl="18", timeout=False):
     from agent.runtime_scope import bind_profile_scope
     from agent.subagents.background import recover_abandoned_delegations, restore_undelivered_completions
     from agent.subagents.resumable import _upsert, _write
@@ -141,7 +140,7 @@ def test_no_finished_siblings_crash_recovery_names_actual_subagent_ids(tmp_path)
 
     home = tmp_path / "home"
     home.mkdir()
-    _write_cfg(home, {"delegation": {"auto_resume": False, "resumable_ttl_hours": 18}})
+    (home / "config.yaml").write_text(f"delegation:\n  auto_resume: false\n  resumable_ttl_hours: {ttl}\n", encoding="utf-8")
 
     with bind_profile_scope(home):
         store = open_persistence(profile_scope(home=home), eager=True)
@@ -158,6 +157,10 @@ def test_no_finished_siblings_crash_recovery_names_actual_subagent_ids(tmp_path)
                 owner=OwnerStamp(pid=dead_pid, started_at=1.0),
                 task={"is_batch": True, "goals": ["task a", "task b"], "task_indexes": [0, 1], "role": "leaf"},
             )
+            if timeout:  # The worker outlived its timeout and still has a running row.
+                store.coordination.record_unit_child(
+                    delegation_id=DelegationId(deleg_id), entry={"task_index": 0, "status": "timeout"},
+                )
             for idx, sid in ((0, "sa-allcut-a"), (1, "sa-allcut-b")):
                 assert _write(
                     home / "state.db",
@@ -184,15 +187,37 @@ def test_no_finished_siblings_crash_recovery_names_actual_subagent_ids(tmp_path)
             assert recover_abandoned_delegations() == 1
             q: queue.Queue = queue.Queue()
             assert restore_undelivered_completions(q) == 1
-            evt = q.get_nowait()
+            return q.get_nowait()
         finally:
             store.close()
 
-    rendered = format_process_notification(evt)
+
+def test_no_finished_siblings_crash_recovery_names_actual_subagent_ids(tmp_path):
+    from agent.completion_notices.rendering import format_process_notification
+
+    rendered = format_process_notification(_recover_running_pair(tmp_path))
     assert "subagent_id=..." not in rendered
     assert "delegate_task(action='continue', subagent_id='sa-allcut-a'" in rendered
     assert "delegate_task(action='continue', subagent_id='sa-allcut-b'" in rendered
     assert "UTC:" in rendered
+
+
+def test_recorded_timeout_wins_over_running_worker(tmp_path):
+    from agent.completion_notices.rendering import format_process_notification
+
+    evt = _recover_running_pair(tmp_path, timeout=True)
+    text = format_process_notification(evt)
+    assert "status=timeout" in text
+    assert "subagent_id='sa-allcut-a'" not in text + evt["error"]
+    assert "subagent_id='sa-allcut-b'" in text
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_infinite_ttl_keeps_the_hint_without_a_deadline(tmp_path, timeout):
+    from agent.completion_notices.rendering import format_process_notification
+
+    text = format_process_notification(_recover_running_pair(tmp_path, ttl=".inf", timeout=timeout))
+    assert "can be continued: delegate_task(action='continue', subagent_id='sa-allcut-b'" in text
 
 
 def test_clean_forced_stop_interrupted_batch_includes_continue_hint(tmp_path, monkeypatch):

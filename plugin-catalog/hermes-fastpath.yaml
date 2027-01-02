@@ -1,18 +1,19 @@
 name: hermes-fastpath
 title: Hermes FastPath
 repo: https://github.com/AndManGames/hermes-fastpath
-sha: 4a9600c573b6ebe2a143576ed7b98a413c7173c5
+sha: c698e4c28c8bff1034c9309156c52959426de9fc
 subdir: plugin/hermes-fastpath
-version: "0.1.0-alpha.4"
+version: "0.1.0-alpha.5"
 requires_hermes: ">=1.1.1"
 maintainer: AndManGames
 tier: community
 category: tools
-docs_url: https://github.com/AndManGames/hermes-fastpath/blob/4a9600c573b6ebe2a143576ed7b98a413c7173c5/GUIDE.md
+docs_url: https://github.com/AndManGames/hermes-fastpath/blob/c698e4c28c8bff1034c9309156c52959426de9fc/GUIDE.md
 readme: false
-description: "Deterministic German and English command routing for admitted Hermes Gadget messages, with personal Command Packs. Time, date, weekday, arithmetic and optional Grocy shopping-list and stock replies skip main LLM inference. Grocy GETs send a profile API key directly to the configured endpoint."
+description: "German and English commands for admitted Gadget messages: time, date, arithmetic, personal Command Packs and optional Grocy shopping lists, membership and stock. Read-only by default. Grocy GETs send a profile key directly to the configured endpoint."
 known_issues:
-  - "Hermes may need an available model provider before routing. Replies can enter later model context. Only FastPath is read-only."
+  - "Provider initialization can prevent routing. Replies can enter later model context. Ordinary Hermes permissions are independent."
+  - "Optional German mutations require separately installed and authorized Linux writer services. Catalog installation neither installs nor activates them. Never give the gateway general write access. Device authorization is not speaker authentication."
 capabilities:
   provides_tools: []
   provides_hooks: [post_gateway_admission, pre_llm_call]

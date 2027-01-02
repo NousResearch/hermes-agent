@@ -30,7 +30,7 @@ def _python_repair_hint() -> str:
     method = detect_install_method(PROJECT_ROOT)
     if is_nix_install_method(method):
         return recommended_update_command_for_method(method)
-    if method in ("docker", "apt"):
+    if method in ("docker", "homebrew", "apt"):
         command = recommended_update_command_for_method(method)
         return f"Run `{command}`" + (", then recreate the Hermes container" if method == "docker" else "")
     return "Run `hermes pm repair`, then restart Hermes"
@@ -47,7 +47,8 @@ def _sqlite_upgrade_hint(install_method: str | None = None) -> str:
     method = install_method or detect_install_method(PROJECT_ROOT)
     cmd = recommended_update_command_for_method(method)
     action = cmd if is_nix_install_method(method) else {  # nix: prose guidance, not a shell command
-        "docker": f"run `{cmd}`, then recreate all Hermes containers", "apt": f"run `{cmd}`"}.get(method, "run `hermes update`")
+        "docker": f"run `{cmd}`, then recreate all Hermes containers", "apt": f"run `{cmd}`",
+        "homebrew": f"run `{cmd}`"}.get(method, "run `hermes update`")
     return f"({action}; fixed versions: 3.51.3+ / 3.50.7 / 3.44.6 — see https://sqlite.org/wal.html#walresetbug)"
 
 
@@ -996,6 +997,26 @@ def _check_command_installation(should_fix: bool, f: Finding) -> None:
         else:
             check_warn(f"Hermes command not on PATH ({method}-managed)")
             f.manual_issues.append(_python_repair_hint())
+        return
+    if method == "homebrew":
+        # A bottle has no PM-store venv and no ~/.local/bin contract: brew owns the launcher
+        # (`<prefix>/bin/hermes` -> `<formula>/libexec/bin/hermes`, next to the venv interpreter).
+        # Writing a launcher into the versioned Cellar tree would be wiped by the next upgrade,
+        # so the PM-store entry-point check below must not run for it (issue #180490).
+        packaged = Path(sys.executable).with_name("hermes")
+        command = shutil.which("hermes")
+        if packaged.is_file():
+            # The arrow only when the PATH command really is this bottle's launcher: an unrelated
+            # `hermes` first on PATH must not be shown as pointing at it.
+            from hermes_cli.install_method import homebrew_cellar_prefix
+
+            shown = f"{command} → {packaged}" if command and homebrew_cellar_prefix(Path(command)) else str(packaged)
+            check_ok(f"Packaged entry point exists ({shown})")
+        elif command:
+            check_ok(f"Hermes command managed by homebrew ({command})")
+        else:
+            check_warn("Hermes command not found", "(homebrew-managed install)")
+            f.manual_issues.append("Run `brew link hermes-agent`, or reinstall with `brew reinstall hermes-agent`")
         return
     resolved = _resolve_command_entry_point(PROJECT_ROOT, f)
     if resolved is None:

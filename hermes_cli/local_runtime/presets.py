@@ -177,7 +177,7 @@ def _dflash_plan(entry, profile, budget: HardwareBudget, live: HardwareBudget | 
         if isinstance(now.decision, PhysicsRefusal) or now.decision.spilled:
             return None
         plan = fit_to_free_memory(plan, lean, live, mtp_capable=False, fixed_overhead=overhead,
-                                  prefill_only=True)
+                                  requested_window=requested_window, prefill_only=True)
     decision = plan.decision
     if isinstance(decision, PhysicsRefusal) or decision.spilled:
         return None
@@ -230,7 +230,7 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
         live = replace(live, usable_vram_bytes=usable_beside_prompt_cache(live, residents))
     if live is not None:
         plan = fit_to_free_memory(plan, profile, live, mtp_capable=is_mtp,
-                                  fixed_overhead=fixed_overhead)
+                                  fixed_overhead=fixed_overhead, requested_window=requested)
     decision = plan.decision
     if isinstance(decision, PhysicsRefusal):
         return PresetEntry(model_id=model_id, window=0, spilled=False, refusal=decision.message)

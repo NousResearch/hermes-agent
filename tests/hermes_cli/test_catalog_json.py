@@ -25,6 +25,7 @@ _NEVER_REFRESHED = cat._last_refresh_attempt
 def _reset_refresh_state(monkeypatch):
     """Each test starts never-refreshed with the packaged catalog."""
     monkeypatch.setattr(cat, "_last_refresh_attempt", _NEVER_REFRESHED)
+    monkeypatch.setattr(cat, "_last_fetched_ids", None)
     packaged = cat._packaged_catalog()
     monkeypatch.setattr(cat, "CATALOG", packaged)
     yield
@@ -147,3 +148,49 @@ def test_first_refresh_is_due_shortly_after_boot(monkeypatch):
     assert cat.refresh_catalog() is True
     # The attempt is now stamped, so the TTL gate holds for the next six hours.
     assert cat.refresh_catalog() is False
+
+
+def test_refresh_keeps_local_only_entries(monkeypatch):
+    """An entry present in the packaged catalog but absent from the fetch (community or
+    locally added models) survives the in-memory swap at the tail position; shared ids
+    keep taking the repo version. Without this a startup refresh clobbers packaged
+    additions and preset generation loses their mmproj/sampling/window keys."""
+    def drop_last(models):
+        return models[:-1]
+
+    _fetch_returns(monkeypatch, _doc_from(drop_last))
+    before = [e.id for e in cat.CATALOG]
+    dropped = before[-1]
+    assert cat.refresh_catalog(force=True) is True
+    after = [e.id for e in cat.CATALOG]
+    assert dropped in after, "local-only entry must survive the refresh"
+    assert after[-1] == dropped, "kept local entries land at the tail"
+    assert len(after) == len(before)
+    assert set(after) == set(before)
+
+
+def test_refresh_rollback_withdraws_a_previously_fetched_remote_only_model(monkeypatch):
+    """A model introduced by an earlier remote refresh is remote state, not a local
+    addition: when a later refresh withdraws it, it must disappear (the module's
+    rollback contract — a reverted commit on main heals every install on its next
+    fetch). Only entries never seen in any successful fetch are kept across the swap."""
+    import copy
+
+    from importlib.resources import files
+
+    packaged_doc = json.loads(files("hermes_cli.local_runtime")
+                             .joinpath("catalog.json").read_text(encoding="utf-8"))
+    template = copy.deepcopy(packaged_doc["models"][0])
+    template["id"] = "remote-only-model"
+    template["display_name"] = "Remote Only Model"
+
+    # Refresh A: the repo introduces a model the packaged catalog does not have.
+    _fetch_returns(monkeypatch, _doc_from(lambda models: [*models, copy.deepcopy(template)]))
+    assert cat.refresh_catalog(force=True) is True
+    assert "remote-only-model" in [e.id for e in cat.CATALOG]
+
+    # Refresh B: the repo withdraws it (fetch now equals the packaged document).
+    _fetch_returns(monkeypatch, _doc_from(lambda models: models))
+    assert cat.refresh_catalog(force=True) is True
+    assert "remote-only-model" not in [e.id for e in cat.CATALOG], \
+        "a withdrawn remote entry must roll back, not be retained as local"

@@ -152,8 +152,12 @@ def _extract(plugin_dir: Path, module_name: str) -> dict[str, Any]:
     if (moved := home_moved_refusal(Path(home))) is not None:  # the launcher was read through the name too
         return {"error": moved}
     try:
+        # CREATE_NO_WINDOW explicitly: a console-less spawner would otherwise
+        # force a fresh visible Windows Terminal for this one-shot extraction.
+        from hermes_cli._subprocess_compat import windows_hide_flags
         done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, env=env,
-                              cwd=home, timeout=_EXTRACT_TIMEOUT_SECS, check=False)
+                              cwd=home, timeout=_EXTRACT_TIMEOUT_SECS, check=False,
+                              creationflags=windows_hide_flags())
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"error": f"profile extraction failed: {exc}"}
     try:

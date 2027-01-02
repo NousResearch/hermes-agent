@@ -353,6 +353,11 @@ _refresh_lock = threading.Lock()
 # None = never attempted: monotonic() counts from boot, so a 0.0 sentinel read as "refreshed at
 # boot" and suppressed the first fetch for the first six awake hours after every reboot.
 _last_refresh_attempt: float | None = None
+# Ids of the last successful fetch, or None before the first. Distinguishes a local
+# addition (never seen in any fetch) from remote state that a later refresh may
+# withdraw: only the former is kept across the in-memory swap, so a reverted commit
+# on main heals every install on its next fetch instead of being retained forever.
+_last_fetched_ids: set[str] | None = None
 
 
 def _asset_from(d: dict | None) -> AssetFile | None:
@@ -414,7 +419,7 @@ def refresh_catalog(force: bool = False) -> bool:
     """Fetch the current catalog from the repo and swap it in memory. Best-effort: any failure
     (offline, GitHub down, unreadable schema) leaves the running catalog untouched and retries
     after the TTL. Returns True when a fetched document replaced the catalog."""
-    global CATALOG, _last_refresh_attempt
+    global CATALOG, _last_refresh_attempt, _last_fetched_ids
 
     now = time.monotonic()
     with _refresh_lock:
@@ -428,9 +433,25 @@ def refresh_catalog(force: bool = False) -> bool:
     except Exception as exc:
         logger.debug("catalog refresh skipped: %s", exc)
         return False
+    # Record the remote state first: a subsequent refresh must tell "never fetched"
+    # (local) apart from "fetched, then withdrawn" (remote rollback).
+    previous_fetched_ids = _last_fetched_ids
+    fetched_ids = {e.id for e in fetched}
+    _last_fetched_ids = fetched_ids
     if fetched != CATALOG:
-        logger.info("catalog refreshed from repo (%d models)", len(fetched))
-    CATALOG = fetched
+        # Keep local additions (entries never seen in any successful fetch, e.g.
+        # community models not yet in the repo catalog) across the in-memory swap;
+        # for shared ids the repo version still wins. Without this, a startup refresh
+        # clobbers packaged additions and preset generation loses their
+        # mmproj/sampling/window keys. An id that an earlier fetch introduced and a
+        # later one withdraws is remote state, not local — keeping it would defeat
+        # the rollback contract above.
+        local_only = tuple(e for e in CATALOG
+                           if e.id not in fetched_ids and e.id not in (previous_fetched_ids or ()))
+        if local_only:
+            logger.info("catalog refreshed from repo (%d models) + %d local-only kept",
+                        len(fetched), len(local_only))
+        CATALOG = fetched + local_only
     return True
 
 

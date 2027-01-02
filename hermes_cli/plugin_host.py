@@ -255,8 +255,12 @@ class PluginHost:
             if (moved := home_moved_refusal(self._home)) is not None:
                 raise PluginHomeMoved(moved)
             self._context_stale = False
+            # CREATE_NO_WINDOW explicitly: a console-less spawner (e.g. the DETACHED dashboard)
+            # would otherwise force a fresh visible Windows Terminal for this host.
+            from hermes_cli._subprocess_compat import windows_hide_flags
             proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    env=env, cwd=str(self._home), bufsize=0)
+                                    env=env, cwd=str(self._home), bufsize=0,
+                                    creationflags=windows_hide_flags())
             threading.Thread(target=_pump_stderr, args=(proc, self._home.name), daemon=True,
                              name=f"plugin-host-{proc.pid}-stderr").start()
             self._generation += 1

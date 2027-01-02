@@ -570,6 +570,10 @@ def test_safe_directory_git_config_probes_hide_console_window(monkeypatch):
         return _Completed(stdout="", returncode=1)
 
     _subprocess_compat._safe_directory_cache.clear()
+    # The macOS xcode-select probe would otherwise fail _git_usable before any
+    # git config child spawns; pin availability so the hide-flags contract is
+    # what is under test (stubbing the probe itself is the production path).
+    monkeypatch.setattr(_subprocess_compat, "_git_usable", lambda env: True)
     monkeypatch.setattr(_subprocess_compat, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
     monkeypatch.setattr(_subprocess_compat.subprocess, "run", fake_run)
 
@@ -599,7 +603,7 @@ def test_cached_nvidia_gpu_query_hides_console_window_and_caches(monkeypatch):
 
     def fake_run(cmd, **kwargs):
         captured.append((list(cmd), kwargs))
-        return _Completed(stdout="8192, 4096, NVIDIA GeForce RTX 4060 Ti, 0x250410DE, 4096, 12\n", returncode=0)
+        return _Completed(stdout="8192, 4096, NVIDIA GeForce RTX 4060 Ti, 0x250410DE, 4096, 12, 0, GPU-4060ti-uuid\n", returncode=0)
 
     monkeypatch.setattr(hardware, "_gpu_query_cache", None)
     monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: r"C:\Windows\System32\nvidia-smi.exe")
@@ -636,3 +640,142 @@ def test_cached_nvidia_gpu_query_failure_is_cached(monkeypatch):
     assert hardware._nvidia_vram() is None
     assert hardware._cached_nvidia_gpu_query() is None  # TTL hit, no second spawn
     assert len(captured) == 1, captured
+
+
+@pytest.mark.platforms("windows")
+def test_owned_spawn_combines_hidden_console_and_create_suspended(monkeypatch):
+    """The router spawn passes windows_hide_flags() (CREATE_NO_WINDOW) and
+    spawn_server's owned path ORs CREATE_SUSPENDED on top before assigning the
+    job; both bits must reach Popen — losing either flashes a console window or
+    lets the router escape its containment job before the resume."""
+    import hermes_cli._subprocess_compat as subprocess_compat
+    from hermes_cli.local_runtime import processes
+
+    _patch_hide_flags(monkeypatch)
+    captured = []
+
+    class _FakeProc:
+        pid = 4242
+
+    def fake_popen(cmd, **kwargs):
+        captured.append((list(cmd), kwargs))
+        return _FakeProc()
+
+    class _FakeJob:
+        def __init__(self):
+            self.assigned = False
+
+        def assign(self, proc):
+            self.assigned = True
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(processes.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(processes, "_WindowsJob", _FakeJob)
+    monkeypatch.setattr(processes, "psutil", SimpleNamespace(
+        Process=lambda pid: SimpleNamespace(resume=lambda: None)))
+
+    _proc, job = processes.spawn_server(
+        ["llama-server.exe"], owned=True,
+        creationflags=subprocess_compat.windows_hide_flags())
+
+    spawns = _spawns(captured, "llama-server.exe")
+    assert len(spawns) == 1, captured
+    flags = spawns[0][1]["creationflags"]
+    assert flags & _CREATE_NO_WINDOW, flags
+    assert flags & 0x00000004, flags  # CREATE_SUSPENDED
+    assert job.assigned
+
+
+# ── plugin-host spawns ───────────────────────────────────────────────────────
+# ``PluginHost.ensure_started`` and ``plugin_host_profiles._extract`` both run
+# ``sys.executable -m hermes_cli.plugin_host_child``. From a console-less
+# spawner (the DETACHED dashboard) a flagless child forces a fresh visible
+# Windows Terminal — empty, since the host talks over pipes. Both sites must
+# thread ``windows_hide_flags()`` into ``creationflags`` (hide-only: the
+# PIPE/DEVNULL stdio contracts stay intact).
+
+
+def test_plugin_host_ensure_started_hides_console_window(monkeypatch, tmp_path):
+    import io
+    import threading
+
+    from hermes_cli import plugin_host
+    from hermes_cli import plugin_isolation
+
+    captured = []
+
+    class _FakePopen:
+        pid = 424242
+
+        def __init__(self, argv, **kwargs):
+            captured.append((list(argv), kwargs))
+            self.stdin, self.stdout, self.stderr = io.BytesIO(), io.BytesIO(), io.BytesIO()
+
+        def poll(self):
+            return None
+
+    class _FakeChannel:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            return self
+
+        def call(self, method, params, timeout=None):
+            return {}
+
+    _patch_hide_flags(monkeypatch)
+    monkeypatch.setattr(plugin_isolation, "home_moved_refusal", lambda home: None)
+    monkeypatch.setattr(plugin_isolation, "is_launch_home", lambda home: True)
+    monkeypatch.setattr(plugin_host, "Channel", _FakeChannel)
+    monkeypatch.setattr(plugin_host, "_pump_stderr", lambda proc, label: None)
+    monkeypatch.setattr(plugin_host.subprocess, "Popen", _FakePopen)
+
+    host = object.__new__(plugin_host.PluginHost)
+    host._manager = SimpleNamespace(owner_home=str(tmp_path))
+    host._home = tmp_path
+    host._lock = threading.Lock()
+    host._context_stale = False
+    host._stopping = False
+    host._generation = 0
+    host._proc = None
+    host._channel = None
+    host._releases = []
+    host._held = {}
+    host._launcher = lambda own: ([], {})
+    host._env = lambda own, templates, launcher: {}
+
+    host.ensure_started()
+    assert len(captured) == 1, captured
+    argv, kwargs = captured[0]
+    assert argv[-2:] == ["-m", "hermes_cli.plugin_host_child"]
+    assert kwargs["creationflags"] == _CREATE_NO_WINDOW
+    assert kwargs["stdin"] == subprocess.PIPE and kwargs["stdout"] == subprocess.PIPE
+    assert kwargs["stderr"] == subprocess.PIPE
+
+
+def test_plugin_host_profiles_extract_hides_console_window(monkeypatch, tmp_path):
+    from hermes_cli import plugin_host_profiles
+    from hermes_cli import plugin_isolation
+    import hermes_constants
+
+    captured = []
+
+    def fake_run(argv, **kwargs):
+        captured.append((list(argv), kwargs))
+        return _Completed(stdout=b'{"profiles": []}', returncode=0)
+
+    _patch_hide_flags(monkeypatch)
+    monkeypatch.setattr(plugin_isolation, "home_moved_refusal", lambda home: None)
+    monkeypatch.setattr(plugin_isolation, "extraction_launcher", lambda home: [])
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(plugin_host_profiles.subprocess, "run", fake_run)
+
+    assert plugin_host_profiles._extract(tmp_path, "_test_provider") == {"profiles": []}
+    assert len(captured) == 1, captured
+    argv, kwargs = captured[0]
+    assert "hermes_cli.plugin_host_child" in argv and "--extract-profiles" in argv
+    assert kwargs["creationflags"] == _CREATE_NO_WINDOW
+    assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["capture_output"] is True

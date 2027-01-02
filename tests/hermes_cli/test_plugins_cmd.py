@@ -673,15 +673,32 @@ class TestSubdirInstallE2E:
             pytest.skip("git not available")
         import subprocess as sp
 
-        from hermes_cli import plugins_cmd as pc
+        from hermes_cli import plugins_cmd as pc, plugins_cmd_catalog
         from hermes_cli.plugins_cmd_update import _pull_plugin_update
+        from hermes_cli.plugins_provenance import ProvenanceClass, plugins_provenance, verified_subdir_receipt
+        from hermes_cli.plugins_updates import check_provenanced, default_ls_remote
 
         repo_root = tmp_path / "monorepo"
         self._make_repo_with_subdir_plugin(repo_root)
         plugins_dir = tmp_path / "home/plugins"
         monkeypatch.setenv("HERMES_HOME", str(plugins_dir.parent))
-        target, _manifest, _name = pc._install_plugin_core(f"file://{repo_root}#my-plugin", force=False)
+        target, _manifest, _name = pc._install_plugin_core(f"{repo_root.as_uri()}#my-plugin", force=False)
         assert not (target / ".git").exists()
+        monkeypatch.setattr(plugins_cmd_catalog, "recorded_catalog_name", lambda *_: None)
+
+        def provenance():
+            return next(p for p in plugins_provenance(plugins_dir) if p.name == "my-plugin")
+
+        def no_fetch(*_):
+            pytest.fail("unexpected feed or remote probe")
+
+        def check():
+            return check_provenanced(provenance(), fetch=no_fetch, ls_remote=default_ls_remote)
+
+        installed = provenance()
+        assert installed.klass is ProvenanceClass.GIT
+        assert verified_subdir_receipt(target, installed.row)
+        assert check().update_available is False
 
         (repo_root / "my-plugin" / "__init__.py").write_text("VERSION = 2\n", encoding="utf-8")
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
@@ -690,6 +707,7 @@ class TestSubdirInstallE2E:
         new_sha = sp.run(["git", "rev-parse", "HEAD"], cwd=repo_root, check=True,
                          capture_output=True, text=True).stdout.strip()
 
+        assert check().update_available is True
         output = _pull_plugin_update(target, lambda rec: "pinned", lambda: "not git")
 
         assert "VERSION = 2" in (target / "__init__.py").read_text(encoding="utf-8")
@@ -697,6 +715,16 @@ class TestSubdirInstallE2E:
         assert "Already up to date" not in output
         # A second update with nothing new upstream reports up to date, like `git pull`.
         assert "Already up to date" in _pull_plugin_update(target, lambda rec: "pinned", lambda: "not git")
+        installed = provenance()
+        assert installed.klass is ProvenanceClass.GIT
+        assert installed.row["revision"] == new_sha
+        assert verified_subdir_receipt(target, installed.row)
+        assert check().update_available is False
+
+        (target / "__init__.py").write_text("VERSION = 3\n", encoding="utf-8")
+        drift = provenance()
+        assert drift.klass is ProvenanceClass.DRIFT
+        assert "receipt missing or mismatched" in check_provenanced(drift, fetch=no_fetch, ls_remote=no_fetch).reason
 
     def test_installs_portable_root_package_disabled(self, tmp_path, monkeypatch):
         if shutil.which("git") is None:

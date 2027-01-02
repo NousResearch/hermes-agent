@@ -30,6 +30,7 @@ from hermes_cli.plugins_provenance import (
     Provenance,
     ProvenanceClass,
     plugins_provenance,
+    _subdir_source,
 )
 
 _FETCH_TIMEOUT = 10.0
@@ -104,10 +105,14 @@ def check_local_provenance(prov: Provenance) -> CheckResult:
         result.reason = "no provenance; not auto-updatable"
         return result
     if prov.klass is ProvenanceClass.DRIFT:
-        result.reason = (
-            f"provenance drift — sidecar records {mask_url_credentials(str(prov.row.get('source')))!r} "
-            "but the dir has no .git; reinstall from the recorded source"
-        )
+        if _subdir_source(prov.row or {}) is not None:
+            result.reason = ("provenance drift — tracked subdirectory receipt missing or mismatched; "
+                             "review and reinstall from the recorded source")
+        else:
+            result.reason = (
+                f"provenance drift — sidecar records {mask_url_credentials(str(prov.row.get('source')))!r} "
+                "but the dir has no .git; reinstall from the recorded source"
+            )
         return result
     if prov.klass is ProvenanceClass.SELF_CLONED:
         result.reason = _self_cloned_next_step(prov.path)
@@ -254,6 +259,9 @@ def check_provenanced(
     if not source:
         result.reason = "no recorded source"
         return result
+    # Git's remote is the repository, not a monorepo's recorded install fragment.
+    if _subdir_source(row) is not None:
+        source = source.partition("#")[0]
     try:
         head = ls_remote(source)
     except Exception as exc:

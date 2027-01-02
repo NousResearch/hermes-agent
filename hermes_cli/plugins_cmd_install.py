@@ -560,6 +560,12 @@ def _install_plugin_core(
             _pc()._git_resolve_commit(tmp_clone, git_exe, reviewed_pin) if git_exe and reviewed_pin else reviewed_pin)
         tmp_target = _pc()._resolve_subdir_within(tmp_clone, subdir) if subdir else tmp_clone
         _ensure_tree_readable(tmp_target, plugins_dir)
+        from hermes_cli.plugins_provenance import (
+            make_subdir_receipt,
+            verified_subdir_receipt,
+        )
+        subdir_receipt = (make_subdir_receipt(tmp_clone, tmp_target, source, installed_revision, git_exe)
+                          if subdir else None)
         manifest = _read_manifest_for_install(tmp_target)
         if capability_consent is not None:
             from hermes_cli.plugin_capabilities import validate_install_consent
@@ -642,6 +648,10 @@ def _install_plugin_core(
             "revision": installed_revision,
             "source": source,
         }
+        if subdir_receipt is not None:
+            candidate = {**record, "subdir_receipt": subdir_receipt}
+            if verified_subdir_receipt(tmp_target, candidate):
+                record["subdir_receipt"] = subdir_receipt
         record.update(_reviewed_link_pin(catalog, record, tmp_clone))
         # Saved update_url tag (settled: claims vs provenance): the
         # manifest's update_url is COPIED into the row at install. Check

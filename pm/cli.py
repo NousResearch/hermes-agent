@@ -940,6 +940,118 @@ def cmd_status(args) -> int:
     return 0
 
 
+def _heal_generation_launcher_service_units() -> None:
+    """Rewrite supervisor definitions still launching from a generation tree.
+
+    A unit poisoned before #131164's fix crash-loops with "no dependency
+    environment is committed" and never reaches the gateway's own boot-time
+    refresh, so repairing the recorded environment alone leaves it broken.
+    Best-effort by design: dependency repair stays this command's contract.
+
+    Only generations owned by *this* checkout are rewritten: two source checkouts
+    may share one Hermes home, and the home-ownership guard
+    (``gateway_service_owner.definition_belongs_to_home``) cannot tell them apart.
+    A rewrite whose result cannot be read back is reported unverified, never
+    successful; an unloaded launchd job stays unloaded (the file is rewritten,
+    the job is not started).
+    """
+    try:
+        from hermes_cli import gateway as gateway_cli
+    except ImportError:
+        return  # early bootstrap contexts import nothing from hermes_cli
+    try:
+        from hermes_cli import gateway_launchd
+    except ImportError:
+        gateway_launchd = None
+    from hermes_cli.gateway_launcher_viability import (
+        generation_launcher_in_plist,
+        generation_tree_in_definition,
+        generation_tree_in_exec_lines,
+        service_root,
+    )
+    from pm.environments import owning_install_root
+
+    this_checkout = Path(repo_root()).resolve()
+    stable = service_root(gateway_cli.PROJECT_ROOT) / ".hermes" / "bin" / "hermes"
+    try:
+        for system in (False, True):
+            unit_path = gateway_cli.get_systemd_unit_path(system=system)
+            try:
+                installed = unit_path.read_text(encoding="utf-8-sig")
+            except OSError:
+                continue
+            tree = generation_tree_in_exec_lines(installed)
+            if tree is None:
+                continue
+            label = gateway_cli._service_scope_label(system)
+            # The generation beside this install state must belong to the checkout being repaired,
+            # else this repair would rewrite another checkout's service definition.
+            gen_root = generation_tree_in_definition(installed)
+            owner_checkout = owning_install_root(gen_root.rstrip("/")) if gen_root else None
+            if owner_checkout is None or owner_checkout.resolve() != this_checkout:
+                who = owner_checkout if owner_checkout is not None else "an unknown checkout"
+                print(f"• the gateway {label} service launches from a dependency-generation tree of "
+                      f"{who}; left for that checkout's `hermes pm repair`")
+                continue
+            gateway_cli.refresh_systemd_unit_if_needed(system=system)
+            # The refresh may refuse (unmappable root) or consider the poisoned
+            # text current (it regenerates the same shape); report what stands.
+            try:
+                still = generation_tree_in_exec_lines(unit_path.read_text(encoding="utf-8-sig"))
+            except OSError:
+                print(f"⚠ could not verify the gateway {label} service rewrite ({unit_path} is "
+                      f"unreadable); regenerate it from the stable launcher: {stable} gateway install",
+                      file=sys.stderr)
+                continue
+            if still is None:
+                print(f"✓ Rewrote the gateway {label} service off the dependency-generation launcher")
+            else:
+                print(f"⚠ the gateway {label} service still launches from a dependency-generation tree "
+                      f"({still.rstrip('/')}); regenerate it from the stable install launcher: "
+                      f"{stable} gateway install", file=sys.stderr)
+
+        if gateway_launchd is not None:
+            plist_path = gateway_cli.get_launchd_plist_path()
+            try:
+                plist = plist_path.read_text(encoding="utf-8-sig")
+            except OSError:
+                plist = None
+            if plist is not None and generation_launcher_in_plist(plist) is not None:
+                gen_root = generation_tree_in_definition(plist)
+                owner_checkout = owning_install_root(gen_root.rstrip("/")) if gen_root else None
+                if owner_checkout is None or owner_checkout.resolve() != this_checkout:
+                    who = owner_checkout if owner_checkout is not None else "an unknown checkout"
+                    print(f"• the gateway launchd service launches from a dependency-generation tree "
+                          f"of {who}; left for that checkout's `hermes pm repair`")
+                else:
+                    loaded = gateway_cli._locate_launchd_gateway_service(
+                        gateway_cli.get_launchd_label())[0] is not None
+                    if loaded:
+                        # A loaded job must re-read its definition: rewrite + bootout/bootstrap.
+                        gateway_launchd.refresh_launchd_plist_if_needed()
+                    else:
+                        # An unloaded job stays unloaded: rewrite the file only, never start it.
+                        gateway_launchd.refresh_unloaded_launchd_plist()
+                    try:
+                        still = generation_launcher_in_plist(plist_path.read_text(encoding="utf-8-sig"))
+                    except OSError:
+                        unverified = True
+                    else:
+                        unverified = False
+                    if unverified:
+                        print(f"⚠ could not verify the gateway launchd service rewrite ({plist_path} "
+                              f"is unreadable); regenerate it from the stable launcher: "
+                              f"{stable} gateway install", file=sys.stderr)
+                    elif still is None:
+                        print("✓ Rewrote the gateway launchd service off the dependency-generation launcher")
+                    else:
+                        print(f"⚠ the gateway launchd service still launches from a dependency-generation tree "
+                              f"({still}); regenerate it from the stable install launcher: {stable} gateway install",
+                              file=sys.stderr)
+    except Exception as exc:  # health: allow BLE001 -- best-effort service-definition heal; dependency repair is this command's contract and must not fail on it
+        print(f"⚠ could not check the gateway service definition: {exc}", file=sys.stderr)
+
+
 def cmd_repair(args) -> int:
     from hermes_cli._early_recovery import recover_if_needed
     from pm.nix_admission import nix_package
@@ -951,6 +1063,7 @@ def cmd_repair(args) -> int:
         return 1
     if not recover_if_needed(repo_root(), explicit=True):
         return 1
+    _heal_generation_launcher_service_units()
     print("Restart Hermes to use the repaired dependency environment.")
     return 0
 

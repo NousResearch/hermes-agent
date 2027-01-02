@@ -207,6 +207,29 @@ subcommand. Rules:
 - Before adding any new scan heuristic, read #92091 — the gateway control socket replaces scans as
   the primary coordination mechanism; scans are the fallback layer for old/crashed processes.
 
+## Service installs: persisted supervisor commands bind to the install root
+
+systemd units and launchd plists outlive the process that wrote them, so their launch commands may
+only name roots that survive dependency GC and answer for a committed environment — the install's
+checkout, never a dependency-generation tree (#131164: a venv console script runs with `PROJECT_ROOT`
+inside `installs/<key>/environments/<gen>/workspace`, whose own install key has no committed
+environment, so a definition persisted from there crash-loops the service with "no dependency
+environment is committed"). `hermes_cli/gateway_launcher_viability.py` owns the contract:
+
+- `owning_install_root()` (`pm/environments.py`) maps a generation tree back to its checkout via the
+  install state's `inputs/.project-root` stamp, validated against the path-hashed
+  `own_install_state_dir()` — a caller's `HERMES_INSTALL_STATE_DIR` override cannot vouch;
+  `service_root()` canonicalizes the root at the one place every consumer shares
+  (`service_launcher_scope()` for validation and publication, `generate_systemd_unit` and the
+  launchd run-command wrapping for rendering).
+- `refuse_service_write()` (`gateway_service_owner.py`) — every writer's last gate — refuses what
+  the mapping cannot vouch for (temp HERMES_HOME, a generation-tree launch command, an unbootable
+  launcher), leaving the installed definition untouched. Scans: Exec lines only for units; the
+  launcher binary itself for plists — a PATH value may legitimately carry a generation's bin dir.
+- `hermes pm repair` heals definitions still pointing into a generation tree — only generations
+  this checkout owns, reporting unreadable rewrites as unverified and leaving unloaded launchd
+  jobs unloaded.
+
 ## Skin engine — what skins customize
 
 | Element | Skin key | Used by |

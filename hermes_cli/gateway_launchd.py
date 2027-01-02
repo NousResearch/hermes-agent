@@ -18,7 +18,7 @@ from xml.sax.saxutils import escape
 from datetime import UTC
 
 from hermes_cli import gateway_service_owner
-from hermes_cli.gateway_launcher_viability import definition_launcher_failure
+from hermes_cli.gateway_launcher_viability import definition_launcher_failure, service_root
 
 from agent.deadline import poll_until
 
@@ -221,7 +221,8 @@ def _gateway_run_command() -> list[str]:
     selector = shlex.split(_gw()._profile_arg())
     if not selector and _gw().get_hermes_home().resolve() == get_default_hermes_root().resolve():
         selector = ["--profile", "default"]
-    return runtime_command(_gw().PROJECT_ROOT, [*selector, "gateway", "run", "--replace"],
+    return runtime_command(service_root(_gw().PROJECT_ROOT),
+                           [*selector, "gateway", "run", "--replace"],
                            python=_gw().get_python_path())
 
 
@@ -274,15 +275,18 @@ def _timestamped_stderr_gateway_command(error_log: Path, *, external_supervisor:
     ``generate_systemd_unit``, whose ExecStart also runs ``gateway run`` without ``--replace``.
     """
     from hermes_cli._launchers import installation_command, runtime_command
+    # Persisted launchd commands bind to the install root, never the
+    # generation workspace a venv console script ran from (#131164).
+    root = service_root(_gw().PROJECT_ROOT)
     inner = _gw()._gateway_run_command()
     if external_supervisor:
-        inner = installation_command(_gw().PROJECT_ROOT, [*shlex.split(_gw()._profile_arg()), "gateway", "run"],
+        inner = installation_command(root, [*shlex.split(_gw()._profile_arg()), "gateway", "run"],
                                      python=_gw().get_python_path())
         inner = [part for part in inner if part != "--replace"]
         if "--external-supervisor" not in inner:
             inner.append("--external-supervisor")
     command = installation_command if external_supervisor else runtime_command
-    return command(_gw().PROJECT_ROOT, ["--error-log", str(error_log), "--", *inner],
+    return command(root, ["--error-log", str(error_log), "--", *inner],
                    module="hermes_cli.stderr_timestamp", python=_gw().get_python_path())
 
 

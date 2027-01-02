@@ -3024,11 +3024,11 @@ def _prepare_service_launcher(*, system: bool = False, run_as_user: str | None =
 
 def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) -> str:
     from hermes_cli._launchers import installation_command
+    from hermes_cli.gateway_launcher_viability import service_root
 
     python_path = get_python_path()
     working_dir = _stable_service_working_dir()
-    project_root = PROJECT_ROOT
-
+    project_root = service_root(PROJECT_ROOT)
     path_entries = _build_service_path_dirs()
     if not system:
         # System units add managed Node once the TARGET user's home is known (not the sudo caller's).

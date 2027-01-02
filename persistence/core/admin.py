@@ -52,7 +52,11 @@ class SessionRecoverySourceError(SessionRecoveryError):
 
 
 class AdminLockHandle(Protocol):
-    """An acquired auto-maintenance lock, opaque to the caller; it goes back to the handle that acquired it."""
+    """An acquired auto-maintenance lock. Whoever holds it can release it, whatever activity is current: it frees this lock and nothing else."""
+
+    def release(self) -> None:
+        """Free the lock; a second call does nothing."""
+        ...
 
 
 class RepairGuard(Protocol):
@@ -180,11 +184,10 @@ class StoreAdmin(Protocol):
         ...
 
     def try_acquire_auto_maintenance_lock(self) -> Optional[AdminLockHandle]:
-        """The auto-maintenance lock, or None when another process holds it."""
-        ...
+        """The auto-maintenance lock, released through its own ``release``, or None when another process holds it.
 
-    def release_auto_maintenance_lock(self, handle: AdminLockHandle) -> None:
-        """Release a lock :meth:`try_acquire_auto_maintenance_lock` returned."""
+        An older admin whose lock has no ``release`` declares ``release_auto_maintenance_lock(lock)`` instead, and the
+        automatic prune then hands the lock back to it."""
         ...
 
     def backup_to(self, dst: Path, *, timeout_seconds: float = 10.0) -> bool:

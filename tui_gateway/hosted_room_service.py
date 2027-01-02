@@ -199,7 +199,7 @@ class HostedRoomService:
         peer_routes: Mapping[tuple[str, str], PeerMemberRoute] | None = None,
         peer_clients: Mapping[Any, HostedRoomPeerClient] | None = None) -> None:
         self.server, self.store, self.placement = server, store, placement
-        home = store.scope.profile_dir
+        home = store.scope.home
         # The room file the in-process route resolves event-bound files from; None for a store with no file.
         self.db_path = store_location(store.scope) if placement == "profile" else hosted_rooms.default_db_path(home)
         self._root = home if self.db_path is None else self.db_path.parent

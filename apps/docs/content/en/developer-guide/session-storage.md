@@ -479,6 +479,32 @@ with open_persistence_reader("coder") as reader:
 
 Handles on one agent share one backend per process. Opening a handle touches no file: the store opens on the handle's first use, or at once with `open_persistence(scope, eager=True)`, so an unopenable store raises its typed error there.
 
+### Let a host choose each activity's store
+
+A program that embeds Hermes and decides which store each activity uses installs a resolver once, before anything names or opens a store:
+
+```python
+from persistence import ProfileScope
+from persistence_assembly import set_scope_resolver
+
+def resolve(profile=None, *, home=None) -> ProfileScope:
+    ...  # raise to refuse: nothing is bound, or this activity may not name a profile or home
+
+set_scope_resolver(resolve)
+```
+
+`profile_scope()` then returns the resolver's answer. With no argument, that answer is the one store the current activity may use. Every open, first use and later use of a handle asks again, and so does every use of a repository, awaitable view or admin handle kept from it, and of what a snapshot or repair block yields. If the answer is a different store, the call raises `StoreScopeRefused`. Closing a handle, leaving a block, and `close_all_stores()` never ask. The resolver runs on whichever thread uses the store, so a thread without the activity's context is refused: start it with `hermes_scope.carry`.
+
+An agent without a home folder has the scope `ProfileScope(profile_dir=None, name="default", store_key=key)`. The key is an opaque string that only the host and its storage backend interpret. Such a store has no file: `store_location()` returns `None` and the admin functions return `AdminUnsupported`. Code that needs a folder uses `scope.home`, which raises `StoreScopeRefused` when there is none, and no local file is read instead.
+
+An activity with a home folder uses only its own `state.db`. `open_persistence_reader` and `open_store_admin` accept a file path only when it leads to that store, and then open the store rather than the path. If the store file is or becomes a link to another file, every use raises `StoreScopeRefused`, so a host that moves store files elsewhere must move the home folder, not link `state.db`. `close_stores_under` follows the same rule: it refuses a linked store and closes nothing. Admin verbs that take a file path, such as `backup_to`, `restore_from` and `recover_transcripts`, are refused.
+
+Under a resolver, `open_store_admin(path, provider=...)` ignores `provider`. The path stands for the activity's own store, so the provider in that profile's configuration serves it. Without a resolver, `provider` still wins over the configured one.
+
+`try_acquire_auto_maintenance_lock()` returns a lock that you free with `lock.release()`. The older `admin.release_auto_maintenance_lock(lock)` still works without a resolver, and the automatic prune still uses it on a custom admin that has it. An admin handle opened under a resolver does not have this verb, because a release that depends on the current activity could leave the lock held. Code that runs under a resolver must call `lock.release()`.
+
+Without a resolver, every profile keeps its own `state.db`, as before.
+
 ### Create and Manage Sessions
 
 ```python

@@ -921,7 +921,7 @@ def _retention_store() -> Path:
     without one (both open as a reader)."""
     from persistence_assembly import profile_scope, store_location
     scope = profile_scope(home=get_hermes_home())
-    return store_location(scope) or scope.profile_dir
+    return store_location(scope) or scope.home
 
 
 def _retained_store(db_path: str) -> Optional[Path]:

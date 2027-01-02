@@ -196,7 +196,7 @@ export function traceOfChild(child: DelegateChild): AgentTrace | undefined {
   }
 
   return {
-    ...(child.status === 'running' ? {} : { endedAt: child.updatedAt }),
+    ...(child.status === 'running' ? { heardAt: child.heardAt } : { endedAt: child.updatedAt }),
     startedAt: Math.min(child.startedAt, child.steps?.[0]?.at ?? child.startedAt),
     steps: child.steps ?? []
   }
@@ -209,6 +209,8 @@ function fromSubagent(live: DelegateChild, fallbackId: string, fallbackGoal: str
     goal: live.goal || fallbackGoal,
     id: live.id || fallbackId,
     model: live.model,
+    // Activity is one line per entry; the answer keeps its own lines, as it reads after a reload.
+    ...(live.status === 'completed' && live.summary ? { result: live.summary } : {}),
     sessionId: live.sessionId,
     status: live.status,
     // The stand-in row of a gateway that reports no subagents names no real one.

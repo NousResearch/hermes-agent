@@ -1,4 +1,4 @@
-import { type AgentTrace, lastHeardAt, LIVE_WINDOW_MS, stepHeight, type TraceClock } from './agent-trace-model'
+import { type AgentTrace, lastPulseAt, LIVE_WINDOW_MS, stepHeight, type TraceClock } from './agent-trace-model'
 
 export interface TraceLane {
   failed: boolean
@@ -64,7 +64,7 @@ function paintLine(ctx: CanvasRenderingContext2D, lane: TraceLane, startX: numbe
 
 function paintEnd(ctx: CanvasRenderingContext2D, lane: TraceLane, endX: number, now: number, ink: TraceInk, still: boolean) {
   if (lane.trace.endedAt === undefined) {
-    const age = now - lastHeardAt(lane.trace)
+    const age = now - lastPulseAt(lane.trace)
     ctx.fillStyle = age < PULSE_MS ? ink.strong : ink.line
     ctx.beginPath()
     ctx.arc(endX, lane.y, 2.4 + (still ? 0 : 3 * Math.exp(-age / 330)), 0, Math.PI * 2)

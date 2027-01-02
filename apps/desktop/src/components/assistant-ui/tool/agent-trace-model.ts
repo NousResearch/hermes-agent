@@ -3,6 +3,8 @@ import type { SubagentStep } from '@/store/subagents'
 /** When an agent started, ended and called its tools, in epoch milliseconds. */
 export interface AgentTrace {
   endedAt?: number
+  /** The last evidence of work, pulses or not. Absent: silence cannot be judged. */
+  heardAt?: number
   startedAt: number
   steps: readonly SubagentStep[]
 }
@@ -46,5 +48,5 @@ export function traceClock(traces: readonly AgentTrace[], now: number): TraceClo
   return { live: false, now: end, windowMs: Math.max(MIN_WINDOW_MS, end - start) }
 }
 
-/** The last moment an agent was heard from: a call, or its start. */
-export const lastHeardAt = (trace: AgentTrace): number => trace.steps.at(-1)?.at ?? trace.startedAt
+/** The latest event on an agent's line: a call, or its start. */
+export const lastPulseAt = (trace: AgentTrace): number => trace.steps.at(-1)?.at ?? trace.startedAt

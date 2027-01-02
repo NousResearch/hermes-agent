@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils'
 import { openSessionInNewWindow } from '@/store/windows'
 
 import { AgentTraceCanvas } from './agent-trace'
-import { type AgentTrace, lastHeardAt, QUIET_AFTER_MS } from './agent-trace-model'
+import { type AgentTrace, QUIET_AFTER_MS } from './agent-trace-model'
 import { formatDurationSeconds } from './fallback-model'
 
 /** How a delegated child stands, in the words the task list says aloud. */
@@ -75,16 +75,18 @@ const STATUS_LABEL = {
   queued: (t: Translations) => t.agents.queued
 } satisfies Record<WorkTaskStatus, (t: Translations) => string>
 
-/** The first line of an answer, without its Markdown marks: what a finished task's row says. */
-function headline(text: string | undefined): string {
-  const line = text?.split('\n').find(candidate => /[\p{L}\p{N}]/u.test(candidate)) ?? ''
+/** The first line of an answer, without its Markdown marks: what a finished task's row says. Names and signs stay. */
+export function headline(text: string | undefined): string {
+  const line = text?.split('\n').find(candidate => /[\p{L}\p{N}]/u.test(candidate) && !/^\s*(```|~~~)/.test(candidate))
 
-  return line.replace(/^[\s#>*-]+/, '').replace(/\*\*|__|`/g, '').trim()
+  return (line ?? '')
+    .replace(/^\s*(?:(?:#{1,6}|[>*+-])\s+)+/, '')
+    .replace(/`([^`]+)`|\*\*(\S(?:.*?\S)?)\*\*/g, (_, code, strong) => code ?? strong)
+    .trim()
 }
 
 /** Minutes of silence of a working task, 0 while it is being heard from. */
-function useQuietMs(trace: AgentTrace | undefined, working: boolean): number {
-  const heardAt = trace && working ? lastHeardAt(trace) : null
+function useQuietMs(heardAt: null | number): number {
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
@@ -111,19 +113,6 @@ function useQuietMs(trace: AgentTrace | undefined, working: boolean): number {
   return quiet >= QUIET_AFTER_MS ? quiet : 0
 }
 
-/** What the row says on the right: the latest step, or how it ended. */
-function taskDetail(task: WorkTaskRowModel, quietMs: number, waiting: boolean, t: Translations): string {
-  if (task.status !== 'checking') {
-    return headline(task.result ?? task.activity.at(-1))
-  }
-
-  if (waiting) {
-    return t.assistant.tool.delegateHelpersWorking
-  }
-
-  return quietMs ? t.assistant.tool.delegateQuiet(formatDurationSeconds(quietMs / 1000)) : (task.step ?? '')
-}
-
 /** What an opened row offers: an instruction or a stop while its agent works, and the agent's own chat. */
 function TaskActions({ openSession, task }: { openSession?: () => void; task: WorkTaskRowModel }): ReactNode {
   const { t } = useI18n()
@@ -148,13 +137,58 @@ function TaskActions({ openSession, task }: { openSession?: () => void; task: Wo
   )
 }
 
+interface HelperState {
+  /** When the last of them finished. */
+  endedAt: number
+  working: boolean
+}
+
+/** What the row says on the right: the latest step, or how it ended. */
+function useTaskDetail(task: WorkTaskRowModel, helpers: HelperState | undefined, t: Translations) {
+  const working = task.status === 'checking'
+  const heardAt = working && !helpers?.working ? task.trace?.heardAt : undefined
+  const quietMs = useQuietMs(heardAt === undefined ? null : Math.max(heardAt, helpers?.endedAt ?? 0))
+
+  if (!working) {
+    return { detail: headline(task.result ?? task.activity.at(-1)), quiet: false }
+  }
+
+  if (helpers?.working) {
+    return { detail: t.assistant.tool.delegateHelpersWorking, quiet: false }
+  }
+
+  return quietMs
+    ? { detail: t.assistant.tool.delegateQuiet(formatDurationSeconds(quietMs / 1000)), quiet: true }
+    : { detail: task.step ?? '', quiet: false }
+}
+
+/** What all agents below each row are up to. A helper is listed after the agent that started it, so last to first. */
+function helperStates(tasks: readonly WorkTaskRowModel[]): Map<string, HelperState> {
+  const states = new Map<string, HelperState>()
+
+  for (const task of tasks.toReversed()) {
+    if (task.helper) {
+      const below = states.get(task.id)
+      const known = states.get(task.helper.parentId)
+      const working = task.status === 'checking' || task.status === 'queued'
+
+      states.set(task.helper.parentId, {
+        endedAt: Math.max(known?.endedAt ?? 0, below?.endedAt ?? 0, task.trace?.endedAt ?? 0),
+        working: working || (known?.working ?? false) || (below?.working ?? false)
+      })
+    }
+  }
+
+  return states
+}
+
 /** One named task: its name, its live line, and what it is doing or how it ended. Its activity folds underneath. */
 export const WorkTaskRow = memo(function WorkTaskRow({
-  helpersWorking = false,
+  helpers,
   task
 }: {
-  /** An agent this one started is still at work, so its own silence is waiting. */
-  helpersWorking?: boolean
+  /** The agents below this one: while any works, its own silence is waiting. */
+  helpers?: HelperState
   task: WorkTaskRowModel
 }): ReactNode {
   const view = useSessionView()
@@ -169,8 +203,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({
       void openSessionInNewWindow(sessionId, { watch: true, parentSessionId: view.$storedId.get() })
     }
   }, [sessionId, view])
-  const quietMs = useQuietMs(task.trace, task.status === 'checking' && !helpersWorking)
-  const detail = taskDetail(task, quietMs, helpersWorking, t)
+  const { detail, quiet } = useTaskDetail(task, helpers, t)
   // The latest step or the result already says "working" or "done"; anything else is said in its own word.
   const wordShown = !detail || (task.status !== 'checking' && task.status !== 'complete')
 
@@ -200,7 +233,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({
           {detail && (
             <span
               className="work-task-detail-text"
-              data-quiet={quietMs ? '' : undefined}
+              data-quiet={quiet ? '' : undefined}
               data-slot="aui_work-task-detail"
               data-status={task.status}
               title={detail}
@@ -259,10 +292,7 @@ export const WorkTaskList = memo(function WorkTaskList({ tasks }: { tasks: reado
     [tasks]
   )
 
-  const busyParents = useMemo(
-    () => new Set(tasks.flatMap(task => (task.helper && task.status === 'checking' ? [task.helper.parentId] : []))),
-    [tasks]
-  )
+  const helpers = useMemo(() => helperStates(tasks), [tasks])
 
   return (
     <div className="work-task-frame">
@@ -272,7 +302,7 @@ export const WorkTaskList = memo(function WorkTaskList({ tasks }: { tasks: reado
         data-traced={traced ? '' : undefined}
       >
         {tasks.map(task => (
-          <WorkTaskRow helpersWorking={busyParents.has(task.id)} key={task.id} task={task} />
+          <WorkTaskRow helpers={helpers.get(task.id)} key={task.id} task={task} />
         ))}
         {traced && <AgentTraceCanvas rows={rows} />}
       </ul>

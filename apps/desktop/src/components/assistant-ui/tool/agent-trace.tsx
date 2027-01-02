@@ -4,7 +4,7 @@ import { useReducedMotion } from '@/app/chat/sidebar/portal/portal-sidebar-motio
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { createBudgetedLoop } from '@/lib/budgeted-loop'
 
-import { type AgentTrace, lastHeardAt, LIVE_WINDOW_MS, traceClock } from './agent-trace-model'
+import { type AgentTrace, lastPulseAt, LIVE_WINDOW_MS, traceClock } from './agent-trace-model'
 import { paintTraces, PULSE_MS, type TraceInk, type TraceLane } from './agent-trace-paint'
 
 export interface TraceRow {
@@ -110,7 +110,7 @@ function mountTrace(list: HTMLElement, canvas: HTMLCanvasElement, ctx: CanvasRen
       clock.live &&
       !still &&
       clock.windowMs === LIVE_WINDOW_MS &&
-      !rows.some(row => now - lastHeardAt(row.trace) < PULSE_MS)
+      !rows.some(row => now - lastPulseAt(row.trace) < PULSE_MS)
 
     if (calm && now - paintedAt < CALM_PAINT_MS) {
       return

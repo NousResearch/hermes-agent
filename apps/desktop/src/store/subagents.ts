@@ -41,6 +41,8 @@ export interface SubagentProgress {
   filesRead: string[]
   filesWritten: string[]
   stream: SubagentStreamEntry[]
+  /** When this app last had evidence of work: a live event, or a roster whose tool count rose. Absent: it cannot tell. */
+  heardAt?: number
   /** Every recent tool call. Apart from `stream`, whose few entries are shared with thoughts and progress lines. */
   steps?: SubagentStep[]
   summary?: string
@@ -57,6 +59,7 @@ export type SubagentPayload = Record<string, unknown>
 const TERMINAL: ReadonlySet<SubagentStatus> = new Set(['completed', 'failed', 'interrupted'])
 const MAX_STREAM = 24
 const MAX_STEPS = 256
+const SETTLED_SUMMARY_MAX = 2_000
 const PREVIEW_MAX = 220
 const TOOL_PREVIEW_MAX = 96
 
@@ -68,6 +71,7 @@ export type SettledSubagentOutcome = Pick<
   | 'delegationId'
   | 'durationSeconds'
   | 'goal'
+  | 'heardAt'
   | 'id'
   | 'model'
   | 'parentId'
@@ -75,6 +79,7 @@ export type SettledSubagentOutcome = Pick<
   | 'startedAt'
   | 'status'
   | 'steps'
+  | 'summary'
   | 'taskIndex'
   | 'updatedAt'
 > & { stream: SubagentStreamEntry[] }
@@ -144,6 +149,7 @@ const settledOutcome = (item: SubagentProgress): SettledSubagentOutcome => ({
   delegationId: item.delegationId,
   durationSeconds: item.durationSeconds,
   goal: item.goal,
+  heardAt: item.heardAt,
   id: item.id,
   model: item.model,
   parentId: item.parentId,
@@ -152,6 +158,8 @@ const settledOutcome = (item: SubagentProgress): SettledSubagentOutcome => ({
   status: item.status,
   steps: item.steps,
   stream: item.stream.slice(-1),
+  // The row reads its first line only; the full answer is the chat's.
+  summary: item.summary?.slice(0, SETTLED_SUMMARY_MAX),
   taskIndex: item.taskIndex,
   updatedAt: item.updatedAt
 })
@@ -437,6 +445,9 @@ function progressStartedAt(prev: SubagentProgress | undefined, status: SubagentS
   return prev && !(prev.status === 'queued' && status !== 'queued') ? prev.startedAt : at
 }
 
+/** A stand-in row (`delegate-tool:…`) hears nothing of its child's work. */
+const heardNow = (id: string, at: number) => (id.startsWith('delegate-tool:') ? undefined : at)
+
 function toProgress(
   payload: SubagentPayload,
   prev: SubagentProgress | undefined,
@@ -444,6 +455,7 @@ function toProgress(
   runPrev?: SubagentProgress
 ): SubagentProgress {
   const at = Date.now()
+  const id = prev?.id ?? idOf(payload)
   const status = progressStatus(payload, runPrev, eventType)
   const tool = str(payload.tool_name)
   const stream = streamFromPayload(payload, status, eventType, at).reduce(appendStream, runPrev?.stream ?? [])
@@ -452,7 +464,7 @@ function toProgress(
   const steps = stepsAfter(runPrev?.steps, tool, eventType, at)
 
   return {
-    id: prev?.id ?? idOf(payload),
+    id,
     parentId: str(payload.parent_id) || prev?.parentId || null,
     goal: str(payload.goal) || prev?.goal || 'Subagent',
     sessionId: str(payload.child_session_id) || prev?.sessionId,
@@ -464,6 +476,7 @@ function toProgress(
     taskIndex: num(payload.task_index) ?? runPrev?.taskIndex ?? -1,
     startedAt: progressStartedAt(runPrev, status, at),
     updatedAt: at,
+    heardAt: heardNow(id, at),
     ...progressUsage(payload, runPrev),
     filesRead: filesRead.length ? filesRead : (runPrev?.filesRead ?? []),
     filesWritten: filesWritten.length ? filesWritten : (runPrev?.filesWritten ?? []),
@@ -471,6 +484,22 @@ function toProgress(
     steps,
     summary: str(payload.summary) || timeoutSummary(payload) || runPrev?.summary || undefined,
     currentTool: TERMINAL.has(status) ? undefined : tool || runPrev?.currentTool
+  }
+}
+
+/** What a roster tells of a child's work. It gives no time for the last call, which is known only to lie
+ *  before the first roster that counts it. */
+function applyRosterEvidence(projected: SubagentProgress, runPrev: SubagentProgress | undefined, lastTool: string) {
+  const advanced = (projected.toolCount ?? 0) > (runPrev?.toolCount ?? 0)
+
+  if (!advanced && runPrev?.heardAt) {
+    projected.heardAt = runPrev.heardAt
+  }
+
+  // The last tool is not a currently executing call. Seed cold activity and calls missed
+  // while away; a repeated snapshot must not append over newer live text.
+  if (lastTool && (advanced || !projected.stream.length)) {
+    projected.stream = appendStream(projected.stream, { at: projected.updatedAt, kind: 'tool', text: formatTool(lastTool) })
   }
 }
 
@@ -486,11 +515,7 @@ function projectSnapshotChild(
   projected.startedAt = (rawAt ?? 0) * 1000 || runPrev?.startedAt || projected.startedAt
   projected.updatedAt = runPrev?.updatedAt ?? projected.startedAt
 
-  // A roster records the last tool, not a currently executing call. Seed cold
-  // activity only; a repeated snapshot must not append over newer live text.
-  if (!projected.stream.length && str(payload.last_tool)) {
-    projected.stream = [{ at: projected.updatedAt, kind: 'tool', text: formatTool(str(payload.last_tool)) }]
-  }
+  applyRosterEvidence(projected, runPrev, str(payload.last_tool))
 
   const stored = prev && JSON.stringify(prev) === JSON.stringify(projected) ? prev : projected
   const serverAt = rawAt ?? (runPrev && runMeta.get(runPrev)?.serverAt)

@@ -22,6 +22,7 @@ import { setToolDisclosureOpen } from '@/store/tool-view'
 import * as windowsStore from '@/store/windows'
 
 import { DelegateTool } from './delegate'
+import { headline } from './work-task'
 
 const SESSION = 'session-delegate-task-test'
 const TWO_TASKS = {
@@ -276,6 +277,68 @@ describe('live rows', () => {
     // Leaving the chat and coming back keeps it folded.
     expect(renderCard(...call).container.querySelector('[data-task-id]')).toBeNull()
     setToolDisclosureOpen('delegate-card:call-fold', true)
+  })
+
+  it('calls no agent quiet for time it was not watched, or spent waiting for a helper', () => {
+    vi.useFakeTimers({ now: 10_000_000 })
+
+    try {
+      const roster = (tool_count: number) =>
+        reconcileSubagentSnapshot(SESSION, [
+          child('Audit', { last_tool: 'read_file', started_at: 9_000, status: 'running', tool_count }) as never
+        ])
+
+      // Joined after it had run for a quarter of an hour.
+      roster(12)
+      const { container } = renderCard(
+        { tasks: [{ goal: 'Audit' }] },
+        { delegation_id: 'deleg_trace', goals: ['Audit'], status: 'dispatched' }
+      )
+      expect(details(container)).toEqual(['Read File'])
+
+      // Polls that bring nothing new do not count as work; a risen count does.
+      act(() => void vi.advanceTimersByTime(200_000))
+      act(() => roster(12))
+      act(() => void vi.advanceTimersByTime(101_000))
+      expect(details(container)[0]).toMatch(/^Quiet for 5/)
+      act(() => roster(20))
+      expect(details(container)).toEqual(['Read File'])
+
+      const helper = { delegation_id: 'deleg_inner', parent_id: 'Audit' }
+      const below = { delegation_id: 'deleg_below', parent_id: 'Read docs' }
+      act(() => {
+        upsertSubagent(SESSION, child('Read docs', helper), true, 'subagent.start')
+        upsertSubagent(SESSION, child('Count pages', below), true, 'subagent.spawn_requested')
+        upsertSubagent(SESSION, child('Read docs', { ...helper, status: 'completed', summary: 'ok' }), false, 'subagent.complete')
+      })
+      act(() => void vi.advanceTimersByTime(400_000))
+      expect(details(container)[0]).toBe('Waiting for its helpers')
+      act(() => upsertSubagent(SESSION, child('Count pages', { ...below, status: 'completed' }), false, 'subagent.complete'))
+      expect(details(container)[0]).toBe('Read File')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says the first line of an answer with its names, signs and numbers intact', () => {
+    const answer = '```python\n- **Fixed** `__init__.py`, -5% time\nMore below'
+    upsertSubagent(SESSION, child('Audit'), true, 'subagent.start')
+    upsertSubagent(SESSION, child('Audit', { status: 'completed', summary: answer }), false, 'subagent.complete')
+
+    const { container } = renderCard(
+      { tasks: [{ goal: 'Audit' }] },
+      { delegation_id: 'deleg_trace', goals: ['Audit'], status: 'dispatched' }
+    )
+
+    expect(details(container)).toEqual(['Fixed __init__.py, -5% time'])
+    expect(['Fixed __init__.py', '-5% regression', '#123 fixed', 'The __init__ method', '## Done', '2 * 3 ** 4'].map(headline)).toEqual([
+      'Fixed __init__.py',
+      '-5% regression',
+      '#123 fixed',
+      'The __init__ method',
+      'Done',
+      '2 * 3 ** 4'
+    ])
   })
 
   it('calls an agent quiet after five minutes without a step', () => {

@@ -112,6 +112,7 @@ function fromSubagent(live: SettledSubagentOutcome, fallbackId: string, fallback
     goal: live.goal || fallbackGoal,
     id: live.id || fallbackId,
     model: live.model,
+    ...(live.status === 'completed' && live.summary ? { result: live.summary } : {}),
     sessionId: live.sessionId,
     status: live.status,
     ...(live.status === 'running' && !live.id.startsWith('delegate-tool:') ? { steerable: true } : {}),

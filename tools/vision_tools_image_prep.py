@@ -299,7 +299,7 @@ def _validate_raster_image_decodable(
     return None
 
 
-def _image_exceeds_dimension(image_path: Path, max_dimension: int) -> bool:
+def _image_exceeds_dimension(image_path: Path | BytesIO, max_dimension: int) -> bool:
     """True if the longest side exceeds ``max_dimension`` px (Anthropic's 8000px per-side cap is
     independent of bytes). False without Pillow or on unreadable files — a missing soft
     dependency must never break the embed path."""

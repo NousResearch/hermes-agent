@@ -1448,6 +1448,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
+| `vision.attach_max_dimension` | `0` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `vision.embed_target_bytes` | `262144` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `vision.max_calls_per_image` | unset |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `vision.replay_recent_images` | `3` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

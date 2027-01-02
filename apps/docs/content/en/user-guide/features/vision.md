@@ -271,6 +271,21 @@ vision:
 - **`embed_target_bytes`** — images above the budget (or wider than 1568 px) are downscaled to a JPEG that fits. 256 KB keeps ordinary screenshots cheap; dense phone screenshots of tables can come out unreadable at that size, so raise it (say `1048576`) when the model keeps calling figures "unreadable". Browser screenshots delivered natively use the same budget.
 - **`max_calls_per_image`** — how often the *same* image (region crops of it included; local paths compare by resolved path) may be embedded per session. Once the cap is hit the tool returns `"vision_analyze refused: this image has already been loaded into context N time(s) …"` instead of another embed, so the model answers from what it already sees. Left unset, only delegated `delegate_task` subagents are capped (at 3): they run unattended and cannot be steered mid-loop from the CLI, and a re-load loop there once burned 158 calls on five files. Set a number to cap every session, or `0` for unlimited everywhere.
 
+### Large attachments: `vision.attach_max_dimension`
+
+Images you attach are sent at native size by default, and the newest ones are [re-sent on follow-up turns](#images-in-follow-up-turns-visionreplay_recent_images). Several large photos or phone screenshots can make each request many megabytes. Set a cap to send smaller copies instead:
+
+```yaml
+vision:
+  attach_max_dimension: 1568   # long edge in pixels; default 0 = native size
+```
+
+- An attached local image whose long edge is over the cap is sent as a JPEG within it, with the photo's EXIF rotation applied. The size is halved until it fits, so the copy can be well under the cap. An animated GIF over the cap becomes its first frame. Images within the cap are sent byte-for-byte.
+- The file on disk is never changed, so `vision_analyze` with a `region` can still zoom in at full resolution. The model is not told how far its copy was reduced.
+- `embed_target_bytes` is the target size for the copy, not a guarantee. If even the smallest attempt, after four halvings, is over it, Hermes sends that attempt and logs a warning. An image that cannot be decoded or brought within the cap, such as a very long, thin strip, goes out at native size, also with a warning.
+- It does not apply to remote image URLs (the provider fetches those itself), to images an API-server client sends inline, or to images from an ACP editor. Tool images keep their own limits, described above.
+- Changing the value re-encodes earlier images on the next re-send, so the provider's prompt cache misses once.
+
 ### Images in follow-up turns: `vision.replay_recent_images`
 
 The session database stores user messages as text, with one `[screenshot]` line per attached image. A turn whose history is rebuilt from the database (every request to the [API server](api-server.md) that continues a session with `X-Hermes-Session-Id`, `hermes chat --resume`, a gateway restart) used to show the model that placeholder, so a follow-up question about a photo sent one message earlier got a guess.

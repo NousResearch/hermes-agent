@@ -489,21 +489,40 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
 
     def _raw() -> str:
         return data_url or _image_to_base64_data_url(image_path, mime_type=mime_type)
-    Image = _import_pillow_for_resize()
-    if Image is None:
-        logger.info("Pillow not installed — cannot auto-resize oversized image")
-        return _raw()  # caller will raise the size error
     logger.info("Image file is %.1f MB (estimated base64 %.1f MB, limit %.1f MB, max_dimension=%s), auto-resizing...",
                 file_size / (1024 * 1024), estimated_b64 / (1024 * 1024),
                 max_base64_bytes / (1024 * 1024), max_dimension)
     # JPEG for photos (smaller), PNG for transparency — unless force_jpeg.
     is_png = (mime_type or _determine_mime_type(image_path)) == "image/png" and not force_jpeg
+    return _resize_image_bytes_for_vision(
+        image_path.read_bytes(), is_png=is_png, max_base64_bytes=max_base64_bytes,
+        max_dimension=max_dimension, scale_out=scale_out) or _raw()  # without Pillow the caller raises the size error
+
+
+def _resize_image_bytes_for_vision(
+    raw: bytes, *, is_png: bool, max_base64_bytes: int, max_dimension: Optional[int] = None,
+    scale_out: Optional[dict] = None, upright: bool = False,
+) -> Optional[str]:
+    """The size ladder of :func:`_resize_image_for_vision` on bytes the caller already holds; None when
+    Pillow is missing or cannot read them. An exhausted ladder returns its last, smallest attempt, so a
+    caller with a hard limit checks the URL's length and ``scale_out`` against it.
+
+    ``upright`` bakes the EXIF orientation into the pixels, because the output carries no EXIF. The
+    ``vision_analyze`` callers leave it off: their ``region`` crops index the stored pixel grid."""
+    Image = _import_pillow_for_resize()
+    if Image is None:
+        logger.info("Pillow not installed — cannot auto-resize oversized image")
+        return None
     pil_format, out_mime = ("PNG", "image/png") if is_png else ("JPEG", "image/jpeg")
     try:
-        img = Image.open(image_path)
-    except Exception as exc:
-        logger.info("Pillow cannot open image for resizing: %s", exc)
-        return _raw()
+        img = Image.open(BytesIO(raw))
+        if upright:
+            from PIL import ImageOps  # health: allow PLC0415 -- Pillow is an optional, lazily installed extra
+
+            img = ImageOps.exif_transpose(img)  # decodes here, so a truncated file is refused below
+    except Exception:
+        logger.info("Pillow cannot read image for resizing", exc_info=True)
+        return None
 
     # JPEG cannot encode alpha/palette modes (force_jpeg routes PNGs here).
     if not is_png and img.has_transparency_data:
@@ -512,7 +531,7 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
         img = img.convert("RGB")
     quality_steps = (None,) if is_png else (85, 70, 50)
     orig_dims = prev_dims = (img.width, img.height)
-    candidate = None
+    candidate = ""
 
     def _record_scale(w: int, h: int) -> None:
         if scale_out is not None and (w, h) != orig_dims:
@@ -540,8 +559,6 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
                             len(candidate) / (1024 * 1024), q, img.width, img.height)
                 _record_scale(img.width, img.height)
                 return candidate
-    if candidate is None:
-        return _raw()
     logger.warning("Auto-resize could not fit image under %.1f MB (best: %.1f MB)",
                    max_base64_bytes / (1024 * 1024), len(candidate) / (1024 * 1024))
     _record_scale(img.width, img.height)

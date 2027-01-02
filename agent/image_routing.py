@@ -21,6 +21,8 @@ from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from agent.image_replay import keeps_sent_size
+
 if TYPE_CHECKING:
     from agent.model_metadata_auth import ProbeAuth
 
@@ -788,7 +790,34 @@ def _file_to_data_url(path: Path, raw: Optional[bytes] = None) -> Optional[str]:
             return None
         logger.info("image_routing: transcoded %s (%s) -> image/png for provider compatibility", path.name, mime)
         raw, mime = transcoded, "image/png"
-    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+    return _shrink_to_attach_cap(path, raw) or f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _shrink_to_attach_cap(path: Path, raw: bytes) -> Optional[str]:
+    """Opt-in ``vision.attach_max_dimension``: *raw* as an upright JPEG data URL whose long edge is within the
+    cap. None keeps the native bytes: cap off, image already within it, or no copy within it could be made.
+
+    The cap always holds for what this returns. ``vision.embed_target_bytes`` is a target: when even the
+    smallest attempt is over it, that attempt is still sent, as it is far smaller than the original. Only
+    *raw* is read, never the file, so a replay of the retained bytes encodes exactly what the live turn sent."""
+    from tools.vision_tools_history_budget import resolve_attach_max_dimension, resolve_embed_target_bytes
+
+    cap = resolve_attach_max_dimension()
+    if cap <= 0 or keeps_sent_size(path):
+        return None
+    from tools.vision_tools import _resize_image_bytes_for_vision
+    from tools.vision_tools_image_prep import _image_exceeds_dimension
+
+    if not _image_exceeds_dimension(BytesIO(raw), cap):
+        return None
+    scale: dict[str, int] = {}
+    url = _resize_image_bytes_for_vision(
+        raw, is_png=False, max_base64_bytes=resolve_embed_target_bytes(), max_dimension=cap, scale_out=scale, upright=True)
+    if url is None or not scale or max(scale["new_width"], scale["new_height"]) > cap:
+        logger.warning("image_routing: %s cannot be fitted to vision.attach_max_dimension=%d; sending it at native size",
+                       path, cap)
+        return None
+    return url
 
 
 def build_native_content_parts(

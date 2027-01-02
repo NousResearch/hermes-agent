@@ -227,6 +227,9 @@ _STATED = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
 # history cannot shorten those.
 MESSAGE_COUNT_LIMIT = re.compile(r"'(?:messages|input)': array too long")
 
+# Kimi, behind an HTTP 401: "k3-256k supports only 256K context."
+WINDOW_IN_UNITS = re.compile(r"\bsupports only (\d+)\s?([km]) context\b")
+
 
 def stated_window(message: str) -> int | None:
     """The window a provider's overflow error states (1,024 to 10M tokens), if it states one.
@@ -236,6 +239,9 @@ def stated_window(message: str) -> int | None:
     lowered = message.lower()
     if MESSAGE_COUNT_LIMIT.search(lowered):
         return None  # "maximum length 2048" counts messages; read as tokens it would shrink a 1M window to 2K
+    if in_units := WINDOW_IN_UNITS.search(lowered):
+        limit = int(in_units[1]) * (1024 if in_units[2] == "k" else 1024 * 1024)
+        return limit if 1024 <= limit <= 10_000_000 else None
     patterns = _STATED_WITH_QUOTA if _QUOTA_WORDS.search(lowered) else _STATED
     for match in filter(None, (pattern.search(lowered) for pattern in patterns)):
         # A bare prompt maximum can echo the TPM/output cap: trust it only when its value is

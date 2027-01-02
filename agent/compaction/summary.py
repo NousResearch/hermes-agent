@@ -408,7 +408,7 @@ def _is_summary_access_or_quota_error(exc: Exception, verdict: Optional[Classifi
     if UnscopedSecretError and isinstance(exc, UnscopedSecretError):
         return True
     reason = (verdict or classify_api_error(exc)).reason
-    if reason is FailoverReason.rate_limit:
+    if reason in {FailoverReason.rate_limit, FailoverReason.context_overflow}:  # Kimi words an overflow as a 401
         return False
     if reason in {FailoverReason.auth, FailoverReason.auth_permanent}:
         return True

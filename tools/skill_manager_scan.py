@@ -1,6 +1,7 @@
-"""Scan baseline for background-review ``skill_manage`` writes: only findings a write introduces
-block it. ``scan_skill`` is reached lazily through ``tools.skill_manager_tool`` so that module
-stays the patch seam; ``_guarded_write`` there owns the write and rollback."""
+"""Scan baseline for scanned ``skill_manage`` writes (background review always, foreground with
+``skills.guard_agent_created``): only findings a write introduces block it. ``scan_skill`` is
+reached lazily through ``tools.skill_manager_tool`` so that module stays the patch seam;
+``_guarded_write`` there owns the write and rollback."""
 
 import contextvars as _ctxvars
 import hashlib
@@ -102,17 +103,16 @@ def _scan_scope(skill_dir: Path, target: Path) -> list[Path]:
 
 
 def _scan_baseline(skill_dir: Path, target: Path) -> tuple[Optional[list[Path]], Optional[Counter], Optional[str]]:
-    """Pre-write findings over the scan scope of *target* for a background-origin write, so only findings
-    the write introduces block it (bundled skills already carry flagged examples the fork did not write).
-    (scope, baseline, error); scope None (full scan) outside background origin."""
-    if not _background_origin():
-        return None, None, None
+    """Pre-write findings for a scanned write, so only findings the write introduces block it (bundled and
+    long-lived skills already carry flagged examples this write did not add). (scope, baseline, error);
+    scope None (full scan) outside background origin. The caller skips it for a write it does not scan."""
     from tools import skill_manager_tool
     try:
-        scope = _scan_scope(skill_dir, target)
+        scope = _scan_scope(skill_dir, target) if _background_origin() else None
         findings = skill_manager_tool.scan_skill(skill_dir, source="agent-created", files=scope).findings
         baseline = Counter(_finding_keys(skill_dir, findings))
-        baseline.update(key for key, _f in _snippet_findings(skill_dir, scope))
+        if scope is not None:
+            baseline.update(key for key, _f in _snippet_findings(skill_dir, scope))
         return scope, baseline, None
     except Exception as e:  # a required scan that cannot finish must not allow the write
         logger.warning("Security scan failed for %s: %s", skill_dir, e, exc_info=True)
@@ -120,14 +120,20 @@ def _scan_baseline(skill_dir: Path, target: Path) -> tuple[Optional[list[Path]],
 
 
 
-def _introduced_findings(skill_dir: Path, result, baseline: Counter, files: list[Path]):
+def _introduced_findings(skill_dir: Path, result, baseline: Counter, files: Optional[list[Path]], target: Path):
+    """Findings absent from *baseline*. A file-level finding (line 0: escaping symlink, binary) keys on no
+    file content, so one on *target*, or on a name that shares its file now that the write has landed, is
+    never grandfathered: the write could have changed those bytes. A hardlinked sibling the rename left on
+    the old inode is not such a name. *files* is the background scope; None (foreground) skips snippets."""
+    written = {path.relative_to(skill_dir) for path in _scan_scope(skill_dir, target)}
     remaining = Counter(baseline)
     new = []
     for f, key in zip(result.findings, _finding_keys(skill_dir, result.findings)):
-        if remaining[key] > 0:
+        if remaining[key] > 0 and not (f.line == 0 and Path(f.file) in written):
             remaining[key] -= 1
         else:
             new.append(f)
     # By command, not by count: repeating a snippet the skill already has runs nothing new.
-    new.extend(f for key, f in _snippet_findings(skill_dir, files) if key not in baseline)
+    if files is not None:
+        new.extend(f for key, f in _snippet_findings(skill_dir, files) if key not in baseline)
     return replace(result, findings=new, verdict=_determine_verdict(new))

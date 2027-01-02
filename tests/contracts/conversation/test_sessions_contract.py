@@ -23,6 +23,7 @@ from persistence.conversation.sessions import (
     RETAG_SOURCE_TO,
     ArchiveChange,
     NewSession,
+    RecentBrowseQuery,
     ReplaceSessionConfig,
     SessionCountQuery,
     SessionLineageKind,
@@ -900,6 +901,27 @@ def test_list_windows_lose_and_duplicate_nothing(backend, scope_a):
     # CONTRACT: offset windows over an unchanged dataset lose nothing and duplicate nothing.
     assert len(collected) == len(set(collected))
     assert set(collected) == _ids(backend, scope_a)
+
+
+def test_telegram_topic_started_after_an_unrouted_close_is_listable(backend, scope_a):
+    sessions = backend.open(scope_a).sessions
+    parent, topic = SessionId("old-chat"), SessionId("topic")
+    sessions.create(_new(parent, "telegram"))
+    sessions.end(parent, "agent_close")
+    route = dict(parent_session_id=parent, chat_type="dm", chat_id="42", thread_id="7",
+                 session_key="agent:main:telegram:dm:42:7")
+    sessions.create(_new(topic, "telegram", **route))
+    sessions.create(_new("delegate", "telegram", lineage_kind=SessionLineageKind.DELEGATE, **route))
+    sessions.create(_new("ordinary-child", "telegram", parent_session_id=parent))
+    sessions.create(_new("other", "telegram", **{**route, "thread_id": "8"}))
+
+    # CONTRACT: the new route is a conversation, not a worker or continuation of the old one.
+    assert _ids(backend, scope_a) == {parent, topic}
+    assert sessions.count_sessions(SessionCountQuery(exclude_children=True)) == 2
+    assert {e.session_id for e in sessions.list_recent_sessions(RecentBrowseQuery(limit=10))} == {parent, topic}
+    assert sessions.set_pinned(topic, True)
+    rows = sessions.list_sessions(SessionQuery(include_pinned=True), SessionWindow(limit=1, offset=10))
+    assert [r.session.session_id for r in rows if r.session.pinned] == [topic]
 
 
 def test_list_include_pinned_backfills_beyond_the_window(backend, scope_a):

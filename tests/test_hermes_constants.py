@@ -634,6 +634,48 @@ class TestGetHermesDir:
         result = get_hermes_dir("cache/images", "image_cache")
         assert result == legacy
 
+    def test_populated_legacy_probe_stops_at_first_entry(self, tmp_path, monkeypatch):
+        """Only "has at least one entry" matters, so the probe must not list the whole directory.
+
+        ``next(path.iterdir())`` materialises every entry first; on a ~455k-file archive dir that
+        cost ~0.8 s of CPU per call.
+        """
+        self._set_home(tmp_path, monkeypatch)
+        legacy = tmp_path / "image_cache"
+        legacy.mkdir()
+        for i in range(50):
+            (legacy / f"f{i}.png").write_bytes(b"x")
+        consumed = []
+        real_scandir = os.scandir
+
+        class _Counting:
+            def __init__(self, it):
+                self._it = it
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self._it.close()
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                entry = next(self._it)
+                consumed.append(entry.name)
+                return entry
+
+        monkeypatch.setattr(hermes_constants.os, "scandir", lambda p: _Counting(real_scandir(p)))
+        monkeypatch.setattr(Path, "iterdir", lambda self: pytest.fail("full directory listing"))
+        assert get_hermes_dir("cache/images", "image_cache") == legacy
+        assert len(consumed) == 1
+
+    def test_same_legacy_and_new_name_skips_content_probe(self, tmp_path, monkeypatch):
+        """When ``old_name == new_subpath`` both answers are the same directory: no probe at all."""
+        self._set_home(tmp_path, monkeypatch)
+        monkeypatch.setattr(hermes_constants, "_legacy_path_has_content", lambda p: pytest.fail("probed"))
+        assert get_hermes_dir("cache/pruned", "cache/pruned") == tmp_path / "cache" / "pruned"
 
 
 class TestWslPathTranslation:

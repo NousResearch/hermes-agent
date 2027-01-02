@@ -84,6 +84,9 @@ def test_a_running_conversation_larger_than_both_bounds_never_misses_then_sheds_
     now[0] += 3600  # the conversation goes idle; the next insert sheds it back under the bounds
     mm.estimate_messages_tokens_rough([{"role": "user", "content": "next " + "w" * 1000}])
     assert len(mm._MSG_TOKENS_CACHE) <= 1000 and memo.retained_bytes() <= 1_000_000
+    # The shed drops each evicted entry's identity snapshot with it, in the same batch.
+    assert len(memo._IDENTITY_CACHE) <= 1000
+    assert all(entry[4] in mm._MSG_TOKENS_CACHE for entry in memo._IDENTITY_CACHE.values())
 
 
 def test_a_hit_racing_eviction_never_makes_it_drop_a_different_active_entry(monkeypatch):

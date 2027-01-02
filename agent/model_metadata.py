@@ -34,7 +34,7 @@ from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
-    _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, message_fingerprint, remember_message_tokens,
+    _MSG_TOKENS_CACHE, cached_estimate, identity_token_weights,
 )
 from agent.media_input import AUDIO_PART_TYPES, audio_context_tokens
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -2298,7 +2298,12 @@ def message_token_weights(messages: list[dict[str, Any]]):
     from agent.compaction.context_accounting import current_image_token_cost
     from providers import bound_registry_key
     image_cost, scope = current_image_token_cost(), bound_registry_key()
-    return (_estimate_message_tokens_cached(msg, image_cost, scope) for msg in messages)
+    stripped = [without_persistence_fields(m) if type(m) is dict else m for m in messages]
+    weights = identity_token_weights(scope, stripped, image_cost)
+    return (
+        weight if weight is not None else _estimate_message_tokens_cached(msg, image_cost, scope)
+        for msg, weight in zip(messages, weights)
+    )
 
 
 def estimate_native_anthropic_messages_tokens_rough(messages: list[dict[str, Any]]) -> int:
@@ -2344,22 +2349,7 @@ def _estimate_message_tokens_cached(msg: Any, image_cost: int, scope: tuple[str,
     def _compute() -> tuple[int, int]:
         return _estimate_message_tokens_without_images(msg), _count_image_tokens(msg, 1)
     replay = codex_reasoning_replay_tokens(msg)  # stamp lives in display_metadata, outside the memo key
-    try:
-        pins = MemoPins()
-        # Persistence-only fields (identity, timestamps, display metadata) never reach the estimate:
-        # keep them out of the key so stamping them neither costs a walk nor misses the memo.
-        key = (scope, message_fingerprint(
-            without_persistence_fields(msg) if type(msg) is dict else msg, pins))
-        cached = lookup_message_tokens(key)
-    except Exception:
-        text, images = _compute()
-        return text + images * image_cost + replay
-    if cached is not None:
-        return cached[1] + cached[2] * image_cost + replay
-    text, images = _compute()
-    remember_message_tokens(key, (pins, text, images))
-    return text + images * image_cost + replay
-
+    return cached_estimate(scope, msg, image_cost, _compute, without_persistence_fields) + replay
 
 def _count_parts(parts: Any, types: set) -> int:
     return sum(1 for part in parts if isinstance(part, dict) and part.get("type") in types) if isinstance(parts, list) else 0

@@ -13,7 +13,11 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 
 
 def _pinned_ids() -> set[int]:
-    return {id(pin) for pins, _text, _images in _MSG_TOKENS_CACHE.values() for pin in pins}
+    from agent.model_metadata_token_memo import _IDENTITY_CACHE
+
+    return ({id(pin) for pins, _text, _images in _MSG_TOKENS_CACHE.values() for pin in pins}
+            | {id(value) for entry in _IDENTITY_CACHE.values() for value in entry[1]
+               if type(value) is str})
 
 
 def _closing_agent(messages: list) -> AIAgent:
@@ -183,6 +187,26 @@ def test_in_flight_estimate_does_not_repin_after_agent_retires():
         agent.close()  # retirement lands while the estimate is between lookup and remember
         remember_message_tokens(key, (pins, 42, 0))
     assert id(ephemeral) not in _pinned_ids()
+
+
+def test_identity_snapshot_is_not_published_after_its_fingerprint_entry_retires():
+    """The fingerprint-hit path indexes the identity snapshot after lookup; retirement landing
+    between the two must not let the snapshot re-pin the retired strings."""
+    from agent.model_metadata_token_memo import (MemoPins, message_fingerprint, remember_identity_tokens,
+                                                  remember_message_tokens)
+    from agent.subagent_lifecycle import bind_subagent_parent
+
+    _MSG_TOKENS_CACHE.clear()
+    agent = _closing_agent([])
+    msg = {"role": "system", "content": "retired between lookup and publish " * 100}
+    pins = MemoPins()
+    key = (("home", 1), message_fingerprint(msg, pins))
+    pins.pinned_ids = frozenset(map(id, pins))
+    with bind_subagent_parent(agent):
+        remember_message_tokens(key, (pins, 42, 0))
+        agent.close()  # fingerprint entry retired after the lookup that found it
+        remember_identity_tokens(("home", 1), msg, 42, 0, key, pins=pins)
+    assert id(msg["content"]) not in _pinned_ids()
 
 
 def test_compaction_eviction_keeps_live_sibling_owned_entries():

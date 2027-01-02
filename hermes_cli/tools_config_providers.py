@@ -627,26 +627,90 @@ _plugin_image_gen_catalog = partial(_plugin_model_catalog, "agent.image_gen_regi
 _plugin_video_gen_catalog = partial(_plugin_model_catalog, "agent.video_gen_registry")
 
 
+# Image-gen plugins whose runtime resolver ignores dispatcher ``explicit`` and reads
+# ``image_gen.<plugin>.model`` ahead of ``image_gen.model``.
+_SCOPED_WINS_MODELS = frozenset({
+    ("image_gen", "openai"), ("image_gen", "openai-codex"), ("image_gen", "deepinfra"),
+})
+# Plugins that never read top-level ``<section>.model`` at all.
+_SCOPED_ONLY_MODELS = frozenset({("image_gen", "deepinfra")})
+# Plugins whose ``default_model()`` resolves env/scoped precedence (and normalizes aliases)
+# below top-level ``<section>.model`` without skipping unknown choices (``FAL_VIDEO_MODEL``).
+_DEFAULT_RESOLVES_SCOPED_MODELS = frozenset({("video_gen", "fal")})
+
+
+def _non_blank_str(value: Any) -> Optional[str]:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def toolset_model_candidates(section_cfg: Any, section: str, plugin: Optional[str]) -> tuple[str, ...]:
+    """Ordered non-blank configured model candidates matching runtime precedence for ``(section, plugin)``.
+
+    Plugins in ``_DEFAULT_RESOLVES_SCOPED_MODELS`` omit the scoped key here so callers fall
+    through to ``provider.default_model()`` (preserving intermediate env vars and aliases).
+    """
+    if not isinstance(section_cfg, dict):
+        return ()
+    top = _non_blank_str(section_cfg.get("model"))
+    scoped_cfg = section_cfg.get(plugin) if isinstance(plugin, str) and plugin else None
+    scoped = _non_blank_str(scoped_cfg.get("model")) if isinstance(scoped_cfg, dict) else None
+    key = (section, plugin)
+    if key in _SCOPED_ONLY_MODELS:
+        return (scoped,) if scoped is not None else ()
+    if key in _DEFAULT_RESOLVES_SCOPED_MODELS:
+        return (top,) if top is not None else ()
+    raw = (scoped, top) if key in _SCOPED_WINS_MODELS else (top, scoped)
+    return tuple(c for c in raw if c is not None)
+
+
+def write_toolset_model(section_cfg: dict, section: str, plugin: Optional[str], model_id: str) -> None:
+    """Write ``model_id`` to ``section_cfg['model']`` and keep any scoped override in sync.
+
+    Updates an existing ``<section>.<plugin>.model`` in place (never creating one that was not
+    opted into), except for plugins that ignore top-level ``<section>.model``.
+    """
+    section_cfg["model"] = model_id
+    if not isinstance(plugin, str) or not plugin:
+        return
+    sub = section_cfg.get(plugin)
+    if (section, plugin) in _SCOPED_ONLY_MODELS:
+        if not isinstance(sub, dict):
+            sub = {}
+            section_cfg[plugin] = sub
+        sub["model"] = model_id
+        return
+    if isinstance(sub, dict) and "model" in sub:
+        sub["model"] = model_id
+
+
 def _pick_model_from_catalog(
     catalog: dict, default_model, cfg_key: str, display: str, config: dict, *, row_indent: str = "",
+    plugin_name: Optional[str] = None,
 ) -> None:
     """Column-aligned model picker shared by the FAL, plugin image gen and video gen flows.
-    Writes the choice to ``config[cfg_key]["model"]``. The current model is listed first so the cursor
-    lands on it; a saved model belonging to another provider (shared config key) or a drifted catalog
-    default never indexes the catalog. Safe when stdin is not a TTY — curses_radiolist keeps the current
-    selection."""
+    Writes the choice to ``config[cfg_key]["model"]`` and keeps any scoped override in sync
+    (creating it for providers that ignore top-level ``model``). The current model is listed
+    first so the cursor lands on it; a saved model belonging to another provider (shared config
+    key) or a drifted catalog default never indexes the catalog. Safe when stdin is not a TTY
+    — curses_radiolist keeps the current selection."""
     from hermes_cli.tools_config import _cfg_section, _prompt_choice
 
     if not catalog:
         return
     cur_cfg = _cfg_section(config, cfg_key)
+    plugin = _non_blank_str(plugin_name if plugin_name is not None else cur_cfg.get("provider"))
     # A saved id the vendor renamed resolves to its successor, so accepting the
     # default keeps the same model instead of falling back to the catalog default.
-    current_model = cur_cfg.get("model") or default_model
-    if cfg_key == "image_gen":
-        current_model = picker_model_id(current_model, cur_cfg.get("provider"), catalog)
-    if current_model not in catalog:
-        current_model = default_model if default_model in catalog else next(iter(catalog))
+    current_model: Optional[str] = None
+    for raw in toolset_model_candidates(cur_cfg, cfg_key, plugin):
+        candidate = picker_model_id(raw, plugin, catalog) if cfg_key == "image_gen" else raw
+        if isinstance(candidate, str) and candidate in catalog:
+            current_model = candidate
+            break
+    if current_model is None:
+        current_model = (
+            default_model if isinstance(default_model, str) and default_model in catalog
+            else str(next(iter(catalog))))
 
     model_ids = list(catalog.keys())
     ordered = [current_model] + [m for m in model_ids if m != current_model]
@@ -671,7 +735,7 @@ def _pick_model_from_catalog(
 
     idx = _prompt_choice(f"  Choose {display} model:", rows, default=0)
     chosen = ordered[idx]
-    cur_cfg["model"] = chosen
+    write_toolset_model(cur_cfg, cfg_key, plugin, chosen)
     _print_success(f"  Model set to: {chosen}")
 
 
@@ -681,7 +745,8 @@ def _configure_imagegen_model(backend_name: str, config: dict) -> None:
     if not backend:
         return
     catalog, default_model = backend["catalog_fn"](config)
-    _pick_model_from_catalog(catalog, default_model, backend["config_key"], backend["display"], config)
+    _pick_model_from_catalog(
+        catalog, default_model, backend["config_key"], backend["display"], config, plugin_name=backend_name)
 
 
 def _configure_gen_model_for_plugin(section: str, plugin_name: str, config: dict) -> None:
@@ -689,8 +754,9 @@ def _configure_gen_model_for_plugin(section: str, plugin_name: str, config: dict
     two-space indent)."""
     catalog_fn = _plugin_image_gen_catalog if section == "image_gen" else _plugin_video_gen_catalog
     catalog, default_model = catalog_fn(plugin_name)
-    _pick_model_from_catalog(catalog, default_model, section, plugin_name, config,
-                             row_indent="" if section == "image_gen" else "  ")
+    _pick_model_from_catalog(
+        catalog, default_model, section, plugin_name, config,
+        row_indent="" if section == "image_gen" else "  ", plugin_name=plugin_name)
 
 
 _configure_imagegen_model_for_plugin = partial(_configure_gen_model_for_plugin, "image_gen")

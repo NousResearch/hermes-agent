@@ -125,7 +125,15 @@ export function extractClipboardImageBlobs(clipboard: DataTransfer, plainText?: 
   }
 
   if (blobs.length > 0) {
-    return blobs
+    // A Windows screenshot can be exposed as both PNG and BMP. Keep distinct pasted images.
+    const pngNames = new Set(
+      blobs
+        .filter((b): b is File => b instanceof File && b.type === 'image/png')
+        .map(b => b.name.replace(/\.png$/i, ''))
+    )
+    return blobs.filter(
+      b => !(b instanceof File && b.type === 'image/bmp' && pngNames.has(b.name.replace(/\.bmp$/i, '')))
+    )
   }
 
   const text = (plainText ?? clipboard.getData('text/plain')).trim()

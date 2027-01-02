@@ -17,6 +17,7 @@ from agent.usage_pricing import (
     has_known_pricing as _has_known_pricing,
 )
 from hermes_cli.config_defaults import DEFAULT_CONFIG
+from hermes_constants import get_hermes_home
 from hermes_cli.duration_format import format_duration_compact as _format_duration
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope, store_location
 from tests.fixtures.storage_holder import raw_holder
@@ -300,7 +301,7 @@ class TestInsightsPopulated:
         """Reach is the share of the sessions with tool calls that used the tool. A deferred tool is stored as a
         ``tool_call`` carrying its name: the report names the tool, not the carrier."""
         bridged = [{"function": {"name": "tool_call", "arguments": json.dumps(args)}} for args in (
-            {"calls": [{"name": "x_search", "arguments": {"q": "1"}}]}, {"name": "x_search", "arguments": {}})]
+            {"calls": [{"name": "todo_list", "arguments": {}}]}, {"name": "todo", "arguments": {}})]  # its old name
         read = {"function": {"name": "read_file", "arguments": "{}"}}
         for sid, calls in (("a", [*bridged, read]), ("b", [read]), ("no-tools", None)):
             seed_session(db, session_id=sid, source="cli", model="m")
@@ -309,7 +310,7 @@ class TestInsightsPopulated:
 
         tools = InsightsEngine(db, persistence=db).generate(days=30)["tools"]
         assert {t["tool"]: (t["count"], t["sessions"], t["reach_pct"]) for t in tools} == {
-            "x_search": (2, 1, 50.0), "read_file": (2, 2, 100.0)}
+            "todo_list": (2, 1, 50.0), "read_file": (2, 2, 100.0)}
 
     def test_tool_advice_is_measured_on_the_platform_it_prices_and_is_complete(self, db, monkeypatch):
         """Telegram use must not hide a tool the CLI never uses, nor put a tool the CLI does not have in the advice.
@@ -323,6 +324,8 @@ class TestInsightsPopulated:
                 seed_session(db, session_id=f"{source}{n}", source=source, model="m")
                 seed_messages(db, f"{source}{n}", dict(role="assistant", content="x", tool_calls=[
                     {"function": {"name": name, "arguments": "{}"}} for name in used]))
+        # A chat through the gateway is stored as ``local`` with the client beside it.
+        _sql(db, "UPDATE sessions SET source = 'local', created_source = 'cli' WHERE source = 'cli'")
 
         engine = InsightsEngine(db, persistence=db)
         text = engine.format_terminal(engine.generate(days=30))
@@ -334,6 +337,16 @@ class TestInsightsPopulated:
         assert set(listed) == {*DEFAULT_CONFIG["tools"]["tool_search"]["defer"], *candidates}
         common = advice[advice.index("  Deferred, but used"):]
         assert "todo_list" in common and "removed_tool" not in advice and "session_search" not in common
+
+    def test_tool_advice_prices_the_tools_a_session_gets(self):
+        """Desktop and TUI chats use the CLI's tool configuration, and a disabled toolset is never sent."""
+        home = get_hermes_home()
+        (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+        full = {platform: set(insights_tool_context._served_tools(platform)[0]) for platform in ("cli", "tui", "desktop")}
+        assert full["tui"] == full["desktop"] == full["cli"] and {"terminal", "web_search"} <= full["cli"]
+        (home / "config.yaml").write_text("agent:\n  disabled_toolsets: [search]\n", encoding="utf-8")
+        loaded, _deferred = insights_tool_context._served_tools("cli")
+        assert "terminal" in loaded and "web_search" not in loaded
 
     def test_tool_breakdown(self, populated_db):
         engine = InsightsEngine(populated_db, persistence=populated_db)

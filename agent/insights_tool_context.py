@@ -9,20 +9,22 @@ from __future__ import annotations
 import logging
 import textwrap
 
+from agent.skill_utils import parse_config_string_list
 from hermes_cli.config import load_config
 from tools.deferral import classify_tools, estimate_tokens_from_schemas, load_config_readonly
 from tools.schemas import get_tool_definitions
-from tools.toolsets import _get_platform_tools
+from tools.toolsets import _get_platform_tools, session_disabled_toolsets
 
 logger = logging.getLogger(__name__)
 
 _RARE_PCT = 20  # used in fewer sessions than this: a candidate to defer (the cut-off Cursor published)
 _COMMON_PCT = 50  # deferred, yet used in at least this many sessions
-_MIN_SESSIONS = 20  # fewer sessions than this prove nothing
 # Never suggested, however rarely a sample used them: the file and terminal tools any task can need on its first
 # step, and tools the model must think of by itself (deferring ``clarify`` cut its use from 18 of 18 to 7 of 18).
 _KEEP = frozenset({"read_file", "write_file", "patch", "search_files", "terminal", "execute_code",
                    "clarify", "memory", "skills_list", "skill_view", "skill_manage"})
+# Clients without a tool configuration of their own: their sessions start from the CLI's.
+_CLI_CONFIGURED = frozenset({"tui", "desktop", "tool", "oneshot"})
 
 
 def _served_tools(platform: str) -> tuple[dict[str, int], frozenset[str]]:
@@ -31,7 +33,11 @@ def _served_tools(platform: str) -> tuple[dict[str, int], frozenset[str]]:
     config = load_config_readonly()
     if config.enabled == "off":
         return {}, frozenset()
-    defs = get_tool_definitions(enabled_toolsets=sorted(_get_platform_tools(load_config(), platform)), quiet_mode=True,
+    settings = load_config()
+    enabled = _get_platform_tools(settings, "cli" if platform in _CLI_CONFIGURED else platform)
+    disabled = session_disabled_toolsets(parse_config_string_list((settings.get("agent") or {}).get("disabled_toolsets")),
+                                         platform, oneshot=platform == "oneshot")
+    defs = get_tool_definitions(enabled_toolsets=sorted(enabled), disabled_toolsets=disabled, quiet_mode=True,
                                 skip_tool_search_assembly=True)
     loaded, deferred = classify_tools(defs, config.effective_defer_tools)
     return ({td["function"]["name"]: estimate_tokens_from_schemas([td]) for td in loaded},
@@ -42,8 +48,6 @@ def tool_context_lines(platform: str, tool_sessions: dict[str, set[str]], header
     """The section, or nothing when there is no advice. *tool_sessions* maps each tool to the *platform* sessions
     that used it: they must be sessions of the platform whose tool list is priced here."""
     total = len(set().union(*tool_sessions.values()))
-    if total < _MIN_SESSIONS:
-        return []
     try:
         loaded, deferred = _served_tools(platform)
     except Exception:

@@ -9,16 +9,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from agent.insights_tool_context import tool_context_lines
 from agent.usage_pricing import CanonicalUsage, estimate_usage_cost, has_known_pricing
 from hermes_cli.duration_format import format_duration_compact
 from hermes_cli.timefmt import coerce_epoch
 from hermes_time import safe_strftime
-from session_rules.tool_call_entries import TOOL_CALL_NAME, normalize_tool_call_entries
+from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES, TOOL_CALL_NAME, normalize_tool_call_entries
 import itertools
 
 _TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+_MIN_ADVICE_SESSIONS = 20  # fewer sessions than this prove nothing about which tools a platform needs
 _SKILL_TOOLS = {"skill_view", "skill_manage"}
+# Stored tool name -> the tool that answers it today, so a renamed tool keeps its use.
+_CURRENT_NAME = {**LEGACY_TOOL_ALIASES, "setup_mcp": "manage_connections"}
 
 
 def _estimate_cost(session_or_model: dict[str, Any] | str, input_tokens: int = 0, output_tokens: int = 0, *, cache_read_tokens: int = 0,
@@ -120,8 +122,10 @@ class InsightsEngine:
                     "skills": self._compute_skill_breakdown([]), "activity": {}, "top_sessions": []}
         models = self._compute_model_breakdown(sessions, cutoff, source)
         # The advice prices one platform's tool list, so it counts that platform's sessions only.
+        # Ask the store for them: a chat through the gateway is stored as ``local``, whatever client opened it.
         platform = source or "cli"
-        on_platform = {s["id"] for s in sessions if s.get("source") == platform}
+        enough = not source and len(sessions) >= _MIN_ADVICE_SESSIONS  # below that there is no advice to narrow down
+        on_platform = {s["id"] for s in (self._get_sessions(cutoff, platform) if enough else sessions)}
         return {
             "days": days, "source_filter": source, "empty": False, "generated_at": time.time(),
             "overview": self._compute_overview(sessions, message_stats, models),
@@ -168,11 +172,12 @@ class InsightsEngine:
         for row in tool_names:
             if row["tool_name"] == TOOL_CALL_NAME:
                 continue  # the assistant row names the tool it carried
-            by_session_tool[(row["session_id"], row["tool_name"])] += row["count"]
+            by_session_tool[(row["session_id"], _CURRENT_NAME.get(row["tool_name"], row["tool_name"]))] += row["count"]
         calls_by_session_tool = Counter()
         for row in tool_calls:
             try:
-                calls_by_session_tool.update((row["session_id"], name) for name in _invoked_tool_names(row["tool_calls"]))
+                calls_by_session_tool.update((row["session_id"], _CURRENT_NAME.get(name, name))
+                                             for name in _invoked_tool_names(row["tool_calls"]))
             except (TypeError, AttributeError):
                 continue
         tool_counts, session_ids = Counter(), defaultdict(set)
@@ -452,7 +457,10 @@ class InsightsEngine:
             if len(report["tools"]) > 15:
                 lines.append(f"  ... and {len(report['tools']) - 15} more tools")
             lines += ["  Reach: share of the sessions with tool calls that used the tool.", ""]
-            lines += tool_context_lines(**report["tool_context"], header=self._section("🧰 Tool Descriptions"))
+            context = report["tool_context"]
+            if len(set().union(*context["tool_sessions"].values())) >= _MIN_ADVICE_SESSIONS:
+                from agent.insights_tool_context import tool_context_lines  # health: allow PLC0415 -- loads every tool module (2 s), which only this section needs
+                lines += tool_context_lines(**context, header=self._section("🧰 Tool Descriptions"))
         skills = report.get("skills", {})
         top_skills = skills.get("top_skills", [])
         if top_skills:

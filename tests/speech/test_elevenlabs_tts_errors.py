@@ -26,6 +26,8 @@ def _rejecting_client(*_a, **_kw):
                                              "message": "Invalid API key", "status": "invalid_api_key"}})
             yield b""  # a generator: the SDK fails on the first chunk
 
+        convert_as_stream = convert
+
     class _Client:
         text_to_speech = _TTS()
 

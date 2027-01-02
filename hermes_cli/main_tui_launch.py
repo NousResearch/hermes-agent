@@ -536,9 +536,9 @@ def _launch_tui(
             env["HERMES_TUI_RESUME_SESSION_ONLY"] = "1"
 
     notices: list[str] = []
-    argv, cwd = _make_tui_argv(tui_dir, tui_dev, notices)
     code: Optional[int] = None
     try:
+        argv, cwd = _make_tui_argv(tui_dir, tui_dev, notices)
         code = _run_tui(argv, cwd, env, notices)
 
         if code in {0, 130}:

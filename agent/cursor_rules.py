@@ -28,36 +28,63 @@ class CursorRule:
         return any(re.fullmatch(_glob_regex(g), rel_path if "/" in g else name) for g in self.globs)
 
 
-def _front_matter(block: str) -> dict[str, list[str]]:
-    """Cursor's dialect, not YAML (``globs: *.tsx`` is a YAML alias error): ``key: value`` lines, then ``- item`` or
-    indented continuation lines. A ``# comment`` after whitespace is dropped, as Cursor does."""
-    meta: dict[str, list[str]] = {}
-    values: list[str] = []
+# A quoted value: the quote opens at the start or after a space, comma or bracket, so "What's New" holds none.
+_QUOTED = r"""(?<![^\s,\[])(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')"""
+_COMMENT = r"(?:^|\s)#.*"
+
+
+def _unquoted(match: re.Match[str]) -> str:
+    """The text inside a ``_QUOTED`` match; "" for a comment."""
+    if match[1] is not None:
+        return re.sub(r'\\(["\\])', r"\1", match[1])
+    return (match[2] or "").replace("''", "'")
+
+
+def _scalar(text: str) -> str:
+    """One value on one line: a ``|`` or ``>`` block as written, else without its quotes, or without comments."""
+    if block := re.match(r"[|>][-+\d]*[ \t]*(?:#.*)?\n", text):
+        text = text[block.end():]
+    elif quoted := re.fullmatch(_QUOTED + r"\s*(?:#.*)?", text):
+        text = _unquoted(quoted)
+    else:
+        text = re.sub(_COMMENT, "", text)
+    return " ".join(text.split())
+
+
+def _front_matter(block: str) -> dict[str, str]:
+    """Cursor's dialect, not YAML (``globs: *.tsx`` is a YAML alias error): ``key: value`` lines, each value raw with
+    its ``- item`` or indented continuation lines."""
+    meta: dict[str, str] = {}
+    key = ""
     for line in block.splitlines():
-        text = re.sub(r"(^|\s)#.*", "", line).strip()
-        if line[:1].isspace() or text.startswith("- "):
-            values.append(text.removeprefix("- "))
-        elif ":" in text:
-            key, _, text = text.partition(":")
-            values = meta[key.strip()] = [text.strip()]
+        text = line.strip()
+        if line[:1].isspace() or text.startswith(("- ", "]")):
+            meta[key] = f"{meta.get(key, '')}\n{text}"
+        elif found := re.match(r"(\w+)\s*:(.*)", text):
+            key = found[1]
+            meta[key] = found[2].strip()
     return meta
 
 
 def parse_rule(label: str, content: str) -> CursorRule:
-    """A rule from one ``.mdc`` file; without front matter it always applies."""
+    """A rule from one ``.mdc`` file; without front matter it always applies. A leading ``---`` block naming no Cursor
+    key is text between two horizontal rules."""
     content = content.lstrip("\ufeff")
-    end = content.find("\n---", 3) if content.startswith("---") else -1
-    if end == -1:
+    fenced = re.match(r"---[ \t]*\n(.*?)^---[ \t]*(?:\n|\Z)", content, re.DOTALL | re.MULTILINE)
+    meta = _front_matter(fenced[1]) if fenced else {}
+    if not fenced or not meta.keys() & {"description", "globs", "alwaysApply"}:
         return CursorRule(label, content)
-    meta = _front_matter(content[3:end])
-    # No glob holds a quote, so dropping them reads ``"*.ts, *.tsx"``, ``"*.ts", "*.tsx"`` and list items alike.
-    globs = re.sub("[\"']", "", ",".join(v for v in meta.get("globs", []) if v)).strip()
+    # Reads ``"*.ts, *.tsx"``, ``"*.ts", "*.tsx"``, ``["*.ts"]`` and list items alike.
+    globs = re.sub(r"(?m)^- +|^[|>][-+]?$", "", meta.get("globs", ""))
+    globs = re.sub(f"{_QUOTED}|{_COMMENT}", _unquoted, globs).strip()
     if globs.startswith("[") and globs.endswith("]"):
         globs = globs[1:-1]
-    patterns = tuple(g for part in re.split(r",(?![^{}]*\})", globs) if (g := part.strip().removeprefix("./").lstrip("/")))
-    description = " ".join(meta.get("description", [])).strip().strip("\"'")
-    always = meta.get("alwaysApply", ["" if description or patterns else "true"])[0].lower() == "true"
-    return CursorRule(label, content[end + 4:].strip(), description, patterns, always)
+    parts = re.split(r"[,\n](?![^{}]*\})", globs)
+    patterns = tuple(g for part in parts if (g := part.strip().removeprefix("./").lstrip("/")))
+    description = _scalar(meta.get("description", ""))
+    always = _scalar(meta.get("alwaysApply", "" if description or patterns else "true")).lower() == "true"
+    body = re.sub(r"\A(?:[ \t]*\n)+", "", content[fenced.end():]).rstrip()
+    return CursorRule(label, body, description, patterns, always)
 
 
 _GLOB_TOKENS = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]", "{": "(?:", "}": ")", ",": "|"}
@@ -72,13 +99,14 @@ def _glob_regex(pattern: str) -> str:
 
 def startup_sections(found: list[tuple[str, str]], root: Path) -> list[tuple[str, str]]:
     """``(label, text)`` prompt sections for the ``(label, content)`` files of *root*: a plain ``.cursorrules`` as it
-    is, always-apply rule bodies, then an index of every other rule so each stays reachable."""
+    is, always-apply rule bodies, then an index of every other rule so each stays reachable. *content* is already
+    scanned per file: a blocked file is only its notice, which reads as an always-apply rule."""
     sections, index = [], []
     for label, content in found:
         rule = parse_rule(label, content) if label.endswith(".mdc") else CursorRule(label, content)
         if rule.always:
-            sections.append((label, rule.body))
-        elif rule.body:
+            sections.append((label, rule.body or rule.description))
+        elif rule.body or rule.description:
             about = f": {rule.description}" if rule.description else "" if rule.globs else ": manual, read it when asked"
             index.append(f"- {label}{about}" + (f" (files: {', '.join(rule.globs)})" if rule.globs else ""))
     if index:

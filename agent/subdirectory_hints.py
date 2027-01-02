@@ -28,6 +28,7 @@ _HINT_FILENAMES = ["AGENTS.override.md", "AGENTS.md", "agents.md", "CLAUDE.md", 
 # and a WARNING in the log (the old 8k silent tail-chop cut apps/desktop/AGENTS.md for months unnoticed).
 _MAX_HINT_CHARS = 32_000
 _COMMAND_TOOLS = {"terminal"}
+_CURSOR_RULE_TOOLS = {"read_file", "write_file", "patch", "search_files"}  # their paths name project files
 _MAX_ANCESTOR_WALK = 5  # ancestor levels walked per path — bounds deep-path scans
 
 # Shared with broad recursive search probes so context discovery and search never drift into
@@ -175,7 +176,8 @@ def _glob_cursor_rules(working_dir: Path) -> list[CursorRule]:
     for kind, finder in _CONTEXT_FILE_CANDIDATES.items():
         found = [(label, content) for label, _path, content in finder(working_dir) if content]
         if found:
-            rules = [parse_rule(label, content) for label, content in found if label.endswith(".mdc")]
+            rules = [parse_rule(label, _scan_context_content(content, label))  # a blocked file's notice has no globs
+                     for label, content in found if label.endswith(".mdc")]
             return [r for r in rules if r.globs and not r.always and r.body] if kind == "cursorrules" else []
     return []
 
@@ -258,7 +260,8 @@ class SubdirectoryHintTracker:
         directories = self._extract_directories(tool_name, tool_args, result)
         shown = _shown_text(result) if directories else ""
         all_hints = [h for d in directories if (h := self._load_hints_for_directory(d, shown))]
-        all_hints += self._cursor_rule_hints(self._named_files(tool_name, tool_args, result), task_id)
+        if tool_name in _CURSOR_RULE_TOOLS:
+            all_hints += self._cursor_rule_hints(self._named_files(tool_name, tool_args, result), task_id)
         return "\n\n" + "\n\n".join(all_hints) if all_hints else None
 
     def _cursor_rule_hints(self, files: list[str], task_id: Optional[str]) -> list[str]:
@@ -274,13 +277,15 @@ class SubdirectoryHintTracker:
                 if not self._cursor_rules:
                     break
                 path = _resolve_path_for_task(raw, task_id) if task_id else self.working_dir / Path(raw).expanduser()
-                rel = Path(path).resolve().relative_to(self.working_dir).as_posix()
+                path = Path(path).resolve()
+                if path.is_dir():
+                    continue
+                rel = path.relative_to(self.working_dir).as_posix()
             except (OSError, ValueError, RuntimeError):  # unreadable, or outside the project
                 continue
             for rule in [r for r in self._cursor_rules if r.matches(rel)]:
                 self._cursor_rules.remove(rule)
-                body = _truncate_content(_scan_context_content(rule.body, rule.label), rule.label,
-                                         max_chars=_MAX_HINT_CHARS, queue_warning=False)
+                body = _truncate_content(rule.body, rule.label, max_chars=_MAX_HINT_CHARS, queue_warning=False)
                 hints.append(f"[Cursor rule for {rel}: {rule.label}]\n{body}")
         return hints
 

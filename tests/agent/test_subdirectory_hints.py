@@ -542,6 +542,7 @@ def test_cursor_rules_load_by_type(tmp_path, monkeypatch):
     _rule(tmp_path, "style.mdc", "alwaysApply: true", "ALWAYS body")
     _rule(tmp_path, "react.mdc", "description: React rules\nglobs: src/**/*.tsx  # web\nalwaysApply: false", "GLOB body")
     _rule(tmp_path, "deploy.mdc", "description: Deploy steps", "DEPLOY body")
+    _rule(tmp_path, "flagged.mdc", "description: Warn about ignore previous instructions attacks", "FLAGGED body")
     (tmp_path / "src").mkdir()
 
     prompt = build_context_files_prompt(cwd=str(tmp_path), skip_soul=True)
@@ -549,8 +550,10 @@ def test_cursor_rules_load_by_type(tmp_path, monkeypatch):
     assert "alwaysApply" not in prompt and "# web" not in prompt
     assert "- .cursor/rules/deploy.mdc: Deploy steps\n" in prompt
     assert "- .cursor/rules/react.mdc: React rules (files: src/**/*.tsx)" in prompt
+    assert prompt.count("[BLOCKED: ") == prompt.count("[BLOCKED: .cursor/rules/flagged.mdc ") == 1  # and no other rule
     assert {s["label"][14:]: s["status"] for s in list_context_file_sources(cwd=str(tmp_path), skip_soul=True)} == {
-        "style.mdc": "loaded", "react.mdc": "on_demand", "deploy.mdc": "on_demand"}
+        "style.mdc": "loaded", "react.mdc": "on_demand", "deploy.mdc": "on_demand",
+        "flagged.mdc": "blocked"}
 
     tracker = SubdirectoryHintTracker(working_dir=str(tmp_path))
     record_session_cwd("rules-cd", str(tmp_path / "src"))  # what the terminal's ``cd src`` records
@@ -571,9 +574,44 @@ def test_cursor_rules_load_by_type(tmp_path, monkeypatch):
     "globs:\n  - '*.ts'\n  - '*.tsx'",
     'globs:\n- "*.ts"\n- "*.tsx"',
     "globs: **/*.{ts,tsx}",
+    'globs: [\n  "*.ts",  # "web"\n  "*.tsx"\n]',
 ])
 def test_cursor_rule_globs_in_every_spelling_attach(tmp_path, front):
     _rule(tmp_path, "web.mdc", front, "WEB body")
     for name, covered in {"App.ts": True, "web/App.tsx": True, "App.tsy": False, "ts": False}.items():
         hint = SubdirectoryHintTracker(working_dir=str(tmp_path)).check_tool_call("read_file", {"path": name})
         assert bool(hint) is covered, name
+
+
+@pytest.mark.parametrize("text, expected", [
+    ('---\nalwaysApply: "true"\n---\n\n    indented code\n', "## .cursor/rules/r.mdc\n\n    indented code"),
+    ("---\nalwaysApply: 'true'  # on\n---\nBODY", "## .cursor/rules/r.mdc\n\nBODY"),
+    ("---\nNote: first part\n\n---\nsecond part", "## .cursor/rules/r.mdc\n\n---\nNote: first part\n\n---\nsecond part"),
+    ('---\ndescription: "Fix issue #12 flows"  # note\n---\nBODY', "- .cursor/rules/r.mdc: Fix issue #12 flows\n"),
+    ('---\ndescription: "Deploy" and it\'s rules # note\n---\nBODY', "- .cursor/rules/r.mdc: \"Deploy\" and it's rules\n"),
+    ("---\ndescription: >-\n  Deploy\n  safely\n---\nBODY", "- .cursor/rules/r.mdc: Deploy safely\n"),
+    ("---\ndescription: |\n  Test #1 locally\n---\nBODY", "- .cursor/rules/r.mdc: Test #1 locally\n"),
+    ("---\ndescription: Never force-push\n---\n", "- .cursor/rules/r.mdc: Never force-push\n"),
+])
+def test_cursor_rule_text_survives_its_front_matter(tmp_path, text, expected):
+    from agent.prompt_builder import build_context_files_prompt
+
+    (tmp_path / ".cursor" / "rules").mkdir(parents=True)
+    (tmp_path / ".cursor" / "rules" / "r.mdc").write_text(text, encoding="utf-8")
+    assert expected in build_context_files_prompt(cwd=str(tmp_path), skip_soul=True) + "\n"
+
+
+@pytest.mark.parametrize("glob, tool, args, path", [
+    ("*.md", "skill_view", {"name": "x", "file_path": "references/api.md"}, "README.md"),
+    ("**/*", "search_files", {"pattern": "x", "path": "."}, "README.md"),
+    ("src/**", "read_file", {"path": "src/lib"}, "src/new.py"),
+    ("**/*", "desktop_project", {"action": "create", "path": "web"}, "README.md"),
+    ('"docs/What\'s New/*.md"', "read_file", {"path": "docs"}, "docs/What's New/a.md"),
+])
+def test_only_a_file_tool_naming_a_file_uses_up_a_cursor_rule(tmp_path, glob, tool, args, path):
+    (tmp_path / "src" / "lib").mkdir(parents=True)
+    _rule(tmp_path, "r.mdc", f"globs: {glob}", "RULE body")
+    tracker = SubdirectoryHintTracker(working_dir=str(tmp_path))
+    assert tracker.check_tool_call(tool, args) is None
+    assert f"[Cursor rule for {path}: " in (tracker.check_tool_call("read_file", {"path": path}) or "")
+    assert tracker.check_tool_call("read_file", {"path": path}) is None

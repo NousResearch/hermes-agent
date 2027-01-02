@@ -1949,10 +1949,9 @@ def _load_claude_md(cwd_path: Path, context_length: Optional[int] = None) -> str
 
 def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> str:
     """.cursorrules + .cursor/rules/*.mdc — cwd only, concatenated; scoped rules as an index (``cursor_rules``)."""
-    found = [(label, content) for label, _path, content in _cursorrules_candidates(cwd_path) if content]
-    cursorrules_content = "".join(
-        f"## {label}\n\n{_scan_context_content(text, label)}\n\n" for label, text in startup_sections(found, cwd_path)
-    )
+    found = [(label, _scan_context_content(content, label))
+             for label, _path, content in _cursorrules_candidates(cwd_path) if content]
+    cursorrules_content = "".join(f"## {label}\n\n{text}\n\n" for label, text in startup_sections(found, cwd_path))
     if not cursorrules_content:
         return ""
     return _truncate_content(cursorrules_content, ".cursorrules", context_length=context_length,

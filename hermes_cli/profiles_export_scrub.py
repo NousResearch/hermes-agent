@@ -75,6 +75,108 @@ def _is_small_text_file(path: Path) -> bool:
         return False
 
 
+# A web URL, the start of a query or fragment parameter in it, and the characters its value may end at.
+_URL_RE = re.compile(r"(?:https?|wss?|ftp)://[^\s\"'<>`]+", re.IGNORECASE)
+_URL_PARAM_RE = re.compile(r"([?#&;])([\w.~+%-]+)=")
+_URL_VALUE_STOP_RE = re.compile(r"[#&;\\，。；：！？、）】」』》“”’（【「『《]|\?(?=[\w.~+%-]+=)|\[(?=\^?\d{1,3}\](?!\w))|[)\]},|]|([(\[{])")
+# Behind ``,`` or ``|``: the rest of a token (``12|AbCd1234…``, an app id and its hex secret), of a password cut short.
+_TOKEN_PART_RE = re.compile(r"(?=\w*\d)(?=\w*[A-Z])\w{8,}|(?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{20,}")
+_SHORT_VALUE_REST_RE = re.compile(r"(?!\w+=|\d{4}-\d\d)[^\s,|]*\d")
+_NEXT_ITEM_RE = {",": re.compile(r"(?:https?|wss?|ftp)://", re.IGNORECASE),
+                 "|": re.compile(r"(?:https?|wss?|ftp)://|\||[a-z]{1,12}\d{0,3}(?:sum)?(?![\w.~+/=:@$!*%-])")}  # ``…|jq``
+# A value that holds no secret but is completed later.
+_URL_TEMPLATE_RE = re.compile("|".join((
+    r"\Aop://|\A(!!?)[A-Z][A-Z0-9_]+\1\Z|…",  # a reference, a batch variable, an elided sample
+    r"\A\$\$?\w+(?![\w!*@^,|])",  # ``$token``, a Makefile's ``$$token``
+    r"\A[\w.:+/%-]*(?:[-_.:+/]|%20)\$\$?(?:[A-Z][A-Z0-9_]*|[A-Za-z_]+)(?![\w!*@^,|])",  # ``Bearer%20$OAUTH2_TOKEN``
+    r"\A[A-Za-z]+\$\$?(?:[{(]|(?:[A-Z][A-Z0-9]*_[A-Z0-9_]+|[A-Z]{3,}|[a-z]+(?:_[a-z]+)+)(?![\w!*@^,|]))",  # ``Bearer$API_KEY``
+    # At the start or behind a delimiter (``-``, ``%20``, ``%7C``) only: ``my%pass%word`` and ``Str0ng%d!99`` are passwords.
+    r"(?:(?<![^-_.:+/=])|(?<=%[2-7][0-9A-Fa-f]))(?:\$?\$[{(]|%?%[A-Za-z_]\w*%(?![0-9A-Fa-f]{2}))",  # ``${VAR}``, ``$(cmd)``, ``%VAR%``
+    r"(?:(?<![^-_.:+/=])|(?<=%[2-7][0-9A-Fa-f]))%?%(?![0-9A-Fa-f]{2})(?:(?:\d\$|[-.\d]*)[sdrvqxXif@](?![A-Za-z0-9])|\w*\(\w)",  # ``%s``, ``%(token)s``
+    r"%7[Bb][\w.-]+%7[Dd]|%3[Cc][\w.-]+%3[Ee]",  # URL-encoded ``{name}``, ``<name>``
+    r"\A[(\[]|\[\^?\w-\w",  # a regex, ``[your key]``
+)))
+# ``{token}``, ``{creds["token"]}``, ``v{major}-{token}``, not ``P4ss{word``: the ``}`` of ``{"url": "…?password=P4ss{word(1"}`` closes no field of it.
+_FIELD_START_RE = re.compile(r"(?:(?<![^-_.:+/=}])|(?<=%[2-7][0-9A-Fa-f]))%?\{")
+_FIELD_RE = re.compile(r"\{[\w.$#{!:+*/,~-]*(?:\}|[\[( ?|][^\n]{0,200}?\})")
+# The words a script or a docs sample fills in: ``PASSWORD``, ``YOUR_API_KEY``, ``__API_KEY__``, ``REPLACEME``.
+_PLACEHOLDER_RE = re.compile(
+    r"__[A-Za-z]\w*__|[A-Z]+(?:[_-][A-Z]+)+|@@[A-Z][A-Z0-9_]*@@|API_(?:KEY|TOKEN)_\d{1,2}"
+    r"|YOUR(?:[_-][A-Z0-9]+)+[_-](?:KEY|TOKEN|SECRET|PASSWORD)"
+    r"|(?i:(?:your|the|api|app|access|auth|client|bearer|secret|token|key|password|here|replace|insert|me|v\d)[_-]?)+")
+_JOINED_PREFIX_RE = re.compile(r"[A-Za-z]+\d{0,2}(?:[-_.:][A-Za-z]+\d{0,2})*(?:[-_.:]|%20)")
+# ``"…?api_key=application-" + key``, also with the line broken behind the operator or, indented, before it. Across a
+# line a ``.`` joins only a ``$variable``: it also ends a sentence, and ``pip install … .`` names a directory.
+_JOIN_RE = re.compile(r"[\"'`](?:[ \t]*(?:\+|\.\.?)[ \t]*[A-Za-z_$(]|[\"']?\$"
+                      r"|[ \t]*(?:\n[ \t]+)?(?:(?:\+|\.\.)\s*[A-Za-z_$(]|\.\s*\$\S))")
+# A list item with only prose and one opening quote before the URL: an indented ``+`` line below it is its sub-item.
+# With any other character (``=``, ``(``, ``{{``, a second quote) it is a YAML entry that holds a script's code.
+_LIST_ITEM_RE = re.compile(r"\s*(?:[-*]|\d+[.)])\s[\w\s.,:?*-]*[\"'`][\w\s.,:?*-]*\Z")
+_REPLACED_WORD_RE = re.compile(r"\.replace(?:All)?\(\s*([\"'`])([^\"'`\n]+)\1\s*,(?!\s*[\"'])")  # by a variable
+_PAGE_PARAM_RE = re.compile(r"(?:next|prev|previous)?[_-]?page[_-]?token|continuation[_-]?token", re.IGNORECASE)
+
+
+def _url_value_end(text: str, start: int, end: int, lead: str) -> int:
+    """Where the parameter value at *start* ends, in a URL that ends at *end* and follows *lead* on its line.
+    Brackets, ``,`` and ``|`` occur in passwords and tokens too, so they end a value only where they close or
+    separate something: Markdown, a YAML or CSV list, a table row, a shell pipe."""
+    if text[end:end + 1] in ("\"", "'"):
+        lead = re.split("[\"']", lead)[-1]  # brackets outside the string do not close in it
+    is_open = {close: lead.count(mark) > lead.count(close) for mark, close in ("()", "[]", "{}")}
+    separates = {",": lead.rstrip().endswith(",") or is_open["]"] or is_open["}"], "|": lead.lstrip().startswith("|")}
+    depth = 0  # of the brackets the value opens itself: ``P4ss{word}12`` does not end at its ``}``
+    for stop in _URL_VALUE_STOP_RE.finditer(text, start, end):
+        char, after = stop[0], stop.end()
+        own = bool(stop[1] or (depth and char in is_open))
+        depth += (1 if stop[1] else -1) if own else 0
+        if own or (after < end and char in is_open and not is_open[char] and text[after].isascii() and text[after].isalnum()):
+            continue
+        if after < end and char in separates and not separates[char] and not _NEXT_ITEM_RE[char].match(text, after):
+            short = char == "," and stop.start() - start < 8 and text[start] != "$"  # too short to be masked alone
+            if (_SHORT_VALUE_REST_RE if short else _TOKEN_PART_RE).match(text, after, end):
+                continue
+        return stop.start()
+    return end
+
+
+def _is_url_template(text: str, start: int, end: int, bare: str, replaced: set[str], lead: str) -> bool:
+    """Whether a script or the reader completes the value at *start*, which is *bare* without Markdown bold,
+    in a URL that follows *lead* on its line."""
+    value, word = text[start:end], bare.rstrip(".")
+    brace = _FIELD_START_RE.search(value)
+    join = _JOINED_PREFIX_RE.fullmatch(value) and _JOIN_RE.match(text, end)
+    return bool(value in replaced or _URL_TEMPLATE_RE.search(word) or _PLACEHOLDER_RE.fullmatch(word)
+                or (brace and _FIELD_RE.match(text, start + brace.end() - 1))
+                or (join and not ("\n" in join[0] and _LIST_ITEM_RE.match(lead))))
+
+
+def _mask_url_params(text: str) -> str:
+    """Mask a literal credential in a URL (``https://mcp.example.com/mcp?api_key=…``). The text redactor
+    keeps query parameters, which a live sign-in or pre-signed link needs; an archive meant for sharing
+    does not. Under a credential's name every value of 8 characters or more is masked but for a template:
+    ``${VAR}``, ``op://…``, ``{token}`` and ``%s`` hold no secret, and a plugin or skill script would stop
+    working without them."""
+    from agent.redact import _is_sensitive_url_param
+
+    replaced = {match[2] for match in _REPLACED_WORD_RE.finditer(text)}
+    parts, done = [], 0
+    for url in _URL_RE.finditer(text):
+        lead = text[max(text.rfind("\n", max(0, url.start() - 400), url.start()) + 1, url.start() - 400):url.start()]
+        path_end, position = url.start() + len(re.split(r"[?#]", url[0], maxsplit=1)[0]), url.start()
+        while param := _URL_PARAM_RE.search(text, position, url.end()):
+            start, position = param.end(), _url_value_end(text, param.end(), url.end(), lead)
+            if start < path_end:  # ``;name=value`` in the path ends with its segment
+                position = start + len(text[start:position].partition("/")[0])
+            value = text[start:position].rstrip(":")  # a YAML key's colon stays
+            bare = re.sub(r"(?<!\*)\*+[.!?]*\Z", "", value)  # the end of Markdown bold stays
+            if (len(value) < 8 or not bare or not _is_sensitive_url_param(param[2])
+                    or _PAGE_PARAM_RE.fullmatch(param[2]) or _is_url_template(text, start, start + len(value), bare, replaced, lead)):
+                continue
+            parts += [text[done:start], "***"]
+            done = start + len(bare)
+    return "".join(parts) + text[done:]
+
+
 def _masked_envelopes(node):
     """*node* with the value of every ``{"encoding", "value"}`` secret envelope masked."""
     if isinstance(node, list):
@@ -310,7 +412,7 @@ def scrub_export_secrets(staged: Path) -> None:
         # takes ``1password:<md5>`` for a password.
         if path == staged / "skills" / ".bundled_manifest" and _BUNDLED_MANIFEST_RE.fullmatch(text):
             continue
-        masked = _mask_secret_envelopes(text)
+        masked = _mask_url_params(_mask_secret_envelopes(text))
         redacted = _scrub_config(masked) if _is_config_yaml(path) else redact_sensitive_text(masked, force=True)
         if redacted == text:
             continue

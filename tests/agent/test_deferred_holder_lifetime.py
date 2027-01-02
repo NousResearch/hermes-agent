@@ -1,10 +1,20 @@
 """A completed summary must not strand a tool turn in the gateway's busy state."""
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent.compaction.compression_lock_attestation import DeferredSession, deferred_session
+from agent.compaction.persistence.locks import DeferredSession, deferred_session
 from tests.agent.test_413_compression import _make_413_error, _mock_response, _new_test_agent
-from tests.agent.test_post_tool_compression_attempt_cap import _tool_response
+
+
+def _tool_response(i: int):
+    """A scripted chat-completion response that asks for one ``web_search`` call."""
+    call = SimpleNamespace(
+        id=f"call_{i}", type="function", function=SimpleNamespace(name="web_search", arguments='{"query": "x"}'),
+    )
+    msg = SimpleNamespace(content=None, reasoning_content=None, reasoning=None, tool_calls=[call])
+    choice = SimpleNamespace(message=msg, finish_reason="tool_calls")
+    return SimpleNamespace(choices=[choice], model="test/model", usage=None)
 
 
 def test_holder_finishes_during_tool_before_overflow_recovery():

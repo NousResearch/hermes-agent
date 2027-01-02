@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 
-import { svgSize } from './svg-image'
+import { svgImageSrc, svgSize } from './svg-image'
 
 describe('svgSize', () => {
   it('reads explicit pixel width/height', () => {
@@ -28,5 +28,32 @@ describe('svgSize', () => {
       width: 500,
       height: 200
     })
+  })
+})
+
+describe('svgImageSrc', () => {
+  const decode = (src: null | string) =>
+    decodeURIComponent((src ?? '').replace(/^data:image\/svg\+xml;charset=utf-8,/, ''))
+
+  it('keeps <style>, <use> and SMIL, which only an image can render without leaking into the app', () => {
+    const svg = `<svg viewBox="0 0 160 60"><style>.a{fill:#10b981}</style><defs><circle id="c" r="9"/></defs><use href="#c"/><rect class="a" width="9" height="9"><animate attributeName="fill" to="#7c3aed" dur="1s"/></rect></svg>`
+    const out = decode(svgImageSrc(svg))
+
+    expect(out).toContain('xmlns="http://www.w3.org/2000/svg"')
+    expect(out).toMatch(/<style>\.a\{fill:#10b981\}<\/style>/)
+    expect(out).toContain('<use href="#c"')
+    expect(out).toContain('<animate')
+  })
+
+  it('drops comments, whose `--` XML rejects, so a divider comment still renders', () => {
+    const svg = `<svg viewBox="0 0 9 9"><!-- ---- chart ---- --><rect width="9" height="9"/><!-- end ---></svg>`
+    const doc = new DOMParser().parseFromString(decode(svgImageSrc(svg)), 'image/svg+xml')
+
+    expect(doc.querySelector('parsererror')).toBeNull()
+    expect(doc.querySelector('svg > rect')).not.toBeNull()
+  })
+
+  it('returns null for text with no svg in it', () => {
+    expect(svgImageSrc('just a fence')).toBeNull()
   })
 })

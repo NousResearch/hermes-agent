@@ -27,10 +27,15 @@
 import { atom } from 'nanostores'
 
 import type { HermesConnection } from '@/global'
-import { sshTargetKey } from '@/lib/connection-scoped'
+import { sshAgentKey, sshTargetKey } from '@/lib/connection-scoped'
 import { readKey, writeKey } from '@/lib/storage'
+import { clearClosedErrors } from '@/store/closed-errors'
 import { $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from '@/store/profile'
-import { $connection, $sessions, setSessions, setSessionsLoading } from '@/store/session'
+import { $connection, $sessions, $unlistedSessionOwnerRows, setSessions, setSessionsLoading } from '@/store/session'
+import { primaryConnectionId } from '@/store/session-copy'
+import { $sessionTiles } from '@/store/session-states'
+import { rowsToSave } from '@/store/sidebar-draft-rows'
+import { launchesOnThisMachine } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
 export const SIDEBAR_SNAPSHOT_VERSION = 1
@@ -57,6 +62,11 @@ const snapshotSource = Symbol('sidebarSnapshot')
 
 export function isSidebarSnapshotRow(row: SessionInfo): boolean {
   return snapshotSource in row
+}
+
+/** Tag a display-only cached row so listeners (pin sync, deletion checks) treat it as provisional. */
+export function markSidebarSnapshotRow<T extends SessionInfo>(row: T): T {
+  return { ...row, [snapshotSource]: true }
 }
 
 interface SnapshotScope {
@@ -117,7 +127,10 @@ export function sidebarSnapshotMachineKey(connection: HermesConnection | null | 
   }
 
   if (connection?.mode === 'remote') {
-    return `remote:${encodeURIComponent(connection.baseUrl ?? '')}`
+    const agent = connection.remoteKind === 'ssh' ? sshAgentKey(connection) : ''
+    const endpoint = agent ? `ssh:${agent}` : (connection.baseUrl ?? '')
+
+    return `remote:${encodeURIComponent(endpoint)}`
   }
 
   return 'local'
@@ -208,6 +221,7 @@ const SNAPSHOT_ROW_FIELDS = [
   'output_tokens',
   'actual_cost_usd',
   'estimated_cost_usd',
+  'created_source',
   'handoff_platform',
   'handoff_state',
   'tool_call_count',
@@ -323,6 +337,7 @@ function parseStoredRow(value: unknown): null | SessionInfo {
     output_tokens: number(row.output_tokens),
     actual_cost_usd: optionalNumber(row.actual_cost_usd),
     estimated_cost_usd: optionalNumber(row.estimated_cost_usd),
+    created_source: optionalString(row.created_source),
     handoff_platform: optionalString(row.handoff_platform),
     handoff_state: optionalString(row.handoff_state),
     tool_call_count: number(row.tool_call_count),
@@ -558,6 +573,37 @@ export function saveSidebarSnapshot(scopeKey: string, rows: readonly SessionInfo
   }
 }
 
+/** A row of a saved page with its machine named: the page's own machine is left out there. */
+function onPage(scopeKey: string, row: SessionInfo): SessionInfo {
+  const { machine } = scopeFromKey(scopeKey)
+  const [kind, id = ''] = machine.split(':')
+  // A remote the registry does not name is the window's primary only while that has no name either.
+  const unnamed = kind === 'remote' && !primaryConnectionId()
+
+  return row.connection_id || unnamed
+    ? row
+    : { ...row, connection_id: kind === 'registry' ? decodeURIComponent(id) : machine }
+}
+
+/** Take a chat out of every saved page. Only the scope on screen is rewritten as its list changes, so
+ *  the next launch or machine switch would paint a removed chat from another scope's page. */
+export function dropSidebarSnapshotRows(ids: readonly string[], removed: (row: SessionInfo) => boolean): void {
+  for (const { key } of readIndex()) {
+    const raw = readKey(key)
+
+    if (!raw || !ids.some(id => raw.includes(JSON.stringify(id)))) {
+      continue
+    }
+
+    const rows = decodeSidebarSnapshot(raw) ?? []
+    const kept = rows.filter(row => !removed(onPage(key, row)))
+
+    if (kept.length !== rows.length) {
+      saveSidebarSnapshot(key, kept)
+    }
+  }
+}
+
 /** Paint the cached page for `scopeKey` when the list is empty (or still this
  *  module's own snapshot) and mark the sidebar as quietly refreshing. Never
  *  replaces live rows. Returns the number of rows painted. */
@@ -611,6 +657,11 @@ export function isSidebarSnapshotPainted(scopeKey: string): boolean {
  *  `scopeKey`, so subsequent background refreshes do not re-raise loading skeletons. */
 export function isSidebarSnapshotLive(scopeKey: string): boolean {
   return painted.source === 'live' && painted.key === scopeKey
+}
+
+/** Whether the list on screen is a gateway's answer yet, for whichever scope it shows. */
+export function isSidebarListLive(): boolean {
+  return painted.source === 'live'
 }
 
 /** Reset painted live/snapshot provenance when a gateway switch wipes the sidebar
@@ -679,7 +730,7 @@ export function markSidebarSnapshotLive(scopeKey: string, rows: null | readonly 
   cancelSnapshotPersist()
   painted = { key: scopeKey, source: 'live' }
   $sidebarSnapshotRefreshing.set(false)
-  saveSidebarSnapshot(scopeKey, rows ?? $sessions.get())
+  saveSidebarSnapshot(scopeKey, rowsToSave(rows ?? $sessions.get()))
 }
 
 /** Finish a refresh that painted from the cache, including failures: the
@@ -699,6 +750,8 @@ function cancelSnapshotPersist(): void {
  *  event that invalidates all of this window's (machine, profile) caches: the
  *  next account's launch must not paint the previous account's chats. */
 export function clearAllSidebarSnapshots(): void {
+  // Every sign-out and account change comes through here, also those that stay on the page.
+  clearClosedErrors()
   cancelSnapshotPersist()
   lastSavedRowsByScope.clear()
   painted = { key: null, source: 'none' }
@@ -736,7 +789,7 @@ function scheduleSnapshotPersist(): void {
   persistTimer = window.setTimeout(() => {
     persistTimer = undefined
 
-    const rows = $sessions.get()
+    const rows = rowsToSave($sessions.get())
 
     // The scope (or provenance) may have moved during the debounce.
     if (painted.source !== 'live' || rows.length === 0 || painted.key === null) {
@@ -751,6 +804,16 @@ function scheduleSnapshotPersist(): void {
   }, PERSIST_DEBOUNCE_MS)
 }
 
+/** The window opens on this machine, and on the scope the list starts with: another
+ *  profile's launch waits for its descriptor instead of painting this one's rows first. */
+function launchesOnLocalScope(): boolean {
+  const profile = window.hermesDesktop?.localProfile
+
+  return (
+    launchesOnThisMachine() && [ALL_PROFILES, normalizeProfileKey(profile)].includes($sessionListProfileScope.get())
+  )
+}
+
 /** Install cold-boot hydration + scope tracking. Idempotent; called once from
  *  the renderer entry so the first render already has rows. Tests call the
  *  explicit hydrate/ensure functions instead. */
@@ -761,11 +824,12 @@ export function installSidebarSnapshotBoot(): void {
 
   bootInstalled = true
 
-  // Only a resolved descriptor names a machine. Local cold boot publishes one
-  // within the same frame as the first paint; hydrating before that would paint
-  // the local cache into a window that is actually about to restore a remote
-  // gateway.
+  // Only a resolved descriptor names a machine, or the main process, which says at
+  // launch when that machine is this one (a gateway that has to start publishes no
+  // descriptor for seconds). Anything else would paint the local cache into a window
+  // that is actually about to restore a remote gateway.
   observeConnection()
+  connectionObserved ||= launchesOnLocalScope()
 
   if (connectionObserved) {
     const scope = currentSidebarSnapshotScope()
@@ -814,6 +878,9 @@ export function installSidebarSnapshotBoot(): void {
   // Renames, optimistic removals and activity bumps mutate $sessions directly;
   // the debounce coalesces a burst of per-turn updates into one write.
   $sessions.subscribe(() => scheduleSnapshotPersist())
+  // Opening or closing an unsent chat's tab changes the list on screen without touching $sessions.
+  $unlistedSessionOwnerRows.listen(() => scheduleSnapshotPersist())
+  $sessionTiles.listen(() => scheduleSnapshotPersist())
 }
 
 /** Test-only: reset module bookkeeping without touching storage. */

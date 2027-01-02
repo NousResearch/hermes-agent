@@ -64,7 +64,6 @@ export function aggregate(item: SubagentProgress, children: readonly SubagentNod
   let maxDepthFromHere = 0
   let inputTokens = item.inputTokens ?? 0
   let outputTokens = item.outputTokens ?? 0
-  let costUsd = item.costUsd ?? 0
   let filesTouched = (item.filesRead?.length ?? 0) + (item.filesWritten?.length ?? 0)
 
   for (const child of children) {
@@ -75,7 +74,6 @@ export function aggregate(item: SubagentProgress, children: readonly SubagentNod
     maxDepthFromHere = Math.max(maxDepthFromHere, child.aggregate.maxDepthFromHere + 1)
     inputTokens += child.aggregate.inputTokens
     outputTokens += child.aggregate.outputTokens
-    costUsd += child.aggregate.costUsd
     filesTouched += child.aggregate.filesTouched
   }
 
@@ -83,7 +81,6 @@ export function aggregate(item: SubagentProgress, children: readonly SubagentNod
 
   return {
     activeCount,
-    costUsd,
     descendantCount,
     filesTouched,
     hotness,
@@ -130,7 +127,6 @@ export function treeTotals(tree: readonly SubagentNode[]): SubagentAggregate {
   let maxDepthFromHere = 0
   let inputTokens = 0
   let outputTokens = 0
-  let costUsd = 0
   let filesTouched = 0
 
   for (const node of tree) {
@@ -141,7 +137,6 @@ export function treeTotals(tree: readonly SubagentNode[]): SubagentAggregate {
     maxDepthFromHere = Math.max(maxDepthFromHere, node.aggregate.maxDepthFromHere + 1)
     inputTokens += node.aggregate.inputTokens
     outputTokens += node.aggregate.outputTokens
-    costUsd += node.aggregate.costUsd
     filesTouched += node.aggregate.filesTouched
   }
 
@@ -149,7 +144,6 @@ export function treeTotals(tree: readonly SubagentNode[]): SubagentAggregate {
 
   return {
     activeCount,
-    costUsd,
     descendantCount,
     filesTouched,
     hotness,
@@ -270,23 +264,6 @@ export function formatSummary(totals: SubagentAggregate): string {
   return pieces.join(' · ')
 }
 
-/** Compact dollar amount: `$0.02`, `$1.34`, `$12.4` — never > 5 chars beyond the `$`. */
-export function fmtCost(usd: number): string {
-  if (!Number.isFinite(usd) || usd <= 0) {
-    return ''
-  }
-
-  if (usd < 0.01) {
-    return '<$0.01'
-  }
-
-  if (usd < 10) {
-    return `$${usd.toFixed(2)}`
-  }
-
-  return `$${usd.toFixed(1)}`
-}
-
 /** Compact token count: `12k`, `1.2k`, `542`. */
 export function fmtTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) {
@@ -297,11 +274,16 @@ export function fmtTokens(n: number): string {
     return String(Math.round(n))
   }
 
-  if (n < 10_000) {
+  // Thresholds sit below each boundary so rounding never prints "10.0k" or "1000k".
+  if (n < 9_950) {
     return `${(n / 1000).toFixed(1)}k`
   }
 
-  return `${Math.round(n / 1000)}k`
+  if (n < 999_500) {
+    return `${Math.round(n / 1000)}k`
+  }
+
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
 }
 
 /**
@@ -309,12 +291,15 @@ export function fmtTokens(n: number): string {
  * overlay so the timeline + list + summary all speak the same dialect.
  */
 export function fmtDuration(seconds: number): string {
-  if (seconds < 60) {
-    return `${Math.max(0, Math.round(seconds))}s`
+  // Round once, then split: rounding each unit separately printed "60s" and "1m 60s".
+  const total = Math.max(0, Math.round(seconds))
+
+  if (total < 60) {
+    return `${total}s`
   }
 
-  const m = Math.floor(seconds / 60)
-  const s = Math.round(seconds - m * 60)
+  const m = Math.floor(total / 60)
+  const s = total % 60
 
   return s === 0 ? `${m}m` : `${m}m ${s}s`
 }

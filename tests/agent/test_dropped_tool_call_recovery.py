@@ -128,7 +128,10 @@ class TestDroppedToolCallRecovery:
         assert loop_agent.client.chat.completions.create.call_count <= 4, (
             "Consecutive dropped tool calls must be bounded (no infinite loop)."
         )
-        assert result is not None
+        # Some endpoints label every complete answer tool_calls, so the text that is left is
+        # delivered as the answer: not a failure, and nothing added to it.
+        assert result["completed"] is True and not result.get("failed")
+        assert result["final_response"] == "Let me check."
 
     def test_nudge_pair_is_ephemeral_scaffolding(self, loop_agent):
         """The re-prompt pair (interim assistant turn + synthetic user nudge)

@@ -115,6 +115,9 @@ def test_one_shot_managed_turns_never_park_an_approval(tmp_path):
         # `chat -q`: approvals.single_query_mode (deny here) decides instantly, never a parked prompt.
         assert await turn(ws, sid, 'single-query', finite=True) == 'settled'
         assert target.exists()
+        # A `-z` a Hermes turn ran: no person or script asked for it, so it follows the same setting.
+        assert await turn(ws, sid, 'launched', finite=True, unattended=True, hermes_launched=True) == 'settled'
+        assert target.exists()
     _run(tmp_path, scenario)
 
 

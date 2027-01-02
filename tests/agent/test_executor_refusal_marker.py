@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compaction.compression_marker import elide_middle
-from agent.context_compressor import _summarize_tool_result
+from agent.compaction.stubs import elide_middle
+from agent.compaction.context_compressor import _summarize_tool_result
 from agent.subagents import effect_fence
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.tool_guardrails import ToolCallGuardrailConfig, ToolCallGuardrailController

@@ -71,17 +71,34 @@ def _local(iso: str, fmt: str = "%a %b %d %H:%M %Z") -> str:
     return datetime.fromisoformat(iso).astimezone(hermes_now().tzinfo).strftime(fmt)
 
 
+_WEEKDAYS = {"*": "day", "1-5": "weekday", **dict(zip("01234567", ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
+                                                                    "Friday", "Saturday", "Sunday")))}
+
+
+def _schedule_words(job: dict[str, Any]) -> str:
+    """The schedule as the card says it: a cron line that is one plain cadence in words, any other as written."""
+    shown = str(job.get("schedule_display") or "")
+    minute, hour, *days = parts if len(parts := shown.split()) == 5 else ("", "")
+    if days[:2] != ["*", "*"] or days[2] not in _WEEKDAYS:
+        return shown
+    if (minute, hour, days[2]) == ("*", "*", "*"):
+        return "every minute"
+    if minute.isdigit() and hour.isdigit():
+        return f"every {_WEEKDAYS[days[2]]} at {int(hour):02d}:{int(minute):02d}"
+    return shown
+
+
 def approval_when(job: dict[str, Any]) -> str:
     """When the saved job will actually run: a one-shot's own instant, else the schedule's wording (with
     its pinned zone) plus the first run, both in the profile's clock with the zone named."""
     schedule = job.get("schedule") or {}
     if not job.get("enabled", True):
-        return f"{job.get('schedule_display', '')}, created paused: it will not run until resumed"
+        return f"{_schedule_words(job)}, created paused: it will not run until resumed"
     if schedule.get("kind") == "once" and job.get("next_run_at"):
         return f"once, {_local(job['next_run_at'])}"
     zone = f" {job['timezone']}" if job.get("timezone") else ""
     first = f", first run {_local(job['next_run_at'])}" if job.get("next_run_at") else ""
-    return f"{job.get('schedule_display', '')}{zone}{first}{approval_jitter(job)}{approval_ends(job)}"
+    return f"{_schedule_words(job)}{zone}{first}{approval_jitter(job)}{approval_ends(job)}"
 
 
 def approval_jitter(job: dict[str, Any]) -> str:

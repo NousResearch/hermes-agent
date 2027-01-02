@@ -36,7 +36,11 @@ const IMAGE_MIME: Record<string, string> = {
   '.webp': 'image/webp'
 }
 
-export const fail = (error: PluginFilesErrorCode, message: string): PluginFilesFailure => ({ ok: false, error, message })
+export const fail = (error: PluginFilesErrorCode, message: string): PluginFilesFailure => ({
+  ok: false,
+  error,
+  message
+})
 
 export class Refusal extends Error {
   constructor(readonly failure: PluginFilesFailure) {
@@ -129,6 +133,31 @@ export const refuseSensitive = (...targets: string[]) => {
 }
 
 const sameFile = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino
+
+/** Whether another entry already has the name `destination`. On a disk that ignores letter case,
+ *  looking up `README.md` finds the `Readme.md` being renamed: that is the source itself, unless the
+ *  folder also lists the exact new name (a hard link on a disk that keeps case apart). */
+export async function renameTargetTaken(source: string, destination: string): Promise<boolean> {
+  const taken = await lstatOrNull(destination)
+
+  if (!taken) {
+    return false
+  }
+
+  // File ids alone cannot decide it: Windows ids are rounded to a JS number and can collide, and two
+  // hard links share one. Any name that differs by more than letter case is another entry.
+  if (path.basename(source).toLowerCase() !== path.basename(destination).toLowerCase()) {
+    return true
+  }
+
+  const from = await lstatOrNull(source)
+
+  if (!from || !sameFile(from, taken)) {
+    return true
+  }
+
+  return (await fs.promises.readdir(path.dirname(destination))).includes(path.basename(destination))
+}
 
 // Only a plain, singly-linked file: a FIFO or device has no size to cap, and a
 // hard link may be a second name for a file anywhere on the volume.
@@ -439,7 +468,7 @@ export function createPluginFileOps({
       const destination = path.join(resolved.parent!, name)
       refuseSensitive(resolved.entry, resolved.target, destination)
 
-      if (await lstatOrNull(destination)) {
+      if (await renameTargetTaken(resolved.entry, destination)) {
         return fail('exists', `"${name}" already exists.`)
       }
 

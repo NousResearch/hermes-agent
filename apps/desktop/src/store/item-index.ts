@@ -29,7 +29,7 @@ import {
   type ArtifactRecord,
   artifactSessionTitle,
   collectArtifactsForSession,
-  readSessionArtifacts
+  type SessionArtifactReadResult
 } from '@/app/artifacts/artifact-utils'
 import {
   capChatItems,
@@ -45,17 +45,32 @@ import {
   mergeSnapshots,
   sessionMarker
 } from '@/app/artifacts/item-index-snapshot'
-import { getSessionMessages, listAllProfileSessions } from '@/hermes'
+import { listAllProfileSessions } from '@/hermes'
+import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
 import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
 import type { SessionInfo, SessionMessage } from '@/types/hermes'
 
+import { readChatItems } from './chat-item-read'
 import { $activeConnectionId } from './connections'
+import {
+  clearLiveBaselines,
+  type ConfirmedChatBase,
+  countInterruptedLiveRead,
+  dropLiveBaseline,
+  forgetLiveBaselines,
+  liveBaselineFor,
+  pruneLiveBaselines,
+  retrackLiveBaseline,
+  saveLiveBaseline
+} from './item-index-live-baseline'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
   tombstoneLifecycleChanged
 } from './session-removal'
-/** The recent chats the index follows (Figma 1163:17707: "Data: 30 latest chats"). */
+/** The recent chats the index follows (Figma 1163:17707: "Data: 30 latest chats").
+ *  Chat sources only: cron/kanban/one-shot/messaging rows are not conversations
+ *  and, being always newest, would fill the window and evict real chats. */
 export const INDEXED_CHAT_WINDOW = 30
 
 export const MAX_STORED_OWNERS = 3
@@ -81,6 +96,10 @@ export interface OwnerIndex {
   error: unknown
   /** Chats the last refresh could not read (their previous items stay). */
   failures: ArtifactLoadFailure[]
+  /** Every chat the list counted, inside the window or past it (null until a list named it). */
+  listed?: null | number
+  /** Some profile's recent list could not be read this time, so the window is only partly known. */
+  recentIncomplete?: boolean
 }
 
 /** Every owner this window has opened, by owner key. */
@@ -213,6 +232,7 @@ export function persistOwner(owner: string): void {
 
   lastStored.set(owner, encoded)
   setOwner(owner, { snapshot: merged })
+  pruneLiveBaselines(owner, merged.chats)
   touchOwner(owner)
 }
 
@@ -246,6 +266,13 @@ export function forgetItemIndexOwner(connectionId: string): void {
   for (const key of chatWriteEpochs.keys()) {
     if (key.startsWith(prefix)) {
       chatWriteEpochs.set(key, (chatWriteEpochs.get(key) ?? 0) + 1)
+      liveWriteEpochs.delete(key)
+    }
+  }
+  forgetLiveBaselines(owner)
+  for (const key of liveWriteEpochs.keys()) {
+    if (key.startsWith(prefix)) {
+      liveWriteEpochs.delete(key)
     }
   }
   const { [owner]: _forgotten, ...rest } = $itemIndex.get()
@@ -271,6 +298,8 @@ export function removeIndexedChats(sessionIds: Iterable<string>): void {
 
     for (const chat of doomed) {
       chatWriteEpochs.set(chat.key, (chatWriteEpochs.get(chat.key) ?? 0) + 1)
+      dropLiveBaseline(chat.key)
+      liveWriteEpochs.delete(chat.key)
     }
 
     setSnapshot(owner, current => {
@@ -307,7 +336,10 @@ function installListeners(): void {
     }
 
     if (owner && held) {
-      setOwner(owner, { snapshot: mergeSnapshots(held.snapshot, decodeSnapshot(event.newValue), Date.now()) })
+      const merged = mergeSnapshots(held.snapshot, decodeSnapshot(event.newValue), Date.now())
+
+      setOwner(owner, { snapshot: merged })
+      pruneLiveBaselines(owner, merged.chats)
     }
   })
 
@@ -329,30 +361,23 @@ interface SingleFlightOutcome {
 }
 
 const inFlight = new Map<string, Promise<void>>()
+// Match browser HTTP/1.1 per-origin connection concurrency so a cold Library
+// scan overlaps transcript reads across chats without saturating the gateway.
+export const REFRESH_CONCURRENCY = 6
 const chatReadsInFlight = new Map<string, Promise<SingleFlightOutcome>>()
 const chatWriteEpochs = new Map<string, number>()
-function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
+const liveWriteEpochs = new Map<string, number>()
+
+export function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
   const connectionId = ownerKeyOf(row.connection_id ?? owner)
   const profile = row.profile || 'default'
 
   return { connectionId, key: chatKey(connectionId, profile, row.id), profile }
 }
 
-/** Read one chat's transcript (incrementally when continuity cursor exists), pinned to its row's connection. */
-async function readChat(row: SessionInfo, previous?: Pick<IndexedChat, 'indexedCount' | 'lastRowId'>) {
-  const profile = row.profile || 'default'
-  const scope = row.connection_id ? { connectionId: row.connection_id, profile } : profile
-
-  return readSessionArtifacts(
-    row,
-    (session, page) => getSessionMessages(session.id, scope, { ...page, includeCompacted: true, order: 'oldest' }),
-    { cursor: previous }
-  )
-}
-
 const lastActiveMs = (row: SessionInfo) => (row.last_active ?? 0) * 1000
 
-function indexedFromRow(
+export function indexedFromRow(
   owner: string,
   row: SessionInfo,
   items: ArtifactRecord[],
@@ -454,11 +479,20 @@ async function indexChatSingleFlight(
   const readStartedAt = Date.now()
   const readEpoch = (chatWriteEpochs.get(key) ?? 0) + 1
   chatWriteEpochs.set(key, readEpoch)
+  const readLiveEpoch = liveWriteEpochs.get(key) ?? 0
   const removalSnapshot = captureSessionTombstoneGenerations()
 
-  const cursorBefore = incrementalCursorFor(ownerIndex(owner).snapshot.chats[key], reconcileFull)
+  const heldSnapshot = ownerIndex(owner).snapshot.chats[key]
+  const preLiveBase = liveBaselineFor(key, heldSnapshot, reconcileFull)
+  const cursorBefore = preLiveBase
+    ? { indexedCount: preLiveBase.indexedCount, lastRowId: preLiveBase.lastRowId }
+    : incrementalCursorFor(heldSnapshot, reconcileFull)
   const run = (async (): Promise<SingleFlightOutcome> => {
-    const result = await readChat(row, cursorBefore)
+    const result = await readChatItems(
+      row,
+      () => Boolean(row.connection_id) || activeItemIndexOwner() === owner,
+      cursorBefore
+    )
 
     if (result.failures.length) {
       return { failures: result.failures, status: 'failed' }
@@ -468,7 +502,16 @@ async function indexChatSingleFlight(
       return { failures: [], status: 'discarded' }
     }
 
-    return commitSingleFlightResult({ key, marker, owner, readStartedAt, result, row })
+    return commitSingleFlightResult({
+      key,
+      marker,
+      owner,
+      preLiveBase,
+      readLiveEpoch,
+      readStartedAt,
+      result,
+      row
+    })
   })().finally(() => {
     if (chatReadsInFlight.get(key) === run) {
       chatReadsInFlight.delete(key)
@@ -488,11 +531,13 @@ function incrementalCursorFor(
     reconcileFull ||
     !heldBefore ||
     heldBefore.marker === null ||
+    // At the cap a tail merge and a full read disagree: a new row repeating an older path the cap
+    // already discarded looks new to `mergeChatItems`, displacing a file the full scan still keeps.
+    heldBefore.items.length >= MAX_ITEMS_PER_CHAT ||
     heldBefore.indexedCount === undefined ||
     heldBefore.lastRowId === undefined ||
     (heldBefore.incrementalReads ?? 0) >= MAX_CONSECUTIVE_INCREMENTAL_READS ||
-    heldBefore.needsFullRead ||
-    heldBefore.items.length >= MAX_ITEMS_PER_CHAT
+    heldBefore.needsFullRead
   ) {
     return undefined
   }
@@ -517,15 +562,83 @@ function shouldDiscardInFlightRead(args: {
   )
 }
 
+function resolveCommittedItems(
+  held: IndexedChat | undefined,
+  sourceItems: ArtifactRecord[] | undefined,
+  title: string,
+  result: SessionArtifactReadResult
+): ArtifactRecord[] {
+  if (!result.incremental || !held || !sourceItems) {
+    return result.artifacts
+  }
+
+  // Items merged from a saved baseline can carry the chat's previous title; restore the current one.
+  const retitled = sourceItems.some(item => item.sessionTitle !== title)
+    ? sourceItems.map(item => ({ ...item, sessionTitle: title }))
+    : sourceItems
+
+  return mergeChatItems(retitled, result.artifacts)
+}
+
+function buildCommittedChat(args: {
+  held: IndexedChat | undefined
+  key: string
+  marker: string
+  owner: string
+  preLiveBase?: ConfirmedChatBase
+  readLiveEpoch: number
+  result: SessionArtifactReadResult
+  row: SessionInfo
+}): IndexedChat {
+  const { held, key, marker, owner, preLiveBase, readLiveEpoch, result, row } = args
+  const liveLandedDuringRead = (liveWriteEpochs.get(key) ?? 0) !== readLiveEpoch
+  // Another window can replace the chat while this read is in flight: the baseline then belongs to
+  // the entry it was captured against, not the one now held.
+  const baseApplies = Boolean(preLiveBase && preLiveBase.version === held?.updatedAt)
+  const usePreLive = Boolean(baseApplies && result.incremental && !liveLandedDuringRead)
+  const items = resolveCommittedItems(
+    held,
+    usePreLive ? preLiveBase?.items : held?.items,
+    artifactSessionTitle(row),
+    result
+  )
+  const missingHeldCursor = !baseApplies && (held?.indexedCount === undefined || held?.lastRowId === undefined)
+  const baseCursorInvalidated = result.incremental && Boolean(held) && (liveLandedDuringRead || missingHeldCursor)
+
+  if (!baseCursorInvalidated) {
+    dropLiveBaseline(key)
+  }
+
+  const prevIncrementalReads = (baseApplies ? preLiveBase?.incrementalReads : held?.incrementalReads) ?? 0
+  const cursor = baseCursorInvalidated
+    ? { needsFullRead: true }
+    : {
+        incrementalReads: result.incremental && held ? prevIncrementalReads + 1 : 0,
+        indexedCount: result.indexedCount,
+        lastRowId: result.lastRowId
+      }
+  const chat = indexedFromRow(owner, row, items, marker, cursor)
+
+  if (baseCursorInvalidated) {
+    // A live write keeps the saved anchor, but the tail read that landed still counts toward the
+    // periodic full reconciliation so repeated interruptions cannot postpone it indefinitely.
+    countInterruptedLiveRead(key, chat.updatedAt)
+  }
+
+  return chat
+}
+
 function commitSingleFlightResult(args: {
   key: string
   marker: string
   owner: string
+  preLiveBase?: ConfirmedChatBase
+  readLiveEpoch: number
   readStartedAt: number
-  result: Awaited<ReturnType<typeof readChat>>
+  result: SessionArtifactReadResult
   row: SessionInfo
 }): SingleFlightOutcome {
-  const { key, marker, owner, readStartedAt, result, row } = args
+  const { key, marker, owner, preLiveBase, readLiveEpoch, readStartedAt, result, row } = args
   let discarded = false
 
   setSnapshot(owner, current => {
@@ -542,32 +655,16 @@ function commitSingleFlightResult(args: {
       return current
     }
 
-    const title = artifactSessionTitle(row)
-    const baseItems =
-      result.incremental && held
-        ? held.title !== title
-          ? held.items.map(item => ({ ...item, sessionTitle: title }))
-          : held.items
-        : null
-    const items = baseItems ? mergeChatItems(baseItems, result.artifacts) : result.artifacts
-    // If provisional live items invalidated the base cursor mid-flight, record that a full read is
-    // still owed: the marker now matches the row, so only `needsFullRead` makes the next refresh
-    // reconcile from offset 0 instead of trusting an append-only tail read.
-    const baseCursorInvalidated =
-      result.incremental && held && (held.indexedCount === undefined || held.lastRowId === undefined)
-    const chat = indexedFromRow(
-      owner,
-      row,
-      items,
+    const chat = buildCommittedChat({
+      held,
+      key,
       marker,
-      baseCursorInvalidated
-        ? { needsFullRead: true }
-        : {
-            incrementalReads: result.incremental && held ? (held.incrementalReads ?? 0) + 1 : 0,
-            indexedCount: result.indexedCount,
-            lastRowId: result.lastRowId
-          }
-    )
+      owner,
+      preLiveBase,
+      readLiveEpoch,
+      result,
+      row
+    })
 
     return { ...current, chats: { ...current.chats, [chat.key]: chat } }
   })
@@ -575,7 +672,7 @@ function commitSingleFlightResult(args: {
   return discarded ? { failures: [], status: 'discarded' } : { failures: [], status: 'written' }
 }
 /** Profiles the list could not read this time keep their chats rather than losing them. */
-function failedProfiles(errors: undefined | Array<{ profile: string }>): Set<string> {
+export function failedProfiles(errors: undefined | Array<{ profile: string }>): Set<string> {
   return new Set((errors ?? []).map(error => error.profile || 'default'))
 }
 
@@ -585,11 +682,16 @@ async function runRefresh(owner: string): Promise<void> {
   setOwner(owner, { refreshing: true })
 
   try {
-    const list = await listAllProfileSessions(INDEXED_CHAT_WINDOW, 1)
+    const list = await listAllProfileSessions(INDEXED_CHAT_WINDOW, 1, 'exclude', 'recent', 'all', {
+      excludeSources: libraryExcludedSessionSourceIds(),
+      includeInternal: true
+    })
 
     if (!stillOwner()) {
       return
     }
+
+    setOwner(owner, { listed: list.total ?? null, recentIncomplete: Boolean(list.errors?.length) })
 
     const rows = list.sessions
     const listed = new Set(rows.map(row => chatFromRow(owner, row).key))
@@ -615,18 +717,24 @@ async function runRefresh(owner: string): Promise<void> {
         const title = artifactSessionTitle(row)
 
         if (held && (held.title !== title || held.lastActive !== lastActiveMs(row))) {
-          chats[key] = {
+          const carried: IndexedChat = {
             ...held,
             title,
             lastActive: lastActiveMs(row),
             items: held.items.map(item => ({ ...item, sessionTitle: title })),
             updatedAt: Date.now()
           }
+
+          chats[key] = carried
+
+          // Carrying this window's own row title/activity is not another window's replacement.
+          retrackLiveBaseline(key, carried.updatedAt)
         }
       }
 
       return { ...current, chats, removed, checkedAt: now }
     })
+    pruneLiveBaselines(owner, ownerIndex(owner).snapshot.chats)
 
     const stale = rows.filter(row => {
       const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
@@ -637,20 +745,41 @@ async function runRefresh(owner: string): Promise<void> {
     })
 
     const failures: ArtifactLoadFailure[] = []
+    let nextIndex = 0
+    let aborted = false
 
-    for (const row of stale) {
-      // A switch of machine mid-refresh stops reading: later reads would dial the new one.
-      if (!stillOwner()) {
-        return
+    const worker = async (): Promise<void> => {
+      while (nextIndex < stale.length) {
+        // A switch of machine mid-refresh stops reading: later reads would dial the new one.
+        if (!stillOwner()) {
+          aborted = true
+
+          return
+        }
+
+        const row = stale[nextIndex++]!
+        const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
+        const reconcileFull =
+          held?.marker === sessionMarker(row) && ((held.incrementalReads ?? 0) > 0 || held.needsFullRead === true)
+        const outcome = await indexChatSingleFlight(owner, row, { reconcileFull })
+
+        if (!stillOwner()) {
+          aborted = true
+
+          return
+        }
+
+        failures.push(...outcome.failures)
       }
-
-      const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
-      const reconcileFull =
-        held?.marker === sessionMarker(row) && ((held.incrementalReads ?? 0) > 0 || held.needsFullRead === true)
-      const outcome = await indexChatSingleFlight(owner, row, { reconcileFull })
-
-      failures.push(...outcome.failures)
     }
+
+    const workers = Math.min(REFRESH_CONCURRENCY, stale.length)
+    await Promise.all(Array.from({ length: workers }, () => worker()))
+
+    if (aborted) {
+      return
+    }
+
     setOwner(owner, { error: null, failures })
   } catch (error) {
     setOwner(owner, { error })
@@ -724,12 +853,14 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
   }
   const liveKey = held?.key ?? chatKey(owner, profile, chat.sessionId)
 
+  liveWriteEpochs.set(liveKey, (liveWriteEpochs.get(liveKey) ?? 0) + 1)
+
   setSnapshot(owner, current => {
     const key = liveKey
     const base = current.chats[key]
-    // Invalidate any cached row position so the transcript stays the authority: a streamed item that
-    // the transcript never confirms must not survive the next append-only tail read, and the entry
-    // keeps the row's marker, so `needsFullRead` alone forces that next read from offset 0.
+    // Invalidate any persisted row position so a cold reopen still reconciles from offset 0 (#173596),
+    // while the saved live baseline lets an in-session post-turn read reconcile incrementally from `lastRowId`
+    // and drop any unconfirmed live items without rescanning from row 0.
     const next: IndexedChat = base
       ? {
           ...base,
@@ -753,6 +884,8 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
           items: capChatItems(items)
         }
 
+    saveLiveBaseline(key, base, next.updatedAt)
+
     return { ...current, chats: { ...current.chats, [key]: next } }
   })
 }
@@ -761,7 +894,7 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
 
 /** Every item of the owner's indexed chats, newest first, one row per file or link: a file the agent
  *  made in one chat and named again in another lists once, at its newest mention. */
-export function ownerItems(snapshot: ItemIndexSnapshot): ArtifactRecord[] {
+export function ownerItems(snapshot: Pick<ItemIndexSnapshot, 'chats'>): ArtifactRecord[] {
   const seen = new Set<string>()
 
   return Object.values(snapshot.chats)
@@ -793,6 +926,8 @@ export function _resetItemIndexForTests(): void {
   inFlight.clear()
   chatReadsInFlight.clear()
   chatWriteEpochs.clear()
+  liveWriteEpochs.clear()
+  clearLiveBaselines()
   hydrated.clear()
   $itemIndex.set({})
 }

@@ -7,6 +7,7 @@ import {
   prunePendingRestartForList,
   settleAgentPluginToggleRestart
 } from '@/store/agent-plugin-restart'
+import { checkDesktopHalves, followDesktopHalves, followerFor } from '@/store/follow-desktop-halves'
 import { notifyError } from '@/store/notifications'
 
 /**
@@ -54,6 +55,8 @@ export interface AgentPluginRow {
   catalog_name?: string
   catalog_tier?: string
   catalog_default?: boolean | null
+  /** The repository it was installed from, `url` or `url#subdir` (the installer's record). */
+  installed_source?: string
   installed_sha?: string
   /** Current catalog pin for this entry (backend-computed). */
   catalog_sha?: string
@@ -149,6 +152,14 @@ export const isDesktopRelevantPlugin = (row: AgentPluginRow): boolean => {
     return MANAGEABLE_BUNDLED_KEYS.has(row.key ?? row.name)
   }
 
+  // The prefix list below is the legacy-backend fallback: a row that carries a
+  // `source` is classified by it, so a user install under a category dir
+  // (`plugins/model-providers/<name>` → key `model-providers/<name>`) stays
+  // visible instead of being swallowed by the prefix match (#164936).
+  if (row.source) {
+    return true
+  }
+
   const key = row.key
 
   return !key || !HIDDEN_KEY_PREFIXES.some(prefix => key.startsWith(prefix))
@@ -194,6 +205,8 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
       $agentPluginsStatus.set('loading')
     }
 
+    const follower = followerFor(request.ownerKey, scope)
+
     try {
       const result = await request<{ plugins?: AgentPluginRow[] }>(
         'plugins.manage',
@@ -212,6 +225,12 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
       $agentPluginsStatus.set('ready')
       $agentPluginsError.set(null)
       prunePendingRestartForList(normalizedRows, scope, request.ownerKey)
+
+      // A list that named no agent may be another agent's than the window's: ask again by name.
+      void (follower || request.ownerKey || scope
+        ? followDesktopHalves(normalizedRows, follower)
+        : checkDesktopHalves(request)
+      ).catch(() => undefined)
 
       return true
     } catch (e) {

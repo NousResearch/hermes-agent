@@ -768,7 +768,7 @@ class TestProfileScopedAudio:
 
         seen = {}
 
-        def _fake_transcribe(path):
+        def _fake_transcribe(path, **_kw):
             from hermes_constants import get_hermes_home
 
             seen["home"] = str(get_hermes_home())

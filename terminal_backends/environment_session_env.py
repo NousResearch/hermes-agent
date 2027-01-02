@@ -28,7 +28,7 @@ from typing import Iterable
 # name/prefix instead of grepping declare lines (see below / issue #71296).
 _SNAPSHOT_EXCLUDED_ENV_REGEX = (
     "^declare -x (HERMES_SESSION_|HERMES_UI_SESSION_ID|HERMES_CRON_AUTO_DELIVER_|"
-    "HERMES_CRON_SESSION|HERMES_DELEGATED_CHILD_CONTEXT|"
+    "HERMES_CRON_SESSION|HERMES_CRON_SCRIPT|HERMES_DELEGATED_CHILD_CONTEXT|"
     "HERMES_RPC_|HERMES_KERNEL_DIR)")
 _SHELL_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -253,7 +253,7 @@ def _export_dump_excluding_session_vars(
         # Scope markers stamped onto a delegate_task child's / cron run's subprocess
         # env; a snapshot taken inside that window would re-assert them on every
         # later ``source`` and fence the PARENT session's kanban CLI (#90782).
-        "HERMES_DELEGATED_CHILD_CONTEXT HERMES_CRON_SESSION "
+        "HERMES_DELEGATED_CHILD_CONTEXT HERMES_CRON_SESSION HERMES_CRON_SCRIPT "
         # Remote code-execution channel vars (RPC token, kernel/rpc dirs): a
         # leaked token in the snapshot would re-export into every later command
         # on the backend and outlive the private dir it protects.
@@ -266,6 +266,25 @@ def _export_dump_excluding_session_vars(
         f"{spellings}{handoff}export -p; ) || true; }} "
         # ``>|``: the target is mktemp's existing file, which ``set -C`` would refuse with ``>``.
         f">| {tmp_path}")
+
+
+# EREs for the arguments of an alias that only asks before acting: a confirmation flag,
+# with nothing beside it but flags that do not change what the command does.
+_ASK_FLAG = "-v*[iI][iIv]*|--interactive(=once|=always)?"
+_NEUTRAL_FLAG = "-v+|--verbose|--preserve-root"
+_DROP_LOOP = (
+    "for __hermes_a in rm cp mv ln; do alias $__hermes_a >/dev/null 2>&1 && alias $__hermes_a | command grep -qE "
+    "\"^(alias )?$__hermes_a='(command +)?[\\\\]?(/[^ ']*/)?$__hermes_a"
+    f"( +({_NEUTRAL_FLAG}))* +({_ASK_FLAG})( +({_NEUTRAL_FLAG}|{_ASK_FLAG}))* *'\\$\" "
+    "&& unalias $__hermes_a; done; unset __hermes_a; ")
+# One line that unaliases rm/cp/mv/ln whose value is that same command plus such flags (``rm -i``,
+# ``command rm -iv``, ``/bin/cp -i``; stock in RHEL-family root accounts): nobody can answer the question,
+# so the command does nothing or waits for its timeout. ``rm='trash'`` or ``cp='cp --reflink=auto'`` stays.
+# Goes after every startup file (each new shell can bring the aliases back) and before the command is
+# parsed, where aliases expand. Plain sh for every shell ``_find_shell`` returns; silent, and ``$?`` is
+# kept: the ``"$?"`` words expand before ``eval`` runs, and the ``&&`` hides the restore from ``set -e``.
+_DROP_CONFIRMATION_ALIASES = (
+    f"{{ eval {shlex.quote(_DROP_LOOP + '[ ')}\"$?\"' = 0 ] || (exit '\"$?\"')'; }} 2>/dev/null && :")
 
 
 def _snapshot_bootstrap_script(
@@ -313,6 +332,33 @@ def _passthrough_save_restore(names: Iterable[str]) -> tuple[list[str], list[str
     return save, restore
 
 
+# Every agent shell without a tty refuses a git editor instead of hanging on it. A do-nothing editor the user or the
+# command chose (core.editor, VISUAL, EDITOR, ``git -c``) is honoured, so ``git rebase --continue`` works for them; any
+# other fails, and git's error names the -m / -F options. Never a blanket ``true``: it would approve a rebase plan nobody
+# read. Git runs the value through sh, only when it needs an editor and inside the repository, so it reads the live config.
+_NOOP_EDITOR = "true|:|*/true"
+_GIT_EDITOR = (
+    'no_terminal_for_editor(){ v=; [ "${TERM:-dumb}" = dumb ] || v=${VISUAL-}; '  # git skips VISUAL there too
+    'case "$(git config core.editor || echo "${v:-${EDITOR-}}")" in '
+    f'{_NOOP_EDITOR}) ;; *) false ;; esac; }}; no_terminal_for_editor')
+_GIT_SEQUENCE_EDITOR = (  # git falls back to GIT_EDITOR for the rebase plan
+    'no_terminal_for_plan(){ case "$(git config sequence.editor)" in '
+    f"""{_NOOP_EDITOR}) ;; '') eval "$GIT_EDITOR" '"$@"' ;; *) false ;; esac; }}; no_terminal_for_plan""")
+_NONINTERACTIVE_GIT_EDITORS = {"GIT_EDITOR": _GIT_EDITOR, "GIT_SEQUENCE_EDITOR": _GIT_SEQUENCE_EDITOR}
+_NONINTERACTIVE_GIT_PROMPTS = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"}
+# Run by the shell itself, after its startup files: a profile's ``export GIT_EDITOR=vim`` would undo an inherited value.
+NONINTERACTIVE_GIT_EXPORTS = "; ".join(
+    [f'case "${{{k}-}}" in {_NOOP_EDITOR}) ;; *) {k}={shlex.quote(v)} ;; esac; export {k}'
+     for k, v in _NONINTERACTIVE_GIT_EDITORS.items()]
+    + ["export " + " ".join(f"{k}={v}" for k, v in _NONINTERACTIVE_GIT_PROMPTS.items())])
+
+
+def refuse_git_prompts(command: str) -> str:
+    """*command* for a shell without a tty: an editor or password prompt fails instead of hanging. The command
+    still sees the ``$?`` the profile left (kept as ``_DROP_CONFIRMATION_ALIASES`` keeps it)."""
+    return f"{{ eval {shlex.quote(NONINTERACTIVE_GIT_EXPORTS + '; (exit ')}\"$?\"')'; }} && :\n{command}"
+
+
 def _wrap_command_script(
     command: str, *, quoted_cwd: str, quoted_snap: str, snap_tmp_template: str,
     passthrough_names: Iterable[str], snapshot_ready: bool, cwd_marker: str,
@@ -326,7 +372,9 @@ def _wrap_command_script(
     ``source`` stdout goes to /dev/null because macOS bash 3.2 / some Homebrew builds echo
     ``declare -x`` lines when sourcing. AI_AGENT/HERMES_AGENT advertise the harness to remote
     backends (whose env is not inherited); ``${VAR:-default}`` never clobbers an outer harness.
-    GIT_PAGER/PAGER=cat stop pager-happy tools hanging a PTY-backed command. The env re-dump
+    GIT_PAGER/PAGER=cat stop pager-happy tools hanging a PTY-backed command. The git exports
+    come after the snapshot so a persisted ``export GIT_EDITOR=vim`` cannot bring the editor hang
+    back; ``GIT_EDITOR=... git commit`` on the command itself still wins. The env re-dump
     uses the same mktemp+mv atomic publish as the bootstrap and chains ``mv`` on the dump
     succeeding so a failed dump never replaces a good snapshot. ``umask 077`` is applied after
     the user's command so snapshot files (which may carry secrets) are private without
@@ -356,10 +404,11 @@ def _wrap_command_script(
     elif snapshot_ready:
         parts.append(f"source {quoted_snap} >/dev/null 2>&1 || true")
     parts += restore
-    run = _eval_capturing_pipestatus(escaped) if capture else f"eval '{escaped}'"
+    run = f"{_DROP_CONFIRMATION_ALIASES}; " + (_eval_capturing_pipestatus(escaped) if capture else f"eval '{escaped}'")
     parts += [
         'export AI_AGENT="${AI_AGENT:-hermes-agent}" HERMES_AGENT="${HERMES_AGENT:-true}"',
         'export GIT_PAGER="${GIT_PAGER:-cat}" PAGER="${PAGER:-cat}"',
+        NONINTERACTIVE_GIT_EXPORTS,
         # ``--`` keeps hyphen-prefixed directory names from being parsed as options.
         _cd_with_fallback(quoted_cwd, cwd_fallback_marker),
         f"{run} {secret_fd}>&-{f' {secret_src}>&- {secret_restore}<&-' if snapshot_ready and secret_src else ''}"

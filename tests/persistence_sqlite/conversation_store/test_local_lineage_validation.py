@@ -59,6 +59,23 @@ def test_long_receipt_has_bounded_statement_count(conn, depth):
     assert len(statements) == 1
 
 
+# TEST CONDITION: the receipt still names every hop, but the database lost one.
+def test_receipt_rejects_missing_middle_session(conn):
+    receipt = _chain(conn, 3)
+    assert validate_local_lineage(conn, receipt) == receipt["entry"]["session_id"]
+    missing = receipt["lineage"][1]
+    # Model a damaged database without committing a dangling foreign key.
+    conn.execute("BEGIN")
+    try:
+        conn.execute("PRAGMA defer_foreign_keys = ON")
+        deleted = conn.execute("DELETE FROM sessions WHERE id = ?", (missing,))
+        assert deleted.rowcount == 1
+        with pytest.raises(AuthorityRefusal):
+            validate_local_lineage(conn, receipt)
+    finally:
+        conn.rollback()
+
+
 # TEST CONDITION: valid endpoints alone are insufficient; check every edge and the actual tip.
 def test_receipt_identity_edges_and_preferred_child(conn):
     receipt = _chain(conn, 3)

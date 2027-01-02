@@ -341,3 +341,20 @@ def test_older_background_refresh_does_not_overwrite_newer_plugin_catalog(catalo
         release.set()
         _drain_catalog_refreshes()
         mgr._plugin_commands.pop("live-plugin-cmd", None)
+
+
+def test_standalone_catalog_serves_the_suggestions_verbs_the_shared_gateway_hides(catalog_env):
+    """A standalone backend (``dashboard.sessions: legacy``) runs /suggestions accept, dismiss,
+    catalog and clear itself, so its catalog must not carry the shared gateway's bare-only Desktop
+    scope. The shared builder keeps it, and the rewrite touches only the returned copy."""
+    served = server.handle_request({"id": "1", "method": "commands.catalog", "params": {}})["result"]
+    for key in ("/suggestions", "/suggest"):
+        assert "desktop_bare_only" not in served["commands"][key], key
+        assert served["commands"][key]["argument_mode"] == "options", key
+
+    shared = cd.command_catalog()
+    for key in ("/suggestions", "/suggest"):
+        assert shared["commands"][key]["desktop_bare_only"] is True, key
+        assert shared["commands"][key]["argument_mode"] is None, key
+    # The standalone rewrite edited the copy, never the cached payload.
+    assert cd.command_catalog()["commands"]["/suggestions"]["desktop_bare_only"] is True

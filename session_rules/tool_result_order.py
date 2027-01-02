@@ -1,6 +1,7 @@
 """The tool-run passes of ``session_rules.turns.repair_message_sequence``: pair every result with a call.
 
-Each pass reads the contiguous tool run that directly follows one assistant row. A result that answers
+A result that an out-of-band row separated from its call is first moved back next to it. Each later pass
+reads the contiguous tool run that directly follows one assistant row. A result that answers
 no call of that row is dropped, a call the run does not answer is pruned, and a run whose results are
 out of call order is put back in call order.
 
@@ -18,6 +19,61 @@ passes share are imported inside each pass.
 from __future__ import annotations
 
 from typing import Any, Optional
+
+
+def hoist_displaced_tool_results(messages: list[dict]) -> tuple[list[dict], int]:
+    """Pass 0: move a result that an out-of-band row cut off from its call back to that call's run.
+
+    A cron or webhook delivery, or an async notice, can be stored while a call is still open (a blocking
+    ``clarify`` above all), so it reads ``assistant(call), user(notice), tool(result)``. The later passes
+    only pair a contiguous run: they would drop the real result and prune the call, and the model would
+    never see the user's answer. The search stops at the next assistant row, so a result that shows up
+    after the model moved on stays an orphan. Runs before the batch projection, which would otherwise read
+    the call as unanswered; ``order_tool_results_by_call`` then sorts the run."""
+    from session_rules.recovery import (
+        _matching_call_indices, _run_ownership, accepted_call_hits, is_projected_orphan, tool_run_end,
+    )
+    from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids
+
+    hoisted: Optional[list[dict]] = None
+    repairs = 0
+    index = 0
+    while index < len(messages):
+        msg = messages[index]
+        index += 1
+        if not (isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")):
+            continue
+        start, run_end = index, tool_run_end(messages, index)
+        index = run_end
+        while index < len(messages) and not (
+            isinstance(messages[index], dict) and messages[index].get("role") == "assistant"
+        ):
+            index += 1
+        late = [i for i in range(run_end, index)
+                if isinstance(messages[i], dict) and messages[i].get("role") == "tool"
+                and not is_projected_orphan(messages[i])]
+        if not late:
+            continue
+        calls = msg["tool_calls"]
+        variants, uids, primary_ids, names, _, owned, projected = _run_ownership(
+            calls, ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS)), messages[start:run_end],
+        )
+        answered = owned | set(projected.values())
+        moved = []
+        for i in late:
+            row = messages[i]
+            hits = _matching_call_indices(row, variants, uids, call_primary_ids=primary_ids, call_names=names)
+            if accepted_call_hits(row, hits, variants, uids, call_names=names) and not answered.intersection(hits):
+                answered.update(hits)
+                moved.append(i)
+        if moved:
+            hoisted = list(messages) if hoisted is None else hoisted
+            # Same rows, same span: indices into ``messages`` stay valid for the turns after this one.
+            hoisted[run_end:index] = [
+                *(messages[i] for i in moved), *(messages[i] for i in range(run_end, index) if i not in moved),
+            ]
+            repairs += len(moved)
+    return (messages if hoisted is None else hoisted), repairs
 
 
 def drop_stray_tool_results(messages: list[dict]) -> tuple[list[dict], int]:

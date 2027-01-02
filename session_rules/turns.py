@@ -30,7 +30,7 @@ from session_rules.replay_blocks import (
 )
 from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
-    drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
+    drop_stray_tool_results, hoist_displaced_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
 )
 from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, UserRowProvenance, classify_user_row_provenance, reconcile_merged_display_identity, can_fold_user_sources, unhide_merged_reply
 
@@ -1724,8 +1724,8 @@ _COMMON_REPAIR_PASSES = (
     _merge_consecutive_assistants, drop_stray_tool_results, prune_unanswered_tool_calls,
     order_tool_results_by_call, _merge_consecutive_users,
 )
-_SEQUENCE_REPAIR_PASSES = (project_partial_batches, *_COMMON_REPAIR_PASSES)
-_STORE_READ_REPAIR_PASSES = (project_store_read_batches, *_COMMON_REPAIR_PASSES)
+_SEQUENCE_REPAIR_PASSES = (hoist_displaced_tool_results, project_partial_batches, *_COMMON_REPAIR_PASSES)
+_STORE_READ_REPAIR_PASSES = (hoist_displaced_tool_results, project_store_read_batches, *_COMMON_REPAIR_PASSES)
 
 def _normalize_sentinel_encoded_content(messages: list[dict]) -> None:
     """Decode any sentinel-encoded row content in place before the alternation passes run, so an
@@ -1747,7 +1747,7 @@ def repair_message_sequence(agent, messages: list[dict], *, store_read: bool = F
     """Collapse malformed role-alternation left in the live history; returns repair count.
     Providers require strict alternation after the system message (violations: silent empty
     responses or 400s); this is the pre-call belt for host-fed, resumed or replayed histories.
-    Passes in order: decode any sentinel-encoded multimodal rows (so an image is not merged as text);
+    Passes in order: decode sentinel-encoded multimodal rows (an image is never merged as text); hoist displaced results;
     project missing effects from durable batches (including zero-result batches when ``store_read=True``);
     merge consecutive assistants (so the tool_call-id union is known); the tool-run passes of
     ``session_rules.tool_result_order``; merge consecutive user turns.

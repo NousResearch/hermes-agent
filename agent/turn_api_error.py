@@ -352,6 +352,7 @@ def settle_unrecovered_error(
     result), else the interruptible error backoff. ``FailoverReason.billing`` (402) is deliberately
     treated as non-retryable (#31273)."""
     from agent.conversation_loop import _credential_refresh_profile
+    from agent.fallback_cooldown import has_passed_over_fallback
     from agent.provider_route_hooks import ask_on_error_path
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> UnrecoveredErrorVerdict:
@@ -432,8 +433,8 @@ def settle_unrecovered_error(
                 agent._buffer_diagnostic_status(f"⚠️ {_label} — trying fallback...")
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
             if (_switched := activate_fallback_transition(
-                    agent, FallbackResume.RESTART_ATTEMPT, retry=_retry,
-                    reason=classified.reason, reset_at=reset_at)) is not None:
+                    agent, FallbackResume.RESTART_ATTEMPT, retry=_retry, reason=classified.reason, reset_at=reset_at,
+                    **({"last_resort": True} if has_passed_over_fallback(agent) else {}))) is not None:
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
                 retry_count, compression_attempts = _switched.restart_counters
@@ -488,6 +489,10 @@ def settle_unrecovered_error(
             if _ladder["action"] == "continue":
                 retry_count = 0
             return _verdict(_ladder["action"], _ladder.get("result"))
+        if not _hook_declines_fallback and has_passed_over_fallback(agent) and (_switched := activate_fallback_transition(
+                agent, FallbackResume.RESTART_ATTEMPT, retry=_retry, reason=classified.reason, last_resort=True)) is not None:
+            retry_count, compression_attempts = _switched.restart_counters
+            return _verdict("break")
         carry_shown_text(agent, restore=True)
         _delivered = settle_delivered_partial(agent, messages, current_turn_user_idx)
         return _verdict("return", record_answer_text(agent, max_retries_exhausted_result(

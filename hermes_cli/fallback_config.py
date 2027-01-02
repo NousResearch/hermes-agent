@@ -261,6 +261,8 @@ def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
     # content change, so the per-message no-op refresh keeps the memo's rate-limiting benefit.
     # See #60955.
     if new_chain != old_chain:
+        from agent.fallback_cooldown import forget_fallback_holds
+        forget_fallback_holds(agent)
         unavailable = getattr(agent, "_unavailable_fallback_keys", None)
         if unavailable:
             unavailable.clear()

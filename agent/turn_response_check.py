@@ -292,6 +292,8 @@ def check_api_response(
     start_prompt_cache_warming(agent, api_kwargs, response)
 
     _retry.has_retried_429 = False
+    from agent.fallback_cooldown import release_answering_fallback
+    release_answering_fallback(agent)
     # Clearing Nous rate-limit state proves the limit reset so other sessions may resume.
     if agent.provider == "nous":
         try:
@@ -370,9 +372,13 @@ def retry_invalid_response(
     retry_count += 1
 
     # Eager fallback: empty/malformed responses often mean rate limiting.
-    if agent._fallback_index < len(agent._fallback_chain):
+    from agent.fallback_cooldown import has_passed_over_fallback
+    _entries_left = agent._fallback_index < len(agent._fallback_chain)
+    if _entries_left:
         agent._buffer_diagnostic_status("⚠️ Empty/malformed response — switching to fallback...")
-    if (_switched := activate_fallback_transition(agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
+    # With only entries on hold left, the last fallback gets its retries first.
+    if (_entries_left or not has_passed_over_fallback(agent)) and (
+            _switched := activate_fallback_transition(agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
         # The buffered status above is dropped once the fallback answers: log the trigger (#152101).
         logger.warning("%sInvalid API response (%s) — switched to fallback", agent.log_prefix, ", ".join(error_details))
         retry_count, compression_attempts = _switched.restart_counters

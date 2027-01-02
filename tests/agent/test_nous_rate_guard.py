@@ -396,6 +396,34 @@ def test_chatgpt_plan_429_ends_the_turn_and_pauses_nothing(tmp_path, monkeypatch
     assert active_nous_cooldown() is None
 
 
+def test_state_path_follows_context_local_home_override(tmp_path, monkeypatch):
+    """The state file follows get_hermes_home()'s context-local override, not the process env."""
+    from pathlib import Path
+    from agent.nous_rate_guard import _state_path
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "env-home"))
+    override = tmp_path / "override-home"
+    token = set_hermes_home_override(override)
+    try:
+        assert Path(_state_path()) == override / "rate_limits" / "nous.json"
+        assert Path(_state_path(anonymous=True)) == override / "rate_limits" / "nous-anonymous.json"
+    finally:
+        reset_hermes_home_override(token)
+
+
+@pytest.mark.parametrize("anonymous", [False, True])
+def test_state_path_propagates_import_error_instead_of_hardcoded_home(tmp_path, monkeypatch, anonymous):
+    """An unavailable hermes_constants raises ImportError; no ~/.hermes fallback path is built."""
+    import sys
+    from agent.nous_rate_guard import _state_path
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "hermes_constants", None)
+    with pytest.raises(ImportError):
+        _state_path(anonymous=anonymous)
+
+
 def test_auxiliary_pause_skips_only_the_chatgpt_plan(rate_guard_env, monkeypatch):
     import agent.auxiliary_client as aux
     from agent.nous_rate_guard import record_nous_rate_limit

@@ -107,3 +107,36 @@ class TestCacheFileReadBlocking:
         with patch("agent.file_safety._hermes_home_path", return_value=hermes_home):
             error = get_read_block_error(str(hub))
             assert error is not None
+
+
+class TestContextLocalHomeOverride:
+    """Path resolution follows get_hermes_home()'s context-local override, not HERMES_HOME."""
+
+    def test_hermes_home_path_follows_context_local_home_override(self, tmp_path, monkeypatch):
+        from agent.file_safety import _hermes_home_path
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "env-home"))
+        override = tmp_path / "override-home"
+        token = set_hermes_home_override(override)
+        try:
+            assert _hermes_home_path().resolve() == override.resolve()
+        finally:
+            reset_hermes_home_override(token)
+
+    @pytest.mark.parametrize("getter_name", ["get_hermes_home", "get_default_hermes_root"])
+    def test_constants_path_propagates_getter_failure_instead_of_substituting_home(
+        self, tmp_path, monkeypatch, getter_name
+    ):
+        """A failing hermes_constants getter raises; no hardcoded ~/.hermes fallback is returned."""
+        import hermes_constants
+        from agent.file_safety import _constants_path
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+
+        def _fail():
+            raise RuntimeError("constant unavailable")
+
+        monkeypatch.setattr(hermes_constants, getter_name, _fail)
+        with pytest.raises(RuntimeError, match="constant unavailable"):
+            _constants_path(getter_name)

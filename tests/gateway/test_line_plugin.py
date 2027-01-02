@@ -755,6 +755,88 @@ class TestMediaPublicUrlGuard:
         assert "LINE_PUBLIC_URL" in (result.error or "")
 
 
+def _workspace_outside_temp_roots(tmp_path):
+    """A temp dir outside both allowed temp roots (tempfile.gettempdir() and /tmp)."""
+    allowed = (Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve())
+    for base in (tmp_path, Path("/var/tmp"), Path.home()):
+        resolved = base.resolve()
+        if any(resolved.is_relative_to(root) for root in allowed):
+            continue
+        try:
+            return Path(tempfile.mkdtemp(prefix="line-media-override-", dir=resolved))
+        except OSError:
+            continue
+    pytest.skip("no writable directory outside the temp roots")
+
+
+class TestMediaHomeOverride:
+    """The media allowed-root check follows get_hermes_home()'s context-local override."""
+
+    def _adapter(self, monkeypatch):
+        from gateway.config import PlatformConfig
+        monkeypatch.delenv("LINE_HOST", raising=False)
+        return LineAdapter(PlatformConfig(
+            enabled=True,
+            extra={"channel_access_token": "tok", "channel_secret": "sec"},
+        ))
+
+    @pytest.mark.asyncio
+    @pytest.mark.platforms("posix")
+    async def test_media_allowed_root_follows_context_local_home_override(self, monkeypatch, tmp_path):
+        import shutil
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        # Control the tempdir allowed root so the media file is outside both temp roots.
+        tempdir = tmp_path / "tempdir"
+        tempdir.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(tempdir))
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "env-home"))
+        ad = self._adapter(monkeypatch)
+
+        workspace = _workspace_outside_temp_roots(tmp_path)
+        try:
+            override_home = workspace / "profile-home"
+            override_home.mkdir()
+            media = override_home / "photo.png"
+            media.write_bytes(b"\x89PNG\r\n\x1a\n123")
+            assert not media.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+            assert not media.resolve().is_relative_to(Path("/tmp").resolve())
+            request = MagicMock(match_info={"token": ad._register_media(str(media))})
+
+            denied = await ad._handle_media(request)
+            assert denied.status == 403
+
+            token = set_hermes_home_override(override_home)
+            try:
+                served = await ad._handle_media(request)
+            finally:
+                reset_hermes_home_override(token)
+            assert served.status == 200
+            assert Path(served._path) == media.resolve()
+        finally:
+            shutil.rmtree(workspace, ignore_errors=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.platforms("posix")
+    async def test_media_home_resolution_failure_propagates(self, monkeypatch, tmp_path):
+        """A failing get_hermes_home() raises instead of falling back to a hardcoded home."""
+        import hermes_constants
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "env-home"))
+        ad = self._adapter(monkeypatch)
+        media = tmp_path / "photo.png"
+        media.write_bytes(b"\x89PNG\r\n\x1a\n123")
+        request = MagicMock(match_info={"token": ad._register_media(str(media))})
+
+        def _fail():
+            raise RuntimeError("home resolution failed")
+
+        monkeypatch.setattr(hermes_constants, "get_hermes_home", _fail)
+        with pytest.raises(RuntimeError, match="home resolution failed"):
+            await ad._handle_media(request)
+
+
 
 # ---------------------------------------------------------------------------
 # Content fetch URL construction (CodeQL #2495)

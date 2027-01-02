@@ -31,13 +31,10 @@ GOOGLE_WORKSPACE_CREDENTIAL_FILES = ("google_token.json", "google_client_secret.
 
 
 def _constants_path(getter_name: str) -> Path:
-    """Call ``hermes_constants.<getter_name>()`` (local import avoids cycles); ``~/.hermes`` on any failure."""
-    try:
-        import hermes_constants
+    """Call ``hermes_constants.<getter_name>()`` (local import avoids cycles)."""
+    import hermes_constants
 
-        return getattr(hermes_constants, getter_name)()
-    except Exception:
-        return Path(os.path.expanduser("~/.hermes"))
+    return getattr(hermes_constants, getter_name)()
 
 
 def _hermes_home_path() -> Path:

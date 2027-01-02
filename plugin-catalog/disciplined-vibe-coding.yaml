@@ -1,13 +1,13 @@
 name: disciplined-vibe-coding
 repo: https://github.com/bmtrnavsky/disciplined-vibe-coding
-sha: 0e34a2bc6e6b033d39dff0da4a7a3d8a0504f550
+sha: 9996ddfdaedad3f33cf41eafa1546496df5b8c42
 description: "A coding agent for non-engineers: agree what done means, then build test-first and prove it. Define/Plan/Build/Verify loop with lead-dev discipline. Disclosure — nothing is sent until the user approves the repo and destination once. Approval cards use the gateway's own Telegram bot and carry the repo path, destination and terms, never file contents. `/consents` in a Hermes chat and a local desktop page use the same checks. An optional Hermes Desktop notifier, off by default, only lists waiting requests and cannot approve them. The optional headless runner `scripts/dvc_run.py` runs the `--build` command you give it. It sends the locked spec, spec.lock, plan, build log and the text files the build created or changed. `--since` adds tracked files changed since a ref; `--include` adds untracked files only where an approved `--allow` pattern matches. Ignored files are left out, and files that look like secrets are withheld, though that check can miss some. It goes to the reviewer Hermes calls, or to Google's Gemini API (or the `DVC_GOLDFISH_BASE_URL` you set) using your `DVC_GOLDFISH_API_KEY` when set. Hermes may fall back to another model you have configured. History is under `~/.dvc/history`."
 maintainer: bmtrnavsky
 tier: community
 category: general
-version: "0.5.1"
+version: "0.5.2"
 docs_url: https://github.com/bmtrnavsky/disciplined-vibe-coding#readme
-image: https://raw.githubusercontent.com/bmtrnavsky/disciplined-vibe-coding/0e34a2bc6e6b033d39dff0da4a7a3d8a0504f550/docs/social-preview.png
+image: https://raw.githubusercontent.com/bmtrnavsky/disciplined-vibe-coding/9996ddfdaedad3f33cf41eafa1546496df5b8c42/docs/social-preview.png
 readme: true
 capabilities:
   provides_tools: []

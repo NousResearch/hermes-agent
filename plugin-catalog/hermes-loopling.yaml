@@ -1,13 +1,13 @@
 name: hermes-loopling
 title: loopling
 repo: https://github.com/loopling-ai/loopling-plugins
-sha: b5bb7bcf83dc68a892f3ba8cbdc3381a57695114
+sha: 27f8184b7d07484cc6d7bd7848c3c7180d4f0608
 subdir: hermes
-description: "loopling video generation as a video_gen provider (video_gen.provider: loopling): text-to-video, image-to-video and reference images, with the models loopling has on sale read from its public list. Disclosure — sends prompts, settings and input images to loopling.ai with LOOPLING_API_KEY (read per request through Hermes secrets); local images are uploaded there first. Every video is billed to the loopling account that owns the key, with no Hermes approval prompt. Each request names the program that sent it (metadata client: hermes-agent) and nothing about the user. Until its video is delivered, a request stands for that one video: the same API key, model and arguments, with local images compared by content before any upload, collect it instead of paying again, also after a timeout, a stop or a restart. A request left without a clear answer is repeated under the same Idempotency-Key, and loopling makes one video per key. The limit: two Hermes processes that make the same request at the same moment get, and pay for, a video each. Until delivery the plugin's Hermes state holds the Idempotency-Key, the video's id, a digest of the request, and the SHA-256 and file id of each local image. The finished video is downloaded from the link loopling returns into the Hermes media cache; the model list is kept in memory for one hour. No telemetry, shell commands, background processes, self-updates or extra Python dependencies."
+description: "Video generation with Seedance, Kling, HappyWan, MAGI-2 and the other models loopling has on sale, as a video_gen provider (video_gen.provider: loopling): text-to-video, image-to-video and reference images. The models are read from its public list. Disclosure — sends prompts, settings and input images to loopling.ai with LOOPLING_API_KEY (read per request through Hermes secrets); local images are uploaded there first. Every video is billed to the loopling account that owns the key, with no Hermes approval prompt. Each request names the program that sent it (metadata client: hermes-agent) and nothing about the user. Until its video is delivered, a request stands for that one video: the same API key, model and arguments, with local images compared by content before any upload, collect it instead of paying again, also after a timeout, a stop or a restart. A request left without a clear answer is repeated under the same Idempotency-Key, and loopling makes one video per key. The limit: two Hermes processes that make the same request at the same moment get, and pay for, a video each. Until delivery the plugin's Hermes state holds the Idempotency-Key, the video's id, a digest of the request, and the SHA-256 and file id of each local image. The finished video is downloaded from the link loopling returns into the Hermes media cache; the model list is kept in memory for one hour. No telemetry, shell commands, background processes, self-updates or extra Python dependencies."
 maintainer: loopling-ai
 tier: community
 category: tools
-version: "0.1.1"
+version: "0.1.2"
 requires_hermes: ">=1.1.0"
 docs_url: https://github.com/loopling-ai/loopling-plugins/tree/main/hermes#readme
 readme: true

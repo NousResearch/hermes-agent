@@ -323,34 +323,93 @@ def _reinstall(agent: Any, state: dict[str, Any]) -> None:
         setattr(agent, name, state[name])
 
 
-def _warn_once(agent: Any, target: dict[str, Any], reason: str) -> None:
-    logger.warning("auxiliary.%s route %s/%s not used: %s; the voice turn runs on %s/%s",
-                   TASK, target["provider"], target["model"], reason, agent.provider, agent.model)
-    if getattr(agent, "_warned_voice_route", False):
+def _warn_once(agent: Any, target: dict[str, Any], reason: str, task: str = TASK) -> None:
+    logger.warning("%s route %s/%s not used: %s; the turn runs on %s/%s",
+                   task, target["provider"], target["model"], reason, agent.provider, agent.model)
+    warned = getattr(agent, "_warned_turn_routes", frozenset())
+    if task in warned:
         return
-    agent._warned_voice_route = True
+    agent._warned_turn_routes = warned | {task}
     emit = getattr(agent, "_emit_warning", None)
     if callable(emit):
-        emit(f"⚠ Voice chat model {target['model']} via {target['provider']} unavailable ({reason}); "
+        label = "Voice chat model" if task == TASK else "Plugin-selected model"
+        emit(f"⚠ {label} {target['model']} via {target['provider']} unavailable ({reason}); "
              f"using {agent.model}.")
 
 
+PLUGIN_TASK = "plugin_route"
+
+
+def _message_text(content: Any) -> tuple[str, bool]:
+    """(text, has_attachments) of a user message: the text parts of a multimodal message are kept,
+    so a router still sees the words (and any routing tag) of a message that carries an image."""
+    if isinstance(content, str):
+        return content, False
+    if not isinstance(content, list):
+        return "", content is not None
+    parts = [p for p in content if isinstance(p, dict)]
+    text = "\n".join(str(p.get("text") or "") for p in parts if p.get("type") in ("text", "input_text"))
+    return text, any(p.get("type") not in ("text", "input_text") for p in parts)
+
+
+def _is_user_turn(agent: Any) -> bool:
+    """False for a delegated child (its model is the delegation's choice) and for internal forks
+    (background review, ``/btw``, curator), which replay a cached prefix or run a configured model."""
+    return (int(getattr(agent, "_delegate_depth", 0) or 0) == 0
+            and getattr(agent, "_memory_write_origin", "assistant_tool") == "assistant_tool")
+
+
+def _plugin_route(agent: Any, messages: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """The route entry a ``select_turn_route`` plugin picked for this turn, or None (use the main model).
+
+    Same entry shape as an ``auxiliary.*`` slot (``provider``, ``model``, optional ``base_url``,
+    ``api_key``, ``reasoning_effort``). Hook failures and malformed answers mean "no route".
+    """
+    if not _is_user_turn(agent):
+        return None
+    from hermes_cli.plugins import has_hook, invoke_hook
+    if not has_hook("select_turn_route"):
+        return None
+    last = next((m for m in reversed(messages) if m.get("role") == "user"), None) or {}
+    text, has_attachments = _message_text(last.get("content"))
+    try:
+        answers = invoke_hook(
+            "select_turn_route",
+            session_id=str(getattr(agent, "session_id", "") or ""),
+            platform=str(getattr(agent, "platform", "") or ""),
+            user_message=text,
+            has_attachments=has_attachments,
+            message_count=len(messages),
+            session_provider=str(agent.provider or ""),
+            session_model=str(agent.model or ""),
+        )
+    except Exception:  # health: allow BLE001 -- a broken plugin must not fail the turn
+        logger.warning("select_turn_route hook failed; the turn runs on the main model", exc_info=True)
+        return None
+    route = next((a for a in answers if isinstance(a, dict) and a.get("model")), None)
+    return dict(route) if route else None
+
+
 def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_prompt: Any) -> Any:
-    """Bind the voice route for a marked turn; returns the system prompt the turn should send. A
-    reasoning-only turn (live-voice delegation) applies the voice effort on the session's own route."""
+    """Bind this turn's route (a marked voice turn, else a ``select_turn_route`` plugin's pick);
+    returns the system prompt the turn should send. A reasoning-only turn (live-voice delegation)
+    applies the voice effort on the session's own route, so no plugin is asked."""
     voice_turn = getattr(agent, "_voice_turn_pending", False)
     reasoning_only = not voice_turn and getattr(agent, "_voice_reasoning_only_pending", False)
     agent._voice_turn_pending = agent._voice_reasoning_only_pending = False
-    if not (voice_turn or reasoning_only):
-        return system_prompt
     from agent.auxiliary_task_config import _get_auxiliary_task_config
     from hermes_constants import parse_reasoning_effort
-    cfg = _get_auxiliary_task_config(TASK)
+    if voice_turn or reasoning_only:
+        task, cfg = TASK, _get_auxiliary_task_config(TASK)
+    else:
+        task, cfg = PLUGIN_TASK, _plugin_route(agent, messages)
+        if cfg is None:
+            return system_prompt
     effort = parse_reasoning_effort(cfg.get("reasoning_effort"))
     target = None if reasoning_only else _route_target(agent, cfg)
     if target is None and effort is None:
-        # Nothing to bind or undo; the finalizer still records what this route accepted.
-        agent._voice_turn_unrouted = True
+        # Nothing to bind or undo; the finalizer still records what a voice turn's route accepted.
+        agent._voice_turn_unrouted = task == TASK
         return system_prompt
     state: dict[str, Any] = {"reasoning_config": getattr(agent, "reasoning_config", None)}  # same object back
     agent._voice_route_state = state
@@ -367,16 +426,16 @@ def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_pr
             reason = "the conversation is larger than its context window"
         if reason:
             _reinstall(agent, state)
-            _warn_once(agent, target, reason)
+            _warn_once(agent, target, reason, task)
             agent._voice_route_state = {"reasoning_config": state["reasoning_config"]}
             return agent._cached_system_prompt or system_prompt
         if (choice := getattr(agent, "_route_pool_choice", None)) is not None:
             choice.commit()  # the voice model takes the turn: its pool key is now in use
         from agent.chat_completion_helpers import rewrite_prompt_model_identity
         rewrite_prompt_model_identity(agent, agent.model, agent.provider)
-        agent._turn_route_task = TASK
-        logger.info("Voice turn routed to %s (%s)", agent.model, agent.provider)
-    # Binding another model resolves its profile effort; an unset voice effort must
+        agent._turn_route_task = task
+        logger.info("Turn routed to %s (%s)", agent.model, agent.provider)
+    # Binding another model resolves its profile effort; an unset route effort must
     # still follow the session's live choice, not a newly resolved config default.
     agent.reasoning_config = _voice_reasoning(agent, effort) if effort is not None else state["reasoning_config"]
     return agent._cached_system_prompt or system_prompt

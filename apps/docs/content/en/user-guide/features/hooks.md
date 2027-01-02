@@ -472,6 +472,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `transform_terminal_output` | Transform | After bounded foreground process capture, before final output limiting; first string replaces output. | `command`, `output`, `returncode`, `task_id`, `env_type` | Command/output may contain credentials. |
 | `pre_transcription` | Transform | Fired by the STT dispatcher after provider resolution and before any backend (built-in, command-type, or plugin-registered) is invoked; dict results are applied in registration order, last-writer-wins per field (`prompt`, `language`, `model`; `file_path` is read-only). | `file_path`, `provider`, `model`, `language`, `prompt`, `source` | The final prompt is uploaded to the configured STT provider with the audio — keep secrets out of hook returns. |
 | `pre_llm_call` | Directive/control | Once per turn before the loop; all valid string/`{"context": ...}` returns are joined and injected into the user message; the first valid `{"action": "block", "message": ...}` ends the turn before any inference request. | `session_id`, `task_id`, `turn_id`, `user_message`, `conversation_history`, `is_first_turn`, `model`, `platform`, `parent_session_id`, `sender_id` | Full user message and conversation history. |
+| [`select_turn_route`](#select_turn_route) | Directive/control | Once per typed user turn, before the first request; the first dict with a `model` picks the model for that turn only. Not called for subagents, background review, `/btw` or the curator. | `session_id`, `platform`, `user_message`, `has_attachments`, `message_count`, `session_provider`, `session_model` | Full text of the user message. |
 | `post_llm_call` | Observer | Successful, non-interrupted turn finalization; return ignored. | `session_id`, `task_id`, `turn_id`, `user_message`, `assistant_response`, `conversation_history`, `model`, `platform`, `side_question_token`, `review_signals` | Full prompt, response, and history. |
 | `transform_llm_output` | Transform | Before `post_llm_call` and final delivery; first non-empty string replaces the response. | `response_text`, `session_id`, `model`, `platform` | Full final assistant text. |
 | `pre_verify` | Directive/control | At the bounded edited-code verify gate; first valid continue/block-stop directive keeps the turn going. | `session_id`, `platform`, `model`, `coding`, `attempt`, `final_response`, `changed_paths` | Draft response and changed paths. |
@@ -805,6 +806,41 @@ def guardrails(**kwargs):
 def register(ctx):
     ctx.register_hook("pre_llm_call", guardrails)
 ```
+
+---
+
+### `select_turn_route`
+
+Lets a plugin pick the model for **one user turn**. The next turn starts on the session's model again.
+
+```python
+def route(user_message, session_model, **kwargs):
+    if "@fast" in user_message:
+        return {"provider": "openrouter", "model": "vendor/fast-model"}
+    return None  # keep the session's model
+
+def register(ctx):
+    ctx.register_hook("select_turn_route", route)
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `session_id` | `str` | Current session |
+| `platform` | `str` | Where the session is running (`"cli"`, `"telegram"`, ...) |
+| `user_message` | `str` | Text of the user's message; on a multimodal turn, its text parts joined by newlines |
+| `has_attachments` | `bool` | The message carries something other than text |
+| `message_count` | `int` | Messages in the conversation, this one included |
+| `session_provider`, `session_model` | `str` | What the turn runs on when no plugin picks a route |
+
+**Return value:** `None`, or a dict with `model` and optionally `provider`, `base_url`, `api_key` and `reasoning_effort`. The first dict with a `model` wins. An exception or a malformed return means no route.
+
+**Not called for** voice turns (`auxiliary.voice_chat` decides those), delegated subagents, or internal forks (background review, `/btw`, the curator).
+
+**When the session's model is used instead:** if the route can't be *set up* (the provider has no credentials, or the conversation doesn't fit the model's context window), the turn runs on the session's model, with a warning the first time.
+
+:::warning
+This fallback does not cover requests that fail after the route is set up. If the endpoint is down or returns errors, the turn follows the normal retry and `fallback_providers` behavior: it does not return to the session's model, and it may wait a long time on the routed one. A plugin that routes to a local or self-hosted model should check that the endpoint is reachable before returning it. A plugin that routes for privacy should also know that a configured fallback can send the turn to another provider.
+:::
 
 ---
 

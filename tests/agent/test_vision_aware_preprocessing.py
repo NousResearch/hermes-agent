@@ -91,7 +91,10 @@ class TestPrepareMessagesForNonVision:
         agent.model = "qwen/qwen3-235b"
         msgs = [
             {"role": "user", "content": "first turn"},
-            {"role": "assistant", "content": "ack"},
+            {"role": "assistant", "content": "ack", "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "done"},
             IMG_PARTS_USER_MSG,
         ]
         with patch.object(agent, "_model_supports_vision", return_value=False), \
@@ -101,11 +104,14 @@ class TestPrepareMessagesForNonVision:
                  return_value="[Image: thing]",
              ):
             out = agent._prepare_messages_for_non_vision_model(msgs)
-        # First two messages unchanged (no images), third stripped.
+        # The wire copy already owns the tool calls. Only the image content needs replacing.
         assert out[0]["content"] == "first turn"
         assert out[1]["content"] == "ack"
-        assert isinstance(out[2]["content"], str)
-        assert "[Image: thing]" in out[2]["content"]
+        assert out[1]["tool_calls"] is msgs[1]["tool_calls"]
+        assert out[2]["content"] == "done"
+        assert isinstance(out[3]["content"], str)
+        assert "[Image: thing]" in out[3]["content"]
+        assert msgs[3]["content"][1]["type"] == "image_url"
 
 
 # ─── _model_supports_vision ──────────────────────────────────────────────────

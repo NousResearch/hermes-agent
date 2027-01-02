@@ -8,8 +8,28 @@ from collections.abc import Mapping
 
 def is_termux() -> bool:
     """Return whether this process runs inside Termux."""
-    prefix = os.getenv("PREFIX", "")
-    return bool(os.getenv("TERMUX_VERSION") or "com.termux/files/usr" in prefix)
+    return _has_termux_markers(os.environ)
+
+
+def _has_termux_markers(env: Mapping[str, str]) -> bool:
+    return bool(env.get("TERMUX_VERSION") or "com.termux/files/usr" in str(env.get("PREFIX", "")))
+
+
+def has_termux_environment(env: Mapping[str, str] | None = None) -> bool:
+    """CLI and legacy repair also accept prefixes elsewhere in the Termux app directory."""
+    check = env or os.environ
+    return _has_termux_markers(check) or str(check.get("PREFIX", "")).startswith("/data/data/com.termux/")
+
+
+def is_termux_hosted_proot() -> bool:
+    """A PRoot guest can see its Termux host without inheriting its environment."""
+    if not hasattr(os, "uname"):
+        return False
+    try:
+        uts = os.uname()
+    except OSError:
+        return False
+    return ("PRoot" in uts.release or "PRoot" in uts.version) and os.path.isdir("/data/data/com.termux")
 
 
 _wsl_detected: bool | None = None

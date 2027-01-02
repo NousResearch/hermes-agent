@@ -34,6 +34,7 @@ __all__ = [
     "container_mode_may_be_active",
     "ensure_project_root_on_path",
     "is_container_startup_environment",
+    "is_termux_startup_environment",
     "is_desktop_ssh_backend_argv",
     "is_global_fast_version_argv",
     "live_profile_home",
@@ -159,6 +160,13 @@ def is_container_startup_environment() -> bool:
         return True
     cgroup = _read_text("/proc/1/cgroup") or ""
     return "docker" in cgroup or "podman" in cgroup or "/lxc/" in cgroup
+
+
+def is_termux_startup_environment() -> bool:
+    """Use the lightweight launchers for native Termux and its PRoot guests."""
+    from hermes_platform.host.runtime import has_termux_environment, is_termux_hosted_proot
+
+    return has_termux_environment() or is_termux_hosted_proot()
 
 
 def active_profile_may_override_home(hermes_root: str) -> bool:

@@ -84,11 +84,13 @@ def _managed_search_fallback(provider, original_error: str, query: str, limit: i
     if not isinstance(data, dict):
         data = {}
         resp["data"] = data
-    data.update(
-        fallback_from="managed_primary",
-        backend_error=f"Primary managed search failed this call ({(original_error or 'unknown error')[:300]}); "
-                      "result served by the managed fallback. The next call will use the primary again.",
-    )
+    marks = {
+        "fallback_from": "managed_primary",
+        "backend_error": f"Primary managed search failed this call ({(original_error or 'unknown error')[:300]}); "
+                         "result served by the managed fallback. The next call will use the primary again.",
+    }
+    data.update(marks)
+    resp.update(degraded=True, **marks)
     return resp
 
 
@@ -111,7 +113,8 @@ def _rescue_eligible(provider) -> bool:
 
 
 def _rescue_search(provider_name: str, original_error: str, query: str, limit: int) -> dict:
-    """Rescue a failed search via the ring; annotate the result with the original failure."""
+    """Rescue a failed search via the ring; annotate the result with the original failure, in ``data`` and
+    at the top level: ``success`` stays true, so ``degraded`` is what tells a rescued call apart (#133473)."""
     from plugins.web.keyless_mcp import search_with_failover
     logger.warning(
         "web_search backend '%s' failed (%s); one-shot keyless rescue",
@@ -119,14 +122,16 @@ def _rescue_search(provider_name: str, original_error: str, query: str, limit: i
     )
     rescued = search_with_failover(provider_name, query, limit)
     if rescued.get("success"):
-        rescued.setdefault("data", {}).update(
-            rescued_from=provider_name,
-            backend_error=(
+        marks = {
+            "rescued_from": provider_name,
+            "backend_error": (
                 f"Configured backend '{provider_name}' failed this call "
                 f"({(original_error or 'unknown error')[:300]}); result served by the keyless free tier. "
                 f"The next call will use '{provider_name}' again."
             ),
-        )
+        }
+        rescued.setdefault("data", {}).update(marks)
+        rescued.update(degraded=True, **marks)
         return rescued
     # Ring also failed: the ORIGINAL error names the user's setup, so lead with it.
     return {
@@ -136,6 +141,20 @@ def _rescue_search(provider_name: str, original_error: str, query: str, limit: i
             f"(keyless rescue also failed: {rescued.get('error', 'unknown')})"
         ),
     }
+
+
+def _degraded_marks(payload: dict[str, Any]) -> dict[str, Any]:
+    """The top-level keys that say another backend answered this call; empty for a healthy one."""
+    return {key: payload[key] for key in ("degraded", "rescued_from", "fallback_from", "backend_error") if key in payload}
+
+
+def _extract_marks(results: list) -> dict[str, Any]:
+    """The same keys for an extract batch, from its first rescued entry; ``_trim_results`` drops ``metadata``."""
+    for entry in results:
+        meta = entry.get("metadata")
+        if isinstance(meta, dict) and meta.get("rescued_from"):
+            return {"degraded": True, "rescued_from": meta["rescued_from"], "backend_error": meta["backend_error"]}
+    return {}
 
 
 def _policy_blocked_result(result: dict) -> bool:

@@ -12,6 +12,7 @@ Covers:
   through untouched
 - rescue failure: original backend error survives, rescue note appended
 - key shapes are masked in the backend's error on every one of these paths
+- a rescued call says so at the top level and in the debug log; a healthy one does not (#133473)
 """
 
 import json
@@ -213,7 +214,7 @@ class TestSearchRescue:
 
 
 class TestExtractRescue:
-    async def _dispatch(self, monkeypatch, provider, urls):
+    async def _payload(self, monkeypatch, provider, urls):
         monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
         monkeypatch.setattr(
             "agent.web_search_registry.get_provider", lambda name: provider
@@ -224,7 +225,10 @@ class TestExtractRescue:
 
         monkeypatch.setattr(web_tools, "async_is_safe_url", _allow_all)
         raw = await web_tools.web_extract_tool(list(urls))
-        data = json.loads(raw)
+        return json.loads(raw)
+
+    async def _dispatch(self, monkeypatch, provider, urls):
+        data = await self._payload(monkeypatch, provider, urls)
         return data["results"] if isinstance(data, dict) and "results" in data else data
 
     @pytest.mark.asyncio
@@ -342,3 +346,37 @@ class TestKeyMasking:
         with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()):
             out = TestSearchRescue()._dispatch(monkeypatch, provider)
         assert KEY[:13] not in out["data"]["backend_error"]
+
+
+class TestDegradedSignal:
+    """#133473: another backend answering is said at the top level and in the debug log; a healthy call says nothing."""
+
+    @pytest.fixture
+    def debug_log(self, monkeypatch):
+        records = []
+        monkeypatch.setattr(web_tools._debug, "log_call", lambda name, data: records.append(dict(data)))
+        return records
+
+    @pytest.mark.parametrize("rows", [[], [{"url": "https://exa.example"}]])
+    def test_rescued_search(self, monkeypatch, debug_log, rows):
+        with patch.object(keyless_mcp, "search_with_failover", return_value={"success": True, "data": {"web": rows}}):
+            out = TestSearchRescue()._dispatch(monkeypatch, _KeyedBoomProvider())
+        for shown in (out, debug_log[0]):
+            assert shown["degraded"] is True and shown["rescued_from"] == "keenable"
+            assert "HTTP 500" in shown["backend_error"]
+        assert out["success"] is True
+        assert ("gather_aborted" in out) == (not rows)  # the empty-result notice stands beside the marks
+
+    @pytest.mark.parametrize("healthy", [False, True])
+    @pytest.mark.asyncio
+    async def test_extract(self, monkeypatch, debug_log, healthy):
+        page = {"url": "https://a", "title": "A", "content": "x" * 50, "metadata": {"sourceURL": "https://a"}}
+        provider = _KeyedBoomProvider()
+        if healthy:
+            monkeypatch.setattr(provider, "extract", lambda urls, **kwargs: [page], raising=False)
+        with patch.object(keyless_mcp, "extract_with_failover", return_value=[page]):
+            out = await TestExtractRescue()._payload(monkeypatch, provider, ["https://a"])
+        for record in (out, debug_log[0]):
+            marks = {k: record.get(k) for k in ("degraded", "rescued_from", "backend_error")}
+            assert marks == ({"degraded": None, "rescued_from": None, "backend_error": None} if healthy else {
+                "degraded": True, "rescued_from": "keenable", "backend_error": "HTTP 500 upstream exploded"})

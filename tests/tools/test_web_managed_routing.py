@@ -108,7 +108,8 @@ def test_only_managed_search_may_use_billed_fallback(
         assert [(path, headers["Authorization"]) for path, headers, _ in local_gateway] == expected * attempt
         assert result["success"] == bool(expected_paths and expected_paths[-1] == "/v2/search")
         if result["success"]:
-            assert result["data"]["fallback_from"] == "managed_primary"
+            assert result["data"]["fallback_from"] == result["fallback_from"] == "managed_primary"
+            assert result["degraded"] is True
             assert "local test outage" in result["data"]["backend_error"]
             assert web_tools._get_extract_backend() == selection.get("extract_backend", "firecrawl")
     for path, headers, body in local_gateway:

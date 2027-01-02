@@ -21,7 +21,7 @@ from tools.debug_helpers import DebugSession
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
 from utils.url_safety import async_is_safe_url
 from tools.web_tools_rescue import (
-    _managed_search_fallback, _mask_keys, _mask_result_error, _rescue_eligible, _rescue_search,
+    _degraded_marks, _extract_marks, _managed_search_fallback, _mask_keys, _mask_result_error, _rescue_eligible, _rescue_search,
 )
 from tools.web_tools_truncate import _effective_char_limit, _trim_results, _truncate_results, convert_base64_images_to_links
 from tools.web_tools_extract import (
@@ -377,6 +377,7 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         response_data = _signal_empty_search(response_data)
         data_block = response_data.get("data")
         debug_call_data["results_count"] = len(data_block.get("web", [])) if isinstance(data_block, dict) else 0
+        debug_call_data.update(_degraded_marks(response_data))
         result_json = json.dumps(response_data, indent=2, ensure_ascii=False)
         debug_call_data["final_response_size"] = len(result_json)
         _finish_debug("web_search_tool", debug_call_data)
@@ -478,8 +479,10 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
         debug_call_data["processing_applied"].append("truncate_and_store")
         _truncate_results(results, _effective_char_limit(char_limit), debug_call_data)
         trimmed = _trim_results(_signal_empty_content(results))
+        marks = _extract_marks(results)
+        debug_call_data.update(marks)
         result_json = (
-            json.dumps({"results": trimmed}, indent=2, ensure_ascii=False) if trimmed
+            json.dumps({"results": trimmed, **marks}, indent=2, ensure_ascii=False) if trimmed
             else tool_error("Content was inaccessible or not found")
         )
         # Belt-and-suspenders sweep of the serialized JSON: a provider may tuck a base64 blob in metadata.

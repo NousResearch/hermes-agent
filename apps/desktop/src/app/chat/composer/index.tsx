@@ -42,6 +42,7 @@ import {
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
 import { parkQueuedPrompts } from '@/store/composer-queue'
 import { $hudMode } from '@/store/hud'
+import { $largePasteAttachmentThreshold } from '@/store/large-paste-threshold'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { useReplyPaused } from '@/store/paused-replies'
 import { sessionBlockingPrompt } from '@/store/prompts'
@@ -1033,7 +1034,7 @@ export const ChatBar = memo(function ChatBar({
     // attachment can't be created (missing bridge, write failure) so the
     // paste is never lost; a paste rejected as too large is dropped after the
     // error toast rather than flooding the editor.
-    if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
+    if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText, $largePasteAttachmentThreshold.get())) {
       const editor = event.currentTarget
       const pastedSessionKey = activeQueueSessionKeyRef.current
 

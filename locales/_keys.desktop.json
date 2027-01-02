@@ -5802,6 +5802,8 @@
     "settings.config.keepAwakeOff",
     "settings.config.keepAwakeTitle",
     "settings.config.keepAwakeWhileWorking",
+    "settings.config.largePasteThresholdDesc",
+    "settings.config.largePasteThresholdTitle",
     "settings.config.loading",
     "settings.config.minimizeToTrayDesc",
     "settings.config.minimizeToTrayTitle",

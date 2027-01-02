@@ -71,6 +71,7 @@ import {
 } from './helpers'
 import { GPT_LIVE_VOICE_KEY, gptLiveVoiceIgnoredOn, gptLiveVoices } from './helpers/gpt-live-voices'
 import { HostGatedConfigField } from './host-gated-config-field'
+import { LargePasteThresholdSetting } from './large-paste-threshold-setting'
 import { LiveVoiceAccess } from './live-voice-access'
 import { MemoryConnect } from './memory/connect'
 import { MemoryLayersSlot } from './memory/memory-layers'
@@ -1209,6 +1210,7 @@ function ConfigSettingsInner({
       {showAttachments ? (
         <SettingsCard>
           <AttachmentSizeSetting />
+          <LargePasteThresholdSetting />
         </SettingsCard>
       ) : null}
       {/* Shared metrics are two coupled opt-ins with a consent side effect, so they

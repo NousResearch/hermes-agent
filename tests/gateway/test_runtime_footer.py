@@ -6,11 +6,14 @@ from __future__ import annotations
 
 import pytest
 
+from gateway.run_turn import GatewayTurnMixin
+
 from gateway.runtime_footer import (
     _model_short,
     build_footer_line,
     footer_turn_usage_delta,
     format_runtime_footer,
+    record_turn_usage_delta,
     resolve_footer_config,
     snapshot_footer_turn_usage,
 )
@@ -449,3 +452,60 @@ def test_delta_of_zero_turn_shows_no_usage_fields():
     out = format_runtime_footer(model="zai/glm-5.4", context_tokens=0, context_length=None,
                                 fields=("tokens", "cost", "api_calls"), **delta)
     assert out == ""
+
+
+# ---------------------------------------------------------------------------
+# call points: the turn's captured execution result carries the deltas to the builder
+# ---------------------------------------------------------------------------
+
+
+class _FooterHarness(GatewayTurnMixin):
+    """Only the footer-line decision under test; the real persistence mixin method runs."""
+
+
+def test_turn_usage_reaches_the_footer_builder_from_the_captured_execution_result(monkeypatch):
+    """The helper tests above stay green if production stopped using the helpers, so this pins the
+    handoff between the two production call points: ``record_turn_usage_delta`` (turn end, in
+    ``run_turn_runner``) folds the per-turn deltas onto the turn's captured execution result, and
+    ``_hmwa_runtime_footer_line`` (``run_turn_persistence``) pops them and hands the six usage kwargs
+    to ``build_footer_line`` next to the routing kwargs — and pops, so a re-build never reuses them."""
+    from types import SimpleNamespace
+
+    from gateway.config import Platform
+    from gateway.session_results import execution_result
+
+    received = []
+    monkeypatch.setattr("gateway.runtime_footer.build_footer_line",
+                        lambda **kwargs: received.append(kwargs) or "FOOTER-USAGE")
+    monkeypatch.setattr("gateway.run._load_gateway_config", dict, raising=False)
+
+    base = snapshot_footer_turn_usage(_FakeAgent())
+    agent = _FakeAgent()
+    agent.session_input_tokens = 2500
+    agent.session_output_tokens = 1700
+    agent.session_reasoning_tokens = 250
+    agent.session_api_calls = 6
+    agent.session_estimated_cost_usd = 0.14
+    captured = {"local_viewer": False}
+    record_turn_usage_delta(agent, captured, base)
+    assert captured["_footer_turn_usage"]["input_tokens"] == 1000  # the turn runner's write
+
+    token = execution_result.set(captured)
+    try:
+        line = _FooterHarness()._hmwa_runtime_footer_line(
+            {"model": "zai/glm-5.4"}, SimpleNamespace(platform=Platform.LOCAL), 3.0)
+    finally:
+        execution_result.reset(token)
+
+    assert line == "FOOTER-USAGE"
+    kwargs = received[-1]
+    # The usage fields travel with the routing fields the builder already took.
+    assert kwargs["model"] == "zai/glm-5.4" and kwargs["platform_key"] and kwargs["turn_seconds"] == 3.0
+    assert (kwargs["input_tokens"], kwargs["output_tokens"], kwargs["reasoning_tokens"]) == (1000, 1000, 160)
+    assert kwargs["api_calls"] == 2
+    assert kwargs["cost_usd"] == pytest.approx(0.09) and kwargs["cost_status"] == "estimated"
+    # Popped on read: a second build of the same turn (or a stale captured dict) gets no usage.
+    assert "_footer_turn_usage" not in captured
+    _FooterHarness()._hmwa_runtime_footer_line({"model": "zai/glm-5.4"},
+                                               SimpleNamespace(platform=Platform.LOCAL), 3.0)
+    assert received[-1]["input_tokens"] is None and received[-1]["api_calls"] is None

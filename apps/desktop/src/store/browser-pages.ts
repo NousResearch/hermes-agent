@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import { forgetPreviewConsole } from '@/app/chat/right-rail/preview-console-store'
 import { originalPageUrl } from '@/lib/preview-origin'
 
 export interface BrowserPage {
@@ -41,6 +42,7 @@ export function noteBrowserPageIcon(tabId: string, icon: null | string) {
 export function forgetBrowserPage(tabId: string) {
   forgetShownPage(tabId)
   noteBrowserPageIcon(tabId, null)
+  forgetPreviewConsole(tabId)
 }
 
 function forgetShownPage(tabId: string) {

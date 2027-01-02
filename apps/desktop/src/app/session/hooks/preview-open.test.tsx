@@ -3,6 +3,7 @@ import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { previewConsoleState } from '@/app/chat/right-rail/preview-console-store'
 import { assistantTextPart, type ChatMessage } from '@/lib/chat-messages'
 import { $browserPages, noteBrowserPage } from '@/store/browser-pages'
 import {
@@ -300,6 +301,7 @@ describe('preview routing', () => {
       openPreview(urlTarget('https://example.com/start'))
       const tabId = $previewTabs.get()[0].id
 
+      previewConsoleState(tabId).append({ level: 0, message: 'Page loaded' })
       noteBrowserPage(tabId, {
         title: 'Dashboard',
         url: 'https://example.com/dashboard'
@@ -309,6 +311,7 @@ describe('preview routing', () => {
 
       expect($previewTabs.get()).toHaveLength(0)
       expect(window.localStorage.getItem('hermes.desktop.previewTabs.v2')).toBeNull()
+      expect(previewConsoleState(tabId).$logs.get()).toEqual([])
     })
 
     it('does not remove a popped Browser tab through the persisted-url fallback', async () => {
@@ -321,11 +324,13 @@ describe('preview routing', () => {
         url: 'https://example.com/dashboard'
       })
       markBrowserTabPopped(tabId, true)
+      previewConsoleState(tabId).append({ level: 0, message: 'Page loaded' })
 
       try {
         await emitPreviewClose('https://example.com/start')
 
         expect($previewTabs.get().map(tab => tab.id)).toEqual([tabId])
+        expect(previewConsoleState(tabId).$logs.get()).toHaveLength(1)
       } finally {
         markBrowserTabPopped(tabId, false)
       }

@@ -201,8 +201,9 @@ class TestWorktreeIgnoreRule:
         """Git before 2.31 prints an option it does not know back as a line of the answer."""
         real, shim = shutil.which("git"), tmp_path / "oldgit" / "git"
         shim.parent.mkdir()
-        shim.write_text("#!/bin/sh\nfor a; do case $a in --path-format=*) echo \"$a\"; shift; exec "
-                        f"'{real}' rev-parse --git-common-dir;; esac; done\nexec '{real}' \"$@\"\n", encoding="utf-8")
+        script = ("#!/bin/sh\nfor a; do case $a in --path-format=*) echo \"$a\"; shift; exec "
+                  f"'{real}' rev-parse --git-common-dir;; esac; done\nexec '{real}' \"$@\"\n")
+        shim.write_text(script, encoding="utf-8")
         shim.chmod(0o755)
         monkeypatch.setenv("PATH", str(shim.parent), prepend=os.pathsep)
         monkeypatch.chdir(tmp_path)

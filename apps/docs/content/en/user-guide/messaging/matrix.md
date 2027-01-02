@@ -125,6 +125,32 @@ MATRIX_ALLOW_ROOM_MENTIONS=false
 `MATRIX_REACTIONS=false` turns off the processing-lifecycle emoji reactions (👀/✅/❌) the bot posts on inbound messages. Useful for rooms where reaction events are noisy or aren't supported by all participating clients.
 :::
 
+### Reaction Triggers (`reaction_triggers`)
+
+By default, an emoji reaction on a bot message does nothing unless it answers an approval, model-picker or choice-picker prompt. Set `matrix.reaction_triggers` to route other reactions into the agent loop, for example to approve or reject a proposal by reacting 👍/👎 to it:
+
+```yaml
+matrix:
+  # Opt-in. false/absent (default) = unclaimed reactions are dropped.
+  # true = any reaction ON THE BOT'S OWN MESSAGES routes to the agent.
+  reaction_triggers: true
+  # Or an explicit emoji allowlist: only these emoji route, and they may
+  # target ANY message in the room.
+  # reaction_triggers: ["👍", "👎", "✅", "❌"]
+```
+
+An empty list, or one with only blank entries, turns routing off. This setting is `config.yaml` only; there is no environment variable.
+
+Behavior:
+
+- The reaction arrives as a normal agent turn with the text `reaction:added:👍` (the same convention Slack uses), in the session of the reacted-to message: a reaction inside a thread lands in that thread's session.
+- The reacted-to message is passed as reply context, so the agent sees `[Replying to your previous message: "..."]` with a text excerpt, or `[image: name.png]` / `[file: report.pdf]` for media the bot sent. If the bot has edited the message, the excerpt is the edited text. Messages sent before the last gateway restart are fetched from the homeserver (and decrypted in E2EE rooms) and quoted as originally sent.
+- If the reacted-to message can't be loaded (redacted, missing keys, homeserver error), the outcome depends on the mode. With `true`/`all` the reaction is dropped, because the bot can't confirm the message is its own. With an explicit emoji list it still routes, without reply context.
+- Reactions claimed by an approval, model-picker or choice-picker prompt keep their existing meaning and never also become a turn.
+- The reactor must pass the same checks as a typed message (`allowed_users`, `allowed_rooms`, `ignore_user_patterns`, bridge senders). Unauthorized reactions are dropped silently and never start pairing. `@mention` requirements don't apply, since a reaction can't mention the bot.
+- The bot's own reactions (including the 👀/✅/❌ lifecycle markers), duplicate deliveries, and reactions replayed by the startup sync are ignored.
+- Removing a reaction (a redaction) is not routed: Matrix redactions carry no emoji, and an undo is rarely meant as an instruction.
+
 :::tip[Room-wide mentions]
 Hermes sends structured Matrix user mentions for explicit Matrix IDs such as `@alice:example.org`. Room-wide `@room` notifications are disabled by default; set `MATRIX_ALLOW_ROOM_MENTIONS=true` only in rooms where the bot is allowed to notify everyone.
 :::

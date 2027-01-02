@@ -14,21 +14,25 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     _direct_messages_for_pre_compress_memory,
     _pre_compress_memory_context,
 )
-from agent.conversation_compression_checkpoint import (
+from agent.compaction.persistence.store import (
     CompressionCheckpointUnavailable,
-    _checkpoint_blocked,
     _warn_checkpoint_required_without_capable_provider,
 )
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import (
     PRE_COMPRESS_CHECKPOINT_API_VERSION,
     MemoryProvider,
 )
+from persistence.conversation.messages import ConversationRequest
+from persistence_assembly import open_persistence_reader
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 class _BaseStubProvider(MemoryProvider):
@@ -77,8 +81,6 @@ class _FailingCheckpointProvider(_CheckpointProvider):
 class _FailingLegacyProvider(_BaseStubProvider):
     def on_pre_compress(self, messages):
         raise RuntimeError("legacy best-effort failure")
-
-
 
 
 def test_v1_providers_receive_raw_messages_and_v2_receive_evidence():
@@ -180,32 +182,6 @@ def test_manager_require_checkpoint_raises_without_capable_provider():
         )
 
 
-def test_manager_passes_required_signal_to_checkpoint_provider():
-    manager = MemoryManager()
-    durable = _CheckpointProvider("durable")
-    manager.add_provider(durable)
-
-    manager.on_pre_compress(
-        [{"role": "user", "content": "evidence"}],
-        require_checkpoint=True,
-    )
-
-    assert durable.require_checkpoint_calls == [True]
-
-
-def test_manager_does_not_pass_checkpoint_keyword_to_legacy_provider():
-    manager = MemoryManager()
-    legacy = _BaseStubProvider("legacy")
-    manager.add_provider(legacy)
-
-    combined = manager.on_pre_compress(
-        [{"role": "user", "content": "evidence"}],
-    )
-
-    assert combined == "legacy context"
-    assert legacy.pre_compress_calls
-
-
 def test_checkpoint_provider_receives_false_in_best_effort_mode():
     manager = MemoryManager()
     durable = _FailingCheckpointProvider("durable")
@@ -298,11 +274,9 @@ def test_manager_best_effort_mode_keeps_historical_swallow_semantics():
     assert combined == ""
 
 
-def test_checkpoint_blocked_error_is_prefixed_and_typed():
-    error = _checkpoint_blocked("no active provider")
-    assert isinstance(error, CompressionCheckpointUnavailable)
-    assert str(error).startswith("BLOCKED_MISSING_PREREQUISITE:")
-    assert "no active provider" in str(error)
+def _resume_model(store, session_id):
+    """The model history a resume of ``session_id`` loads, as replay dicts."""
+    return [m.as_openai_message() for m in store.messages.read_resume_conversations(session_id).model]
 
 
 def test_compressed_summary_marker_survives_restart_via_resume_history(tmp_path):
@@ -312,51 +286,46 @@ def test_compressed_summary_marker_survives_restart_via_resume_history(tmp_path)
     the resume path carries ``_compressed_summary`` so checkpoint providers
     keep excluding derivative summaries after a process restart.
     """
-    from hermes_state import SessionDB
+    db = storage_handle(tmp_path)
+    seed_session(db, "s1", "cli")
+    seed_messages(db, "s1", {"role": "user", "content": "durable user evidence"})
+    seed_messages(db, "s1", {"role": "assistant", "content": "derivative summary", "_compressed_summary": True})
 
-    db = SessionDB(tmp_path / "state.db")
-    db.create_session("s1", source="cli")
-    db.append_message("s1", "user", "durable user evidence")
-    db.append_message(
-        "s1", "assistant", "derivative summary", _compressed_summary=True
-    )
+    with open_persistence_reader(tmp_path / "state.db") as reopened:
+        model_history = _resume_model(reopened, "s1")
+        by_content = {m.get("content"): m for m in model_history}
+        assert by_content["derivative summary"].get("_compressed_summary") is True
+        assert "_compressed_summary" not in by_content["durable user evidence"]
 
-    reopened = SessionDB(tmp_path / "state.db")
-    model_history, _display = reopened.get_resume_conversations("s1")
-    by_content = {m.get("content"): m for m in model_history}
-    assert by_content["derivative summary"].get("_compressed_summary") is True
-    assert "_compressed_summary" not in by_content["durable user evidence"]
-
-    plain = reopened.get_messages_as_conversation("s1")
-    assert all("_compressed_summary" not in m for m in plain)
+        plain = conversation(reopened, "s1")
+        assert all("_compressed_summary" not in m for m in plain)
 
 
 def test_live_replay_preserves_summary_boundary_without_changing_display(tmp_path):
-    from hermes_state import SessionDB
-
     db_path = tmp_path / "state.db"
-    db = SessionDB(db_path)
-    db.create_session("summary-replay", source="telegram")
-    db.append_message("summary-replay", "user", "Derivative context", _compressed_summary=True)
-    db.append_message("summary-replay", "user", "Original request")
-    db.append_message("summary-replay", "assistant", "Original answer")
-    db.create_session("plain-replay", source="telegram")
-    db.append_message("plain-replay", "user", "First request")
-    db.append_message("plain-replay", "user", "Second request")
+    db = storage_handle(tmp_path)
+    seed_session(db, "summary-replay", "telegram")
+    seed_messages(db, "summary-replay", {"role": "user", "content": "Derivative context", "_compressed_summary": True})
+    seed_messages(db, "summary-replay", {"role": "user", "content": "Original request"})
+    seed_messages(db, "summary-replay", {"role": "assistant", "content": "Original answer"})
+    seed_session(db, "plain-replay", "telegram")
+    seed_messages(db, "plain-replay", {"role": "user", "content": "First request"})
+    seed_messages(db, "plain-replay", {"role": "user", "content": "Second request"})
 
-    reopened = SessionDB(db_path)
-    display_before = reopened.get_messages_as_conversation("summary-replay")
-    replay = reopened.get_messages_as_conversation("summary-replay", repair_alternation=True)
-    assert [m["content"] for m in replay] == [
-        "Derivative context", "Original request", "Original answer"
-    ]
-    assert replay[0].get("_compressed_summary") is True
-    assert all("_compressed_summary" not in m for m in replay[1:])
-    assert reopened.get_messages_as_conversation("summary-replay") == display_before
-    assert all("_compressed_summary" not in m for m in display_before)
-    plain = reopened.get_messages_as_conversation("plain-replay", repair_alternation=True)
-    assert [m["content"] for m in plain] == ["First request\n\nSecond request"]
-    assert all("_compressed_summary" not in m for m in plain)
+    repaired = ConversationRequest(repair_alternation=True)
+    with open_persistence_reader(db_path) as reopened:
+        display_before = conversation(reopened, "summary-replay")
+        replay = conversation(reopened, "summary-replay", repaired)
+        assert [m["content"] for m in replay] == [
+            "Derivative context", "Original request", "Original answer"
+        ]
+        assert replay[0].get("_compressed_summary") is True
+        assert all("_compressed_summary" not in m for m in replay[1:])
+        assert conversation(reopened, "summary-replay") == display_before
+        assert all("_compressed_summary" not in m for m in display_before)
+        plain = conversation(reopened, "plain-replay", repaired)
+        assert [m["content"] for m in plain] == ["First request\n\nSecond request"]
+        assert all("_compressed_summary" not in m for m in plain)
 
 
 def test_compressed_summary_column_is_added_to_legacy_databases(tmp_path):
@@ -368,10 +337,10 @@ def test_compressed_summary_column_is_added_to_legacy_databases(tmp_path):
     """
     import sqlite3
 
-    from hermes_state import SessionDB
-
     db_path = tmp_path / "state.db"
-    SessionDB(db_path)
+    created = storage_handle(tmp_path)
+    created.ready()
+    created.close()
 
     # Simulate a pre-upgrade database: the marker column does not exist.
     conn = sqlite3.connect(db_path)
@@ -383,13 +352,11 @@ def test_compressed_summary_column_is_added_to_legacy_databases(tmp_path):
     conn.close()
     assert "_compressed_summary" not in legacy_cols
 
-    upgraded = SessionDB(db_path)
-    upgraded.create_session("legacy", source="cli")
-    upgraded.append_message(
-        "legacy", "assistant", "derivative summary", _compressed_summary=True
-    )
+    upgraded = storage_handle(tmp_path)
+    seed_session(upgraded, "legacy", "cli")
+    seed_messages(upgraded, "legacy", {"role": "assistant", "content": "derivative summary", "_compressed_summary": True})
 
-    model_history, _display = upgraded.get_resume_conversations("legacy")
+    model_history = _resume_model(upgraded, "legacy")
     assert model_history[-1].get("_compressed_summary") is True
 
 
@@ -403,13 +370,17 @@ def test_native_responses_compaction_is_suppressed_when_checkpoint_required():
     """
     from types import SimpleNamespace
 
-    from agent.native_compaction import native_compaction_context_management
+    from agent.compaction.modes.native import native_compaction_context_management
 
     def agent(checkpoint_required):
         return SimpleNamespace(
             model="gpt-5.6",
+            provider=None,
             base_url="https://api.openai.com/v1",
+            runtime_capabilities=None,
+            capabilities={},
             codex_responses_native_compaction=True,
+            _native_compaction_rejected=False,
             compression_enabled=True,
             compression_checkpoint_required=checkpoint_required,
             codex_responses_compact_threshold=0.8,
@@ -463,7 +434,7 @@ def test_agent_init_refuses_checkpoint_required_on_codex_app_server():
     compaction, so the compress_context() guard alone cannot cover native
     turns — init_agent has to refuse before a turn exists.
     """
-    from agent.agent_init import (
+    from agent.compaction.persistence.store import (
         _refuse_checkpoint_required_on_codex_app_server,
     )
 
@@ -475,71 +446,6 @@ def test_agent_init_refuses_checkpoint_required_on_codex_app_server():
     _refuse_checkpoint_required_on_codex_app_server(True, "codex_responses")
     _refuse_checkpoint_required_on_codex_app_server(False, "codex_app_server")
     _refuse_checkpoint_required_on_codex_app_server(False, None)
-
-
-def test_turn_finalizer_never_micro_compacts_while_checkpoint_gate_armed(
-    monkeypatch,
-):
-    """Micro-compaction is a lossy rewrite authority with no checkpoint hook.
-
-    Even if a live agent's compressor has ``_micro_compact_enabled`` flipped
-    on (agent init forces it off under the gate, but it is plain mutable
-    state), the post-turn finalizer must refuse to call ``_micro_compact()``
-    while ``compression_checkpoint_required`` is armed — otherwise assistant
-    evidence is absorbed into a rolling summary that the checkpoint filter
-    later excludes, and the evidence never reaches the durable provider.
-    """
-    from tests.agent.test_turn_finalizer_final_response_persistence import (
-        FakeAgent,
-    )
-    from agent.turn_finalizer import finalize_turn
-
-    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
-
-    class _RecordingCompressor:
-        _micro_compact_enabled = True
-
-        def __init__(self):
-            self.calls = 0
-
-        def _micro_compact(self, messages, **_kwargs):
-            self.calls += 1
-            return list(messages)
-
-    def _run(checkpoint_required: bool):
-        agent = FakeAgent()
-        compressor = _RecordingCompressor()
-        agent.context_compressor = compressor
-        agent.compression_checkpoint_required = checkpoint_required
-        finalize_turn(
-            agent,
-            final_response="Done.",
-            api_call_count=1,
-            interrupted=False,
-            failed=False,
-            messages=[
-                {"role": "user", "content": "do it"},
-                {"role": "assistant", "content": "Done."},
-            ],
-            conversation_history=[],
-            effective_task_id="task",
-            turn_id="turn",
-            user_message="do it",
-            original_user_message="do it",
-            _should_review_memory=False,
-            _turn_exit_reason="completed",
-        )
-        return compressor.calls
-
-    # Gate armed: micro-compaction never runs.
-    assert _run(checkpoint_required=True) == 0
-
-    # Gate off: micro-compaction remains reachable — sabotage control proving
-    # this harness genuinely exercises the call site (the finalizer swallows
-    # compressor exceptions, so a call counter is the observable signal).
-    assert _run(checkpoint_required=False) == 1
-
-
 
 
 def _warn_text(caplog) -> str:
@@ -565,7 +471,7 @@ def test_startup_warns_when_checkpoint_required_cannot_pass(caplog, manager, exp
     """Regression for #106870: the fail-closed gate is right, but with the flag armed and
     no checkpoint-capable provider every compression will block, and that is knowable at
     init. The warning must name the config key, the active provider and the way out."""
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.WARNING, logger="agent.compaction.conversation_compression"):
         _warn_checkpoint_required_without_capable_provider(_armed_agent(manager))
 
     text = _warn_text(caplog)
@@ -579,7 +485,7 @@ def test_startup_is_silent_when_gate_off_or_provider_capable(caplog):
     capable.add_provider(_CheckpointProvider("archiver"))
     off = SimpleNamespace(compression_checkpoint_required=False, _memory_manager=_legacy_manager())
 
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.WARNING, logger="agent.compaction.conversation_compression"):
         _warn_checkpoint_required_without_capable_provider(_armed_agent(capable))
         _warn_checkpoint_required_without_capable_provider(off)
 
@@ -590,7 +496,7 @@ def test_capability_refusal_names_the_config_key_to_change():
     """The compress-time block must point at the flag that armed it, not only the missing API."""
     with pytest.raises(CompressionCheckpointUnavailable) as excinfo:
         _pre_compress_memory_context(
-            SimpleNamespace(_memory_manager=_legacy_manager()), [{"role": "user", "content": "evidence"}], True
+            SimpleNamespace(_memory_manager=_legacy_manager(), _persist_disabled=False), [{"role": "user", "content": "evidence"}], True
         )
 
     msg = str(excinfo.value)

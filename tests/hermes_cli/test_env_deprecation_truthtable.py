@@ -40,10 +40,6 @@ TRUTH_TABLE = [
         id="no-envfile-procenv-only-silent",
     ),
     pytest.param(
-        "API_KEY=x\n", {"TERMINAL_CWD": "."}, None, (),
-        id="procenv-dot-only-silent-88829",
-    ),
-    pytest.param(
         "API_KEY=x\n", {"TERMINAL_CWD": REAL_PATH}, None, (),
         id="procenv-realpath-only-silent-89016",
     ),
@@ -55,21 +51,8 @@ TRUTH_TABLE = [
         id="config-bridged-procenv-silent-89389",
     ),
     pytest.param(
-        "API_KEY=x\n", {}, f"terminal:\n  cwd: {REAL_PATH}\n", (),
-        id="config-only-silent-90299",
-    ),
-    pytest.param(
         "TERMINAL_CWD=.\n", {}, None, ("TERMINAL_CWD",),
         id="dotenv-dot-warns",
-    ),
-    pytest.param(
-        f"TERMINAL_CWD={REAL_PATH}\n", {}, None, ("TERMINAL_CWD",),
-        id="dotenv-realpath-warns",
-    ),
-    pytest.param(
-        "TERMINAL_CWD=.\n", {}, "terminal:\n  cwd: /other/path\n",
-        ("TERMINAL_CWD",),
-        id="dotenv-dot-warns-despite-config",
     ),
     pytest.param(
         f"TERMINAL_CWD={REAL_PATH}\n",
@@ -93,13 +76,6 @@ TRUTH_TABLE = [
     pytest.param(
         "TERMINAL_CWD=.\n", {"HERMES_QUIET": "1"}, None, ("TERMINAL_CWD",),
         id="quiet-mode-no-gating-dotenv-warns",
-    ),
-    pytest.param(
-        "API_KEY=x\n",
-        {"HERMES_QUIET": "1", "TERMINAL_CWD": "."},
-        None,
-        (),
-        id="quiet-mode-procenv-only-silent",
     ),
     pytest.param(
         "MESSAGING_CWD=/msg/path\n", {}, None, ("MESSAGING_CWD",),

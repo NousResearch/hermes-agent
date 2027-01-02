@@ -7,7 +7,10 @@ from __future__ import annotations
 import json
 
 import contextlib
+import os
 import threading
+
+from utils import is_truthy_value
 
 from .method_ctx import bind_module
 
@@ -88,7 +91,12 @@ def _mirror_subagent_to_child(event_type: str, payload: dict, profile_home) -> N
             _emit("tool.start", csid, tool)
         else:
             summary = str(payload.get("summary") or payload.get("text") or "")
-            _emit("message.complete", csid, {"text": summary})
+            # A completed child may summarize an HTTP response. Preserve its success
+            # verdict so Desktop does not mistake "HTTP 200 OK" for a provider failure.
+            terminal = {"text": summary}
+            if payload.get("status") == "completed":
+                terminal["status"] = "complete"
+            _emit("message.complete", csid, terminal)
             _child_mirrors.pop(key, None)
 
 
@@ -108,10 +116,17 @@ def _agent_presentation_enabled(sid: str, *, diagnostic: bool) -> bool:
 
 
 def _agent_status_update(sid: str, kind: str, text: str | None = None) -> None:
+    from agent.compaction.conversation_compression import compaction_status_kind
+    from agent.compaction.ui.display import MANUAL_EDGES_OWNER_KEY
     from gateway.warning_notifications import is_warning_status
     if not _agent_presentation_enabled(sid, diagnostic=is_warning_status(kind, text if text is not None else kind)):
         return
-    _status_update(sid, str(kind), None if text is None else str(text))
+    out_kind = compaction_status_kind(kind, text)
+    # A pinned manual /compress closes with its own typed edge (outcome included); the engine's untyped one would
+    # reach viewers first and settle a rejected attempt as a success.
+    if out_kind == "compacted" and (_sessions.get(sid) or {}).get(MANUAL_EDGES_OWNER_KEY):  # ty: ignore[unresolved-reference]  # bound by server.py
+        return
+    _status_update(sid, out_kind, None if text is None else str(text))
 
 
 def _agent_thinking_update(sid: str, text: str) -> None:
@@ -164,7 +179,8 @@ def _agent_cbs(sid: str) -> dict:
         "status_callback": lambda kind, text=None: _agent_status_update(sid, kind, text),
         # Credits/notice spine: AgentNotice → notification.show; recovery → notification.clear.
         "notice_callback": lambda n: _agent_notice_update(sid, n),
-        "notice_clear_callback": lambda key: _emit("notification.clear", sid, {"key": key}),
+        "notice_clear_callback": lambda key, scope=None: _emit(
+            "notification.clear", sid, {"key": key, **({"scope": scope} if scope else {})}),
         "clarify_callback": lambda questions: _clarify_block(sid, questions),
         "read_terminal_callback": _read_block("terminal.read", 30),
         "read_preview_callback": _read_block("preview.read", 45),
@@ -191,11 +207,12 @@ def _agent_cbs(sid: str) -> dict:
     return callbacks
 
 
-def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> None:
+def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> bool:
     """Intentional workspace move from the project_* tools: re-anchor the live session's cwd
-    and push session.info. The ONLY auto-cwd path — an explicit tool call, never a `cd`."""
+    and push session.info. The ONLY auto-cwd path — an explicit tool call, never a `cd`.
+    False when no live session owns *task_id* (the tool then reports ``moved: false``)."""
     if not path:
-        return
+        return False
     # task_id is the durable session_key; _sessions (and desktop event routing) key by sid.
     key = str(task_id or "")
     with _sessions_lock:
@@ -205,7 +222,7 @@ def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> None:
             ("", None))
     resolved = os.path.abspath(os.path.expanduser(str(path)))
     if session is None or not os.path.isdir(resolved):
-        return
+        return False
     # explicit switch supersedes a settle-adopted cwd
     session.update(cwd=resolved, explicit_cwd=True, cwd_from_settle=False)
     _register_session_cwd(session)
@@ -219,11 +236,12 @@ def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> None:
         _emit("session.info", sid, info)
     except Exception:
         logger.debug("failed to emit session.info after project workspace move", exc_info=True)
+    return True
 
 
 def _wire_callbacks(sid: str):
     from tools.terminal_tool import set_sudo_password_callback
-    from tools.terminal_tool_sudo import get_sudo_prompt_command
+    from terminal_backends.sudo import get_sudo_prompt_command
     from gateway.run import _redact_approval_command
     from tools.skills_tool import set_secret_capture_callback
     from tools.project_tools import set_project_workspace_callback
@@ -254,29 +272,52 @@ def _wire_callbacks(sid: str):
         return {**save_env_value_secure(env_var, val), "skipped": False, "message": "ok"}
 
     set_sudo_password_callback(lambda: _ask(
-        "sudo", sid, {"command": _redact_approval_command(get_sudo_prompt_command())}, timeout=120))
+        "sudo", sid, {"command": _redact_approval_command(get_sudo_prompt_command(), is_command=True)}, timeout=120))
     set_project_workspace_callback(_apply_project_workspace)
     set_secret_capture_callback(secret_cb)
     # External password-manager unlock: the renderer shows a masked master-password card; the
     # answer is consumed by the manager CLI on stdin and only a session token stays in memory.
     from agent.vault_backends.unlock import (set_code_prompt_callback, set_current_session_id,
                                              set_save_login_prompt_callback, set_unlock_prompt_callback)
+    from tui_gateway import server_requests
+
+    # ``_ask`` folds "nobody answered" into "" like a decline; these send directly and keep them apart.
     set_current_session_id(sid)  # an unlock made on this turn belongs to this session (released with it)
-    set_unlock_prompt_callback(lambda backend, display_name: _ask(
-        "vault.unlock_prompt", sid, {"backend": backend, "display_name": display_name}, timeout=120))
+    set_unlock_prompt_callback(lambda backend, display_name: _vault_answer(server_requests.send(
+        "vault.unlock_prompt", sid, {"backend": backend, "display_name": display_name}, timeout=120)))
 
     def save_login_cb(origin, site):
-        # The renderer shows identifier + masked password; the JSON answer goes straight to the vault store.
-        raw = _ask("vault.save_login", sid, {"origin": origin, "site": site}, timeout=180)
-        try:
-            data = json.loads(raw) if raw else None
-        except ValueError:
-            return None
-        return data if isinstance(data, dict) and data.get("password") else None
+        return _save_login_from(_vault_answer(server_requests.send(
+            "vault.save_login", sid, {"origin": origin, "site": site}, timeout=180)))
 
     set_save_login_prompt_callback(save_login_cb)
-    set_code_prompt_callback(lambda site, hint: _ask(
-        "vault.code", sid, {"site": site, "hint": hint}, timeout=180))
+    set_code_prompt_callback(lambda site, hint: _vault_answer(server_requests.send(
+        "vault.code", sid, {"site": site, "hint": hint}, timeout=180)))
+
+
+def _vault_answer(result: dict | None) -> str:
+    """The card's ``value`` from one ``vault.*`` server request (unlock, save login, one-time code).
+
+    An answered empty value is the user's decline. Raises VaultPromptUnavailable when NO renderer
+    answered at all (a client build without the card, an error response, a timeout, cancelled before
+    delivery), so the tool reports the limitation instead of blaming the user for a card that never
+    appeared (#135420)."""
+    from agent.vault_backends.unlock import VaultPromptUnavailable
+
+    if result is None:
+        raise VaultPromptUnavailable
+    value = result.get("value")
+    return value if isinstance(value, str) else ""
+
+
+def _save_login_from(raw: str):
+    """The save-login card's JSON answer (identifier + password), straight to the vault store.
+    None = the user was asked and declined."""
+    try:
+        data = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and data.get("password") else None
 
 
 def _available_personalities(cfg: dict | None = None) -> dict:
@@ -335,8 +376,11 @@ def _apply_personality_to_session(
     return False, info
 
 
-def _cfg_max_turns(cfg: dict, default: int) -> int:
-    from hermes_cli.config import resolve_turn_limit as _resolve_turn_limit
+def _cfg_max_turns(cfg: dict, default: int | None = None) -> int:
+    """Foreground agents use the shared default; background tasks pass their separate 25-turn budget."""
+    from hermes_cli.config import DEFAULT_CONFIG, cfg_get, resolve_turn_limit as _resolve_turn_limit
+    if default is None:
+        default = _resolve_turn_limit(cfg_get(DEFAULT_CONFIG, "agent", "max_turns"))
     # Env override wins; resolve_turn_limit makes "none"/"unlimited"/0 first-class spellings.
     if env_val := os.environ.get("HERMES_TUI_MAX_TURNS"):
         return _resolve_turn_limit(env_val, default=default)
@@ -368,7 +412,7 @@ def _load_prefill_messages() -> list:
 
 
 def _sync_agent_fallback_with_config(sid: str, session: dict) -> None:
-    """Adopt ``fallback_providers`` edits into the cached agent at turn start.
+    """Adopt ``fallback_providers`` and ``openrouter.min_coding_score`` edits into the cached agent at turn start.
 
     Desktop/TUI chats keep one agent across turns, and ``_make_agent`` reads the chain once: a chat
     opened before ``hermes fallback add`` kept an empty chain forever and a provider-quota 429 ended in
@@ -381,14 +425,16 @@ def _sync_agent_fallback_with_config(sid: str, session: dict) -> None:
     if agent is None:
         return
     try:
-        from gateway.run import GatewayRunner
+        from hermes_cli.config import cfg_get
         from hermes_cli.config_effective import load_user_config_effective
-        from hermes_cli.fallback_config import get_fallback_chain
-        chain = get_fallback_chain(load_user_config_effective(_active_config_path(), fail_closed=True))
+        from hermes_cli.fallback_config import apply_fallback_chain_to_agent, get_fallback_chain
+        cfg = load_user_config_effective(_active_config_path(), fail_closed=True)  # ty: ignore[unresolved-reference]  # bound by server.py
+        chain = get_fallback_chain(cfg)
     except Exception as e:
         logger.warning("fallback chain sync skipped for %s (keeping current chain): %s", sid, e)
         return
-    GatewayRunner._apply_fallback_chain_to_agent(agent, chain)
+    apply_fallback_chain_to_agent(agent, chain)
+    agent.openrouter_min_coding_score = cfg_get(cfg, "openrouter", "min_coding_score")
 
 
 def _background_agent_kwargs(agent, task_id: str) -> dict:
@@ -421,6 +467,10 @@ def _background_agent_kwargs(agent, task_id: str) -> dict:
         # The side agent persists into the PARENT's store: a named-profile chat's ``bg_*`` rows
         # belong to that profile's state.db, not the launch handle.
         "platform": "tui", "session_db": getattr(agent, "_session_db", None) or _get_db(), "fallback_model": fallback,
+        # A chat started with --ignore-rules keeps saved memory out of its side runs too, also before its agent
+        # is built: then the launch flag decides, as in ``_make_agent``.
+        **dict.fromkeys(("skip_memory", "skip_memory_prompt"),
+                        g("skip_memory_prompt", is_truthy_value(os.environ.get("HERMES_IGNORE_RULES")))),
         "side_agent": True}
 
 
@@ -431,21 +481,17 @@ def _ephemeral_preview_agent_kwargs(agent, task_id: str) -> dict:
 
 @contextlib.contextmanager
 def _side_agent_session_db(parent_db):
-    """A side agent's OWN registry reference on the parent's store for the duration of its turn.
+    """A side agent's OWN reference on the parent's store for the duration of its turn.
     Handing the parent's object across is not enough: the parent releases its reference from
-    ``AIAgent.close()`` / a session reset, and when it was the last holder the registry tears the
-    connection down under the still-running background turn (the delegated-child path acquires
-    the same way, ``tools/delegate_tool._open_child_session_db``). Released on exit."""
-    path = getattr(parent_db, "db_path", None)
-    if parent_db is None or path is None:
+    ``AIAgent.close()`` / a session reset, and when it was the last holder the store closes
+    under the still-running background turn (the delegated-child path opens its own reference
+    the same way, ``agent/subagents/spawn._open_child_session_db``). Released on exit."""
+    if not _is_handle(parent_db):
         yield parent_db
         return
-    from hermes_state_registry import acquire, release_or_close
-    db = acquire(path)
-    try:
+    from persistence_assembly import open_persistence
+    with open_persistence(parent_db.scope, eager=True) as db:
         yield db
-    finally:
-        release_or_close(db)
 
 
 def _preview_restart_history(messages: list[dict] | None, max_messages: int = 24,
@@ -539,7 +585,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
     """
     old_agent = session.get("agent")
     profile_home = session.get("profile_home")
-    session_db = getattr(old_agent, "_session_db", None)
+    session_db, persistence = getattr(old_agent, "_session_db", None), getattr(old_agent, "persistence", None)
     # No live agent to inherit from (rebuild before the deferred build ran): open the profile's store the
     # same FAIL-CLOSED way _start_agent_build does rather than letting _make_agent reach for the launch db.
     opened = session_db is None and bool(profile_home)
@@ -549,6 +595,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
         config_model_seen = _config_model_target()
         if opened:
             session_db = _open_profile_session_db(profile_home)
+            persistence = _persistence_beside(session_db)
         # A rebuild is not a conversation boundary (/new pops the pins before calling us): carry the
         # session's /model, /reasoning and /fast picks, else config_model_seen below hides the
         # reversion from the per-turn sync.
@@ -558,11 +605,12 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
                            ("create_service_tier_override", "service_tier_override")):
             if kwarg not in kwargs and session.get(pin) is not None:
                 kwargs[kwarg] = session[pin]
-        agent = _make_agent(sid, session["session_key"], session_db=session_db, **kwargs)
+        agent = _make_agent(sid, session["session_key"], session_db=session_db, persistence=persistence, **kwargs)
     except BaseException:
         if opened and session_db is not None:
             with contextlib.suppress(Exception):
                 session_db.close()
+            _release_persistence(persistence)
         raise
     finally:
         if scopes is not None:
@@ -578,6 +626,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
             # their old owner, and the reapers' notify keepalive (and close's kill set) match on it.
             if inherited := set(getattr(old_agent, "_process_owner_task_ids", ())):
                 agent._process_owner_task_ids = {*inherited, *getattr(agent, "_process_owner_task_ids", ())}
+                agent._process_owner_home = getattr(old_agent, "_process_owner_home", "")
             session.update(agent=agent, config_model_seen=config_model_seen)
             owned = opened or bool(getattr(old_agent, "_owns_session_db", False))
             if owned and _transfer_db_to_agent(agent, session_db):
@@ -586,6 +635,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
             elif opened:
                 with contextlib.suppress(Exception):
                     session_db.close()
+                _release_persistence(persistence)
     if closed_midbuild:
         with contextlib.suppress(Exception), _session_profile_runtime_scope(session):
             if hasattr(agent, "close"):
@@ -593,13 +643,14 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
         if opened:
             with contextlib.suppress(Exception):
                 session_db.close()
+            _release_persistence(persistence)
         raise RuntimeError("session was closed while its agent was being rebuilt")
     return agent
 
 
 def _reset_session_agent(sid: str, session: dict) -> dict:
     updates = dict(
-        attached_images=[], queued_prompt=None,
+        attached_images=[], attached_media=[], queued_prompt=None,
         _queued_prompt_generation=int(session.get("_queued_prompt_generation", 0)) + 1,
         edit_snapshots={}, image_counter=0, running=False, show_reasoning=_load_show_reasoning(),
         tool_progress_mode=_load_tool_progress_mode(), tool_started_at={})

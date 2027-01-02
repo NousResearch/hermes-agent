@@ -1,0 +1,8 @@
+name: design-critic
+title: Design Critic
+description: "Find where people might get stuck on a screen and see if the next design fixes it."
+maintainer: NousResearch
+tier: official
+category: work
+bundled: true
+version: "1.0.0"

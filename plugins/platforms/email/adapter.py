@@ -5,19 +5,23 @@ import asyncio
 import email as email_lib
 from contextlib import contextmanager, suppress
 import imaplib
+import json
 import logging
 import os
 import re
 import smtplib
 import socket
 import ssl
+import string
+import time
 import uuid
 from email.header import decode_header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email.parser import BytesHeaderParser
-from email.utils import formatdate, parseaddr
+from email.utils import formatdate, getaddresses, parseaddr
+from html import unescape as _html_unescape
 from email import encoders
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -28,10 +32,11 @@ from gateway.platforms.base import (
     BasePlatformAdapter, SendResult,
     cache_document_from_bytes, cache_image_from_bytes,
 )
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import cancel_task, hash_for_log
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform, PlatformConfig
-from utils import is_truthy_value
+from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+from utils import atomic_json_write, is_truthy_value
 from gateway.platforms._shared import get_scoped_secret as _get_secret, coerce_port, decode_json_list_literal, send_error
 from gateway.platforms.send_targets import StandaloneSendPolicy, regex_stripped_parser
 
@@ -46,6 +51,8 @@ _AUTOMATED_HEADERS = {"Auto-Submitted": lambda v: v.lower() != "no",
                       "X-Auto-Response-Suppress": lambda v: bool(v), "List-Unsubscribe": lambda v: bool(v)}
 MAX_MESSAGE_LENGTH = 50_000  # Gmail-safe max length per email body
 SMTP_CONNECT_TIMEOUT = 30
+_DRAIN_MARK_MAX_AGE_SECONDS = 24 * 60 * 60  # after a longer stop, waiting mail is skipped like any existing mail
+_DRAIN_MARK_REFRESH_SECONDS = 600  # an unchanged position is saved again this often, so a crash finds a recent one
 _TRUTHY = {"true", "1", "yes"}
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 # Charset labels seen in the wild that Python's codec registry doesn't know: "unknown-8bit"/"x-unknown" are
@@ -55,10 +62,16 @@ _CHARSET_ALIASES = {"unknown-8bit": "utf-8", "unknown": "utf-8", "x-unknown": "u
                     "gb2312": "gb18030", "gbk": "gb18030", "ks_c_5601-1987": "cp949"}
 # Ordered (pattern, replacement) substitutions for _strip_html.
 _HTML_SUBS = ((re.compile(r"<br\s*/?>", re.IGNORECASE), "\n"), (re.compile(r"<p[^>]*>", re.IGNORECASE), "\n"),
-              (re.compile(r"</p>", re.IGNORECASE), "\n"), (re.compile(r"<[^>]+>"), ""), (re.compile(r"&nbsp;"), " "),
-              (re.compile(r"&amp;"), "&"), (re.compile(r"&lt;"), "<"), (re.compile(r"&gt;"), ">"), (re.compile(r"\n{3,}"), "\n\n"))
+              (re.compile(r"</p>", re.IGNORECASE), "\n"), (re.compile(r"<[^>]+>"), ""))
+_BLANK_RUN_RE = re.compile(r"\n{3,}")
 # ``display <bracketed>`` split for the _extract_email_address fallback (linear: neither part can match the other's delimiters).
 _SINGLE_BRACKET_FROM_RE = re.compile(r'([^"<>]*)<([^<>\s]+)>\s*')
+# Exactly one addr-spec: a bracketed ``a@x,b@y`` would become a multi-recipient chat_id and reply To:, and a ``:``
+# makes the reply To: a group whose recipient is not the chat_id.
+_SINGLE_ADDR_SPEC_RE = re.compile(r"[^@,;:]+@[^@,;:]+")
+# Sender addresses fold ASCII case only: str.lower() maps U+212A KELVIN SIGN to "k", so a non-ASCII local part could
+# fold onto an allowlisted address while authentication only proves the domain.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 _COMMENT_RE = re.compile(r"\([^()]*\)")
 # Longest From: value we parse. parseaddr is pure Python and superlinear on hostile input (~1s at 100KB, GIL held);
 # a real mailbox plus display name stays far below this (RFC 5322 caps a line at 998 chars).
@@ -87,8 +100,13 @@ _MISSING_AUTHSERV_HINT = (" Set EMAIL_AUTHSERV_ID (or platforms.email.authserv_i
 # One token of a clause: a property we read (``header.from=x``; the value may be or contain a quoted-string), or
 # any other whitespace-delimited token consumed whole, so text inside quotes or other values is never read as a prop.
 _QUOTED = r'"(?:[^"\\]|\\.)*"'
-_AUTH_PROP_RE = re.compile(rf'(header\.from|header\.d|smtp\.mailfrom|smtp\.from|envelope-from)\s*=\s*((?:{_QUOTED}|[^\s";])+)'
-                           rf'|(?:{_QUOTED}|[^\s"])+', re.IGNORECASE)
+_AUTH_PROP_RE = re.compile(
+    r'(header\.from|header\.d|header\.i|'
+    r'smtp\.mailfrom|smtp\.mail|smtp\.from|'
+    rf'envelope-from|mailfrom|return-path)\s*=\s*((?:{_QUOTED}|[^\s";])+)'
+    rf'|(?:{_QUOTED}|[^\s"])+',
+    re.IGNORECASE,
+)
 
 
 def _esecret_int(name: str, default: int) -> int:
@@ -115,7 +133,7 @@ def _tls_context(verify: bool, host: str) -> ssl.SSLContext:
         return ssl.create_default_context()
     if host not in ("127.0.0.1", "::1", "localhost"):
         logger.warning("TLS verification disabled for non-loopback host %s", host)
-    return ssl._create_unverified_context()
+    return ssl._create_unverified_context()  # noqa: S323 -- explicit per-account verify opt-out (self-signed local bridges); non-loopback use is warned above
 
 
 def _close_imap(imap: imaplib.IMAP4) -> None:
@@ -281,27 +299,36 @@ def _strip_html(html: str) -> str:
     """Naive HTML tag stripper for fallback text extraction."""
     for pattern, repl in _HTML_SUBS:
         html = pattern.sub(repl, html)
-    return html.strip()
+    # One unescape pass after tag removal: each entity layer decodes once (``&amp;lt;`` stays ``&lt;``),
+    # and named/numeric entities (``&#39;``, ``&rsquo;``) reach the agent as text, not markup.
+    html = _html_unescape(html).replace("\xa0", " ")
+    return _BLANK_RUN_RE.sub("\n\n", html).strip()
 
 
 def _extract_email_address(raw: str) -> str:
-    """Bare lowercased addr-spec from a From: value. Uses parseaddr, not a first-<...> regex (GHSA-rxqh-5572-8m77);
+    """Bare ASCII-lowercased addr-spec from a From: value. Uses parseaddr, not a first-<...> regex (GHSA-rxqh-5572-8m77);
     RFC 5322 folding is unfolded first because parseaddr misreads a folded quoted display name. Unquoted
-    ``Name <addr>`` values parseaddr rejects (``Doe, John <j@x>``) fall back to their single bracketed address,
+    ``Name <addr>`` values parseaddr rejects (``Doe, John <j@x>``) fall back to their single bracketed addr-spec,
     but only when the display part (``(comments)`` removed) cannot hold another mailbox or group: no quotes, ``;``,
     ``:`` or stray parens, and no ``@`` unless it is exactly the bracketed address (``a@x <a@x>``). Values over
-    ``_MAX_FROM_LEN`` (or with more than 64 ``(``) and results without ``@`` return ``""`` so the caller drops the message."""
+    ``_MAX_FROM_LEN`` (or with more than 64 ``(``) and results that are not exactly one round-tripping ``local@domain``
+    mailbox return ``""`` so the caller drops the message."""
     value = re.sub(r"\r?\n[ \t]+", " ", str(raw or ""))
     if len(value) > _MAX_FROM_LEN or value.count("(") > 64:
         return ""  # hostile size/nesting: take the empty-sender drop (parseaddr recurses per nested comment)
     _, addr = parseaddr(value)
     if not addr and (m := _SINGLE_BRACKET_FROM_RE.fullmatch(value)):
         display, bracketed = _strip_comments(m.group(1)).strip(), m.group(2)
-        if ("@" in bracketed[1:-1] and not any(c in display for c in ";:()")
+        if (_SINGLE_ADDR_SPEC_RE.fullmatch(bracketed) and not any(c in display for c in ";:()")
                 and ("@" not in display or display.lower() == bracketed.lower())):
             addr = bracketed
-    addr = addr.strip().lower()
-    return addr if "@" in addr else ""  # a bare word (``John``) is not a sender identity
+    addr = addr.strip().translate(_ASCII_LOWER)
+    # Both paths: the identity is the reply To:, so it must re-parse as exactly this one mailbox. An unterminated
+    # quote makes parseaddr return ``a@x, b@evil`` verbatim, and ``victim"@evil`` re-parses as RCPT TO ``victim``.
+    local, at, domain = addr.partition("@")
+    if not (local and at and domain and "@" not in domain and getaddresses([addr]) == [("", addr)]):
+        return ""  # also drops a bare word (``John``), which is not a sender identity
+    return addr
 
 
 def _strip_comments(text: str) -> str:
@@ -353,13 +380,13 @@ def _auth_props(text: str) -> list[tuple[str, str]]:
 
 def _domain_of(address: str) -> str:
     """Lowercased domain part of an email address, or ''."""
-    return address.rpartition("@")[2].strip().lower()
+    return address.rpartition("@")[2].strip().translate(_ASCII_LOWER)  # A-Z only, like the identity (U+212A stays)
 
 
 def _domains_aligned(a: str, b: str) -> bool:
     """Relaxed DMARC alignment: equal, or one is a dot-suffix of the other."""
-    a = (a or "").strip().lower().rstrip(".")
-    b = (b or "").strip().lower().rstrip(".")
+    a = (a or "").strip().translate(_ASCII_LOWER).rstrip(".")
+    b = (b or "").strip().translate(_ASCII_LOWER).rstrip(".")
     return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
 
 
@@ -369,7 +396,7 @@ def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str
     ``Authentication-Results`` header stamped by the *receiving* server. It prepends, so only the
     FIRST instance is authoritative, and it must match the required, already-normalised *authserv_id* exactly. A matching id is a
     pin, not proof of provenance: the receiving MTA must strip inbound results claiming its id (RFC 8601).
-    True on DMARC pass, aligned SPF pass, or aligned DKIM (``header.d``) pass. No header or no pin → fail-closed
+    True on DMARC pass, aligned SPF pass, or aligned DKIM pass. No header or no pin → fail-closed
     (opt out via ``EmailAdapter._require_authenticated_sender``)."""
     from_domain = _domain_of(from_addr)
     if not from_domain:
@@ -403,12 +430,17 @@ def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str
         return True, "dmarc=pass"
     # one SMTP transaction has one MAIL FROM verdict: a second spf clause means the SPF signal is not trusted
     if len(results["spf"]) == 1 and (spf := results["spf"][0])[0] == "pass" and aligned(
-            spf[1], ("smtp.mailfrom", "smtp.from", "envelope-from")):
+        spf[1], ("smtp.mailfrom", "smtp.mail", "smtp.from", "envelope-from", "mailfrom", "return-path")
+    ):
         return True, "spf=pass aligned"
-    # several dkim clauses are normal (one per signature): any single pass whose own header.d aligns is enough
-    if any(r == "pass" and aligned(props, ("header.d",) if any(p == "header.d" for p, _ in props) else ("header.from",))
-           for r, props in results["dkim"]):
-        return True, "dkim=pass aligned"
+    # Check each signature separately. Use header.i only when header.d is absent.
+    # header.from identifies the visible sender and cannot establish DKIM alignment.
+    for result, props in results["dkim"]:
+        if result != "pass":
+            continue
+        identity = "header.d" if any(p == "header.d" for p, _ in props) else "header.i"
+        if aligned(props, (identity,)):
+            return True, "dkim=pass aligned"
     return False, f"authentication failed ({trusted[:120]})"
 
 
@@ -457,6 +489,12 @@ class EmailAdapter(BasePlatformAdapter):
     # adapter per retry; without this connect(is_reconnect=True) would re-mark the mailbox seen and skip
     # mail that arrived during the outage. Keyed by address (multiplex runs several accounts); same-process only.
     _seen_uids_snapshot: dict[str, set] = {}
+    # SMTP auth failures since the last successful SMTP login, per address. A 535 is ambiguous —
+    # a wrong password and a transient provider-side block look identical (Zoho answers 535 while
+    # throttling auth right after a failed IMAP burst) — so the first few are retryable and only a
+    # sustained run demotes the platform to fatal (see _probe_smtp, #161791).
+    _smtp_auth_streak: dict[str, int] = {}
+    _SMTP_AUTH_RETRY_LIMIT = 5
     # Accounts already warned about a missing authserv_id pin. Per address, not per first connect: an account whose
     # first connect fails is brought up by the reconnect watcher (is_reconnect=True) and must still warn once.
     _missing_pin_warned: set = set()
@@ -492,6 +530,10 @@ class EmailAdapter(BasePlatformAdapter):
         self._seen_uids: set = set()
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None
+        self._inbox_check = asyncio.Lock()
+        self._unfetched: set[int] = set()  # waiting mail the server refused to hand over: retried, also after a restart
+        self._saved_mark: tuple[Any, float] = (None, 0.0)
+        self._drain_mark = get_hermes_home() / "email_drain_mark.json"  # bound here, in the owning profile's scope
         self._last_fetch_failed, self._last_fetch_error = False, ""  # "checked, nothing new" vs "the check itself failed"
         # chat_id (sender email) -> last subject + message-id for threading
         # Track the last IMAP fetch attempt so the poll loop can distinguish "checked, nothing new" from
@@ -570,7 +612,8 @@ class EmailAdapter(BasePlatformAdapter):
                     passed = "[Email] IMAP reconnect test passed. Restored %d seen UIDs; messages received during the outage will be processed."
                 else:  # first connect (or no snapshot): mark all existing messages seen
                     status, data = imap.uid("search", None, "ALL")
-                    self._seen_uids.update(data[0].split() if status == "OK" and data and data[0] else ())
+                    existing = data[0].split() if status == "OK" and data and data[0] else []
+                    self._seen_uids.update(set(existing) - self._waiting_since_last_run(imap, status, existing))
                     passed = "[Email] IMAP connection test passed. %d existing messages skipped."
                 self._trim_seen_uids()
                 logger.info(passed, len(self._seen_uids))
@@ -589,15 +632,35 @@ class EmailAdapter(BasePlatformAdapter):
             smtp = self._connect_smtp()
             try:
                 smtp.login(self._address, self._password)
+                EmailAdapter._smtp_auth_streak.pop(self._address, None)
             finally:
-                smtp.quit()
+                try:
+                    smtp.quit()
+                except Exception:  # health: allow BLE001 -- preserve login() result; QUIT teardown error must not mask auth verdict
+                    logger.debug("[Email] SMTP QUIT after probe failed", exc_info=True)
             logger.info("[Email] SMTP connection test passed.")
             return True
         except smtplib.SMTPAuthenticationError as e:
-            # Typed auth failure (535 & friends) can never self-heal, so drop out of the reconnect queue — unambiguous, unlike IMAP4.error.
+            # 535 is ambiguous (wrong password vs transient throttling after IMAP burst, #161791),
+            # so retry up to _SMTP_AUTH_RETRY_LIMIT 5xx replies since last login; 4xx/malformed never spend budget.
+            permanent_5xx = 500 <= (e.smtp_code or 0) < 600
+            streak = EmailAdapter._smtp_auth_streak.get(self._address, 0) + (1 if permanent_5xx else 0)
+            retryable = (not permanent_5xx) or streak < EmailAdapter._SMTP_AUTH_RETRY_LIMIT
+            if retryable:
+                EmailAdapter._smtp_auth_streak[self._address] = streak
+            else:
+                # Clear exhausted streak on terminal demotion so a later /platforms resume or password
+                # fix starts with a fresh retry budget rather than failing on its first transient 535.
+                EmailAdapter._smtp_auth_streak.pop(self._address, None)
+            suffix = (
+                f"(consecutive failure {streak}/{EmailAdapter._SMTP_AUTH_RETRY_LIMIT})"
+                if permanent_5xx
+                else "(temporary 4xx rejection; will retry)"
+            )
+            detail = (f"SMTP authentication failed for {self._address}: {e} {suffix}. Check "
+                      "EMAIL_PASSWORD (for Gmail/Outlook this must be an app password, not the account password).")
             return self._fail("[Email] SMTP authentication failed: %s", e, "email_auth_error",
-                              f"SMTP authentication failed for {self._address}: {e}. Check EMAIL_PASSWORD (for Gmail/Outlook "
-                              "this must be an app password, not the account password).", retryable=False)
+                              detail, retryable=retryable)
         except Exception as e:
             return self._fail("[Email] SMTP connection failed: %s", e, "email_smtp_connect_error",
                               f"SMTP connection to {self._smtp_host} failed: {e}", retryable=True)
@@ -621,6 +684,63 @@ class EmailAdapter(BasePlatformAdapter):
         self._wire_plugin_handlers(None)  # plugin-registered native handlers
         return True
 
+    async def stop_inbound(self) -> None:
+        """Gateway drain: no new inbox check, and the running one hands over what it fetched. Fetching marks
+        a mail seen on the server, so one dropped after that is never fetched again (#180050). What arrives
+        from here on is left for the next start, which skips only what this one had handled."""
+        polling, self._running = self._running, False
+        async with self._inbox_check:
+            if polling:
+                self._saved_mark = None, 0.0  # always written at a stop, with the time of the stop
+                await asyncio.to_thread(self._write_drain_mark)
+
+    def _write_drain_mark(self) -> None:
+        self._unfetched -= set(map(int, self._seen_uids))
+        position = {"uid": max(map(int, self._seen_uids), default=0), "unfetched": sorted(self._unfetched)}
+        if position == self._saved_mark[0] and time.time() - self._saved_mark[1] < _DRAIN_MARK_REFRESH_SECONDS:
+            return
+        mark = {"mailbox": [self._imap_host, self._address], "stopped_at": time.time(), **position}
+        try:
+            mkdir_under_hermes_home(self._drain_mark.parent)  # a dead profile home: skipped, not recreated
+            atomic_json_write(self._drain_mark, mark)
+            self._saved_mark = position, time.time()
+        except OSError as e:
+            logger.warning("[Email] Mail arriving before the next start will be skipped, could not save the position: %s", e)
+
+    def _waiting_since_last_run(self, imap: imaplib.IMAP4, searched: str, existing: list[Any]) -> set[Any]:
+        """Mail the last run had not handled when it stopped or crashed. Only mail from the last day: a refused
+        fetch can stay open for longer than that, and a renumbered inbox makes old mail look new. A server that
+        refuses to list or date it fails the connect, which is retried: guessing would skip or answer old mail."""
+        if (mark := self._last_mark()) is None:
+            return set()
+        handled, unfetched = mark
+        waiting = [uid for uid in existing if int(uid) > handled or int(uid) in unfetched]
+        dates: dict[int, float] = {}
+        for start in range(0, len(waiting), 500):  # one request per batch: this runs on the gateway's loop
+            searched, data = imap.uid("fetch", b",".join(waiting[start:start + 500]).decode(), "(INTERNALDATE)")
+            if searched != "OK":
+                break
+            for line in filter(lambda part: isinstance(part, bytes), data or ()):
+                if (uid := re.search(rb"UID (\d+)", line)) and (arrived := imaplib.Internaldate2tuple(line)):
+                    dates[int(uid[1])] = time.mktime(arrived)
+        if searched != "OK":
+            raise imaplib.IMAP4.error("the server refused to list the waiting mail")
+        oldest = time.time() - _DRAIN_MARK_MAX_AGE_SECONDS
+        recent = {uid for uid in waiting if dates.get(int(uid), oldest) >= oldest}
+        self._unfetched = set(map(int, recent)) & set(unfetched)  # still open until it is fetched
+        return recent
+
+    def _last_mark(self) -> Optional[tuple[int, list[int]]]:
+        """The highest UID the last run had handled in this mailbox and the ones below it that it could not
+        fetch; None without a recent mark."""
+        try:
+            mark = json.loads(self._drain_mark.read_text(encoding="utf-8-sig"))
+            recent = time.time() - mark["stopped_at"] < _DRAIN_MARK_MAX_AGE_SECONDS
+            same = mark["mailbox"] == [self._imap_host, self._address]
+            return (int(mark["uid"]), mark.get("unfetched") or []) if recent and same else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
     async def disconnect(self) -> None:
         """Stop polling and disconnect."""
         self._running = False
@@ -632,7 +752,10 @@ class EmailAdapter(BasePlatformAdapter):
         """Poll IMAP for new messages at regular intervals."""
         while self._running:
             try:
-                await self._check_inbox()
+                async with self._inbox_check:
+                    await self._check_inbox()
+                    if self._running:  # a crash must not lose what arrives before the next start
+                        await asyncio.to_thread(self._write_drain_mark)
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -686,6 +809,7 @@ class EmailAdapter(BasePlatformAdapter):
                         continue
                     header_status, header_data = imap.uid("fetch", uid, _PREAUTH_FETCH)
                     if header_status != "OK":
+                        self._unfetched.add(int(uid))
                         continue
                     raw_headers = _imap_payload(header_data)
                     if raw_headers is None or len(raw_headers) > _MAX_PREAUTH_HEADER_BYTES:
@@ -703,6 +827,7 @@ class EmailAdapter(BasePlatformAdapter):
                         continue
                     status, msg_data = imap.uid("fetch", uid, "(RFC822)")
                     if status != "OK":
+                        self._unfetched.add(int(uid))
                         continue  # transient per-UID refusal: leave unseen so the next poll retries
                     # Mark seen once a response arrived (even malformed) so garbage is skipped once, not retried forever —
                     # but NOT before the fetch: a connection failure must leave the rest of the batch eligible for the next poll.
@@ -775,7 +900,7 @@ class EmailAdapter(BasePlatformAdapter):
 
     def _sender_accepted(self, sender_addr: str, msg_data: dict[str, Any]) -> bool:
         """Pre-dispatch sender gate: self, automated, authorization, From: authentication."""
-        if sender_addr == self._address.lower():
+        if sender_addr == self._address.translate(_ASCII_LOWER):
             return False
         if _is_automated_sender(sender_addr, {}):
             logger.debug("[Email] Dropping automated sender at dispatch: %s", sender_addr)
@@ -785,12 +910,12 @@ class EmailAdapter(BasePlatformAdapter):
         listed = set()
         for raw in (allowed_raw, _get_secret("GATEWAY_ALLOWED_USERS", "")):
             raw = decode_json_list_literal(raw)
-            listed.update(str(a).strip().lower() for a in (raw if isinstance(raw, list) else str(raw).split(","))
+            listed.update(str(a).strip().translate(_ASCII_LOWER) for a in (raw if isinstance(raw, list) else str(raw).split(","))
                           if str(a).strip())
-        is_listed = sender_addr.lower() in listed
+        is_listed = sender_addr in listed
         if is_listed:
             granted = True
-        elif sender_addr.split("@", 1)[0].lower() in listed:
+        elif sender_addr.split("@", 1)[0] in listed:
             # The gateway's check also matches an address by its bare local part (#119446), so an entry like "alice"
             # would admit, or pair, alice@<any domain>; the domain is the sender's to choose.
             logger.debug("[Email] Dropping sender whose local part alone matches an allowlist entry: %s", sender_addr)
@@ -814,7 +939,8 @@ class EmailAdapter(BasePlatformAdapter):
             auth_reason = msg_data.get("auth_reason", "no verdict")
             hint = _DROP_HINTS.get(auth_reason, "")
             if is_listed or (granted and hint):
-                logger.warning("[Email] Dropping sender with unauthenticated From: %s (%s).%s", sender_addr, auth_reason, hint)
+                logger.warning("[Email] Dropping sender %s with unauthenticated From (%s).%s", hash_for_log(sender_addr), auth_reason, hint)
+                logger.debug("[Email] Unauthenticated From address: %s", sender_addr)
             else:
                 logger.debug("[Email] Dropping %s sender with unauthenticated From: %s (%s)",
                              "authorized" if granted else "unknown", sender_addr, auth_reason)
@@ -840,7 +966,8 @@ class EmailAdapter(BasePlatformAdapter):
                                      message_id=msg_data["message_id"]),
             media_urls=[att["path"] for att in attachments], media_types=[att["media_type"] for att in attachments],
             reply_to_message_id=msg_data["in_reply_to"] or None)
-        logger.info("[Email] New message from %s: %s", sender_addr, subject)
+        logger.info("[Email] New message from %s (%d chars, %d attachments)", hash_for_log(sender_addr), len(body), len(attachments))
+        logger.debug("[Email] Message from %s, subject: %s", sender_addr, subject)
         await self.handle_message(event)
 
     async def _run_send(self, fn, args: tuple, log_fmt: str, *log_args) -> SendResult:
@@ -892,7 +1019,8 @@ class EmailAdapter(BasePlatformAdapter):
         """Send an email via SMTP. Runs in executor thread."""
         msg, msg_id, subject = self._new_reply(to_addr, body, reply_to_msg_id, attach_empty_body=True)
         self._smtp_send(msg)
-        logger.info("[Email] Sent reply to %s (subject: %s)", to_addr, subject)
+        logger.info("[Email] Sent reply %s to %s", msg_id, hash_for_log(to_addr))
+        logger.debug("[Email] Reply to %s, subject: %s", to_addr, subject)
         return msg_id
 
     def _send_with_files(self, to_addr: str, body: str, files: list[tuple[Path, str]], *, lenient: bool,
@@ -943,7 +1071,7 @@ class EmailAdapter(BasePlatformAdapter):
     def _send_email_with_attachments(self, to_addr: str, body: str, file_paths: list[str]) -> str:
         """Send an email with multiple file attachments via SMTP (unattachable files are skipped)."""
         msg_id = self._send_with_files(to_addr, body, [(Path(f), Path(f).name) for f in file_paths], lenient=True)
-        logger.info("[Email] Sent multi-attachment email to %s (%d files)", to_addr, len(file_paths))
+        logger.info("[Email] Sent multi-attachment email to %s (%d files)", hash_for_log(to_addr), len(file_paths))
         return msg_id
 
     async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None,
@@ -984,7 +1112,7 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
         return {"success": True, "platform": "email", "chat_id": chat_id}
     except Exception as e:
         try:
-            from tools.send_message_tool import _error as _e
+            from gateway.outbound.send import _error as _e
             return _e(f"Email send failed: {e}")
         except Exception:
             return send_error(f"Email send failed: {e}")

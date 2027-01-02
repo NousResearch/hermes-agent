@@ -89,6 +89,15 @@ it('counts only this discussion\'s member messages before the pause and offers C
   expect(onStop).toHaveBeenCalledTimes(1)
 })
 
+it('keeps the paused row\'s Stop usable while a Continue is in flight, and both idle while a Stop is', () => {
+  const { rerender } = renderHistory(pausedLog, { busy: true, maxContinues: 5, onContinue: vi.fn(), onStop: vi.fn() })
+  expect((screen.getByTestId('room-continue') as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByTestId('room-paused-stop') as HTMLButtonElement).disabled).toBe(false)
+  rerender(<CanonicalGroupHistory binding={binding} events={pausedLog} members={members} pause={{ maxContinues: 5, onContinue: vi.fn(), onStop: vi.fn(), stopping: true }} />)
+  expect((screen.getByTestId('room-continue') as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByTestId('room-paused-stop') as HTMLButtonElement).disabled).toBe(true)
+})
+
 it.each([
   ['after it was continued', [...pausedLog, continued(6)]],
   ['after a stop', [...pausedLog, ev(6, 'room.stop_requested')]],
@@ -120,9 +129,26 @@ it('a Stop that landed before a late cap notice still retires the pause', () => 
   expect(screen.queryByTestId('room-continue')).toBeNull()
 })
 
+it('a newer message in the thread that landed before a late cap notice retires the pause', () => {
+  const source = { ...userMsg(1), event_id: D }
+  renderHistory([source, memberMsg(2), memberMsg(3), userMsg(4), bounded(5)], { maxContinues: 5, onContinue: vi.fn(), onStop: vi.fn() })
+  expect(screen.getByTestId('room-paused')).toBeTruthy()
+  expect(screen.queryByTestId('room-continue')).toBeNull()
+})
+
 it('an unrelated thread\'s user message does not retire the pause', () => {
   renderHistory([...pausedLog, userMsg(6, 'thread-2')], { maxContinues: 5, onContinue: vi.fn(), onStop: vi.fn() })
   expect(screen.getByTestId('room-continue')).toBeTruthy()
+})
+
+it('keeps a waiting discussion\'s Continue in reach when newer messages of other threads fill the page', () => {
+  const later = Array.from({ length: 40 }, (_, i) => userMsg(6 + i, 'thread-2'))
+  const onContinue = vi.fn()
+  renderHistory([...pausedLog, ...later], { maxContinues: 5, onContinue, onStop: vi.fn() })
+  fireEvent.click(screen.getByTestId('room-continue'))
+  expect(onContinue).toHaveBeenCalledWith(D)
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(screen.getAllByTestId('room-continue')).toHaveLength(1)
 })
 
 it('reads every pause of a long log in one pass with the same answers per row', () => {

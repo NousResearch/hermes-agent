@@ -42,16 +42,29 @@ def cache_path(kind: str, prefix: str, extension: str) -> Path:
     return cache_dir(kind) / f"{prefix}_{ts}_{short}.{extension}"
 
 
-def save_bytes(kind: str, raw: bytes, *, prefix: str, extension: str) -> Path:
-    """Write raw bytes to the cache and return the absolute path."""
+def _over_cap(label: str, max_bytes: int) -> ValueError:
+    return ValueError(f"{label} exceeds {max_bytes // (1024 * 1024)}MB cap; refusing to cache.")
+
+
+def save_bytes(kind: str, raw: bytes, *, prefix: str, extension: str, max_bytes: int, label: str) -> Path:
+    """Write raw bytes to the cache and return the absolute path; raises on an empty or oversize body."""
+    if not raw:
+        raise ValueError(f"{label} was empty (0 bytes); refusing to cache.")
+    if len(raw) > max_bytes:
+        raise _over_cap(label, max_bytes)
     path = cache_path(kind, prefix, extension)
     path.write_bytes(raw)
     return path
 
 
-def save_b64(kind: str, b64_data: str, *, prefix: str, extension: str) -> Path:
-    """Decode base64 data into the cache and return the absolute path."""
-    return save_bytes(kind, base64.b64decode(b64_data), prefix=prefix, extension=extension)
+def save_b64(kind: str, b64_data: str, *, prefix: str, extension: str, max_bytes: int, label: str) -> Path:
+    """Decode base64 data into the cache and return the absolute path; raises on an empty or oversize body.
+
+    The encoded length is checked first, so an oversize body is refused before the decoded copy exists."""
+    if len(b64_data) > (max_bytes + 2) // 3 * 4:
+        raise _over_cap(label, max_bytes)
+    return save_bytes(kind, base64.b64decode(b64_data), prefix=prefix, extension=extension,
+                      max_bytes=max_bytes, label=label)
 
 
 def save_url(
@@ -69,7 +82,7 @@ def save_url(
     callers can fall back to the bare URL; a partial file is never left behind.
 
     The URL is provider-supplied, so every hop is validated with
-    ``tools.url_safety`` before a socket opens (and again at TCP connect by the
+    ``utils.url_safety`` before a socket opens (and again at TCP connect by the
     guarded transport, closing DNS-rebinding TOCTOU). Caller-supplied *headers*
     (e.g. provider auth) go to the first hop only — a redirect target never
     receives them.
@@ -82,7 +95,7 @@ def save_url(
     """
     import httpx
 
-    from tools.url_safety import create_ssrf_safe_client, is_always_blocked_url, is_safe_url
+    from utils.url_safety import create_ssrf_safe_client, is_always_blocked_url, is_safe_url
 
     current_url, hop_headers, trusted_hop = url, headers, trusted_origin
     for _ in range(_MAX_SAVE_URL_REDIRECTS + 1):

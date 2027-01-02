@@ -52,6 +52,61 @@ const userTurnMatch = (stored: ChatMessage, local: ChatMessage) =>
     // matching a plain repeated prompt.
     sameAttachmentTurn(stored, local))
 
+const visibleUserBefore = (messages: ChatMessage[], index: number) => {
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (messages[i].role === 'user' && !messages[i].hidden) {
+      return messages[i]
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Whether a paired stored and local assistant are the same stored occurrence.
+ * The timeline pairing also matches on a reused provider tool-call id, so a
+ * newer stored turn can pair with an older local one; content may only cross
+ * when both rows answer the same visible user turn.
+ */
+const sameAssistantOccurrence = (
+  storedMessages: ChatMessage[],
+  storedIndex: number,
+  localMessages: ChatMessage[],
+  local: ChatMessage
+) => {
+  const stored = storedMessages[storedIndex]
+
+  if (stored.rowId !== undefined && local.rowId !== undefined) {
+    return stored.rowId === local.rowId
+  }
+
+  const storedUser = visibleUserBefore(storedMessages, storedIndex)
+  const localUser = visibleUserBefore(localMessages, localMessages.indexOf(local))
+
+  if (!storedUser || !localUser) {
+    return !storedUser && !localUser
+  }
+
+  if (storedUser.rowId !== undefined && localUser.rowId !== undefined) {
+    return storedUser.rowId === localUser.rowId
+  }
+
+  // An optimistic prompt is matched by text, which a repeated prompt shares, so
+  // the stored prompt must be the only one that matches and that no hydrated
+  // local row already holds.
+  const heldRowIds = new Set(localMessages.flatMap(m => (m.role === 'user' && m.rowId !== undefined ? [m.rowId] : [])))
+
+  const candidates = storedMessages.filter(
+    m =>
+      m.role === 'user' &&
+      !m.hidden &&
+      !(m.rowId !== undefined && heldRowIds.has(m.rowId)) &&
+      userTurnMatch(m, localUser)
+  )
+
+  return candidates.length === 1 && candidates[0] === storedUser
+}
+
 /**
  * Find the hydrated assistant representing a local failed tail turn.
  *
@@ -169,6 +224,108 @@ const attachmentTurnAssistantMatchIndex = (
   return storedMessages.indexOf(reply)
 }
 
+const partTextCache = new WeakMap<ChatMessagePart, string>()
+
+/** Whitespace-normalized part text, cached by part identity. */
+const normalizedPartText = (part: ChatMessagePart): string => {
+  const cached = partTextCache.get(part)
+
+  if (cached !== undefined) {
+    return cached
+  }
+
+  const text = 'text' in part && typeof part.text === 'string' ? part.text.replace(/\s+/g, ' ').trim() : ''
+  partTextCache.set(part, text)
+
+  return text
+}
+
+const isAsciiSpace = (code: number) => code === 32 || (code >= 9 && code <= 13)
+
+const firstNonSpaceCode = (text: string): number => {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (!isAsciiSpace(code)) {
+      return code
+    }
+  }
+  return -1
+}
+
+const lastNonSpaceCode = (text: string): number => {
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    const code = text.charCodeAt(i)
+    if (!isAsciiSpace(code)) {
+      return code
+    }
+  }
+  return -1
+}
+
+// Reject most mismatched text/reasoning pairs in O(1) before running the full
+// `\s+` regex collapse and allocating normalized strings.
+const sameTrimmedEdges = (a: string, b: string): boolean => {
+  const la = lastNonSpaceCode(a)
+  const lb = lastNonSpaceCode(b)
+  if (la !== lb && la < 128 && lb < 128) {
+    return false
+  }
+  const fa = firstNonSpaceCode(a)
+  const fb = firstNonSpaceCode(b)
+  return !(fa !== fb && fa < 128 && fb < 128)
+}
+
+const partTimingCanImprove = (
+  storedParts: readonly ChatMessagePart[],
+  localParts: readonly ChatMessagePart[],
+  kind: 'reasoning' | 'text'
+): boolean => {
+  let hasLocal = false
+  let minLocalStart: number | undefined
+  let maxLocalEnd: number | undefined
+
+  for (const local of localParts) {
+    if (local.type !== kind) {
+      continue
+    }
+
+    hasLocal = true
+    const start = local.timestamp
+    const end = local.completedAt
+
+    if (validTimelineBoundary(start) && (minLocalStart === undefined || start < minLocalStart)) {
+      minLocalStart = start
+    }
+
+    if (validTimelineBoundary(end) && (maxLocalEnd === undefined || end > maxLocalEnd)) {
+      maxLocalEnd = end
+    }
+  }
+
+  if (!hasLocal) {
+    return false
+  }
+
+  for (const stored of storedParts) {
+    if (stored.type !== kind) {
+      continue
+    }
+
+    const start = stored.timestamp
+    const end = stored.completedAt
+
+    if (start === undefined ? minLocalStart !== undefined : !validTimelineBoundary(start) || (minLocalStart !== undefined && minLocalStart < start)) {
+      return true
+    }
+
+    if (end === undefined ? maxLocalEnd !== undefined : !validTimelineBoundary(end) || (maxLocalEnd !== undefined && maxLocalEnd > end)) {
+      return true
+    }
+  }
+
+  return false
+}
+
 const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
   if (stored.type !== local.type) {
     return false
@@ -179,14 +336,56 @@ const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
   }
 
   if ((stored.type === 'text' || stored.type === 'reasoning') && local.type === stored.type) {
-    return stored.text.replace(/\s+/g, ' ').trim() === local.text.replace(/\s+/g, ' ').trim()
+    // The live path compares the same immutable part every flush. Identical
+    // text is the common case; skip the two regex passes and the allocations.
+    if (stored.text === local.text) {
+      return true
+    }
+
+    if (!sameTrimmedEdges(stored.text, local.text)) {
+      return false
+    }
+
+    return normalizedPartText(stored) === normalizedPartText(local)
   }
 
   return false
 }
 
-/** Keep richer live timing when durable hydration has only one timestamp per row. */
-function reconcileLocalAssistantTimeline(nextMessages: ChatMessage[], currentMessages: ChatMessage[]): ChatMessage[] {
+// Last merge per (stored row, view row). The live path reconciles every flush;
+// a row whose stored object and view counterpart are unchanged (or whose view
+// row is our own previous merge — the merge is idempotent) must come back as
+// the SAME object, or the runtime repository re-normalizes it every ~40 ms.
+// Both levels are weak: a streamed tail's view row is the previous snapshot,
+// so a strong reference to it would chain every snapshot of the reply.
+const timelineMergeByStored = new WeakMap<ChatMessage, WeakMap<ChatMessage, ChatMessage>>()
+
+function createTimingImproveChecker(
+  storedParts: readonly ChatMessagePart[],
+  localParts: readonly ChatMessagePart[]
+): (part: ChatMessagePart) => boolean {
+  let textCanImprove: boolean | undefined
+  let reasoningCanImprove: boolean | undefined
+
+  return part => {
+    if (part.type === 'text') {
+      return (textCanImprove ??= partTimingCanImprove(storedParts, localParts, 'text'))
+    }
+
+    if (part.type === 'reasoning') {
+      return (reasoningCanImprove ??= partTimingCanImprove(storedParts, localParts, 'reasoning'))
+    }
+
+    return true
+  }
+}
+
+/** Keep richer live timing when durable hydration has only one timestamp per
+ *  row, returning the incoming object for every row the merge leaves alone. */
+export function reconcileLocalAssistantTimeline(
+  nextMessages: ChatMessage[],
+  currentMessages: ChatMessage[]
+): ChatMessage[] {
   const localAssistants = currentMessages.filter(message => message.role === 'assistant' && !message.hidden)
   const matches = new Map<number, ChatMessage>()
   let localCursor = localAssistants.length - 1
@@ -213,38 +412,151 @@ function reconcileLocalAssistantTimeline(nextMessages: ChatMessage[], currentMes
   return nextMessages.map((message, messageIndex) => {
     const local = matches.get(messageIndex)
 
+    // A self-match (the view already holds this exact row) still folds: a
+    // hydrated tool bubble carries completedAt on its parts only, and the
+    // message-level stamp is derived here. The memo below makes repeats free.
     if (!local) {
       return message
     }
 
-    const unusedLocalParts = new Set(local.parts.map((_, index) => index))
+    const memo = timelineMergeByStored.get(message)?.get(local)
 
-    const parts = message.parts.map(part => {
+    if (memo) {
+      return memo
+    }
+
+    const unusedLocalParts = new Set(local.parts.map((_, index) => index))
+    let parts: ChatMessagePart[] | null = null
+    let sameOccurrence: boolean | undefined
+    const canImproveTiming = createTimingImproveChecker(message.parts, local.parts)
+
+    for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
+      const part = message.parts[partIndex]
+
+      // Text/reasoning parts only receive timing stamps from `local`. When no
+      // local part of the same kind can improve any stored part's timing (the
+      // steady state on every live streaming delta), skip the regex-backed text
+      // comparison against the growing tail.
+      if (!canImproveTiming(part)) {
+        continue
+      }
+
       const localIndex = local.parts.findIndex(
         (candidate, index) => unusedLocalParts.has(index) && timelinePartMatch(part, candidate)
       )
 
       if (localIndex === -1) {
-        return part
+        continue
       }
 
       unusedLocalParts.delete(localIndex)
       const localPart = local.parts[localIndex]
+      const completedAt = latestBoundary(part.completedAt, localPart.completedAt)
+      const timestamp = earliestBoundary(part.timestamp, localPart.timestamp)
+      // A background REST refresh sends 2 KB previews for long tool outputs;
+      // never downgrade a tool call whose full output is already held locally
+      // (e.g. from the live turn that just finished).
+      const keepLocalFullResult =
+        part.type === 'tool-call' &&
+        localPart.type === 'tool-call' &&
+        part.resultTruncated === true &&
+        !localPart.resultTruncated &&
+        localPart.result !== undefined &&
+        (sameOccurrence ??= sameAssistantOccurrence(nextMessages, messageIndex, currentMessages, local))
 
-      return {
-        ...part,
-        completedAt: latestBoundary(part.completedAt, localPart.completedAt),
-        timestamp: earliestBoundary(part.timestamp, localPart.timestamp)
-      } as ChatMessagePart
-    })
+      // Keep the incoming object when the merge changes nothing: every live
+      // delta republishes the whole transcript through this reconciler, and the
+      // runtime repository keys its normalized-message cache by object
+      // identity. Reallocating settled parts here forces a full
+      // `fromThreadMessageLike` re-normalization of every prior turn per flush.
+      if (!keepLocalFullResult && completedAt === part.completedAt && timestamp === part.timestamp) {
+        continue
+      }
 
-    return {
-      ...message,
-      completedAt: latestBoundary(message.completedAt, local.completedAt, ...parts.map(part => part.completedAt)),
-      parts,
-      timestamp: earliestBoundary(message.timestamp, local.timestamp, ...parts.map(part => part.timestamp))
+      parts ??= message.parts.slice()
+      parts[partIndex] = keepLocalFullResult
+        ? ({
+            ...part,
+            completedAt,
+            result: localPart.result,
+            resultBytes: undefined,
+            resultChars: undefined,
+            resultRowId: undefined,
+            resultTruncated: undefined,
+            timestamp
+          } as ChatMessagePart)
+        : ({ ...part, completedAt, timestamp } as ChatMessagePart)
     }
+
+    const mergedParts = parts ?? message.parts
+
+    const completedAt = latestBoundary(
+      message.completedAt,
+      local.completedAt,
+      ...mergedParts.map(part => part.completedAt)
+    )
+
+    const timestamp = earliestBoundary(message.timestamp, local.timestamp, ...mergedParts.map(part => part.timestamp))
+
+    const result =
+      mergedParts === message.parts && completedAt === message.completedAt && timestamp === message.timestamp
+        ? message
+        : { ...message, completedAt, parts: mergedParts, timestamp }
+
+    let merges = timelineMergeByStored.get(message)
+
+    if (!merges) {
+      merges = new WeakMap()
+      timelineMergeByStored.set(message, merges)
+    }
+
+    merges.set(local, result)
+    merges.set(result, result)
+
+    return result
   })
+}
+
+/**
+ * Stored rows carry no measured turn length, and the merge above can leave one reply holding times from this
+ * computer's clock and from the gateway's. Subtracting those reads "Worked for 5m 6s" for a 6 second turn when the
+ * clocks differ, so a length this window measured follows its turn onto the stored rows that replace it.
+ */
+function keepMeasuredTurnLengths(nextMessages: ChatMessage[], currentMessages: ChatMessage[]): ChatMessage[] {
+  const measured = new Map<number, ChatMessage>()
+
+  for (const message of currentMessages) {
+    if (message.role === 'assistant' && message.durationS !== undefined) {
+      for (const id of [message.rowId, ...(message.persistedTurn?.row_ids ?? [])]) {
+        if (id !== undefined) {
+          measured.set(id, message)
+        }
+      }
+    }
+  }
+
+  if (!measured.size) {
+    return nextMessages
+  }
+
+  // A turn a correction split has several stored replies; its length belongs to the last, as it does live.
+  const placed = new Set<ChatMessage>()
+
+  return nextMessages
+    .toReversed()
+    .map(message => {
+      const source =
+        message.role === 'assistant' && message.rowId !== undefined ? measured.get(message.rowId) : undefined
+
+      if (!source || placed.has(source)) {
+        return message
+      }
+
+      placed.add(source)
+
+      return message.durationS === undefined ? { ...message, durationS: source.durationS } : message
+    })
+    .toReversed()
 }
 
 interface PreservedRun {
@@ -254,6 +566,12 @@ interface PreservedRun {
 }
 
 function mergeStoredAssistantErrors(nextMessages: ChatMessage[], currentMessages: ChatMessage[]): ChatMessage[] {
+  // Nothing to merge on a healthy live flush or an ordinary refresh: skip the
+  // map allocation and the per-message walk entirely.
+  if (!currentMessages.some(message => message.role === 'assistant' && !message.hidden && Boolean(message.error))) {
+    return nextMessages
+  }
+
   const localById = new Map(currentMessages.map(message => [message.id, message]))
 
   return nextMessages.map(message => {
@@ -437,6 +755,12 @@ function localAssistantErrorIdsToPreserve(
   mergedNextMessages: ChatMessage[],
   currentMessages: ChatMessage[]
 ): Set<string> {
+  // Most publishes carry no local failure at all. Bail before the id sets,
+  // reversed scan and per-error turn matching below.
+  if (!currentMessages.some(message => message.role === 'assistant' && !message.hidden && Boolean(message.error))) {
+    return new Set()
+  }
+
   const existingIds = new Set(mergedNextMessages.map(message => message.id))
   const hydratedIdFor: (message: ChatMessage) => string | undefined = hydratedIdResolver(mergedNextMessages)
 
@@ -585,78 +909,15 @@ export function preserveLocalAssistantErrors(
   nextMessages: ChatMessage[],
   currentMessages: ChatMessage[]
 ): ChatMessage[] {
-  const reconciled: ChatMessage[] = reconcileLocalAssistantTimeline(nextMessages, currentMessages)
+  const reconciled: ChatMessage[] = keepMeasuredTurnLengths(
+    reconcileLocalAssistantTimeline(nextMessages, currentMessages),
+    currentMessages
+  )
+
   const merged: ChatMessage[] = mergeStoredAssistantErrors(reconciled, currentMessages)
   const preserveIds: Set<string> = localAssistantErrorIdsToPreserve(merged, currentMessages)
 
   return insertPreservedErrorRuns(merged, currentMessages, preserveIds)
-}
-
-/**
- * A transcript line only this window drew, never stored: every renderer-made
- * `system` row (slash output and the /btw and /bg echoes, the btw.complete and
- * background.complete answers, fallback-switch, deferred-compress,
- * approval-timeout and self-improvement review notices). A stored row owns a
- * `rowId`, so no page read can bring one of these back.
- */
-export function isLocalSystemNotice(message: ChatMessage): boolean {
-  return message.role === 'system' && message.rowId === undefined
-}
-
-/** Index in `messages` of the row `held` is, by id or stored row. */
-function heldRowIndex(messages: ChatMessage[], held: ChatMessage): number {
-  return messages.findIndex(
-    message => message.id === held.id || (held.rowId !== undefined && message.rowId === held.rowId)
-  )
-}
-
-/**
- * Re-graft client-local `system` notices (see `isLocalSystemNotice`):
- * refreshes rebuild from stored rows, which never carry them, so the notice
- * vanished on the next refresh (#126422). A notice keeps its place in front of
- * the next row the refreshed transcript still holds, so a /btw answer that
- * landed mid-turn survives the steer that puts later rows below it. Trailing
- * notices go at the end; one whose later rows the refresh no longer holds at
- * all (compaction, rewind) goes with them. Idempotent by id and text.
- */
-export function preserveLocalSystemNotices(nextMessages: ChatMessage[], currentMessages: ChatMessage[]): ChatMessage[] {
-  const nextIds = new Set(nextMessages.map(message => message.id))
-  const nextTexts = new Set(nextMessages.map(message => chatMessageText(message).trim()))
-
-  const missing = (message: ChatMessage) =>
-    isLocalSystemNotice(message) && !nextIds.has(message.id) && !nextTexts.has(chatMessageText(message).trim())
-
-  if (!currentMessages.some(missing)) {
-    return nextMessages
-  }
-
-  const merged = [...nextMessages]
-  let pending: ChatMessage[] = []
-  // Leading part of `pending` already followed by a row the refresh dropped.
-  let orphaned = 0
-
-  for (const message of currentMessages) {
-    if (missing(message)) {
-      pending.push(message)
-
-      continue
-    }
-
-    const at = pending.length ? heldRowIndex(merged, message) : -1
-
-    if (at >= 0) {
-      merged.splice(at, 0, ...pending)
-      pending = []
-      orphaned = 0
-    } else if (message.role !== 'system') {
-      orphaned = pending.length
-    }
-  }
-
-  const trailing = pending.slice(orphaned)
-  const preserved = trailing.length ? [...merged, ...trailing] : merged
-
-  return preserved.length === nextMessages.length ? nextMessages : preserved
 }
 
 export function branchGroupForUser(userMessage: ChatMessage): string {

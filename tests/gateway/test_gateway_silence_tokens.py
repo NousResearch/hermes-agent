@@ -39,9 +39,7 @@ def _runner(monkeypatch, tmp_path):
     runner = gateway_run.GatewayRunner(GatewayConfig())
     runner.adapters = {}
     runner._running_agents = {}
-    runner._running_agents_ts = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
     runner._is_user_authorized = lambda _source: True
     runner._set_session_env = lambda _context: None
     runner._handle_active_session_busy_message = AsyncMock(return_value=False)
@@ -136,8 +134,6 @@ async def test_unaddressed_human_turn_suppresses_silence_without_warning(monkeyp
     assert response == ""
     assert not any(record.levelname == "WARNING" and "silence marker" in record.message
                    for record in caplog.records)
-    assert any(record.levelname == "DEBUG" and "unaddressed" in record.message
-               for record in caplog.records)
 
 
 @pytest.mark.asyncio

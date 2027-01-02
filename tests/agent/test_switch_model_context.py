@@ -1,5 +1,7 @@
 """Tests that switch_model does not inherit stale context_length overrides."""
 
+import contextlib
+
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -7,7 +9,7 @@ import pytest
 from hermes_cli.models_local import LMStudioLoadResult
 from run_agent import AIAgent
 from hermes_cli.route_identity import normalize_route_base_url
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 class _StubStartupCompressor:
@@ -16,6 +18,9 @@ class _StubStartupCompressor:
         self.config_context_length = kwargs.get("config_context_length")
         self.threshold_tokens = int(self.context_length * 0.95)
         self.threshold_percent = 0.95
+
+    def bind_tool_names(self, reader):
+        self.tool_names_reader = reader
 
     def get_tool_schemas(self):
         return []
@@ -48,8 +53,8 @@ def _make_direct_start_agent(
 ) -> AIAgent:
     with (
         patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("agent.agent_init.ContextCompressor", new=_StubStartupCompressor),
     ):
@@ -389,3 +394,32 @@ def test_later_lmstudio_failure_restores_runtime_capabilities(monkeypatch):
     assert agent.provider == "openrouter"
     assert agent.client is original_client
     assert agent.runtime_capabilities == {"native_compaction": True}
+
+
+@patch("agent.model_metadata.get_model_context_length", return_value=131_072)
+def test_switch_model_starts_the_new_route_without_the_old_routes_rejections(_ctx):
+    """``/model``: a reasoning-effort, reasoning-disable or stream_options rejection learned on the
+    old route must not keep stripping those fields from the new route's requests."""
+    from agent.route_verdicts import ROUTE_REJECTION_FIELDS
+
+    agent = _make_agent_with_compressor()
+    for name in ROUTE_REJECTION_FIELDS:
+        setattr(agent, name, True)
+    agent.switch_model("new-model", "openrouter", api_key="sk-new", base_url="https://openrouter.ai/api/v1")
+    assert {name: getattr(agent, name) for name in ROUTE_REJECTION_FIELDS} == dict.fromkeys(ROUTE_REJECTION_FIELDS, False)
+
+
+@patch("agent.model_metadata.get_model_context_length", return_value=131_072)
+def test_failed_switch_model_keeps_the_old_routes_rejections(_ctx):
+    """A switch whose client rebuild fails rolls back onto the old route, verdicts included."""
+    from agent.route_verdicts import ROUTE_VERDICT_FIELDS
+
+    agent = _make_agent_with_compressor()
+    for name in ROUTE_VERDICT_FIELDS:
+        setattr(agent, name, name != "_codex_reasoning_replay_enabled")
+    before = {name: getattr(agent, name) for name in ROUTE_VERDICT_FIELDS}
+    with patch.object(type(agent), "_create_openai_client", side_effect=RuntimeError("boom")), \
+            contextlib.suppress(Exception):
+        agent.switch_model("new-model", "openrouter", api_key="sk-new", base_url="https://openrouter.ai/api/v1")
+    assert agent.model != "new-model"
+    assert {name: getattr(agent, name) for name in ROUTE_VERDICT_FIELDS} == before

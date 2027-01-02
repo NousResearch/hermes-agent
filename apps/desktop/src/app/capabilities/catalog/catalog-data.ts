@@ -3,10 +3,13 @@ import { queryOptions, useQuery } from '@tanstack/react-query'
 
 import { CATALOG_ORIGIN } from '@/lib/plugin-catalog'
 import { queryClient } from '@/lib/query-client'
+import type { CatalogManagedInstallation, CatalogProvider } from '@/types/skill-catalog'
 
 import { curatedFeaturedRank, curationOwnsArtwork, officialCatalogArtwork } from './catalog-curation'
 
 export type CatalogKind = 'skills' | 'plugins'
+/** Agents share Market’s controls but use the profile installation contract. */
+export type CatalogViewKind = CatalogKind | 'agents'
 
 export interface CatalogEntry {
   id: string
@@ -16,6 +19,8 @@ export interface CatalogEntry {
   category: string
   categoryLabel: string
   source: string
+  provider?: CatalogProvider
+  management?: CatalogManagedInstallation
   author: string
   identifier: string
   installIdentifier?: string | null
@@ -38,18 +43,28 @@ export interface CatalogEntry {
   imageUrl: string | null
   screenshots?: string[]
   addedAt?: string
+  /** Where an installed skill lives on its machine. */
+  folder?: string
   /** Installed skill the user locked against agent edits. */
   locked?: boolean
+  /** Installed skill's use count (skills only). */
+  usage?: number
+  /** Installed entry with a newer upstream version. */
+  updateAvailable?: boolean
   updatedAt?: string
   stars: number | null
   /** 1-based curated hero rank from the catalog feed (`catalog-curation.json`). */
   featured?: number
   search: string
+  /** Name and identifier in search form (see `searchText`), for name-first ranking. */
+  searchNames: string[]
+  /** Tools, commands, category, author and tags in search form, the ranker's metadata tier. */
+  searchMetadata: string
 }
 
 // The public domain redirects here without CORS headers on the redirect.
 // Use the docs' actual static host, not GitHub's API or repository endpoints.
-const CATALOG_BASE = 'https://nousresearch.github.io/hermes-agent/docs/api'
+export const CATALOG_BASE = 'https://nousresearch.github.io/hermes-agent/docs/api'
 /** A download with no new bytes for this long is aborted (inactivity, not total time). */
 const CATALOG_STALL_MS = 60_000
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
@@ -82,7 +97,31 @@ function webUrl(value: unknown): string | null {
 export const catalogLabel = (value: string) =>
   value.includes('.') ? value : value.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
 
+/** The author line beside the source badge: empty when there is no author or it would only repeat the badge.
+ *  A provider row's badge is its provider label (`catalog-metadata.tsx`), so that label counts as the badge too. */
+export const catalogAuthor = ({ author, source, provider }: Pick<CatalogEntry, 'author' | 'source'> & Partial<Pick<CatalogEntry, 'provider'>>) => {
+  const badge = (provider?.label ?? catalogLabel(source)).toLowerCase()
+
+  return author.toLowerCase() === badge || author.toLowerCase() === catalogLabel(source).toLowerCase() ? '' : author
+}
+
 const isoDate = (value: unknown) => (Number.isFinite(Date.parse(text(value))) ? text(value) : undefined)
+
+/** Search form of text or a query: lowercase, `-`/`_` read as spaces, whitespace collapsed. */
+export function searchText(value: string) {
+  const lower = value.toLowerCase()
+
+  // Most names are already plain words; skip the regex pass over a 100k-row feed when nothing changes.
+  return /[-_\s]/.test(lower) ? lower.replace(/[-_\s]+/g, ' ').trim() : lower
+}
+
+/** Name and identifier in search form, once each (they are usually the same slug). */
+function searchNames(name: string, identifier: string) {
+  const byName = searchText(name)
+  const byIdentifier = identifier === name ? byName : searchText(identifier)
+
+  return byIdentifier === byName ? [byName] : [byName, byIdentifier]
+}
 
 /** Where an entry points: install id, source/docs links, artwork. */
 function catalogLinks(kind: CatalogKind, row: any, rawName: string, source: string) {
@@ -140,7 +179,8 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
   const description = text(row.description)
 
   return {
-    id: `${source}:${identifier}`,
+    ...(row.provider ? { provider: row.provider as CatalogProvider } : {}),
+    id: row.provider ? identifier : `${source}:${identifier}`,
     name,
     description,
     overview: text(row.overview),
@@ -166,6 +206,8 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
     ...catalogSignals(kind, row),
     search: [
       name,
+      identifier,
+      catalogLabel(name),
       description,
       text(row.overview),
       author,
@@ -182,7 +224,12 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
     ]
       .filter(Boolean)
       .join(' ')
-      .toLowerCase()
+      .toLowerCase(),
+    // Normalized once here, off the typing path: per-keystroke normalization of a 100k-row feed
+    // cost ~180 ms on a one-letter search. The display label (`catalogLabel`) normalizes to the
+    // same text as the name, so name and identifier cover it.
+    searchNames: searchNames(name, identifier),
+    searchMetadata: searchText([...tools, ...commands, category, categoryLabel, author, ...tags].filter(Boolean).join(' '))
   }
 }
 
@@ -205,6 +252,10 @@ export function parseCatalog(kind: CatalogKind, data: unknown): CatalogEntry[] {
 }
 
 export async function fetchCatalog(kind: CatalogKind): Promise<CatalogEntry[]> {
+  return parseCatalog(kind, await fetchCatalogJson(`${CATALOG_BASE}/${kind}.json`))
+}
+
+export async function fetchCatalogJson(url: string): Promise<unknown> {
   // Bound inactivity, not total transfer time: a large skills snapshot can
   // take minutes on a healthy slow connection. Headers and each body chunk
   // get the same deadline; an actually stalled download still terminates.
@@ -220,7 +271,7 @@ export async function fetchCatalog(kind: CatalogKind): Promise<CatalogEntry[]> {
 
   try {
     // Same published snapshots as the docs galleries; no per-entry fan-out.
-    const response = await fetch(`${CATALOG_BASE}/${kind}.json`, {
+    const response = await fetch(url, {
       credentials: 'omit',
       signal: controller.signal
     })
@@ -230,7 +281,7 @@ export async function fetchCatalog(kind: CatalogKind): Promise<CatalogEntry[]> {
     }
 
     if (!response.body) {
-      return parseCatalog(kind, await response.json())
+      return await response.json()
     }
 
     const reader = response.body.getReader()
@@ -259,7 +310,7 @@ export async function fetchCatalog(kind: CatalogKind): Promise<CatalogEntry[]> {
     clearTimeout(timer)
     chunks.push(decoder.decode())
 
-    return parseCatalog(kind, JSON.parse(chunks.join('')))
+    return JSON.parse(chunks.join(''))
   } catch (error) {
     // Chromium can turn our abort into "The user aborted a request." The
     // controller, not that browser-dependent exception name, owns the cause.
@@ -288,18 +339,40 @@ const catalogQuery = (kind: CatalogKind) =>
     retry: false
   })
 
-export function useCatalog(kind: CatalogKind) {
+export function useCatalog(kind: CatalogKind, wanted = true) {
   return useQuery({
     ...catalogQuery(kind),
     // A failed catalog stays parked across remounts (tab switches) until the
-    // user explicitly chooses Try again.
-    enabled: query => query.state.status !== 'error'
+    // user explicitly chooses Try again. A page that lists only what is installed never asks.
+    enabled: query => wanted && query.state.status !== 'error'
   })
 }
 
 /** Warm a catalog while the browser is idle so switching tabs doesn't pay the fetch + parse. */
 export function prefetchCatalogWhenIdle(kind: CatalogKind) {
-  const id = requestIdleCallback(() => void queryClient.prefetchQuery(catalogQuery(kind)), { timeout: 5_000 })
+  const prefetch = () => void queryClient.prefetchQuery(catalogQuery(kind))
 
-  return () => cancelIdleCallback(id)
+  if (typeof window.requestIdleCallback === 'function') {
+    let cancelled = false
+
+    const id = window.requestIdleCallback(() => {
+      if (!cancelled) {
+        prefetch()
+      }
+    }, { timeout: 5_000 })
+
+    return () => {
+      cancelled = true
+
+      if (typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(id)
+      }
+    }
+  }
+
+  const id = window.setTimeout(prefetch, 0)
+
+  return () => {
+    window.clearTimeout(id)
+  }
 }

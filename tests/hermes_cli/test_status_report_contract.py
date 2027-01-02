@@ -9,6 +9,7 @@ a contract between one builder and three renderers, not a snapshot of any layout
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 from datetime import datetime
 from types import SimpleNamespace
@@ -79,9 +80,8 @@ def _render_gateway() -> str:
 def _render_tui() -> str:
     from tui_gateway import server
 
-    class _DB:
-        def get_session(self, key):
-            return _meta() if key == SESSION_ID else {}
+    store = SimpleNamespace(sessions=SimpleNamespace(
+        get=lambda key: SimpleNamespace(as_session_row=_meta) if key == SESSION_ID else None))
 
     session = {
         "agent": _agent(), "session_key": SESSION_ID, "history": [], "history_lock": threading.Lock(),
@@ -90,7 +90,8 @@ def _render_tui() -> str:
     }
     server._sessions["status-contract-sid"] = session
     try:
-        with patch.object(server, "_get_db", lambda: _DB()):
+        with patch.object(server, "_get_db", lambda: store), \
+                patch.object(server, "_persistence_for", lambda db: contextlib.nullcontext(db)):
             resp = server.handle_request(
                 {"id": "1", "method": "session.status", "params": {"session_id": "status-contract-sid"}})
     finally:
@@ -100,7 +101,7 @@ def _render_tui() -> str:
 
 def test_three_status_surfaces_report_the_same_common_fields():
     with patch("hermes_constants.display_hermes_home", return_value=HOME), \
-         patch("tools.approval_context._get_approval_mode", side_effect=RuntimeError("n/a")):
+         patch("approval.context._get_approval_mode", side_effect=RuntimeError("n/a")):
         outputs = {"cli": _render_cli(), "gateway": _render_gateway(), "tui": _render_tui()}
 
     for surface, text in outputs.items():
@@ -110,3 +111,34 @@ def test_three_status_surfaces_report_the_same_common_fields():
     assert HOME in outputs["cli"] and HOME in outputs["tui"]
     assert "Agent Running: Yes" in outputs["cli"] and "Agent Running: Yes" in outputs["tui"]
     assert "Yes" in outputs["gateway"]
+
+
+def test_policy_usage_section_on_every_status_surface(monkeypatch):
+    """A provider whose ``account_usage_policy()`` opts into ``show_in_status`` gets the same pooled
+    allowance section on CLI, TUI and gateway /status; providers without a policy get none."""
+    from datetime import UTC, timedelta
+
+    import providers
+    from agent import account_usage
+    from providers.base import ProviderProfile
+
+    class Pooled(ProviderProfile):
+        def account_usage_policy(self):
+            return {"display_mode": "persistent", "show_in_status": True, "summary_label": "Pooled plan"}
+
+        def fetch_account_usage(self, *, base_url=None, api_key=None):
+            return account_usage.AccountUsageSnapshot(
+                PROVIDER, "test", datetime.now(UTC),
+                windows=(account_usage.AccountUsageWindow("Monthly", 25.4, datetime.now(UTC) + timedelta(days=3)),),
+                model_shares=(("model-x", 100.0),))
+
+    monkeypatch.setattr(providers, "_REGISTRY", dict(providers._REGISTRY))
+    monkeypatch.setattr(providers, "_ALIASES", dict(providers._ALIASES))
+    monkeypatch.setattr(providers, "_PROVIDER_LIST_CACHE", None)
+    providers.register_provider(Pooled(name=PROVIDER))
+    with patch("hermes_constants.display_hermes_home", return_value=HOME), \
+         patch("approval.context._get_approval_mode", side_effect=RuntimeError("n/a")):
+        for render in (_render_cli, _render_tui, _render_gateway):
+            text = render()
+            assert "Pooled plan: 25.4% used (74.6% remaining)" in text, text
+            assert text.count("model-x: 100.0%") == 1

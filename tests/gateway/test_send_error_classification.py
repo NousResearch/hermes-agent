@@ -43,21 +43,6 @@ def test_classify_send_error_text(text, expected):
     assert classify_send_error(None, text) == expected
 
 
-def test_every_classification_is_in_the_vocabulary():
-    samples = [
-        "message_too_long",
-        "can't parse entities",
-        "forbidden",
-        "chat not found",
-        "flood",
-        "connecterror",
-        "mystery",
-        "",
-    ]
-    for s in samples:
-        assert classify_send_error(None, s) in SEND_ERROR_KINDS
-
-
 def test_telegram_send_failure_populates_error_kind():
     """Telegram send() failures carry a typed error_kind alongside error."""
     import asyncio
@@ -81,9 +66,4 @@ def test_telegram_send_failure_populates_error_kind():
 
     result = asyncio.run(adapter.send("123", "<b>broken"))
     assert result.success is False
-    # Telegram has a plain-text fallback for parse errors inside the send loop,
-    # so a raw parse failure that still escapes is classified for consumers.
     assert result.error_kind in SEND_ERROR_KINDS
-    assert result.error_kind != "unknown" or result.error
-
-

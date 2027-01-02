@@ -12,7 +12,7 @@ import {
 } from '@/app/right-sidebar/terminal/terminals'
 import { $repoStatusByCwd } from '@/store/coding-status'
 import { $gateway } from '@/store/gateway'
-import { $currentCwd, $messages, setBusy, setCurrentCwdTransient, setMessages } from '@/store/session'
+import { $currentCwd, $freshDraftKey, $messages, setBusy, setCurrentCwdTransient, setMessages } from '@/store/session'
 
 type Sample = {
   id: string
@@ -50,13 +50,19 @@ declare global {
        */
       connected: () => boolean
       /** Mount files + multiple xterms for the synthetic right-pane scenario. */
-      rightPaneSetup: (opts: { cwd: string; terminals?: number }) => { procId: string; terminalIds: string[] }
+      /** `open: false` seeds the terminals closed, so a caller can time the open itself. */
+      rightPaneSetup: (opts: { cwd: string; open?: boolean; terminals?: number }) => {
+        procId: string
+        terminalIds: string[]
+      }
       rightPaneGit: (path: string, kind?: 'added' | 'conflicted' | 'modified') => void
       rightPaneReset: () => void
       rightPaneSelect: (id: string) => void
       rightPaneWrite: (procId: string, chunk: string) => void
       reset: () => void
       snapshotMsgs: () => number
+      /** Key rotated by New chat. The nav harness waits for it to change. */
+      freshDraftKey: () => string
     }
   }
 }
@@ -197,6 +203,7 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
 
   window.__PERF_DRIVE__ = {
     snapshotMsgs: () => $messages.get().length,
+    freshDraftKey: () => $freshDraftKey.get(),
     connected: () => {
       try {
         return $gateway.get()?.connectionState === 'open'
@@ -235,7 +242,7 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
     },
     rightPaneReset: resetRightPane,
     rightPaneSelect: selectTerminal,
-    rightPaneSetup: ({ cwd, terminals = 3 }) => {
+    rightPaneSetup: ({ cwd, open = true, terminals = 3 }) => {
       resetRightPane()
       rightPaneBaseline = {
         activeTerminalId: $activeTerminalId.get(),
@@ -262,7 +269,8 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
         selectTerminal(terminalIds.at(-1) ?? terminalIds[0])
       }
 
-      setTerminalTakeover(true)
+      // ensureAgentTerminal opens the terminal too: set the final state last.
+      setTerminalTakeover(open)
 
       return { procId, terminalIds }
     },

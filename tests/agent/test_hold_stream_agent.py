@@ -68,11 +68,12 @@ def test_a_held_guardrail_halt_reply_is_not_streamed_ahead_of_the_rewrite():
     from run_agent import AIAgent
 
     home = Path(os.environ["HERMES_HOME"])
-    failing = ToolCall("read_file", {"path": str(home / "missing" / "SECRET-9.txt")})
-    with FakeLLMServer([failing] * 6 + [Text(RAW)]) as srv:
+    # Distinct failing paths: the same_tool_failure halt (an identical call only steers, #96247).
+    failing = [ToolCall("read_file", {"path": str(home / "missing" / f"SECRET-{i}.txt")}) for i in range(6)]
+    with FakeLLMServer(failing + [Text(RAW)]) as srv:
         redactor_home(home, srv.base_url, hold=True)
         with (home / "config.yaml").open("a", encoding="utf-8") as config:
-            config.write("tool_loop_guardrails:\n  hard_stop_enabled: true\n  hard_stop_after:\n    exact_failure: 2\n")
+            config.write("tool_loop_guardrails:\n  hard_stop_enabled: true\n  hard_stop_after:\n    same_tool_failure: 2\n")
         plugins._reset_plugin_managers_for_tests()
         try:
             agent = AIAgent(base_url=srv.base_url, api_key="sk-fake-e2e", provider="custom", model="fake-model",

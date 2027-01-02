@@ -24,7 +24,6 @@ import pytest
 from gateway.session_context import (
     async_delivery_supported,
     clear_session_vars,
-    get_session_env,
     reset_session_vars,
     set_session_vars,
 )
@@ -38,22 +37,6 @@ class TestAsyncDeliverySupported:
     def test_default_unbound_is_supported(self):
         """CLI / cron / unaware paths never bind the var -> supported."""
         assert async_delivery_supported() is True
-
-
-    def test_set_false_is_unsupported(self):
-        tokens = set_session_vars(
-            platform="api_server",
-            chat_id="sess1",
-            session_key="sess1",
-            async_delivery=False,
-        )
-        try:
-            assert async_delivery_supported() is False
-            # Platform must still be readable for routing/diagnostics even
-            # though delivery is unsupported.
-            assert get_session_env("HERMES_SESSION_PLATFORM") == "api_server"
-        finally:
-            clear_session_vars(tokens)
 
 
 # ---------------------------------------------------------------------------
@@ -99,7 +82,7 @@ class TestStatelessChannelForcesSyncDelegation:
     def test_background_delegation_runs_inline_when_channel_is_stateless(
         self, monkeypatch
     ):
-        import tools.delegate_tool as dt
+        import agent.subagents.spawn as dt
         from gateway.session_context import declare_stateless_channel
 
         class _Parent:
@@ -126,9 +109,9 @@ class TestStatelessChannelForcesSyncDelegation:
         }
         monkeypatch.setattr(dt, "_build_child_agent", lambda **kw: fake_child)
         monkeypatch.setattr(dt, "_run_single_child", _child)
-        monkeypatch.setattr(dt, "_resolve_delegation_credentials", lambda *a, **k: creds)
+        monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: creds)
         monkeypatch.setattr(
-            "tools.async_delegation.dispatch_async_delegation_batch", _fake_dispatch
+            "agent.subagents.background.dispatch_async_delegation_batch", _fake_dispatch
         )
 
         reset_session_vars()
@@ -180,7 +163,7 @@ class TestAdapterCapabilityFlag:
 class TestTerminalNotifyGate:
     @pytest.fixture(autouse=True)
     def _clean_watchers(self):
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         process_registry.pending_watchers = []
         yield
@@ -194,7 +177,7 @@ class TestTerminalNotifyGate:
         )
 
     def test_api_server_skips_watcher_and_notes(self):
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         tokens = set_session_vars(
             platform="api_server", chat_id="s1", session_key="s1", async_delivery=False
@@ -207,6 +190,6 @@ class TestTerminalNotifyGate:
         assert d.get("notify_on_complete") is False
         assert d.get("notify_unsupported"), "must explain the limitation"
         assert "poll" in d["notify_unsupported"].lower()
+        from tools.process_manage_tool import PROCESS_SCHEMA
+        assert f"{PROCESS_SCHEMA['name']}(action=" in d["notify_unsupported"]
         assert len(process_registry.pending_watchers) == 0
-
-

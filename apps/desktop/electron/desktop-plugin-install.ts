@@ -10,15 +10,25 @@ import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { parse as parseYaml } from 'yaml'
+import { load as parseYaml } from 'js-yaml'
 
 import {
+  COMMIT_SHA,
+  downloadArchiveToTemp,
+  PluginArchiveError,
+  resolvePluginArchiveUrl
+} from './desktop-plugin-archive'
+import {
   desktopHalfSource,
+  type InstallOrigin,
+  isAdoptableStandalone,
   PACKAGE_MARKER,
+  packageVersion,
   publishDesktopTree,
   rootLayoutFilter,
   withDesktopPluginsRoot,
-  writeDesktopHalfMarker
+  writeDesktopHalfMarker,
+  writeInstallOrigin
 } from './desktop-plugins-root'
 import { execGit, hiddenGitSpawnSpec } from './no-console-git'
 import { stripLikePython, WIN_RESERVED_RE } from './plugin-files-guards'
@@ -48,6 +58,12 @@ export interface PluginProbeResult {
   insecure: boolean
   /** The commit that was read; an install of this source is held to it. */
   sha?: string
+  /** The agent manifest's `capabilities:` ids as written (trimmed, deduplicated, sorted); `[]` when it declares
+   *  none. Which of them this host supports is the host's call, not the client's. Absent when no manifest could
+   *  be read. */
+  declaredCapabilities?: string[]
+  /** Local inspection cannot run for this request (for example git is missing); the renderer may ask the gateway. */
+  unavailable?: boolean
   error?: string
 }
 
@@ -58,6 +74,8 @@ export interface DesktopPluginInstallResult {
   error?: string
   /** Refused: the reviewed commit is no longer in the source. The dialog reads the source again. */
   sourceMoved?: boolean
+  /** Refused: a plugin of that name is installed. Force replaces it. */
+  exists?: boolean
 }
 
 /** `checkoutReviewedCommit`'s refusal, told apart by class rather than by its message. */
@@ -320,7 +338,37 @@ export async function detectPluginComponents(pluginRoot: string): Promise<Plugin
   }
 }
 
-function noninteractiveGitEnv(): NodeJS.ProcessEnv {
+/** The agent manifest's `capabilities:` ids, read the way the gateway's `capability_disclosure` reads them:
+ *  from native YAML only (a non-list declares nothing). A portable `plugin.json` declares none, since Agent
+ *  Plugins v1 drops unknown top-level fields before the installer, its consent or the runtime sees them.
+ *  Undefined when no manifest can be read, which the install dialog treats as "unknown, ask the host". */
+export async function declaredManifestCapabilities(pluginRoot: string): Promise<string[] | undefined> {
+  const yamlPath = ['plugin.yaml', 'plugin.yml']
+    .map(name => path.join(pluginRoot, name))
+    .find(candidate => pathExistsSync(candidate))
+
+  if (!yamlPath) {
+    return pathExistsSync(path.join(pluginRoot, 'plugin.json')) ? [] : undefined
+  }
+
+  try {
+    const manifest: unknown = parseYaml(await fsp.readFile(yamlPath, 'utf8'))
+    const raw = (manifest as { capabilities?: unknown } | null)?.capabilities
+
+    const ids = Array.isArray(raw)
+      ? raw
+          .filter((id): id is string => typeof id === 'string')
+          .map(id => id.trim())
+          .filter(Boolean)
+      : []
+
+    return [...new Set(ids)].sort()
+  } catch {
+    return undefined
+  }
+}
+
+export function noninteractiveGitEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0',
@@ -330,13 +378,18 @@ function noninteractiveGitEnv(): NodeJS.ProcessEnv {
 }
 
 // Matches the backend's default `plugins.clone_timeout_seconds`.
-const GIT_TIMEOUT_MS = 300_000
+export const GIT_TIMEOUT_MS = 300_000
 
-function runGit(gitBin: string, args: string[], cwd?: string): Promise<{ code: number; stderr: string }> {
+function runGit(
+  gitBin: string,
+  args: string[],
+  cwd?: string,
+  env: NodeJS.ProcessEnv = noninteractiveGitEnv()
+): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve, reject) => {
     const spec = hiddenGitSpawnSpec(gitBin, args, {
       cwd,
-      env: noninteractiveGitEnv(),
+      env,
       stdio: ['ignore', 'ignore', 'pipe']
     })
 
@@ -349,8 +402,9 @@ function runGit(gitBin: string, args: string[], cwd?: string): Promise<{ code: n
       reject(new Error(`Git ${args[0]} timed out after ${GIT_TIMEOUT_MS / 1000} seconds.`))
     }, GIT_TIMEOUT_MS)
 
-    child.stderr?.on('data', chunk => {
-      stderr += String(chunk)
+    child.stderr?.setEncoding('utf8') // localized git messages are multi-byte; decode across chunks
+    child.stderr?.on('data', (chunk: string) => {
+      stderr += chunk
     })
 
     child.on('error', err => {
@@ -365,8 +419,13 @@ function runGit(gitBin: string, args: string[], cwd?: string): Promise<{ code: n
   })
 }
 
-async function runGitOrThrow(gitBin: string, args: string[], cwd?: string): Promise<void> {
-  const { code, stderr } = await runGit(gitBin, args, cwd)
+export async function runGitOrThrow(
+  gitBin: string,
+  args: string[],
+  cwd?: string,
+  env?: NodeJS.ProcessEnv
+): Promise<void> {
+  const { code, stderr } = await runGit(gitBin, args, cwd, env)
 
   if (code !== 0) {
     throw new Error(`Git ${args[0]} failed:\n${stderr.trim()}`)
@@ -374,7 +433,7 @@ async function runGitOrThrow(gitBin: string, args: string[], cwd?: string): Prom
 }
 
 /** Sparse-check-out only `subdir` via the classic pattern file, which older Git clients understand. */
-function sparseCheckoutPattern(subdir: string): string {
+export function sparseCheckoutPattern(subdir: string): string {
   return `/${subdir.replace(/^\/+|\/+$/g, '').replace(/([\\*?[])/g, '\\$1')}/\n`
 }
 
@@ -404,8 +463,6 @@ async function cloneToTemp(gitBin: string, gitUrl: string, subdir: string | null
   }
 }
 
-const COMMIT_SHA = /^[0-9a-f]{40}$/
-
 async function headSha(gitBin: string, cloneRoot: string, revision = 'HEAD'): Promise<string> {
   const { code, stdout, stderr } = await execGit(gitBin, ['rev-parse', revision], {
     cwd: cloneRoot,
@@ -420,9 +477,27 @@ async function headSha(gitBin: string, cloneRoot: string, revision = 'HEAD'): Pr
   return stdout.trim().toLowerCase()
 }
 
+/** Detach the clone at `sha` (a full commit or tag-object SHA) and return the commit checked out (a tag
+ *  pin's peeled commit). A shallow default-branch clone lacks it when the pin sits on another branch. */
+async function checkoutCommit(gitBin: string, cloneRoot: string, sha: string): Promise<string> {
+  if ((await headSha(gitBin, cloneRoot)) !== sha) {
+    await runGitOrThrow(gitBin, ['fetch', '--depth', '1', 'origin', sha], cloneRoot)
+    await runGitOrThrow(gitBin, ['checkout', '--detach', sha], cloneRoot)
+  }
+
+  const head = await headSha(gitBin, cloneRoot)
+
+  if (head !== (await headSha(gitBin, cloneRoot, `${sha}^{commit}`))) {
+    throw new Error(`HEAD is not ${sha}.`)
+  }
+
+  return head
+}
+
 /** Detach the clone at `sha`, the commit the install dialog showed: a branch that moved after review must
  *  not put down a tree nobody inspected. A source that no longer has it is refused. */
-async function checkoutReviewedCommit(gitBin: string, cloneRoot: string, sha: string): Promise<void> {
+/** Returns the commit checked out (a tag pin's peeled commit). */
+async function checkoutReviewedCommit(gitBin: string, cloneRoot: string, sha: string): Promise<string> {
   const reviewed = sha.trim().toLowerCase()
 
   if (!COMMIT_SHA.test(reviewed)) {
@@ -430,15 +505,7 @@ async function checkoutReviewedCommit(gitBin: string, cloneRoot: string, sha: st
   }
 
   try {
-    if ((await headSha(gitBin, cloneRoot)) !== reviewed) {
-      await runGitOrThrow(gitBin, ['fetch', '--depth', '1', 'origin', reviewed], cloneRoot)
-      await runGitOrThrow(gitBin, ['checkout', '--detach', reviewed], cloneRoot)
-    }
-
-    // A catalog pin may name an annotated tag: HEAD is the commit it peels to.
-    if ((await headSha(gitBin, cloneRoot)) !== (await headSha(gitBin, cloneRoot, `${reviewed}^{commit}`))) {
-      throw new Error(`HEAD is not ${reviewed}.`)
-    }
+    return await checkoutCommit(gitBin, cloneRoot, reviewed)
   } catch (err) {
     throw new ReviewedCommitUnavailable(
       `The commit you reviewed (${reviewed.slice(0, 12)}) could not be checked out; the source may have changed ` +
@@ -447,7 +514,7 @@ async function checkoutReviewedCommit(gitBin: string, cloneRoot: string, sha: st
   }
 }
 
-async function resolvePluginRoot(cloneRoot: string, subdir: string | null): Promise<string> {
+export async function resolvePluginRoot(cloneRoot: string, subdir: string | null): Promise<string> {
   if (!subdir) {
     return cloneRoot
   }
@@ -472,11 +539,61 @@ function insecureSchemeWarnings(gitUrl: string): { warnings: string[]; insecure:
   return { warnings: [], insecure: false }
 }
 
-export async function probePluginRepo(gitBin: string, identifier: string): Promise<PluginProbeResult> {
+export interface PluginProbeOptions {
+  /** A catalog or user-supplied pin: read the repository there, as the install will check it out. The
+   *  default branch may have moved, dropped the plugin folder, or never held the pin at all. */
+  ref?: string
+}
+
+async function acquireProbeTree(
+  gitBin: string | null,
+  gitUrl: string,
+  subdir: string | null,
+  pin: string | undefined
+): Promise<{ cloneRoot: string; sha: string }> {
+  if (!gitBin) {
+    const archiveUrl = pin ? resolvePluginArchiveUrl(gitUrl, pin) : null
+
+    if (!archiveUrl || !pin) {
+      throw new PluginArchiveError('unavailable', 'git is not available')
+    }
+
+    return { cloneRoot: await downloadArchiveToTemp(archiveUrl, pin, subdir), sha: pin }
+  }
+
+  const cloneRoot = await cloneToTemp(gitBin, gitUrl, subdir)
+
   try {
+    if (pin) {
+      await checkoutCommit(gitBin, cloneRoot, pin).catch(err => {
+        throw new Error(
+          `The pinned commit (${pin.slice(0, 12)}) could not be checked out. ${err instanceof Error ? err.message : String(err)}`
+        )
+      })
+    }
+
+    return { cloneRoot, sha: await headSha(gitBin, cloneRoot) }
+  } catch (err) {
+    await fsp.rm(cloneRoot, { recursive: true, force: true }).catch(() => undefined)
+    throw err
+  }
+}
+
+export async function probePluginRepo(
+  gitBin: string | null,
+  identifier: string,
+  { ref }: PluginProbeOptions = {}
+): Promise<PluginProbeResult> {
+  try {
+    const pin = ref?.trim().toLowerCase()
+
+    if (pin !== undefined && !COMMIT_SHA.test(pin)) {
+      throw new Error('A pinned revision must be a full 40-character commit SHA.')
+    }
+
     const { gitUrl, subdir } = resolvePluginGitUrl(identifier)
     const { warnings, insecure } = insecureSchemeWarnings(gitUrl)
-    const cloneRoot = await cloneToTemp(gitBin, gitUrl, subdir)
+    const { cloneRoot, sha } = await acquireProbeTree(gitBin, gitUrl, subdir, pin)
 
     try {
       const pluginRoot = await resolvePluginRoot(cloneRoot, subdir)
@@ -494,6 +611,8 @@ export async function probePluginRepo(gitBin: string, identifier: string): Promi
         }
       }
 
+      const declaredCapabilities = detected.agent ? await declaredManifestCapabilities(pluginRoot) : []
+
       return {
         ok: true,
         agent: detected.agent,
@@ -502,41 +621,112 @@ export async function probePluginRepo(gitBin: string, identifier: string): Promi
         desktopName: detected.desktop ? desktopPluginFolderName(gitUrl, subdir) : null,
         warnings,
         insecure,
-        sha: await headSha(gitBin, cloneRoot)
+        sha,
+        ...(declaredCapabilities ? { declaredCapabilities } : {})
       }
     } finally {
       await fsp.rm(cloneRoot, { recursive: true, force: true }).catch(() => undefined)
     }
   } catch (err) {
+    const unavailable = err instanceof PluginArchiveError && (err.kind === 'unavailable' || err.kind === 'not-found')
+
     return {
       ok: false,
       agent: false,
       desktop: false,
       warnings: [],
       insecure: false,
+      ...(unavailable ? { unavailable: true } : {}),
       error: err instanceof Error ? err.message : String(err)
     }
   }
 }
 
-export async function installDesktopPluginFromGit(
-  gitBin: string,
-  identifier: string,
-  desktopPluginsRoot: string,
-  force = false,
+/** `head` is the commit `checkoutReviewedCommit` checked out (read here when nothing was pinned). */
+async function installOrigin(
+  gitBin: string | null,
+  cloneRoot: string,
+  { catalogName, repo, head, pin }: { catalogName: string; head: null | string; pin?: string; repo: string }
+): Promise<InstallOrigin> {
+  const sha = head ?? (gitBin ? await headSha(gitBin, cloneRoot) : '')
+
+  if (!sha) {
+    throw new Error('git is not available')
+  }
+
+  const reviewed = pin?.trim().toLowerCase()
+
+  return { catalogName, repo, sha, ...(reviewed && reviewed !== sha ? { pin: reviewed } : {}) }
+}
+
+async function acquireInstallTree(
+  gitBin: string | null,
+  gitUrl: string,
+  subdir: string | null,
+  sha: string | undefined
+): Promise<{ cloneRoot: string; head: string | null }> {
+  if (!gitBin) {
+    if (sha === undefined) {
+      throw new Error('git is not available')
+    }
+
+    const reviewed = sha.trim().toLowerCase()
+
+    if (!COMMIT_SHA.test(reviewed)) {
+      throw new Error('Installing a desktop plugin needs the full commit the install dialog reviewed.')
+    }
+
+    const archiveUrl = resolvePluginArchiveUrl(gitUrl, reviewed)
+
+    if (!archiveUrl) {
+      throw new Error('git is not available')
+    }
+
+    try {
+      return { cloneRoot: await downloadArchiveToTemp(archiveUrl, reviewed, subdir), head: reviewed }
+    } catch (err) {
+      if (err instanceof PluginArchiveError && err.kind === 'not-found') {
+        throw new ReviewedCommitUnavailable(
+          `The commit you reviewed (${reviewed.slice(0, 12)}) could not be downloaded without git; the source may ` +
+            'have changed since you reviewed it or require Git to access. Re-open the install dialog to review it again.'
+        )
+      }
+
+      throw err
+    }
+  }
+
+  const cloneRoot = await cloneToTemp(gitBin, gitUrl, subdir)
+
+  try {
+    return { cloneRoot, head: sha === undefined ? null : await checkoutReviewedCommit(gitBin, cloneRoot, sha) }
+  } catch (err) {
+    await fsp.rm(cloneRoot, { recursive: true, force: true }).catch(() => undefined)
+    throw err
+  }
+}
+
+export interface DesktopPluginInstallOptions {
+  force?: boolean
   /** The commit the install dialog reviewed (`probePluginRepo`'s `sha`): the half is installed from
    *  exactly that tree or refused. */
   sha?: string
+  /** The catalog entry the dialog installs (its card): a standalone plugin records it so the card
+   *  shows it installed. */
+  catalogName?: string
+}
+
+export async function installDesktopPluginFromGit(
+  gitBin: string | null,
+  identifier: string,
+  desktopPluginsRoot: string,
+  { force = false, sha, catalogName }: DesktopPluginInstallOptions = {}
 ): Promise<DesktopPluginInstallResult> {
   try {
     const { gitUrl, subdir } = resolvePluginGitUrl(identifier)
-    const cloneRoot = await cloneToTemp(gitBin, gitUrl, subdir)
+    const { cloneRoot, head } = await acquireInstallTree(gitBin, gitUrl, subdir, sha)
 
     try {
-      if (sha !== undefined) {
-        await checkoutReviewedCommit(gitBin, cloneRoot, sha)
-      }
-
       const pluginRoot = await resolvePluginRoot(cloneRoot, subdir)
       const detected = await detectPluginComponents(pluginRoot)
 
@@ -557,14 +747,32 @@ export async function installDesktopPluginFromGit(
       const targetDir = path.join(desktopPluginsRoot, pluginName)
       const targetPlugin = path.join(targetDir, 'plugin.js')
 
+      // A standalone plugin installed from a catalog entry records that entry, so the card shows it installed:
+      // `sha` is the commit checked out, `pin` the tag object a tag pin names (the agent's catalog record keeps
+      // both), so a check against the catalog's pin sees it as current.
+      const origin: InstallOrigin | null =
+        catalogName && !packageName
+          ? await installOrigin(gitBin, cloneRoot, { catalogName, repo: gitUrl, head, pin: sha })
+          : null
+
       // Under the root's writer lock: the exists check and the publish must not
       // interleave with a reconcile pass copying the same package folder.
       return await withDesktopPluginsRoot<DesktopPluginInstallResult>(desktopPluginsRoot, async () => {
+        // A standalone plugin already installed from this very tree (a card that never showed it
+        // installed sent the user back to Install) is adopted: its origin is recorded and nothing
+        // is replaced. Any other folder is the user's, and still needs Force.
+        if (origin && !force && (await isAdoptableStandalone(targetDir, sourceDir))) {
+          await writeInstallOrigin(targetDir, origin)
+
+          return { ok: true, pluginName, path: targetDir }
+        }
+
         // Force replaces the folder only once the new tree has passed its checks and been staged
         // (publishDesktopTree): a refused reinstall keeps the working copy.
         if (!force && ((await pathIsDirectory(targetDir)) || (await pathIsFile(targetPlugin)))) {
           return {
             ok: false,
+            exists: true,
             error: `Desktop plugin '${pluginName}' already exists. Enable force reinstall to replace it.`
           }
         }
@@ -584,7 +792,10 @@ export async function installDesktopPluginFromGit(
               // ships would name another package's agent half as its own (pairing
               // it on the Plugins page and letting it render that package's tool
               // media), so only this installer or the reconcile pass writes one.
+              // The same goes for its install origin, which this install writes
+              // only for the catalog entry the dialog installed.
               await fsp.rm(path.join(staged, PACKAGE_MARKER), { force: true })
+              await writeInstallOrigin(staged, origin)
 
               return
             }
@@ -592,6 +803,9 @@ export async function installDesktopPluginFromGit(
             await writeDesktopHalfMarker(staged, {
               package: pluginName,
               repo: gitUrl,
+              sha: head ?? (gitBin ? await headSha(gitBin, cloneRoot) : undefined),
+              ...(catalogName ? { catalogName } : {}),
+              ...(await packageVersion(pluginRoot)),
               // The published folder, not the temp clone. The clone is deleted
               // below; a source that disappears is ghost-pruned on the next
               // reconcile when no local `plugins/<name>/desktop` exists to
@@ -621,6 +835,12 @@ export async function installDesktopPluginFromGit(
       ...(err instanceof ReviewedCommitUnavailable ? { sourceMoved: true } : {})
     }
   }
+}
+
+/** `resolveGitBinary` answers a bare `git` when it found none, which only fails once something runs
+ *  it. Null then, so a plugin takes the path that needs no git. */
+export async function installedGit(gitBin: string | null): Promise<string | null> {
+  return gitBin !== 'git' || (await runGitVersion(gitBin)) ? gitBin : null
 }
 
 /** Resolve git binary via execFile which path on unix; caller passes Windows-resolved path. */

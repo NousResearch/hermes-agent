@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/hermes', () => ({
@@ -11,11 +12,13 @@ import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import {
   $bargeInEnabled,
   $bargeInThresholdMultiplier,
+  $voiceInputDevice,
   $voiceSilenceMs,
   $voiceStopPhrase,
   $voiceStopPhraseConfig,
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
+  applyVoiceInputDeviceFromConfig,
   applyVoiceSilenceMsFromConfig,
   applyVoiceStopPhraseFromConfig
 } from './voice-prefs'
@@ -75,6 +78,45 @@ it('migrates the legacy preference once, not on every refresh', async () => {
       }
     }
   }
+})
+
+it('turning read-aloud off in another window stops this one (Discord: the off toggle did nothing)', async () => {
+  localStorage.clear()
+  vi.resetModules()
+  const prefs = await import('./voice-prefs')
+
+  await prefs.setAutoSpeakReplies(true)
+  expect(prefs.$autoSpeakReplies.get()).toBe(true)
+
+  // The preference sync writes the other window's value, then announces it.
+  localStorage.setItem('hermes.desktop.autoSpeakReplies', 'false')
+  window.dispatchEvent(
+    new StorageEvent('storage', { key: 'hermes.desktop.autoSpeakReplies', newValue: 'false', oldValue: 'true' })
+  )
+  expect(prefs.$autoSpeakReplies.get()).toBe(false)
+
+  // ...and a later config refresh still does not turn it back on.
+  prefs.applyAutoSpeakFromConfig({ voice: { auto_tts: true } })
+  expect(prefs.$autoSpeakReplies.get()).toBe(false)
+})
+
+describe('applyVoiceInputDeviceFromConfig', () => {
+  it('seeds a trimmed string hint and clears on numbers, blanks, and misses', () => {
+    applyVoiceInputDeviceFromConfig({ voice: { input_device: '  QuadCast  ' } })
+    expect($voiceInputDevice.get()).toBe('QuadCast')
+
+    applyVoiceInputDeviceFromConfig({ voice: { input_device: 3 } })
+    expect($voiceInputDevice.get()).toBe(null)
+
+    applyVoiceInputDeviceFromConfig({ voice: { input_device: '   ' } })
+    expect($voiceInputDevice.get()).toBe(null)
+
+    applyVoiceInputDeviceFromConfig({ voice: {} })
+    expect($voiceInputDevice.get()).toBe(null)
+
+    applyVoiceInputDeviceFromConfig(null)
+    expect($voiceInputDevice.get()).toBe(null)
+  })
 })
 
 describe('applyVoiceStopPhraseFromConfig', () => {

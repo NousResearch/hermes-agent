@@ -2,7 +2,30 @@ import { describe, expect, it } from 'vitest'
 
 import { routeSessionId, sessionRoute } from '../routes'
 
-import { isRouteSessionMismatch } from './route-session-state'
+import { isRouteSessionMismatch, routeOwnerForPrimarySession } from './route-session-state'
+
+describe('routeOwnerForPrimarySession', () => {
+  it('reads the owner the URL names for the chat it shows', () => {
+    expect(
+      routeOwnerForPrimarySession(true, 'stored-beta', { pathname: '/stored-beta', search: '?profile=beta' })
+    ).toEqual({ connectionId: 'local', profile: 'beta' })
+    expect(
+      routeOwnerForPrimarySession(true, 'stored-beta', {
+        pathname: '/stored-beta',
+        search: '?connection=remote&profile=remote-beta'
+      })
+    ).toEqual({ connectionId: 'remote', profile: 'remote-beta' })
+  })
+
+  it('ignores a tile, another chat, a chatless route, or no owner params', () => {
+    const beta = { pathname: '/stored-beta', search: '?profile=beta' }
+
+    expect(routeOwnerForPrimarySession(false, 'stored-beta', beta)).toBeUndefined()
+    expect(routeOwnerForPrimarySession(true, 'stored-beta', { ...beta, pathname: '/stored-alpha' })).toBeUndefined()
+    expect(routeOwnerForPrimarySession(true, null, beta)).toBeUndefined()
+    expect(routeOwnerForPrimarySession(true, 'stored-beta', { ...beta, search: '' })).toBeUndefined()
+  })
+})
 
 describe('isRouteSessionMismatch', () => {
   it('keeps the composer mounted when auto-compression rotates root to tip', () => {

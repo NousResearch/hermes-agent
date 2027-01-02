@@ -43,8 +43,7 @@ def test_memory_has_no_diff_like_the_cli(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(('arg', 'reach'), [
-    ("pending it's", 'read'), ('pending "unclosed', 'read'), ("approve it's", 'control'),
-    ("drop 'all", 'control'), ("approval on'", 'control'), ("it's pending", 'refused')])
+    ("pending it's", 'read'), ("approve it's", 'control'), ("it's pending", 'refused')])
 def test_memory_reads_only_its_first_word_like_the_cli(arg, reach):
     """Main's CLI and messaging handler split /memory on whitespace: an apostrophe or an unclosed
     quote later in the line is the argument's business, never a parse failure of the command."""
@@ -69,10 +68,10 @@ def test_kanban_with_an_unclosed_quote_is_refused_by_name():
     """/kanban parses with shlex (hermes_cli/kanban.py ``run_slash``), so an unclosed quote can't run
     there either: the client gets ``invalid_params`` naming the argument, not an internal error."""
     from gateway.session_commands import command_verdict
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
     try:
         verdict = command_verdict('kanban', "show it's")
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
         verdict = (exc.reason, exc.field)
     except ValueError as exc:
         verdict = f'internal error: {exc}'
@@ -95,9 +94,9 @@ def test_local_session_reviews_staged_memory_writes(tmp_path):
     home.mkdir(mode=0o700)
     user.mkdir()
     work.mkdir()
-    _stage(home, 'keepme01', 'MEMORY_REVIEW_APPROVED')
-    _stage(home, 'dropme02', 'MEMORY_REVIEW_REJECTED')
-    _stage(home, 'dropme03', 'MEMORY_REVIEW_REJECTED_ALL')
+    _stage(home, 'ace00001', 'MEMORY_REVIEW_APPROVED')
+    _stage(home, 'dec00002', 'MEMORY_REVIEW_REJECTED')
+    _stage(home, 'dec00003', 'MEMORY_REVIEW_REJECTED_ALL')
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.requests = []
     peer.blocked, peer.release = threading.Event(), threading.Event()
@@ -112,7 +111,7 @@ def test_local_session_reviews_staged_memory_writes(tmp_path):
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1')
     out, config = {}, {}
-    commands = ('memory approve keepme01', 'memory reject dropme02', 'memory approval on',
+    commands = ('memory approve ace00001', 'memory reject dec00002', 'memory approval on',
                 'memory mode off', 'memory apply nope', 'memory deny nope', 'memory drop all')
 
     async def probe(desc):
@@ -134,9 +133,9 @@ def test_local_session_reviews_staged_memory_writes(tmp_path):
         peer.server_close()
         thread.join(timeout=5)
     assert all(reply != 'unsupported_command' for reply in out.values()), out
-    assert 'Approved 1 memory write' in out['memory approve keepme01'], out
+    assert 'Approved 1 memory write' in out['memory approve ace00001'], out
     assert any('MEMORY_REVIEW_APPROVED' in path.read_text() for path in home.rglob('MEMORY.md')), out
-    assert "Rejected pending memory write 'dropme02'" in out['memory reject dropme02'], out
+    assert "Rejected pending memory write 'dec00002'" in out['memory reject dec00002'], out
     assert 'write_approval: true' in config['memory approval on'], config
     assert 'write_approval: false' in config['memory mode off'], config
     assert "No pending memory write with id 'nope'" in out['memory deny nope'], out

@@ -19,10 +19,18 @@ from pathlib import Path
 from typing import Optional
 
 from gateway.whatsapp_identity import expand_whatsapp_aliases, normalize_whatsapp_identifier
-from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home
+from hermes_constants import get_hermes_dir, get_hermes_home, hermes_home_key, profile_name_for_home
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
+
+
+class PairingStoreUnreadableError(RuntimeError):
+    """A pairing file exists but could not be read, so it must not be rewritten.
+
+    Only read-modify-write paths raise it. Read-only lookups still fail closed with
+    an empty result: an unreadable allowlist denies access, it never grants it.
+    """
 
 
 # Unambiguous alphabet -- excludes 0/O, 1/I to prevent confusion
@@ -132,6 +140,29 @@ def _read_allowlist_env(env_var: str) -> str:
     return (get_scoped_secret(env_var, "") or "").strip()
 
 
+def _refresh_bound_scope() -> None:
+    """Reload a bound scope before an allowlist is changed under the store lock: it was built before the
+    wait for that lock and may predate another request's change. No-op without a scope."""
+    from agent.secret_scope import refresh_installed_secret_scope
+
+    refresh_installed_secret_scope(get_hermes_home())
+
+
+def _read_saved_launch_allowlist(env_var: str) -> str:
+    """The launch profile's list with its ``.env`` ahead of the process env, or "" under a bound scope.
+
+    The process env misses a user that another process (``hermes pairing approve``) or the settings page
+    of a host serving several profiles added to ``.env``."""
+    from agent.secret_scope import current_secret_scope
+    from hermes_cli.profile_env import is_process_home
+    from tui_gateway.launch_profile_policy import launch_secret_scope
+
+    home = get_hermes_home()
+    if current_secret_scope() is not None or not is_process_home(home):
+        return ""
+    return launch_secret_scope(home).get(env_var) or ""
+
+
 def _configured_allowlist(platform: str):
     """``(env_var, ids)`` for a platform whose allowlist is configured, else None.
 
@@ -144,14 +175,24 @@ def _configured_allowlist(platform: str):
 
 
 def _write_allowlist_env(env_var: str, ids: list) -> None:
-    """Best-effort persist (empty list removes the key); the pairing store grant still authorizes via the union."""
+    """Best-effort persist; the pairing store grant still authorizes via the union. An empty list stays as an
+    empty value: without the key, a listed group would admit everybody, the revoked person included."""
     with contextlib.suppress(Exception):
-        from hermes_cli.config import save_env_value, remove_env_value
-        save_env_value(env_var, ",".join(ids)) if ids else remove_env_value(env_var)
+        from agent.secret_scope import current_secret_scope
+        from hermes_cli.config import env_write_refusal, save_env_value
+        from hermes_cli.profile_env import is_process_home
+        save_env_value(env_var, ",".join(ids))
+        # The write above leaves the process env alone once several profiles are served, and never updates the
+        # frozen launch env. The launch profile's own change has to, or the next one starts from the old list.
+        if (current_secret_scope() is None and is_process_home(get_hermes_home())
+                and env_write_refusal(env_var, "set") is None):
+            from tui_gateway.launch_profile_policy import publish_launch_env_edit
+            publish_launch_env_edit(env_var, ",".join(ids))
 
 
 def _sync_allowlist_add(platform: str, user_id: str) -> None:
     """Add ``user_id`` to the platform allowlist env var IF one is configured."""
+    _refresh_bound_scope()
     configured = _configured_allowlist(platform)
     if configured is None:
         return
@@ -162,18 +203,29 @@ def _sync_allowlist_add(platform: str, user_id: str) -> None:
 
 
 def _iter_live_gateway_adapters():
-    """Yield adapters from the in-process GatewayRunner, if one is running."""
+    """Yield the active profile's own adapters from the in-process GatewayRunner, if one is running.
+    A sibling profile's bot keeps its own allowlist."""
     runner = None
     with contextlib.suppress(Exception):
         from gateway.run import _gateway_runner_ref
         runner = _gateway_runner_ref()
     if runner is None:
         return
-    mappings = [getattr(runner, "adapters", None) or {}, *(getattr(runner, "_profile_adapters", None) or {}).values()]
-    for mapping in mappings:
-        for adapter in (mapping or {}).values():
-            if adapter is not None:
-                yield adapter
+    from hermes_cli.profile_env import is_process_home
+    from hermes_cli.profiles import get_profile_dir
+    # Matched by directory: the runner keys the maps by folder name, and that folder may be a link.
+    home = get_hermes_home()
+    mapping = next((adapters for name, adapters in list((getattr(runner, "_profile_adapters", None) or {}).items())
+                    if hermes_home_key(get_profile_dir(name)) == hermes_home_key(home)), None)
+    if mapping is None:
+        # The primary map is the default profile's, or the launch profile's on a single-profile gateway.
+        name, launched = profile_name_for_home(home), is_process_home(home)
+        primary = getattr(runner, "_primary_profile_name", None) or "default"
+        if (name == "default" or (name is None and launched)) if primary == "default" else launched:
+            mapping = getattr(runner, "adapters", None)
+    for adapter in (mapping or {}).values():
+        if adapter is not None:
+            yield adapter
 
 
 def _adapter_platform_name(adapter) -> str:
@@ -215,7 +267,7 @@ def _sync_live_adapter_allowlist_remove(platform: str, user_id: str) -> None:
                         setattr(adapter, attr, purged)
         extra = getattr(getattr(adapter, "config", None), "extra", None)
         if isinstance(extra, dict):
-            for key in ("allow_from", "allowed_users"):
+            for key in ("allow_from", "allowFrom", "allowed_users"):
                 if key in extra:
                     with contextlib.suppress(Exception):
                         extra[key] = _purge_allowlist_entries(extra.get(key), platform_name, user_id)
@@ -228,15 +280,18 @@ def _sync_allowlist_remove(platform: str, user_id: str) -> None:
     form, so matching uses alias rules -- exact delete would leave the sender authorized.
     An unconfigured allowlist is left alone (config-only snapshots are not touched).
     """
-    configured = _configured_allowlist(platform)
-    if configured is None:
+    env_var = _allowlist_env_for_platform(platform)
+    if not env_var:
         return
-    env_var, ids = configured
-    remaining = _purge_allowlist_entries(ids, platform, user_id)
-    if len(remaining) == len(ids):
-        return  # Not present.
-    _write_allowlist_env(env_var, remaining)
-    _sync_live_adapter_allowlist_remove(platform, user_id)
+    _refresh_bound_scope()
+    # The file's list first: the process env may still hold entries the operator took out of the file.
+    for read in (_read_saved_launch_allowlist, _read_allowlist_env):
+        ids = _split_allowlist(read(env_var))
+        remaining = _purge_allowlist_entries(ids, platform, user_id)
+        if len(remaining) < len(ids):
+            _write_allowlist_env(env_var, remaining)
+            _sync_live_adapter_allowlist_remove(platform, user_id)
+            return
 
 
 def _load_json_file(path: Path) -> dict:
@@ -275,6 +330,41 @@ def _load_json_file(path: Path) -> dict:
         return {}
 
 
+def _read_pending_strict(path: Path) -> tuple[dict, bool]:
+    """(pending, readable): readable is False when the file exists but can't be read as an object."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}, True
+    except (OSError, ValueError):
+        return {}, False
+    return (data, True) if isinstance(data, dict) else ({}, False)
+
+
+def _load_json_for_update(path: Path) -> dict:
+    """Load a pairing file that the caller will rewrite.
+
+    ``_load_json_file`` collapses "missing" and "exists but unreadable/corrupt" into
+    ``{}``. For a write that is destructive: the caller adds its entry and the atomic
+    replace drops every user already approved (a root-owned 0600 file after
+    ``docker exec ... hermes pairing approve`` is unreadable yet replaceable, #10270).
+    Missing loads empty; anything else unusable raises instead.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise PairingStoreUnreadableError(
+            f"Refusing to rewrite {path}: it exists but could not be read ({exc}). "
+            "Writing now would drop every user already approved. Repair the file "
+            "(or fix its ownership/permissions) and retry."
+        ) from exc
+    if not isinstance(data, dict):
+        raise PairingStoreUnreadableError(f"Refusing to rewrite {path}: it does not hold a JSON object.")
+    return data
+
+
 def _save_json_file(path: Path, data: dict) -> None:
     atomic_json_write(path, data, mode=0o600)
 
@@ -296,7 +386,11 @@ def _migrate_split_pairing_dirs(*, home: Optional[Path] = None, active: Optional
         merged = _load_json_file(src) if src.is_file() else {}
         if not merged:
             continue
-        current = _load_json_file(active / src.name)
+        try:
+            current = _load_json_for_update(active / src.name)
+        except PairingStoreUnreadableError as exc:
+            logger.warning("Pairing merge skipped: %s", exc)
+            continue
         merged.update(current)
         if merged != current:
             _save_json_file(active / src.name, merged)
@@ -334,8 +428,9 @@ class PairingStore:
     def __init__(self, profile: Optional[str] = None):
         profile_home = None
         if profile:
-            root = get_default_hermes_root()
-            profile_home = root if profile == "default" else root / "profiles" / profile
+            # The name becomes a path component: resolve it through the validating helper.
+            from hermes_cli.profiles import get_profile_dir
+            profile_home = get_profile_dir(profile)
         self._dir = get_hermes_dir("platforms/pairing", "pairing", home=profile_home) if profile else _default_pairing_dir()
         self._dir.mkdir(parents=True, exist_ok=True)
         # Merge the alternate old/new layout so upgrades cannot split approvals.
@@ -389,6 +484,7 @@ class PairingStore:
 
     _load_json = staticmethod(_load_json_file)
     _save_json = staticmethod(_save_json_file)
+    _load_json_for_update = staticmethod(_load_json_for_update)
 
     def _platforms(self, platform: Optional[str], suffix: str) -> list:
         return [platform] if platform else self._all_platforms(suffix)
@@ -429,9 +525,10 @@ class PairingStore:
             for uid, info in self._load_json(self._approved_path(p)).items()
         ]
 
-    def _approve_user(self, platform: str, user_id: str, user_name: str = "") -> None:
+    def _approve_user(self, platform: str, user_id: str, user_name: str = "", approved: Optional[dict] = None) -> None:
         """Add a user to the approved list. Must be called under self._locked()."""
-        approved = self._load_json(self._approved_path(platform))
+        if approved is None:
+            approved = self._load_json_for_update(self._approved_path(platform))
         normalized_user_id = _normalize_user_id(platform, user_id)
         for approved_user_id in _matching_ids(platform, approved, normalized_user_id):
             del approved[approved_user_id]
@@ -441,13 +538,32 @@ class PairingStore:
         _sync_allowlist_add(platform, normalized_user_id)
 
     def revoke(self, platform: str, user_id: str) -> bool:
-        """Remove a user from the approved list. Returns True if found."""
+        """Remove a user and invalidate their pending codes. Returns True if found."""
         path = self._approved_path(platform)
         with self._locked():
             approved = self._load_json(path)
             matching_ids = _matching_ids(platform, approved, user_id)
             if not matching_ids:
                 return False
+            # An unexpired code issued before the revoke would otherwise re-grant access
+            # without a fresh request. Same lock as both approval paths, so an in-flight
+            # approval either lands before this (and is revoked) or finds no entry.
+            # Written before the approved record so a failed write leaves revoke retryable.
+            pending_path = self._pending_path(platform)
+            pending, readable = _read_pending_strict(pending_path)
+            stale = [
+                entry_id for entry_id, entry in pending.items()
+                if isinstance(entry, dict) and _user_ids_match(platform, entry.get("user_id", ""), user_id)
+            ]
+            for entry_id in stale:
+                del pending[entry_id]
+            if not readable:
+                # Can't tell which codes are this user's, and they would approve again once the
+                # file is readable. Every other writer already treats it as empty, so reset it.
+                logger.warning("Revoking %s on %s: %s is unreadable; discarding all pending codes",
+                               user_id, platform, pending_path)
+            if stale or not readable:
+                self._save_json(pending_path, pending)
             for approved_user_id in matching_ids:
                 del approved[approved_user_id]
             self._save_json(path, approved)
@@ -463,13 +579,15 @@ class PairingStore:
 
     def _finish_approval(self, platform: str, pending: dict, matched_key: str, matched_entry: dict) -> dict:
         """Remove a pending request and approve its user. Must hold self._locked()."""
+        # Prove the approved store is rewritable BEFORE consuming the one-time code.
+        approved = self._load_json_for_update(self._approved_path(platform))
         del pending[matched_key]
         self._save_json(self._pending_path(platform), pending)
         # A successful approval proves legitimacy, so the persisted brute-force streak
         # must not carry over (isolated typos would accumulate into a spurious lockout).
         self._reset_failed_attempts(platform)
         result = {"user_id": matched_entry["user_id"], "user_name": matched_entry.get("user_name", "")}
-        self._approve_user(platform, result["user_id"], result["user_name"])
+        self._approve_user(platform, result["user_id"], result["user_name"], approved)
         return result
 
     def generate_code(self, platform: str, user_id: str, user_name: str = "") -> Optional[str]:

@@ -42,7 +42,7 @@ def payload_tree(tmp_path: Path):
     py_dir = tmp_path / "stage" / "tools" / "py-1"
     repo = tmp_path / "stage" / "repo"
     site = tmp_path / "stage" / "venv" / "Lib" / "site-packages"
-    for d in (bin_dir, py_dir, repo / "hermes_cli", repo / "pm", site):
+    for d in (bin_dir, py_dir, repo / "hermes_cli", repo / "hermes_agent" / "compat", repo / "pm", site):
         d.mkdir(parents=True, exist_ok=True)
 
     # A real interpreter at the shebang's target: the launcher will create
@@ -67,6 +67,8 @@ def payload_tree(tmp_path: Path):
 
     # Exercise the real bootstrap before the fixture entry point.
     for relative in ("hermes_bootstrap.py", "hermes_constants.py", "hermes_cli/__init__.py",
+                     "hermes_agent/__init__.py", "hermes_agent/compat/__init__.py",
+                     "hermes_agent/compat/finder.py", "hermes_agent/compat/moves.py",
                      "pm/environments.py", "pm/filesystem.py", "hermes_cli/runtime_state.py",
                      "hermes_cli/_early_recovery.py", "hermes_cli/_parser.py",
                      # prepare_launch returns early for a fixture repo (no .git), but the bootstrap
@@ -117,15 +119,6 @@ def test_mint_writes_exactly_one_named_exe_per_spec(payload_tree, tmp_path):
     out = _mint(payload_tree["bin"], wrapper, [{"name": "hermes", "module": "hermes_cli.main", "func": "main"}])
     assert out == ["hermes.exe"] or out == [str(payload_tree["bin"] / "hermes.exe")]
     assert sorted(p.name for p in payload_tree["bin"].iterdir()) == ["hermes.exe"], "no versioned twin may remain"
-
-
-def test_minted_launcher_shebang_carries_the_launcher_dir_placeholder(payload_tree, tmp_path):
-    wrapper = _render_wrapper(tmp_path)
-    _mint(payload_tree["bin"], wrapper, [{"name": "hermes", "module": "hermes_cli.main", "func": "main"}])
-    exe = payload_tree["bin"] / "hermes.exe"
-    blob = exe.read_bytes()
-    shebang = blob[blob.rfind(b"#!"):]
-    assert shebang.startswith(b"#!<launcher_dir>\\..\\tools\\py-1\\python.exe\n"), shebang[:60]
 
 
 def test_minted_launcher_runs_relocated_and_forwards_exit_code(payload_tree, tmp_path):

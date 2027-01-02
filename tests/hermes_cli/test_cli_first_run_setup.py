@@ -291,7 +291,7 @@ def _bench_nous_pool(monkeypatch, **entry_fields):
     monkeypatch.setattr(pool, "has_credentials", lambda: True, raising=False)
     monkeypatch.setattr(pool, "has_available", lambda **kw: False, raising=False)
     monkeypatch.setattr(pool, "next_available_at", lambda **kw: time.time() + 55, raising=False)
-    monkeypatch.setattr(pool, "entries", lambda: [benched], raising=False)
+    monkeypatch.setattr(pool, "candidates", lambda: [benched], raising=False)
     monkeypatch.setattr("agent.credential_pool.load_pool", lambda provider: pool)
 
 

@@ -1,29 +1,24 @@
 """Tests for xAI OAuth 403 error recovery in auxiliary_client.
 
 xAI returns HTTP 403 (not 401) with "unauthenticated:bad-credentials" when
-an OAuth2 access token has expired.  These tests verify the three fixes:
+an OAuth2 access token has expired.  These tests verify the fixes:
 
-1. _is_auth_error detects xAI 403 as an auth failure
+1. the aux error policy reads xAI's 403 as a refreshable auth failure
 2. _recoverable_pool_provider maps api.x.ai to xai-oauth
-3. _refresh_provider_credentials includes xai-oauth refresh logic
 """
 
 import pytest
 
 
-# ── _is_auth_error ──────────────────────────────────────────────────────────
-
-def _import_is_auth_error():
-    from agent.auxiliary_client import _is_auth_error
-    return _is_auth_error
-
+# ── auth refresh decision ───────────────────────────────────────────────────
 
 class TestIsAuthErrorXaiOauth403:
-    """Verify _is_auth_error correctly identifies xAI's 403 bad-credentials."""
+    """The shared classifier reads xAI's 403 bad-credentials as a refreshable auth failure."""
 
     @pytest.fixture(autouse=True)
     def _import(self):
-        self.is_auth_error = _import_is_auth_error()
+        from agent.auxiliary_error_policy import auth_refresh, classify_attempt
+        self.is_auth_error = lambda exc: auth_refresh(classify_attempt(exc, "xai-oauth"))
 
     def test_xai_403_bad_credentials_is_auth_error(self):
         """The exact error xAI returns for expired OAuth tokens."""
@@ -74,15 +69,18 @@ class TestRecoverablePoolProviderXaiOAuth:
     def _import(self):
         self.recover = _import_recoverable_pool_provider()
 
-    def test_explicit_xai_oauth_provider(self):
-        """Explicit provider name passes through."""
-        result = self.recover("xai-oauth", None)
-        assert result == "xai-oauth"
-
     def test_api_x_ai_host_match(self):
         """api.x.ai base URL maps to xai-oauth pool."""
         class MockClient:
             base_url = "https://api.x.ai/v1/"
+
+        result = self.recover("auto", MockClient())
+        assert result == "xai-oauth"
+
+    def test_cli_chat_proxy_host_match(self):
+        """cli-chat-proxy.grok.com base URL maps to xai-oauth pool."""
+        class MockClient:
+            base_url = "https://cli-chat-proxy.grok.com/v1/"
 
         result = self.recover("auto", MockClient())
         assert result == "xai-oauth"
@@ -94,28 +92,3 @@ class TestRecoverablePoolProviderXaiOAuth:
 
         result = self.recover("auto", MockClient())
         assert result is None
-
-
-# ── _refresh_provider_credentials (structure check) ─────────────────────────
-
-def _import_refresh_provider_credentials():
-    from agent.auxiliary_client import _refresh_provider_credentials
-    return _refresh_provider_credentials
-
-
-class TestRefreshProviderCredentialsXaiOAuth:
-    """Verify _refresh_provider_credentials has xai-oauth branch.
-
-    Full integration testing requires live OAuth tokens, so we verify
-    the branch exists and handles the no-credential case gracefully.
-    """
-
-    @pytest.fixture(autouse=True)
-    def _import(self):
-        self.refresh = _import_refresh_provider_credentials()
-
-
-    def test_unknown_provider_returns_false(self):
-        """Unknown providers fall through to return False."""
-        result = self.refresh("unknown-provider-xyz")
-        assert result is False

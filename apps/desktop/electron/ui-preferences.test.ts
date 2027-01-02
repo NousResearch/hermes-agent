@@ -8,7 +8,13 @@ import { promisify } from 'node:util'
 import { afterEach, test } from 'vitest'
 
 import { resolveDesktopHermesHome } from './data-paths'
-import { readUiPreferences, uiPreferencesPath, uiPreferencesRoot, writeUiPreferences } from './ui-preferences'
+import {
+  parseUiPreferencesWrite,
+  readUiPreferences,
+  uiPreferencesPath,
+  uiPreferencesRoot,
+  writeUiPreferences
+} from './ui-preferences'
 
 // Native Desktop (this module) and the Webapp's Python server must land on ONE
 // file and merge into it without losing each other's keys (#145213).
@@ -172,3 +178,159 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     assert.equal(fs.readFileSync(file, 'utf8'), before)
   }
 )
+
+test('lock-atomic bases rebase concurrent JSON record and list writes across native and Python writers', async () => {
+  const home = scratchHome()
+  const root = path.join(home, 'root')
+  fs.mkdirSync(root)
+  const file = uiPreferencesPath(root)
+  const GUIDANCE = 'hermes.desktop.guidance.v1'
+  const FAVORITES = 'hermes.desktop.favorite-models'
+
+  // Peer (Desktop) records both splash marks and stars B.
+  await writeUiPreferences(file, {
+    values: {
+      [FAVORITES]: JSON.stringify(['host::A', 'peer::B']),
+      [GUIDANCE]: JSON.stringify({ firstTimeSplash: 'not_applicable', renameSplash: 'seen' })
+    }
+  })
+
+  // Stale native client writes from an older base without having seen the peer's write.
+  const nativeMerged = await writeUiPreferences(file, {
+    bases: {
+      [FAVORITES]: JSON.stringify(['host::A']),
+      [GUIDANCE]: null
+    },
+    values: {
+      [FAVORITES]: JSON.stringify(['host::A', 'native::C']),
+      [GUIDANCE]: JSON.stringify({ firstTimeSplash: 'not_applicable' })
+    }
+  })
+
+  assert.deepEqual(JSON.parse(nativeMerged.values[GUIDANCE]), {
+    firstTimeSplash: 'not_applicable',
+    renameSplash: 'seen'
+  })
+  assert.deepEqual(JSON.parse(nativeMerged.values[FAVORITES]).sort(), ['host::A', 'native::C', 'peer::B'])
+
+  // Stale Webapp client (Python writer) independently marks checkIn and stars D from the same stale base.
+  const pyRebase = `
+import json
+from hermes_cli.ui_preferences import write_preferences
+res = write_preferences(
+    {
+        "${GUIDANCE}": json.dumps({"firstTimeSplash": "not_applicable", "checkIn": "seen"}),
+        "${FAVORITES}": json.dumps(["host::A", "web::D"]),
+    },
+    bases={
+        "${GUIDANCE}": None,
+        "${FAVORITES}": json.dumps(["host::A"]),
+    },
+)
+print(json.dumps(res["values"]))
+`
+  const pyOut = execFileSync(python, ['-c', pyRebase], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: pythonEnv(home, root)
+  }).trim()
+  const pyValues = JSON.parse(pyOut) as Record<string, string>
+
+  assert.deepEqual(JSON.parse(pyValues[GUIDANCE]), {
+    checkIn: 'seen',
+    firstTimeSplash: 'not_applicable',
+    renameSplash: 'seen'
+  })
+  assert.deepEqual(JSON.parse(pyValues[FAVORITES]).sort(), ['host::A', 'native::C', 'peer::B', 'web::D'])
+})
+
+test('explicit null delete resets a preference even when bases is supplied and a peer edited the list', async () => {
+  const home = scratchHome()
+  const root = path.join(home, 'root')
+  fs.mkdirSync(root)
+  const file = uiPreferencesPath(root)
+  const VISIBLE = 'hermes.desktop.visible-models'
+
+  await writeUiPreferences(file, {
+    values: { [VISIBLE]: JSON.stringify(['openai::gpt-5', 'anthropic::']) }
+  })
+
+  const afterReset = await writeUiPreferences(file, {
+    bases: { [VISIBLE]: JSON.stringify(['openai::gpt-5']) },
+    values: { [VISIBLE]: null }
+  })
+
+  assert.equal(VISIBLE in afterReset.values, false)
+  assert.equal(VISIBLE in readUiPreferences(file).values, false)
+})
+
+test('a fill-only write keeps an entry another window saved between the read and the commit', async () => {
+  const home = scratchHome()
+  const file = path.join(home, 'ui-preferences.json')
+  const bundled = 'hermes.desktop.bundledPluginDecisions.v1'
+
+  await writeUiPreferences(file, { values: { [bundled]: JSON.stringify({}) } })
+  // The migration read `{}`; another window turns Kanban off before its write lands.
+  await writeUiPreferences(file, { values: { [bundled]: JSON.stringify({ kanban: false }) } })
+
+  const filled = await writeUiPreferences(
+    file,
+    parseUiPreferencesWrite({
+      bases: { [bundled]: JSON.stringify({}) },
+      fillFields: { [bundled]: ['kanban'] },
+      values: { [bundled]: JSON.stringify({ kanban: true, radio: true }) }
+    })
+  )
+
+  // Kanban keeps the peer's answer; the still-missing Radio fills in.
+  assert.deepEqual(JSON.parse(filled.values[bundled]), { kanban: false, radio: true })
+})
+
+test('a fill-only entry yields to the store even when the store has not moved since the read', async () => {
+  const home = scratchHome()
+  const file = path.join(home, 'ui-preferences.json')
+  const bundled = 'hermes.desktop.bundledPluginDecisions.v1'
+  const stored = JSON.stringify({ kanban: false })
+
+  await writeUiPreferences(file, { values: { [bundled]: stored } })
+
+  const written = await writeUiPreferences(
+    file,
+    parseUiPreferencesWrite({
+      bases: { [bundled]: stored },
+      fillFields: { [bundled]: ['kanban'] },
+      values: { [bundled]: JSON.stringify({ kanban: true, radio: true }) }
+    })
+  )
+
+  // The store has not moved since the read, yet the migrated Kanban entry still yields to it.
+  assert.deepEqual(JSON.parse(written.values[bundled]), { kanban: false, radio: true })
+})
+
+test('list rebase handles large catalog lists in linear time while preserving order and edits', async () => {
+  const home = scratchHome()
+  const root = path.join(home, 'root')
+  fs.mkdirSync(root)
+  const file = uiPreferencesPath(root)
+  const KNOWN = 'hermes.desktop.known-models'
+  const n = 4000
+  const base = Array.from({ length: n }, (_, i) => `p::m${i}`)
+  const theirs = [...base, 'p::peer-added']
+  const mine = [...base.slice(1), 'p::mine-added']
+
+  await writeUiPreferences(file, { values: { [KNOWN]: JSON.stringify(theirs) } })
+
+  const started = performance.now()
+  const merged = await writeUiPreferences(file, {
+    bases: { [KNOWN]: JSON.stringify(base) },
+    values: { [KNOWN]: JSON.stringify(mine) }
+  })
+  const elapsedMs = performance.now() - started
+
+  const result = JSON.parse(merged.values[KNOWN]) as string[]
+  assert.equal(result.includes('p::m0'), false)
+  assert.equal(result.includes('p::peer-added'), true)
+  assert.equal(result.includes('p::mine-added'), true)
+  assert.equal(result.length, n + 1)
+  assert.ok(elapsedMs < 3000, `expected linear list rebase (<3000ms for n=${n}), took ${elapsedMs.toFixed(1)}ms`)
+})

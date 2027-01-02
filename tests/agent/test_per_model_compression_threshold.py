@@ -9,8 +9,7 @@ floor (75% for <512K models) still applies on top of per-model overrides.
 
 from unittest.mock import patch
 
-from agent.context_compressor import ContextCompressor, resolve_model_threshold
-from agent.context_engine import ContextEngine
+from agent.compaction.context_compressor import ContextCompressor, resolve_model_threshold
 
 
 # ---------------------------------------------------------------------------
@@ -23,21 +22,12 @@ class TestResolveModelThreshold:
         assert resolve_model_threshold("glm-5.2", {}, 0.50) == 0.50
 
 
-    def test_exact_match(self):
-        overrides = {"glm-5.2": 0.70}
-        assert resolve_model_threshold("glm-5.2", overrides, 0.50) == 0.70
-
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # ContextCompressor integration
 # ---------------------------------------------------------------------------
 
 class TestContextCompressorModelThresholds:
-    @patch("agent.context_compressor.get_model_context_length", return_value=1_000_000)
+    @patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000)
     def test_init_large_context_with_override(self, _mock):
         """Large context (>=512K) + per-model override: override applies directly."""
         cc = ContextCompressor(
@@ -51,9 +41,7 @@ class TestContextCompressorModelThresholds:
         assert cc.threshold_tokens == int(1_000_000 * 0.40)
 
 
-
-
-    @patch("agent.context_compressor.get_model_context_length", return_value=256_000)
+    @patch("agent.compaction.context_compressor.get_model_context_length", return_value=256_000)
     def test_init_no_model_thresholds_dict(self, _mock):
         """Empty model_thresholds dict = backward compatible."""
         cc = ContextCompressor(
@@ -65,10 +53,9 @@ class TestContextCompressorModelThresholds:
         _ = cc.context_length
         # 256K < 512K → floored at 0.75
         assert cc.threshold_percent == 0.75
-        assert cc.model_thresholds == {}
 
 
-    @patch("agent.context_compressor.get_model_context_length")
+    @patch("agent.compaction.context_compressor.get_model_context_length")
     def test_update_model_re_resolves_threshold(self, mock_ctx):
         """Switching models re-resolves the per-model threshold + re-applies floor."""
         mock_ctx.return_value = 256_000
@@ -92,38 +79,9 @@ class TestContextCompressorModelThresholds:
         assert cc.threshold_tokens == int(1_000_000 * 0.25)
 
 
-
 # ---------------------------------------------------------------------------
 # ContextEngine base class
 # ---------------------------------------------------------------------------
-
-class TestContextEngineModelThresholds:
-    def test_base_class_update_model_applies_overrides(self):
-        """The base-class update_model() applies model_thresholds if set."""
-        class TestEngine(ContextEngine):
-            @property
-            def name(self):
-                return "test"
-
-            def update_from_response(self, usage):
-                pass
-
-            def should_compress(self, prompt_tokens=None):
-                return False
-
-            def compress(self, messages, current_tokens=None, focus_topic=None):
-                return messages
-
-        engine = TestEngine()
-        engine.threshold_percent = 0.50
-        engine._config_threshold_percent = 0.50
-        engine.context_length = 0
-        engine.model_thresholds = {"glm-5.2-1M": 0.25}
-
-        engine.update_model(model="glm-5.2-1M", context_length=1_000_000)
-        assert engine.threshold_percent == 0.25
-        assert engine.threshold_tokens == int(1_000_000 * 0.25)
-
 
 
 class TestProviderScopedKeys:
@@ -139,7 +97,7 @@ class TestProviderScopedKeys:
         assert resolve_model_threshold("gpt-6-astra-900k", both, 0.50, "openai-codex") == 0.50
         assert resolve_model_threshold("gpt-6-astra", both, 0.50, "openai-codex") == 0.85
 
-    @patch("agent.context_compressor.get_model_context_length", return_value=1_100_000)
+    @patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_100_000)
     def test_compressor_switch_between_routes_rescopes(self, _mock):
         cc = ContextCompressor(
             model="gpt-6-astra", threshold_percent=0.50, provider="openai-codex",

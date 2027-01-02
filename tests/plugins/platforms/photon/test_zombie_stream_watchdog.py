@@ -206,32 +206,53 @@ async def test_monitor_surfaces_zombie_suspected_without_fatal(
         "suspected zombie stream" in rec.message for rec in caplog.records
     )
 
-# -- Adapter watchdog: inconclusive never counts toward respawn --------------
+# -- Adapter probe: strict tri-state mapping --------------------------------
+
+_NO_BODY = object()
+
+class _FakeProbeResponse:
+    def __init__(self, status_code: int, body: Any = _NO_BODY) -> None:
+        self.status_code = status_code
+        self._body = body
+
+    def json(self) -> Any:
+        if self._body is _NO_BODY:
+            raise ValueError("no JSON body")
+        return self._body
+
+class _JsonlessResponse:
+    """Fake response with no ``.json()`` at all."""
+
+    status_code = 503
+
+class _ProbeClient:
+    def __init__(self, response: Any) -> None:
+        self._response = response
+
+    async def post(self, *args: Any, **kwargs: Any) -> Any:
+        return self._response
 
 @pytest.mark.asyncio
-async def test_inconclusive_probes_never_accumulate_toward_respawn(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("response", "expected"), [
+    (_FakeProbeResponse(200), "alive"),
+    (_FakeProbeResponse(503, {"ok": False, "alive": False, "outcome": "hung"}), "hung"),
+    (_FakeProbeResponse(503, {"ok": False, "alive": False, "outcome": "inconclusive"}), "inconclusive"),
+    (_FakeProbeResponse(503, "not json"), "inconclusive"),
+    (_FakeProbeResponse(503, ["not", "an", "object"]), "inconclusive"),
+    (_FakeProbeResponse(503), "inconclusive"),
+    (_JsonlessResponse(), "inconclusive"),
+    (_FakeProbeResponse(500, {"outcome": "hung"}), "inconclusive"),
+], ids=[
+    "200-alive", "503-hung", "503-inconclusive", "503-non-json", "503-non-dict",
+    "503-bodyless", "503-no-json-method", "500-hung-body",
+])
+async def test_probe_maps_status_and_sidecar_outcome(
+    monkeypatch: pytest.MonkeyPatch, response: Any, expected: str,
 ) -> None:
-    """Strict semantics end-to-end at the adapter: a 503/transport-error probe
-    (inconclusive) must not increment the failure counter the way the original
-    #45580 booleans did — only hung probes do."""
+    """Only a 200 proves liveness; a 503 whose body says ``"outcome": "hung"`` counts as hung
+    (the sidecar's own upstream probe timed out, #180473); every other status, outcome or
+    unreadable body stays inconclusive and never counts toward respawn (#45580)."""
     adapter = _make_adapter(monkeypatch)
+    adapter._http_client = _ProbeClient(response)  # type: ignore[assignment]
 
-    class _Resp503:
-        status_code = 503
-
-    class _Client:
-        async def post(self, *args: Any, **kwargs: Any) -> Any:
-            return _Resp503()
-
-    adapter._http_client = _Client()  # type: ignore[assignment]
-
-    # Many inconclusive probes in a row: mirror the watchdog's per-iteration
-    # bookkeeping (only "hung" increments) and assert no failures accrue.
-    for _ in range(10):
-        verdict = await adapter._probe_once()
-        assert verdict == "inconclusive"
-        if verdict == "hung":
-            adapter._probe_failures += 1
-
-    assert adapter._probe_failures == 0
+    assert await adapter._probe_once() == expected

@@ -35,7 +35,7 @@ export async function runExportBoardFlow(os: PluginOs, k: KanbanText, slug: stri
 
     return result.archive
   } catch (error) {
-    host.notify({ kind: 'error', message: errText(error) })
+    host.notify({ kind: 'error', durationMs: 0, message: errText(error) })
 
     return null
   }
@@ -62,12 +62,12 @@ export async function runImportBoardFlow(os: PluginOs, k: KanbanText): Promise<n
     }
 
     for (const warning of result.warnings) {
-      host.notify({ kind: 'warning', message: warning })
+      host.notify({ kind: 'warning', durationMs: 0, message: warning })
     }
 
     return result.board
   } catch (error) {
-    host.notify({ kind: 'error', message: errText(error) })
+    host.notify({ kind: 'error', durationMs: 0, message: errText(error) })
 
     return null
   }

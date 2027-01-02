@@ -10,7 +10,10 @@ it has served nobody and has nothing to do for ``gateway.unmanaged_idle_exit_sec
 - no messaging adapter configured, connected or reconnecting (any profile);
 - no runnable cron job and no kanban task the dispatcher must act on;
 - no queued/started admission, live managed worker, in-flight agent/cron/API run, background
-  process or async delegation, active heartbeat/loop, pending handoff or hosted-room task.
+  process or async delegation, active heartbeat/loop, a goal parked on a wait barrier (its wake is
+  due here, not on the next start), pending handoff or hosted-room task;
+- no trigger on a connected app that this gateway receives events for;
+- no stopped subagent still owed an automatic resume or its give-up report (``delegation.auto_resume``).
 
 Every probe fails CLOSED: an unreadable source counts as work, so the gateway stays up. A gateway with
 a supervisor (systemd/launchd/Desktop/external) or started without ``--idle-exit`` (installed services,
@@ -27,10 +30,13 @@ import sqlite3
 import time
 from pathlib import Path
 
+from sqlite_support import read_only_db_uri
+
 logger = logging.getLogger("gateway.run")
 
 DEFAULT_IDLE_EXIT_SECONDS = 600.0
 IDLE_EXIT_REASON = "idle_exit"
+_REPORT_HOLD_SECONDS = 300.0
 # Head of the ``exit_reason`` persisted with ``stopped``: a reconnecting client's ``--recover``
 # (ui-tui/scripts/gateway_bootstrap.py) tells this self-ended exit from an operator stop by it.
 IDLE_EXIT_STOP_PREFIX = "auto-started gateway idle"
@@ -79,7 +85,8 @@ def _messaging_busy(runner) -> str | None:
         live.extend(pending or {})
     live.extend(getattr(runner, "_failed_platforms", None) or {})
     config = getattr(runner, "config", None)
-    if config is not None:
+    from gateway.run_sessions_only import runner_sessions_only
+    if config is not None and not runner_sessions_only(runner):  # sessions only: configured is never connected
         live.extend(p for p, cfg in config.platforms.items() if getattr(cfg, "enabled", False))
     live = {getattr(p, 'value', str(p)) for p in live if p != Platform.LOCAL}  # LOCAL never holds the gateway
     return f"messaging {sorted(live)}" if live else None
@@ -94,6 +101,8 @@ def _served_homes(runner) -> list[Path]:
 
 
 def _cron_busy(homes) -> str | None:
+    """A running job (a manual Run now included) always holds the gateway; the scheduled jobs of *homes*
+    hold one whose ticker would fire them (a ``--sessions-only`` gateway, which runs none, passes no homes)."""
     from cron.jobs import is_job_runnable, is_terminal_job, load_jobs, use_cron_store
     from cron.scheduler import get_running_job_ids
     if get_running_job_ids():
@@ -115,7 +124,7 @@ def _kanban_busy() -> str | None:
         path = kanban_db.kanban_db_path(board=meta.get("slug"))
         if not path.exists():
             continue
-        with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as conn:
+        with contextlib.closing(sqlite3.connect(read_only_db_uri(path), uri=True, timeout=2)) as conn:
             if conn.execute(f"SELECT 1 FROM tasks WHERE status IN ({marks}) LIMIT 1",
                             _KANBAN_DUE_STATUSES).fetchone():
                 return f"kanban work on board {meta.get('slug')}"
@@ -124,17 +133,39 @@ def _kanban_busy() -> str | None:
 
 def _ledger_busy(runner) -> str | None:
     from gateway.session_authorities import all_authorities
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import StoreUnavailable
     for authority in all_authorities(runner):
-        db = authority.db
-        if db._read_all("SELECT 1 FROM session_admissions WHERE status IN ('queued','started') LIMIT 1"):
+        if (store := authority_persistence(authority)) is None:
+            raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
+        if store.admissions.has_pending(statuses=frozenset({"queued", "started"})):
             return f"admissions pending in {authority.profile_id}"
-        if db._read_all("SELECT 1 FROM worker_executions WHERE status != 'terminal' LIMIT 1"):
+        if store.worker_executions.has_live_worker():
             return f"managed worker live in {authority.profile_id}"
         service = getattr(authority, "hosted_room_service", None)
         if service is not None:
             status = service.status()
             if status.get("current_tasks") or status.get("leased_rooms"):
                 return f"hosted-room work in {authority.profile_id}"
+    return None
+
+
+def _subagent_resume_busy(runner) -> str | None:
+    """A stopped subagent was promised an automatic resume (gateway/run_auto_resume.py), or its failure report has just
+    been queued. The scheduler resumes a promise or gives it up at ``delegation.auto_resume_deadline_minutes``; it does
+    that only for the profiles still served, so a retiring one never holds the gateway."""
+    from gateway.restart_when_idle import queued_notice_units
+    from gateway.session_authorities import serving_authorities
+    from gateway.session_persistence import authority_persistence
+    for authority in serving_authorities(runner):
+        if (store := authority_persistence(authority)) is not None and store.coordination.has_owed_subagents():
+            return f"subagent resume owed in {authority.profile_id}"
+    # Read after the ledger: the pass claims a promise (no longer owed) before the child it starts counts as live.
+    if getattr(runner, "_auto_resume_pass_running", False):
+        return "subagent resume starting"
+    # Bounded: a report nobody takes stays saved and goes out on the next start.
+    if queued_notice_units(runner, since=time.time() - _REPORT_HOLD_SECONDS):
+        return "subagent report waiting for delivery"
     return None
 
 
@@ -149,10 +180,13 @@ def _profile_start_busy(runner) -> str | None:
 
 def _store_gates_busy(homes) -> str | None:
     from gateway.run_idle_gates import (
-        profile_has_active_heartbeat, profile_has_active_loop, profile_has_pending_handoff)
+        profile_has_active_heartbeat, profile_has_active_loop, profile_has_live_parked_goal,
+        profile_has_pending_handoff)
+    # A parked goal holds this process only while its session is open: an ended chat's saved goal waits for a
+    # manual /goal resume, which a fresh gateway does not owe it.
     for home in homes:
         for label, gate in (("heartbeat", profile_has_active_heartbeat), ("loop", profile_has_active_loop),
-                            ("handoff", profile_has_pending_handoff)):
+                            ("goal", profile_has_live_parked_goal), ("handoff", profile_has_pending_handoff)):
             if gate(home):
                 return f"active {label} in {home}"
     return None
@@ -186,6 +220,8 @@ def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | N
     try:
         if count_clients and (reason := _client_busy(runner, window)):
             return reason
+        if count_clients and getattr(runner, "_app_triggers_wanted", False):  # events wait out a restart
+            return "an app trigger needs this gateway"
         if not count_clients and _attaching(runner):
             return "client attaching"
         if runner._draining or not runner._running:
@@ -194,12 +230,18 @@ def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | N
             return "agent work in flight"
         if runner._scale_to_zero_has_live_background_work():
             return "background work in flight"
+        # A waiting promise is saved: a client still attached to a pending restart starts the gateway that keeps it.
+        if (count_clients or not getattr(runner, "_idle_exit_clients", 0)) and (reason := _subagent_resume_busy(runner)):
+            return reason
         homes = _served_homes(runner)
+        from gateway.run_sessions_only import runner_sessions_only
         return (_messaging_busy(runner) or _ledger_busy(runner) or _profile_start_busy(runner)
-                or _cron_busy(homes) or _kanban_busy() or _store_gates_busy(homes))
+                or _cron_busy(() if runner_sessions_only(runner) else homes) or _kanban_busy()
+                or _store_gates_busy(homes))
     except Exception as exc:
+        from storage_user_copy import error_type_name
         logger.debug("idle-exit probe failed; staying up", exc_info=True)
-        return f"idle probe failed ({type(exc).__name__})"
+        return f"idle probe failed ({error_type_name(exc)})"
 
 
 def _begin_idle_exit(runner, window: float, restart: str | None = None) -> None:

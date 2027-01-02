@@ -20,7 +20,7 @@ The ``--check`` command is dry-run only: it hits the upstream indexes (small
 HTTP GETs) but never writes the lockfile, the store, or the venv, and never
 downloads an artifact. Real ``pm update`` re-pins changed packages
 (``pm lock``-style artifact hashing), installs them, then refreshes the
-venv (uv sync) — and with the dep legs enabled, uv.lock + package-lock.json.
+venv (uv sync) — and with the dep legs enabled, uv.lock + pnpm-lock.yaml.
 """
 
 from __future__ import annotations
@@ -324,20 +324,21 @@ def llama_app_bucket_versions() -> list[str]:
     return [str(v) for v in versions]
 
 
-def github_release_tags(repo: str, *, strip_prefix: str = "") -> list[str]:
+def github_release_tags(repo: str, *, strip_prefix: str = "", include_prereleases: bool = False) -> list[str]:
     """Newest-first release tag names for a GitHub repo (releases, not all
-    tags — no drafts/prereleases, and a rolling 'latest' pseudo-release is
-    skipped). ``strip_prefix`` removes a tag prefix (e.g. 'v', 'b'). Only
+    tags — no drafts, and a rolling 'latest' pseudo-release is skipped).
+    ``strip_prefix`` removes a tag prefix (e.g. 'v', 'b'). Only
     version-shaped tags survive the strip — cua-driver's repo also tags
     sandbox/experimental builds (cua-driver-rs-vsandbox-v0.4.3) that must
-    never appear as update candidates."""
+    never appear as update candidates. ``include_prereleases`` keeps
+    releases GitHub flags as prerelease; drafts are always dropped."""
     tags = []
     for page in range(1, 4):  # up to 90 releases — far beyond any cadence
         data = _get_json(f"https://api.github.com/repos/{repo}/releases?per_page=30&page={page}")
         if not data:
             break
         for release in data:
-            if release.get("draft") or release.get("prerelease"):
+            if release.get("draft") or (release.get("prerelease") and not include_prereleases):
                 continue
             tag = release.get("tag_name", "")
             if tag == "latest":
@@ -355,7 +356,8 @@ def github_release_tags(repo: str, *, strip_prefix: str = "") -> list[str]:
 def npm_dist_tags(name: str) -> dict:
     from pm.index_config import npm_registry
 
-    return _get_json(f"{npm_registry(os.environ)}-/package/{name}/dist-tags")
+    data = _get_json(f"{npm_registry(os.environ)}-/package/{name}/dist-tags")
+    return data if isinstance(data, dict) else {}
 
 
 def node_latest_versions() -> list[str]:
@@ -406,7 +408,7 @@ _BTBN_TAG = re.compile(r"autobuild-(\d{4})-(\d{2})-\d{2}-\d{2}-\d{2}")
 
 
 def btbn_index() -> dict[str, dict[str, tuple[str, str]]]:
-    """Newest retained (month-end) static GPL asset per target/version, as (tag, name).
+    """Newest retained (month-end) shared GPL asset per target/version, as (tag, name).
 
     BtbN keeps only its 14 newest autobuild tags (about two weeks of
     dailies) plus the last build of each month for two years
@@ -414,7 +416,7 @@ def btbn_index() -> dict[str, dict[str, tuple[str, str]]]:
     current month's newest tag is still a daily the next build displaces,
     so the newest eligible tag is last month's final build.
 
-    Releases also contain macOS, shared and LGPL builds. Retain target
+    Releases also contain macOS, static and LGPL builds. Retain target
     identity here so discovery and pinning select the same artifact.
     """
     releases: list[dict] = []
@@ -443,12 +445,10 @@ def btbn_index() -> dict[str, dict[str, tuple[str, str]]]:
         months_seen.add(month)
         for asset in release.get("assets", []):
             name = asset.get("name", "")
-            # Windows ships .zip, Linux .tar.xz. `gpl-shared`/`lgpl` differ
-            # in the segment after the arch, so requiring "-gpl-<ver>" right
-            # after it excludes both.
+            # Windows ships .zip, Linux .tar.xz; "-gpl-shared-<ver>" excludes static gpl and lgpl.
             m = re.fullmatch(
                 r"ffmpeg-n(\d+\.\d+\.\d+)-.+-"
-                r"(win|linux)(64|arm64)-gpl-\d+\.\d+\.(?:zip|tar\.xz)",
+                r"(win|linux)(64|arm64)-gpl-shared-\d+\.\d+\.(?:zip|tar\.xz)",
                 name,
             )
             if m:

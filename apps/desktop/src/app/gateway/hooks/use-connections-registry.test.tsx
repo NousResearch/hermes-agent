@@ -2,12 +2,15 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { followSavedGateways } from './follow-saved-gateways'
 import { useConnectionsRegistry } from './use-connections-registry'
 
 vi.mock('@/store/connections', () => ({
   initializeConnectionsRegistry: vi.fn(async () => null),
   refreshConnectionsRegistry: vi.fn(async () => null)
 }))
+const { unfollow } = vi.hoisted(() => ({ unfollow: vi.fn() }))
+vi.mock('./follow-saved-gateways', () => ({ followSavedGateways: vi.fn(() => unfollow) }))
 vi.mock('@/store/boot', () => ({ $desktopBoot: atom({ running: true }) }))
 vi.mock('@/store/windows', () => ({
   isAuxiliaryWindow: vi.fn(() => false),
@@ -55,6 +58,14 @@ describe('window-owned connection registry', () => {
       expect(initialize).not.toHaveBeenCalled()
     }
   )
+
+  it('follows the saved gateways for as long as the window is open', () => {
+    const { unmount } = renderHook(useConnectionsRegistry)
+    expect(followSavedGateways).toHaveBeenCalledOnce()
+    expect(unfollow).not.toHaveBeenCalled()
+    unmount()
+    expect(unfollow).toHaveBeenCalledOnce()
+  })
 
   it('bounds failed reads and recovers on focus without polling a healthy registry', async () => {
     vi.useFakeTimers()

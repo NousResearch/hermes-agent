@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
+import { CANONICAL_REASONING_EFFORTS, isOptionWord, TUI_SESSION_MODEL_FLAG, typedModelWords } from '@hermes/shared/slash-input'
+
 import { introMsg, toTranscriptMessages } from '../../domain/messages.js'
-import { CANONICAL_REASONING_EFFORTS, TUI_SESSION_MODEL_FLAG } from '../../domain/slash.js'
 import { t } from '../../i18n/runtime.js'
 import { asRpcResult, rpcErrorMessage } from '../../lib/rpc.js'
 import { patchOverlayState } from '../overlayStore.js'
@@ -17,12 +18,14 @@ interface MutationGateway {
 // must query that receipt, not silently authorize another write at a new revision.
 const pending = new WeakMap<MutationGateway, Map<string, Record<string, unknown>>>()
 
-function modelPayload(arg: string) {
-  const parts = arg.trim().split(/\s+/)
-  const model = parts.shift()!
+function typedModelPayload(arg: string) {
+  const parts = typedModelWords(arg)
+  // Everything before the first option is the id: a local gateway's ids can contain spaces.
+  const optionAt = parts.findIndex(isOptionWord)
+  const model = parts.splice(0, optionAt < 0 ? parts.length : optionAt).join(' ')
   const payload: Record<string, string> = { model }
 
-  if (model.startsWith('--')) {
+  if (!model) {
     throw new Error(t('canonical.controls.modelUsage'))
   }
 
@@ -33,7 +36,7 @@ function modelPayload(arg: string) {
       continue
     }
 
-    if (flag === '--provider' && parts[0] && !parts[0].startsWith('--')) {
+    if (flag === '--provider' && parts[0] && !isOptionWord(parts[0])) {
       payload.provider = parts.shift()!
 
       continue
@@ -51,6 +54,21 @@ function modelPayload(arg: string) {
   }
 
   return payload
+}
+
+/** A listed id with the options a picker appends (`modelPickerCommand`): the id is never read as a command. */
+const PICKED_MODEL = /^(.+?)(?: --provider (\S+))?(?: --reasoning (\S+))?(?: --(?:tui-)?session)?$/s
+
+function pickedModelPayload(arg: string): Record<string, string> {
+  const [, model = '', provider, level] = PICKED_MODEL.exec(arg.trim()) ?? []
+  const reasoning = level?.toLowerCase()
+
+  // Not something a picker writes: read it as typed, which names what it refuses.
+  if (!model || (reasoning && !CANONICAL_REASONING_EFFORTS.has(reasoning))) {
+    return typedModelPayload(arg)
+  }
+
+  return { model, ...(provider ? { provider } : {}), ...(reasoning ? { reasoning } : {}) }
 }
 
 export type CanonicalOperation = 'model' | 'branch' | 'compress' | 'delete' | 'rename' | 'rewind' | 'reasoning'
@@ -94,12 +112,64 @@ export function retireCanonicalControls(gw: MutationGateway, sid: string, keep?:
   }
 }
 
+// A model / reasoning pick refused at a moved fence wrote nothing, and re-applying the same value is
+// harmless (unlike a CAS edit of shared metadata): re-read the fences and send it again, as Desktop's
+// `retryableFence` and the gateway's setting commands do. Same budget as the classic PreparedMutations.
+const VALUE_PICKS = new Set<CanonicalOperation>(['model', 'reasoning'])
+const FENCE_REFUSALS = new Set(['revision_conflict', 'stale_generation'])
+const FENCE_ATTEMPTS = 3
+// The newest pick per session and setting (a model pick can carry an effort): one the user has since
+// replaced (low, then high) is not sent again, or it would land over the newer one.
+const latestPick = new Map<string, string>()
+
 export async function mutateCanonical(
   gw: MutationGateway,
   sid: string,
   operation: CanonicalOperation,
   payload: Record<string, unknown> | ((snapshot: MutationSnapshot) => null | Record<string, unknown>),
   stale: () => boolean = () => false,
+  onRead?: (snapshot: MutationSnapshot) => void
+) {
+  const pick = JSON.stringify([operation, payload])
+
+  const slots = [...VALUE_PICKS]
+    .filter(setting => setting === operation || (VALUE_PICKS.has(operation) && setting in payload))
+    .map(setting => JSON.stringify([sid, setting]))
+
+  slots.forEach(slot => latestPick.set(slot, pick))
+  // Only here, not per attempt: a retry must not drop what a newer control has pending since.
+  retireCanonicalControls(gw, sid, controlKey(sid, operation, payload))
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await mutateCanonicalOnce(gw, sid, operation, payload, stale, onRead)
+    } catch (error) {
+      const reason = (error as { data?: { reason?: string } })?.data?.reason
+
+      const replaced = slots.some(slot => latestPick.get(slot) !== pick)
+
+      if (
+        !VALUE_PICKS.has(operation) ||
+        !FENCE_REFUSALS.has(reason ?? '') ||
+        attempt >= FENCE_ATTEMPTS ||
+        replaced ||
+        stale()
+      ) {
+        throw error
+      }
+    }
+  }
+}
+
+const controlKey = (sid: string, operation: CanonicalOperation, payload: unknown) =>
+  JSON.stringify([sid, operation, typeof payload === 'function' ? null : payload])
+
+async function mutateCanonicalOnce(
+  gw: MutationGateway,
+  sid: string,
+  operation: CanonicalOperation,
+  payload: Record<string, unknown> | ((snapshot: MutationSnapshot) => null | Record<string, unknown>),
+  stale: () => boolean,
   onRead?: (snapshot: MutationSnapshot) => void
 ) {
   let requests = pending.get(gw)
@@ -111,8 +181,7 @@ export async function mutateCanonical(
 
   // A derived payload is keyed by operation alone: a lost-reply retry must re-present the
   // original target, never re-derive one from a transcript the first attempt already rewound.
-  const key = JSON.stringify([sid, operation, typeof payload === 'function' ? null : payload])
-  retireCanonicalControls(gw, sid, key)
+  const key = controlKey(sid, operation, payload)
   let params = requests.get(key)
 
   if (!params) {
@@ -143,6 +212,13 @@ export async function mutateCanonical(
     requests.set(key, params)
   }
 
+  // Only this request: an overlapping control may have retired it, and the same pick may be pending anew.
+  const forget = () => {
+    if (requests.get(key) === params) {
+      requests.delete(key)
+    }
+  }
+
   let result
 
   try {
@@ -152,11 +228,11 @@ export async function mutateCanonical(
       throw new Error(t('session.common.invalidResponse', 'session.mutate'))
     }
 
-    requests.delete(key)
+    forget()
   } catch (error) {
     // A structured authority refusal is definitive; transport errors are not.
     if ((error as { data?: { reason?: string } })?.data?.reason) {
-      requests.delete(key)
+      forget()
     }
 
     throw error
@@ -171,10 +247,13 @@ export async function mutateCanonicalSession(
   operation: 'model' | 'branch' | 'compress',
   arg: string,
   stale: () => boolean = () => false,
-  confirm?: string
+  confirm?: string,
+  typed = false
 ) {
   // `confirm`: the owner's one-time token for a guarded model target the user accepted. It keys a
   // separate retained request, so an ambiguous reply to the confirmed send retries that exact one.
+  const modelPayload = typed ? typedModelPayload : pickedModelPayload
+
   const payload = {
     ...(operation === 'model' ? modelPayload(arg) : arg ? { [operation === 'branch' ? 'title' : 'focus']: arg } : {}),
     ...(confirm ? { confirm } : {})
@@ -413,7 +492,9 @@ export async function runCanonicalSessionControl(
       throw new Error(t('slashCmd.core.status.noActiveSession'))
     }
 
-    const mutation = await mutateCanonicalSession(gw, ctx.sid, operation, arg, ctx.stale, confirm)
+    // A picker's choice arrives through `/model` too; only pickers append this option.
+    const typed = !arg.endsWith(` ${TUI_SESSION_MODEL_FLAG}`)
+    const mutation = await mutateCanonicalSession(gw, ctx.sid, operation, arg, ctx.stale, confirm, typed)
 
     if (!mutation) {
       return

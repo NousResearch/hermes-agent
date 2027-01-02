@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from tools import terminal_tool
-import tools.terminal_tool_backends as backends
+from terminal_backends import backends
 
 
 @pytest.fixture(autouse=True)

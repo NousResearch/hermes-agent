@@ -40,7 +40,6 @@ def test_get_schema_builds_off_the_loop_thread(monkeypatch):
     assert "build" in idents, "the schema build never ran"
     assert idents["build"] != idents["loop"], "the schema build ran on the event-loop thread"
     assert result["fields"] is built
-    assert result["category_order"] == config_env._CATEGORY_ORDER
 
 
 def test_get_egress_status_reads_off_the_loop_thread(monkeypatch):

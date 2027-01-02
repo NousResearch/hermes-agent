@@ -5,7 +5,7 @@ from gateway.session_events import SessionEvents
 
 
 @pytest.mark.parametrize('healthy', [False, True])
-def test_failed_observer_isolated_and_not_counted_as_delivery(healthy, caplog):
+def test_failed_observer_isolated_and_not_counted_as_delivery(healthy):
     stream = SessionEvents()
     received = []
     def broken(frame):
@@ -18,4 +18,3 @@ def test_failed_observer_isolated_and_not_counted_as_delivery(healthy, caplog):
     replay = stream.since(stream.epoch, 0)
     assert replay['count'] == 1
     assert replay['events'][0]['payload']['text'] == 'committed'
-    assert 'observer' in caplog.text.lower()

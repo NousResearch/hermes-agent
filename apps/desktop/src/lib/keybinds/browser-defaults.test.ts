@@ -1,9 +1,12 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const TAB_SLOTS = Array.from({ length: 9 }, (_, i) => i + 1)
 
 // Chords Chrome, Edge and Firefox act on before the page's keydown handler can
 // cancel them (new window/tab/private window, close tab/window, reopen tab,
-// tab cycling, quit), in the canonical form `comboFromEvent` emits per OS.
-// Alt+Tab is the OS window switcher off macOS.
+// tab cycling, quit), plus numbered browser-tab jumps (Ctrl/Cmd+1..9; Alt+1..9
+// on Linux Firefox/Chromium) which browsers let page JS cancel if bound.
 const BROWSER_RESERVED = {
   mac: [
     'mod+n',
@@ -15,7 +18,8 @@ const BROWSER_RESERVED = {
     'mod+shift+w',
     'mod+shift+p',
     'ctrl+tab',
-    'ctrl+shift+tab'
+    'ctrl+shift+tab',
+    ...TAB_SLOTS.map(slot => `mod+${slot}`)
   ],
   other: [
     'mod+n',
@@ -31,11 +35,14 @@ const BROWSER_RESERVED = {
     'mod+pagedown',
     'mod+pageup',
     'alt+tab',
-    'alt+shift+tab'
+    'alt+shift+tab',
+    ...TAB_SLOTS.map(slot => `mod+${slot}`),
+    ...TAB_SLOTS.map(slot => `alt+${slot}`)
   ]
 }
 
 const shortcuts = [
+  { id: 'agents.new', native: ['mod+n'], mac: 'mod+ctrl+n', other: 'alt+n' },
   { id: 'session.new', native: ['mod+n'], mac: 'mod+ctrl+n', other: 'alt+n' },
   { id: 'session.newTab', native: ['mod+t'], mac: 'mod+ctrl+t', other: 'alt+t' },
   { id: 'session.newWindow', native: ['mod+shift+n'], mac: 'mod+ctrl+shift+n', other: 'alt+shift+n' },
@@ -45,6 +52,17 @@ const shortcuts = [
   { id: 'view.reopenTab', native: ['mod+shift+t'], mac: 'mod+ctrl+shift+t', other: 'alt+shift+t' },
   // ⌃⇧W is literal Control on macOS, which the browser leaves to the page.
   { id: 'view.closeTerminal', native: ['ctrl+shift+w'], mac: 'ctrl+shift+w', other: 'alt+shift+w' }
+]
+
+// Back/Forward and numbered tab/profile/session slot jumps yield to the browser's own chords in a
+// regular tab and keep their native defaults in an installed Chromium app window. On macOS literal
+// Control+1..9 (`session.slot.*`) does not collide with Cmd+1..9 browser tabs, so it stays bound.
+const browserOwned = (mac: boolean) => [
+  'nav.back',
+  'nav.forward',
+  ...TAB_SLOTS.map(slot => `view.tabSlot.${slot}`),
+  ...TAB_SLOTS.map(slot => `profile.switch.${slot}`),
+  ...(mac ? [] : TAB_SLOTS.map(slot => `session.slot.${slot}`))
 ]
 
 // The keydown a real keyboard sends for a combo: macOS reports Cmd (`mod`)
@@ -111,12 +129,23 @@ describe('browser-hosted shortcut defaults', () => {
         action => JSON.stringify(action.defaults) !== JSON.stringify(browser.keybindAction(action.id)?.defaults)
       ).map(action => action.id)
 
+      const owned = browserOwned(mac)
+
       expect(changed.sort()).toEqual(
-        shortcuts
-          .filter(shortcut => !(mac && shortcut.mac === shortcut.native[0]))
-          .map(shortcut => shortcut.id)
-          .sort()
+        [
+          ...shortcuts.filter(shortcut => !(mac && shortcut.mac === shortcut.native[0])).map(shortcut => shortcut.id),
+          ...owned
+        ].sort()
       )
+
+      for (const id of owned) {
+        expect(browser.keybindAction(id)?.defaults).toEqual([])
+      }
+
+      for (const slot of TAB_SLOTS) {
+        expect(browser.keybindAction(`profile.switch.${slot + 9}`)?.defaults).toEqual([`mod+alt+${slot}`])
+        expect(browser.keybindAction(`session.slot.${slot}`)?.defaults).toEqual(mac ? [`ctrl+${slot}`] : [])
+      }
     })
 
     it.each(['webapp', 'authenticated', 'bridge'])(
@@ -155,7 +184,12 @@ describe('browser-hosted shortcut defaults', () => {
             expect(formatCombo(expected).startsWith('Alt+')).toBe(true)
           }
 
-          expect($comboIndex.get().get(comboFromEvent(keydownFor(expected))!)).toEqual([shortcut.id])
+          // The Agents page's New agent layers over new chat on its chord and passes it on elsewhere.
+          const owners = ['agents.new', 'session.new'].includes(shortcut.id)
+            ? ['agents.new', 'session.new']
+            : [shortcut.id]
+
+          expect($comboIndex.get().get(comboFromEvent(keydownFor(expected))!)).toEqual(owners)
 
           setBinding(shortcut.id, ['mod+shift+f6'])
           expect(bindingsFor(shortcut.id)).toEqual(['mod+shift+f6'])

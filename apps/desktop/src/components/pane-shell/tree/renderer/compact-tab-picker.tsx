@@ -21,6 +21,8 @@ interface CompactTabPickerProps {
   onSelect: (id: string) => void
   onClose?: () => void
   newTab: { label: string; onSelect: () => void } | null
+  /** Portal at compact width: a concise numeric badge when multiple tabs are open, and no redundant "1 tab" count. */
+  portal?: boolean
   /** A tab's own menu (the strip's right-click one), resolved per row when
    *  the picker opens; undefined = that tab has none. */
   tabActions?: (id: string) => TabActionsMenu | undefined
@@ -59,7 +61,7 @@ function PickerRow({ hasActions, onActions, tab }: PickerRowProps) {
 /** A phone's strip shows its current tab and a count; every open tab stays
  * reachable without a hidden horizontal drag gesture, and so does every tab's
  * menu (archive, delete, rename…) — a phone has no strip to right-click. */
-export function CompactTabPicker({ activeId, tabs, onSelect, onClose, newTab, tabActions }: CompactTabPickerProps) {
+export function CompactTabPicker({ activeId, tabs, onSelect, onClose, newTab, portal, tabActions }: CompactTabPickerProps) {
   const { t } = useI18n()
   const labelId = useId()
   const countId = useId()
@@ -72,6 +74,7 @@ export function CompactTabPicker({ activeId, tabs, onSelect, onClose, newTab, ta
   const pickerRef = useRef<HTMLButtonElement>(null)
   const active = tabs.find(tab => tab.id === activeId)
   const count = t.zones.tabCount(tabs.length)
+  const showCount = !portal || tabs.length > 1
   const menuFor = menu ? tabActions?.(menu.id) : undefined
 
   return (
@@ -79,7 +82,7 @@ export function CompactTabPicker({ activeId, tabs, onSelect, onClose, newTab, ta
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
-            aria-labelledby={`${countId} ${labelId}`}
+            aria-labelledby={showCount ? `${countId} ${labelId}` : labelId}
             className="min-w-0 flex-1 justify-between"
             data-slot="compact-tab-picker"
             ref={pickerRef}
@@ -87,7 +90,17 @@ export function CompactTabPicker({ activeId, tabs, onSelect, onClose, newTab, ta
             variant="ghost"
           >
             <span className="truncate" id={labelId}>{active?.label ?? active?.title}</span>
-            <span className="shrink-0 text-xs text-muted-foreground" id={countId}>{count}</span>
+            {showCount &&
+              (portal ? (
+                <>
+                  <span aria-hidden="true" className="shrink-0 text-xs text-muted-foreground" data-slot="compact-tab-count">
+                    {tabs.length}
+                  </span>
+                  <span className="sr-only" id={countId}>{count}</span>
+                </>
+              ) : (
+                <span className="shrink-0 text-xs text-muted-foreground" id={countId}>{count}</span>
+              ))}
             <Codicon name="chevron-down" />
           </Button>
         </DropdownMenuTrigger>

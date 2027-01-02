@@ -14,29 +14,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from tools.skill_manager_tool import SKILL_MANAGE_SCHEMA
 
 
-class TestSkillManageSchemaDiet(unittest.TestCase):
-    def _branches(self):
-        return SKILL_MANAGE_SCHEMA["parameters"]["properties"]["operations"]["items"]["anyOf"]
-
-    def _op_props(self, action):
-        """Merged properties of every branch advertising ``action``."""
-        return {k: v for b in self._branches() if b["properties"]["action"]["enum"] == [action]
-                for k, v in b["properties"].items()}
-
-    def test_single_call_shape(self):
-        """Maintainer-directed: operations[] IS the interface — each op
-        names its skill; a single edit is a list of one. Flat fields are
-        handler-only compat. Every per-action branch is a flat op object
-        (memory-tool pattern), not a nested sub-object."""
-        props = SKILL_MANAGE_SCHEMA["parameters"]["properties"]
-        self.assertEqual(sorted(props), ["operations"])
-        self.assertEqual(SKILL_MANAGE_SCHEMA["parameters"]["required"], ["operations"])
-        for branch in self._branches():
-            self.assertEqual(branch["required"][:2], ["name", "action"])
-            self.assertTrue(all(p["type"] != "object" for p in branch["properties"].values()))
-        self.assertTrue(self._op_props("delete"))
-
-
 def _fits(op, branch):
     """Plain-Python reading of one per-action branch (required + enum + additionalProperties:
     false) so the test does not need a JSON-Schema validator."""

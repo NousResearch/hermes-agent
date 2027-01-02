@@ -92,7 +92,7 @@ raise SystemExit(main(["repair"]))
     denied_path = install_state_dir(project) / ".install.lock"
     recovery = ModuleType("pm.recovery")
 
-    def fail_repair(*_):
+    def fail_repair(*_, **__):
         raise PermissionError(13, "Permission denied", str(denied_path))
 
     recovery.repair_dependencies = fail_repair

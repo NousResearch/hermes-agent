@@ -15,6 +15,8 @@ later than it does today.
 """
 
 import time
+from dataclasses import replace
+from hermes_time import deadline_clock
 from unittest.mock import MagicMock, patch
 
 from run_agent import AIAgent
@@ -96,8 +98,8 @@ def _make_tool_defs(*names):
 
 def _make_agent(fallback_model=None):
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -140,6 +142,124 @@ class TestNextAvailableAt:
             ],
         )
         assert pool.next_available_at() == now + 3600
+        pool.entries()[1].model_cooldowns = {"a": now + 5400, "b": now + 9000}
+        pool.entries()[1].model_cooldown_provider_dated = {"a": True, "b": True}
+        assert pool.next_available_at(model="a") == now + 5400
+        assert pool.next_available_at(model="b") == now + 7200
+
+    def test_an_entrys_later_hold_outweighs_another_entrys_earlier_one(self):
+        """Every hold on one credential must elapse: +4800s account and +12600s model on one
+        entry beat another entry's +18000s model hold, but not by the shorter +4800s."""
+        now = time.time()
+        pool = CredentialPool("anthropic", [
+            replace(_entry("anthropic", "a", STATUS_EXHAUSTED, reset_at=now + 4800, error_code=429),
+                    model_cooldowns={"claude": now + 12600},
+                    model_cooldown_provider_dated={"claude": True}),
+            replace(_entry("anthropic", "b", STATUS_EXHAUSTED, reset_at=now + 18000, error_code=429),
+                    model_cooldowns={"claude": now + 18000},
+                    model_cooldown_provider_dated={"claude": True}),
+        ])
+        assert pool.next_available_at(model="claude") == now + 12600
+
+    def test_recorded_only_keeps_a_local_ttl_out_of_a_durable_receipt(self):
+        """A recorded receipt may use a provider reset, never a local retry estimate."""
+        now = time.time()
+        pool = CredentialPool("openrouter", [
+            _entry(id="a", status=STATUS_EXHAUSTED, status_at=now, error_code=429),
+        ])
+        assert pool.next_available_at() is not None
+        assert pool.next_available_at(recorded_only=True) is None
+        deadline, local = pool.next_available_deadline()
+        assert deadline is not None and deadline > now and local
+        pool.entries()[0].last_error_reset_at = now + 3600
+        assert pool.next_available_at(recorded_only=True) == now + 3600
+        assert pool.next_available_deadline() == (now + 3600, False)
+
+    def test_earliest_deadline_reports_a_local_retry_estimate(self):
+        """A 30s local throttle ahead of a 6h window is the same shape as a real route recovery;
+        the deadline's source tells them apart."""
+        now = time.time()
+        pool = CredentialPool("anthropic", [
+            _entry("anthropic", "local", STATUS_EXHAUSTED, status_at=now, error_code=429),
+            _entry("anthropic", "window", STATUS_EXHAUSTED, reset_at=now + 21600, error_code=429),
+        ])
+        assert pool.next_available_deadline() == (now + 3600, True)
+        assert pool.next_available_at(recorded_only=True) is None
+
+    def test_model_less_deadline_reads_the_winning_models_source(self):
+        """Only an explicit provider source makes a model cooldown a recorded reset; a model-less
+        route must not read an untyped ``.get(None)`` as a window."""
+        now = time.time()
+        entry = _entry(id="a", status=STATUS_OK)
+        entry.model_cooldowns = {"m": now + 30}
+        pool = CredentialPool("anthropic", [entry])
+        for dated, is_local in ((True, False), (False, True), (None, True)):
+            entry.model_cooldown_provider_dated = None if dated is None else {"m": dated}
+            assert pool.next_available_deadline() == (now + 30, is_local), dated
+            assert pool.next_available_at(recorded_only=True) == (None if is_local else now + 30)
+
+    def test_provider_dated_transient_window_survives_a_reload(self):
+        """Anthropic's ``Retry-After: 5`` on an ``allowed`` response stays a 5s reset even though
+        the verdict is transient: the deadline, not the kind, says it is provider-supplied."""
+        now = time.time()
+        entry = _entry(id="a", status=STATUS_OK)
+        entry.model_cooldowns = {"m": now + 5}
+        entry.model_cooldown_kinds = {"m": "transient"}
+        entry.model_cooldown_provider_dated = {"m": True}
+        reloaded = PooledCredential.from_dict("anthropic", entry.to_dict())
+        pool = CredentialPool("anthropic", [reloaded])
+        assert pool.next_available_deadline() == (now + 5, False)
+        assert pool.next_available_at(recorded_only=True) == now + 5
+
+    def test_unverified_legacy_model_timer_stays_local_after_reload(self):
+        """An older writer's kindless 3000s timer has no source; it must not become a reset."""
+        now = time.time()
+        entry = _entry(id="a", status=STATUS_OK)
+        entry.model_cooldowns = {"m": now + 3000}
+        reloaded = PooledCredential.from_dict("anthropic", entry.to_dict())
+        pool = CredentialPool("anthropic", [reloaded])
+        assert pool.next_available_deadline() == (now + 3000, True)
+        assert pool.next_available_at(recorded_only=True) is None
+
+    def test_refresh_unavailable_estimate_is_local(self):
+        """The short timer ``mark_refresh_failed`` records is this process's retry, not a
+        provider-reported reset."""
+        from agent.credential_pool_refresh_failure import REFRESH_UNAVAILABLE_REASON
+        now = time.time()
+        pool = CredentialPool("openrouter", [
+            _entry(id="a", status=STATUS_EXHAUSTED, reset_at=now + 30, error_code=503),
+        ])
+        pool.entries()[0].last_error_reason = REFRESH_UNAVAILABLE_REASON
+        assert pool.next_available_at(recorded_only=True) is None
+        assert pool.next_available_deadline() == (now + 30, True)
+
+    def test_a_losing_local_throttle_keeps_the_winning_providers_source(self, monkeypatch):
+        """A later undated 30s throttle must not relabel a 2h provider window as local."""
+        now = time.time()
+        pool = CredentialPool("anthropic", [
+            replace(_entry("anthropic", "a", STATUS_OK),
+                    model_cooldowns={"m": now + 7200},
+                    model_cooldown_provider_dated={"m": True}),
+        ])
+        monkeypatch.setattr(pool, "_persist", lambda *args, **kwargs: None)
+        pool._cool_down_model(pool.entries()[0], "m", {}, failure_reason="rate_limit")
+        entry = pool.entries()[0]
+        assert entry.model_cooldowns["m"] == now + 7200
+        assert entry.model_cooldown_provider_dated["m"] is True
+        assert pool.next_available_deadline(model="m") == (now + 7200, False)
+
+    def test_reset_cleared_after_returns_the_cleared_provenance(self, monkeypatch):
+        """Cross-process ``hermes auth reset`` clears the cooldown's source with the cooldown."""
+        from agent.credential_pool import pool as pool_module
+        now = time.time()
+        pool = CredentialPool("anthropic", [
+            _entry("anthropic", "a", STATUS_EXHAUSTED, reset_at=now + 60, status_at=now, error_code=429),
+        ])
+        row = {"id": "a", "status_cleared_at": now + 10, "model_cooldowns": None,
+               "model_cooldown_kinds": None, "model_cooldown_provider_dated": None}
+        monkeypatch.setattr(pool_module, "read_credential_pool", lambda provider: [row])
+        health = pool._reset_cleared_after(pool.entries()[0])
+        assert health["model_cooldown_provider_dated"] is None
 
     def test_available_entry_returns_none(self):
         now = time.time()
@@ -192,6 +312,35 @@ class TestNextAvailableAt:
     def test_empty_pool_returns_none(self):
         pool = CredentialPool("openrouter", [])
         assert pool.next_available_at() is None
+
+    def test_endpoint_url_counts_only_the_entries_serving_it(self):
+        """Another endpoint's entries neither make the pool available nor bring its reset forward."""
+        now = time.time()
+        here, there = "https://api.example.com/v1", "https://other.example.com/v1"
+        pool = CredentialPool("deepseek", [
+            replace(_entry("deepseek", "a", STATUS_EXHAUSTED, reset_at=now + 3600, error_code=429), base_url=here),
+            replace(_entry("deepseek", "b", STATUS_OK), base_url=there),
+            replace(_entry("deepseek", "c", STATUS_EXHAUSTED, reset_at=now + 60, error_code=429), base_url=there),
+        ])
+        assert pool.next_available_at() is None
+        assert pool.next_available_at(endpoint_url=here) == now + 3600
+
+    def test_lift_renews_the_endpoints_cooling_entry_beside_another_endpoints_available_one(self):
+        """The probe needs the benched entry's expired token renewed first; an available entry for
+        another endpoint neither stands in for it nor counts as the endpoint's availability, and
+        another endpoint's cooling entry keeps its single-use grant."""
+        now = time.time()
+        here, there = "https://api.example.com/v1", "https://other.example.com/v1"
+        pool = CredentialPool("deepseek", [
+            replace(_entry("deepseek", "a", STATUS_EXHAUSTED, reset_at=now + 3600, error_code=429), base_url=here),
+            replace(_entry("deepseek", "b", STATUS_OK), base_url=there),
+            replace(_entry("deepseek", "c", STATUS_EXHAUSTED, reset_at=now + 3600, error_code=429), base_url=there),
+        ])
+        renewed = []
+        with patch.object(pool, "_codex_probe_needs_grant", lambda entry: entry.id in ("a", "c")), \
+                patch.object(pool, "_refresh_pending_entries", lambda pending: renewed.extend(e.id for e in pending)):
+            assert pool.lift_reopened_cooldowns(endpoint_url=here) is False
+        assert renewed == ["a"]
 
     def test_runs_under_the_pool_lock(self):
         """next_available_at must hold self._lock like every other
@@ -308,7 +457,7 @@ class TestResetAwareRestoreGate:
         """The existing 60s monotonic gate fires before the reset-aware one."""
         agent = _make_agent(fallback_model=self.FB)
         _activate_fallback(agent)
-        agent._rate_limited_until = time.monotonic() + 60
+        agent._rate_limited_until = deadline_clock() + 60
         pool = _FakePool("custom", next_at=None)
         agent._credential_pool = pool
 

@@ -7,7 +7,9 @@ import pytest
 
 
 @pytest.mark.platforms("posix")
-def test_backup_cannot_release_a_live_writers_transaction(tmp_path, monkeypatch):
+@pytest.mark.parametrize("side", ["dashboard", "standalone"])
+def test_backup_cannot_release_a_live_writers_transaction(tmp_path, monkeypatch, side):
+    from hermes_cli.backup_sqlite import preflight_state_db
     from hermes_cli.console_engine import HermesConsoleEngine
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -18,8 +20,11 @@ def test_backup_cannot_release_a_live_writers_transaction(tmp_path, monkeypatch)
         writer.execute("INSERT INTO work VALUES ('saved')")
         writer.execute("BEGIN IMMEDIATE")
         writer.execute("INSERT INTO work VALUES ('in progress')")
-        result = HermesConsoleEngine().execute("backup --quick", confirmed=True)
-        assert result.status == "ok", result.output
+        if side == "dashboard":
+            result = HermesConsoleEngine().execute("backup --quick", confirmed=True)
+            assert result.status == "ok", result.output
+        else:
+            assert preflight_state_db(tmp_path)["path"]
         result = subprocess.run([
             sys.executable, "-c", """
 import sqlite3, sys

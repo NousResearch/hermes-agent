@@ -44,7 +44,7 @@ def test_forced_refresh_adopts_peer_rotation_instead_of_reposting(tmp_path, monk
 
     posts = []
 
-    def _fake_refresh_access_token(*, client, portal_base_url, client_id, refresh_token):
+    def _fake_refresh_access_token(*, client, portal_base_url, client_id, refresh_token, scope=None):
         posts.append(refresh_token)
         return {
             "access_token": _invoke_jwt(seconds=7200),

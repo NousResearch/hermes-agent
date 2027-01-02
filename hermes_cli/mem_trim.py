@@ -206,12 +206,68 @@ def trim_memory(
 
 
 # A gateway that has been turn-free this long has nobody waiting on it, so the full collection the busy-path
-# trims skip can run here without freezing anyone. Python 3.14's incremental collector advances only on new
-# allocations, so a quiet process otherwise keeps closed agents' reference cycles (and their pages) forever.
+# trims skip can run here without freezing anyone. The automatic collector advances only on new allocations,
+# so a quiet process otherwise keeps closed agents' reference cycles (and their pages) forever.
 IDLE_COLLECT_AFTER_SECONDS = 300.0
 _idle_collect_lock = threading.Lock()
 _idle_collected_for: float | None = None  # quiet-period stamp the last idle collection covered
 _agent_closed_since_idle_collect = False
+_late_freeze_lock = threading.Lock()
+_agent_building_began = False
+_client_code_frozen = False
+
+
+def freeze_boot_heap(*, reason: str) -> int:
+    """Once a long-lived process finished booting: one full collection, then ``gc.freeze()`` the heap that is
+    left (modules, config, adapters, pools) so every later full collection scans only what was allocated after
+    boot (#153727). A gateway's idle full collection otherwise walks the whole multi-profile heap with the GIL
+    held: 4-12 s on a 9-15 profile macOS host, long enough for the liveness watchdog to exit it while platform
+    adapters still poll. Objects frozen here are still freed by reference counting; only a reference cycle
+    among them that becomes garbage later stays (boot-time objects are the process's own, kept for its life).
+    Off with ``context.memory_trim.enabled: false``, like the idle collection itself. Returns objects frozen."""
+    if not _config_settings()[0]:
+        return 0
+    started = time.perf_counter()
+    gc.collect()
+    gc.freeze()
+    frozen = gc.get_freeze_count()
+    logger.info("boot heap frozen: reason=%s objects=%d duration_ms=%.1f", reason, frozen,
+                (time.perf_counter() - started) * 1000)
+    from hermes_cli.gc_pace import defer_full_collections_while_streaming
+    defer_full_collections_while_streaming()  # what is loaded from here on is walked: not in the middle of a reply
+    return frozen
+
+
+def freeze_late_boot_heap(*, reason: str) -> int:
+    """:func:`freeze_boot_heap` again for what a gateway loads after it: the dashboard's routes and models are
+    ~270,000 objects, so a full collection still stopped every thread for 100-190 ms, often between a user's
+    message and the model request. Skipped once an agent or its turn began building (``note_agent_building``):
+    a closed agent's cycles must stay collectable."""
+    with _late_freeze_lock:
+        return 0 if _agent_building_began else freeze_boot_heap(reason=reason)
+
+
+def freeze_client_code() -> None:
+    """The first window brought in the session socket and its message contracts, ~80,000 objects that live as long
+    as the process: freeze them too, once, in a gateway that froze its boot heap. No collection first: that
+    would hold the event loop for tens of ms while the first window connects. The price is that cycles already dead
+    at this moment stay for good, once per process. Skipped once an agent began building, for the reason above."""
+    global _client_code_frozen
+    if _client_code_frozen or not gc.get_freeze_count():
+        return
+    with _late_freeze_lock:
+        _client_code_frozen = True
+        if not _agent_building_began and _config_settings()[0]:
+            gc.freeze()
+
+
+def note_agent_building() -> None:
+    """An agent, or the turn that will wire itself to one, is about to exist: its reference cycles must never be
+    frozen, so the late boot freeze is over for this process. Waits out one that is already running."""
+    global _agent_building_began
+    if not _agent_building_began:
+        with _late_freeze_lock:
+            _agent_building_began = True
 
 
 def note_agent_closed() -> None:

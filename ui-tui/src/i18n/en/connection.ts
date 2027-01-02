@@ -14,9 +14,21 @@ export const connectionEn = {
     verb: {
       authorize: 'Authorize',
       connect: 'Connect',
+      disable: 'Disable',
       enable: 'Enable',
       install: 'Install',
-      reconnect: 'Reconnect'
+      reconnect: 'Reconnect',
+      remove: 'Remove',
+      update: 'Update'
+    },
+    launch: {
+      runs: (target: string) => `Runs: ${target}`,
+      connectsTo: (target: string) => `Connects to: ${target}`,
+      previously: (target: string) => `Previously: ${target}`,
+      workingDir: (cwd: string) => `Working dir: ${cwd}`,
+      env: (vars: string) => `Env: ${vars}`,
+      // {0} first visible row (1-based), {1} last visible row, {2} total rows
+      scrollHint: (start: number, end: number, total: number) => `(${start}-${end}/${total} · PgUp/PgDn)`
     },
     // {0} app, {1} account name the agent chose
     namedAccount: (app: string, alias: string) => `Hermes named this ${app} account ${alias}. Rename it anytime.`,

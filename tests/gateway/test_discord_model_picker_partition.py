@@ -9,7 +9,6 @@ picks (appended after the curated list) appear on Discord — they previously
 fell off the 25-option cliff.
 """
 
-from types import SimpleNamespace
 
 from gateway.platforms.base import utf16_len
 from plugins.platforms.discord.adapter import ModelPickerView
@@ -126,45 +125,14 @@ def test_nous_free_models_render_across_partitioned_selects():
         assert len(sel.options) <= 25
 
 
-def test_small_provider_single_select_unchanged():
-    """A <25-model provider still renders as a single select menu."""
-    models = [f"m/{i}" for i in range(10)]
-    view = ModelPickerView(
-        providers=[
-            {
-                "slug": "emoji",
-                "name": "Emoji",
-                "models": models,
-                "total_models": len(models),
-                "is_current": False,
-            }
-        ],
-        current_model="m/0",
-        current_provider="emoji",
-        session_key="session-1",
-        on_model_selected=lambda *a, **k: None,
-        allowed_user_ids={"123"},
-    )
-    view._selected_provider = "emoji"
-    view._build_model_select("emoji")
-
-    select_rows = [
-        c for c in view.children
-        if isinstance(getattr(c, "custom_id", ""), str)
-        and c.custom_id.startswith("model_model_select")
-    ]
-    assert len(select_rows) == 1
-    assert len(select_rows[0].options) == 10
-
-
-def test_a_large_row_carries_its_tag_as_the_option_description():
+def test_a_multiplier_row_carries_its_chip_as_the_option_description():
     """Usage-window plans: ``model_labels`` (hermes_cli/model_switch_providers.py) becomes the option's
-    second line (Large / Free only); every other row and every other account has no description."""
+    second line (``15×`` / ``Free``); every other row and every other account has no description."""
     view = ModelPickerView(
         providers=[{
             "slug": "nous", "name": "Nous Portal", "models": ["example/model-b", "example/model-free:free"],
             "total_models": 2, "is_current": True,
-            "model_labels": {"example/model-b": "Large"},
+            "model_labels": {"example/model-b": "15×"},
         }],
         current_model="example/model-b", current_provider="nous", session_key="session-1",
         on_model_selected=lambda *a, **k: None, allowed_user_ids={"123"},
@@ -174,4 +142,4 @@ def test_a_large_row_carries_its_tag_as_the_option_description():
     options = {opt.value: opt.description for child in view.children
                if str(getattr(child, "custom_id", "")).startswith("model_model_select")
                for opt in getattr(child, "options", [])}
-    assert options == {"example/model-b": "Large", "example/model-free:free": None}
+    assert options == {"example/model-b": "15×", "example/model-free:free": None}

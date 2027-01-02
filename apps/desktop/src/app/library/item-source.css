@@ -1,0 +1,112 @@
+/* Library item details: request, reply and "Created together". */
+
+.library-source-title {
+  overflow-wrap: anywhere;
+}
+
+.library-source-body,
+.library-source-body section,
+.library-source-loading,
+.library-source-failed {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.library-source-body {
+  gap: 1rem;
+}
+
+.library-source-failed {
+  align-items: flex-start;
+}
+
+.library-source-body h3 {
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+}
+
+.library-source-body blockquote {
+  overflow-y: auto;
+  max-height: 9rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--portal-radius-floating);
+  background: var(--portal-surface-control);
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.library-source-note {
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
+.library-source-body ul {
+  display: flex;
+  overflow-y: auto;
+  max-height: 12rem;
+  flex-direction: column;
+}
+
+.library-source-item {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.25rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-body-size);
+  text-align: start;
+}
+
+.library-source-item:hover {
+  background: var(--portal-surface-row-hover);
+  color: var(--portal-text-primary);
+}
+
+.library-source-item:focus-visible,
+.library-source-body blockquote:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: calc(-1 * var(--portal-focus-ring-width));
+}
+
+.library-source-thumb,
+.library-source-tag {
+  width: 2.5rem;
+  flex-shrink: 0;
+}
+
+.library-source-thumb {
+  height: 1.75rem;
+}
+
+.library-source-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.library-source-name {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-source-actions {
+  flex-wrap: wrap;
+}
+
+/* The chat cell and its Details button share the row. */
+.library-chat-line {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.25rem;
+}

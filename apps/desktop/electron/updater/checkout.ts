@@ -28,10 +28,15 @@ import {
   wrapHandoffForDetachedConsole
 } from '../updater-process'
 
-import { type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
+import { type SourceActiveWork, type SourceChannelName, type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
 import { type MarkerHelperOp, type MarkerHelperVerdict, readHandoffProtocol, runMarkerHelper } from './marker-helper'
+import { runningWorkRefusal } from './running-work'
 
-import type { UpdaterApplyResultWire, UpdaterMechanism, UpdaterStatusWire, UpdaterStrategy } from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterMechanism, UpdaterStatusWire, UpdaterStrategy } from './index'
+
+function isValidPid(pid: number | undefined): pid is number {
+  return pid !== undefined && Number.isInteger(pid)
+}
 
 /**
  * Everything the checkout flow needs from the app shell. These are the
@@ -41,7 +46,7 @@ export interface CheckoutStrategyDeps {
   resolveUpdateRoot: () => string
   readSourceUpdate: (
     root: string,
-    opts: { force?: boolean; setChannel?: 'main' | 'stable' }
+    opts: { force?: boolean; setChannel?: SourceChannelName }
   ) => Promise<SourceUpdate | null>
   hermesHome: string
   isWindows: boolean
@@ -63,8 +68,10 @@ export interface CheckoutStrategyDeps {
   rememberLog: (chunk: unknown) => void
   startHermes: () => Promise<unknown>
   stopBackendsForUpdate: () => Promise<void>
-  repairMacUpdaterHelper: (updater: string) => void | Promise<void>
+  repairMacUpdaterHelper: (updater: string | null) => void
   preflightStateDb: (hermesHome: string, rememberLog: (chunk: string) => void) => void | Promise<void>
+  /** What this device's gateway is running now; empty when none runs. */
+  activeWork?: (updateRoot: string) => Promise<SourceActiveWork>
   runningAppBundle: () => string | null
   markQuittingForHandoff: () => void
   quit: () => void
@@ -135,7 +142,7 @@ export function readStampedCommit(root: string): string | null {
  * every result the way the wire contract expects.
  */
 export interface CheckoutStrategy extends UpdaterStrategy {
-  check(opts?: { force?: boolean; setChannel?: 'main' | 'stable' }): Promise<UpdaterStatusWire>
+  check(opts?: { force?: boolean; setChannel?: SourceChannelName }): Promise<UpdaterStatusWire>
 }
 
 /**
@@ -322,14 +329,14 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
 
     // MINOR-3: and stop the script tree we spawned, so nothing the UI just
     // reported as "did not start" can go on to run.
-    killHandoffTree(child)
+    await killHandoffTree(child)
 
     return failure
   }
 
   const mechanism: UpdaterMechanism = deps.isWindows ? 'windows-handoff' : 'posix-handoff'
 
-  async function check(opts: { force?: boolean; setChannel?: 'main' | 'stable' } = {}): Promise<UpdaterStatusWire> {
+  async function check(opts: { force?: boolean; setChannel?: SourceChannelName } = {}): Promise<UpdaterStatusWire> {
     const root: string = deps.resolveUpdateRoot()
 
     // A checkout without the source probe predates source channels, so it can
@@ -392,7 +399,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
     // its own marker moments later.
     // Exclusive create only (A7 rule 3): over any existing marker the
     // pre-write is skipped and the staged updater claims for itself.
-    if (Number.isInteger(child.pid) && stagedUpdaterSupportsPrewrittenMarker(updater)) {
+    if (isValidPid(child.pid) && stagedUpdaterSupportsPrewrittenMarker(updater)) {
       const prewrite = await writeUpdateMarker(deps.hermesHome, child.pid)
 
       if (!prewrite.ok) {
@@ -427,8 +434,19 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
     return failure
   }
 
-  async function apply(): Promise<UpdaterApplyResultWire> {
-    const result: UpdaterApplyResultWire = await applyBody()
+  /** The macOS/Linux script can stop running work. One that cannot (an older checkout) waits for it unasked, as before. */
+  function canStopActiveWork(): boolean {
+    const handoff = resolvePosixScriptHandoff(deps.resolveUpdateRoot())
+
+    try {
+      return handoff !== null && /^\s*--force\)/m.test(readFileSync(handoff.scriptPath, 'utf8'))
+    } catch {
+      return false
+    }
+  }
+
+  async function apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
+    const result: UpdaterApplyResultWire = await applyBody(opts)
     result.mechanism = mechanism
 
     return result
@@ -436,7 +454,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
 
   return { mechanism, check, apply }
 
-  async function applyBody(): Promise<UpdaterApplyResultWire> {
+  async function applyBody(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
     const status: UpdaterStatusWire = await check({ force: true })
 
     if (!status.supported || status.error) {
@@ -481,7 +499,9 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       // script owns swap/relaunch, and the app is DEAD during the update so
       // there is nothing to reap around. Checkouts that predate the script
       // get the manual `hermes update` card once; their next update pulls it.
-      return await applyPosixHandoff(targetArgs, targetLabel, manualCommand)
+      return await namingRunningWork(status, opts, stopWork =>
+        applyPosixHandoff(targetArgs, targetLabel, manualCommand, stopWork)
+      )
     }
 
     if (!updater || status.channel) {
@@ -585,41 +605,26 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       plan = planned.plan
       bindReleaseHolderConsent(updateRoot, plan.runId, deps.rememberLog)
 
-      // A bare detached+hidden powershell spawn silently dies before -File
-      // processing (console-subsystem init failure — see
-      // wrapHandoffForDetachedConsole). Spawn the cmd wrapper non-detached
-      // so windowsHide gives it a hidden console that `start /b` shares with
-      // PowerShell; the script still outlives us. The wrapper exits at once,
-      // so its pid means nothing: the bridge marker above names THIS process,
-      // and the script takes it over (adopting -DesktopPid) as its first act.
-      const wrappedArgs: string[] = [
-        '-InstallRoot',
-        updateRoot,
-        ...(status.channel ? ['-Channel', status.channel] : ['-Branch', branch]),
-        '-DesktopPid',
-        String(process.pid),
-        '-RelaunchExe',
-        process.execPath
-      ]
-
-      // Same remote-ownership rule as the posix hand-off (#117529): a
-      // remote-served Desktop owns no local messaging gateway.
-      if (deps.remoteGatewayActive()) {
-        wrappedArgs.push('-NoGateway')
-      }
-
-      if (plan.runId) {
-        wrappedArgs.push('-HandoffRun', plan.runId)
-      }
-
-      const wrapped = wrapHandoffForDetachedConsole(scriptHandoff, wrappedArgs)
+      // Legacy scripts have no bridge to withdraw. Keep cmd waiting as the cancellation root.
+      const wrapped = wrapHandoffForDetachedConsole(
+        scriptHandoff.scriptPath,
+        {
+          InstallRoot: updateRoot,
+          ...(status.channel ? { Channel: status.channel } : { Branch: branch }),
+          DesktopPid: process.pid,
+          RelaunchExe: process.execPath,
+          // A remote-served Desktop owns no local messaging gateway (#117529).
+          ...(deps.remoteGatewayActive() ? { NoGateway: true } : {}),
+          ...(plan.runId ? { HandoffRun: plan.runId } : {})
+        },
+        deps.hermesHome,
+        await windowsHandoffEnvironment(updateRoot, deps.hermesHome, updateStartedAt, plan.runId)
+      )
 
       child = spawnUpdaterProcess(wrapped.command, wrapped.args, {
-        cwd: deps.hermesHome,
-        env: await windowsHandoffEnvironment(updateRoot, deps.hermesHome, updateStartedAt, plan.runId),
-        // Never `true` here: DETACHED_PROCESS leaves the wrapper console-less, so
-        // `start /b` hands PowerShell a new VISIBLE console whose QuickEdit
-        // selection can freeze the hand-off before relaunch (#103222).
+        cwd: wrapped.cwd,
+        env: wrapped.env,
+        // Keep the hidden console PowerShell inherits (#103222).
         detached: wrapped.detached,
         stdio: 'ignore'
       })
@@ -665,10 +670,35 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
     return { ok: true, handedOff: true, updater }
   }
 
+  /**
+   * Install, unless running work has to be named to the user first. *status* is the fresh check: work is
+   * named, and stopped, only for an update that is really there.
+   */
+  async function namingRunningWork(
+    status: UpdaterStatusWire,
+    opts: UpdaterApplyOptions | undefined,
+    install: (stopWork: boolean) => Promise<UpdaterApplyResultWire>
+  ): Promise<UpdaterApplyResultWire> {
+    if (status.updateAvailable !== true || !canStopActiveWork()) {
+      return install(false)
+    }
+
+    const confirmed: boolean = opts?.confirmActiveWork === true
+    const running = confirmed ? undefined : await deps.activeWork?.(deps.resolveUpdateRoot())
+
+    const refusal = await runningWorkRefusal(
+      { mechanism, activeWork: async () => running?.work ?? [], canStopActiveWork: running?.canStop === true },
+      confirmed
+    )
+
+    return refusal ?? install(confirmed && opts?.stopActiveWork === true)
+  }
+
   async function applyPosixHandoff(
     targetArgs: string[],
     targetLabel: string,
-    manualCommand: string
+    manualCommand: string,
+    stopActiveWork: boolean
   ): Promise<UpdaterApplyResultWire> {
     const updateRoot = deps.resolveUpdateRoot()
     const handoff = resolvePosixScriptHandoff(updateRoot)
@@ -708,6 +738,10 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
     // (#117529). Keep --gateway for the local-ownership default.
     if (deps.remoteGatewayActive()) {
       args.push('--no-gateway')
+    }
+
+    if (stopActiveWork) {
+      args.push('--force')
     }
 
     const handoffStartedAt = Date.now()

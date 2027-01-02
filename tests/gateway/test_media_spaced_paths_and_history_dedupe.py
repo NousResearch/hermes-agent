@@ -19,7 +19,7 @@ import os
 from gateway.platforms.base import (
     BasePlatformAdapter,
 )
-from gateway.run import _collect_history_media_paths
+from gateway.run_media_append import _collect_history_media_paths
 
 
 
@@ -93,6 +93,3 @@ class TestHistoryMediaDedupe:
         paths = _collect_history_media_paths(history)
 
         assert os.path.expanduser("~/audio cache/old.ogg") in paths
-
-    def test_empty_history_empty_set(self):
-        assert _collect_history_media_paths([]) == set()

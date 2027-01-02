@@ -1,0 +1,17 @@
+name: atria
+repo: https://github.com/HYPHNLabs/Atria
+sha: ef0a5dcc5eca10e576c51fb3f77567c171db7eaf
+subdir: plugins/atria-hermes
+title: Atria
+description: "Audit a WordPress site and migrate it to Astro on Cloudflare one step at a time: audit, readiness checklist, content extraction, SEO freeze and redirect plan, look and feel, forms and other features, private staging deploy, URL-by-URL verification against the original, and a go-live guide the owner follows. Nine skills, run as /atria:audit, /atria:seo and so on. Portable Agent Plugins v1 package (plugin.json + skills/), no plugin code. Every step says what it will run and asks before running it, using the clarify tool, and stops in unattended runs. Disclosure — each step runs shell commands: the Atria CLI through npx at a pinned version of @hyphnlabs/atria from npm (downloaded on first use), and in some steps pnpm install, gh and wrangler, which inherit the terminal's environment. Reads the public pages, robots.txt, sitemaps and DNS records of the site the user names; optionally downloads Playwright's Chromium (about 150 MB) after asking; the deploy and launch steps use the user's own gh and wrangler sign-ins to create a private GitHub repository and deploy to their Cloudflare account. Writes reports and the rebuilt site to .atria/<host>/ in the current folder. No telemetry, no background processes, no stored credentials, no self-updater. The live site and DNS are never changed."
+maintainer: HYPHNLabs
+tier: community
+category: tools
+docs_url: https://github.com/HYPHNLabs/Atria#readme
+version: "0.1.2"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

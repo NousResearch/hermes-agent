@@ -1,7 +1,6 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
+// @vitest-environment jsdom
+import { JsonRpcGatewayError, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-
-import { LIVENESS_REPROBE_DELAY_MS } from '@/lib/gateway-liveness-policy'
 
 // Connection lifecycle for registry-scoped secondary gateways:
 //
@@ -113,6 +112,25 @@ afterEach(() => {
   vi.clearAllMocks()
   vi.useRealTimers()
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+})
+
+it('logs the dial scope and profile as data and rethrows the original error', async () => {
+  const error = new Error('Dial failed')
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  installDesktop({ getConnectionFor: vi.fn().mockResolvedValue(descriptorFor('cloud', 'bot-%s')) })
+  gatewayMocks.connect.mockRejectedValueOnce(error)
+
+  try {
+    await expect(requestGatewayForAgent('cloud', 'bot-%s', 'session.list')).rejects.toBe(error)
+    expect(log).toHaveBeenCalledWith(
+      '[gateway] dial failed for',
+      'scope="conn:cloud::bot-%s"',
+      'profile="bot-%s":',
+      error
+    )
+  } finally {
+    log.mockRestore()
+  }
 })
 
 describe('a redial of the active route', () => {
@@ -1109,6 +1127,38 @@ it('does not let a removed connection repopulate the auth rejection', async () =
 })
 
 describe('retainGatewayForSessionTurn', () => {
+  it('keeps only the device-enabled secondary turn alive through idle sweeps until settlement', async () => {
+    const { $userDevice } = await import('./user-device')
+    const { userDeviceAgentKey } = await import('@hermes/shared')
+    const previous = $userDevice.get()
+    const key = userDeviceAgentKey({ connectionId: 'homelab', profile: 'writer' })
+    installDesktop({
+      getConnectionFor: vi.fn(async ({ connectionId, profile }) => descriptorFor(connectionId, profile))
+    })
+    vi.useFakeTimers()
+    try {
+      $userDevice.set({ agents: { [key]: 'on' }, descriptor: {} as never })
+      await retainGatewayForSessionTurn('homelab', 'writer', 'session-1')
+      await retainGatewayForSessionTurn('elsewhere', 'writer', 'session-2')
+      await retainGatewayForSessionTurn('homelab', 'other', 'session-3')
+      const [device, otherMachine, otherProfile] = gatewayMocks.instances
+      for (let tick = 0; tick < 10; tick++) {
+        await vi.advanceTimersByTimeAsync(60_000)
+        pruneSecondaryGateways(new Set())
+        expect(device.close).not.toHaveBeenCalled()
+      }
+      expect(otherMachine.close).toHaveBeenCalledOnce()
+      expect(otherProfile.close).toHaveBeenCalledOnce()
+      gatewayMocks.eventHandlers[0]({ session_id: 'session-1', type: 'session.info', payload: { running: false } })
+      await vi.advanceTimersByTimeAsync(60_000)
+      pruneSecondaryGateways(new Set())
+      expect(device.close).toHaveBeenCalledOnce()
+    } finally {
+      $userDevice.set(previous)
+      vi.useRealTimers()
+    }
+  })
+
   it('lets the next turn take a real hold after a turn that rode the primary socket', async () => {
     // A routed prompt holds one lease per (route, runtime session) until the turn settles, and for a
     // streaming turn only a Secondary's terminal-event listener ends it. When the route is served by

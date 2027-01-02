@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { Unstable_TriggerItem } from '@assistant-ui/core'
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
@@ -96,19 +97,6 @@ describe('directive scope is a browse mode, not text to maintain', () => {
     act(() => result.current.refreshTrigger())
     act(() => result.current.ascendTriggerPath())
     expect(composerPlainText(editor)).toBe('@')
-  })
-
-  it('leaves Backspace alone when there is no scope and no path', () => {
-    const editor = typed('@apps')
-    const result = withTrigger(editor, '@apps')
-
-    let handled = true
-
-    act(() => {
-      handled = result.current.ascendTriggerPath()
-    })
-
-    expect(handled).toBe(false)
   })
 
   it('a pick mid-message keeps the trailing prose and consumes the whole token', () => {

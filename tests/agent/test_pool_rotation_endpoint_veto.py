@@ -7,8 +7,14 @@ Azure session onto the public entry on a 429 would send its traffic — and the 
 wrong host. Rotation must be vetoed exactly like a rotation that yields nothing.
 """
 
+import time
+from dataclasses import replace
+
+import pytest
+
 from agent.agent_runtime_helpers import recover_with_credential_pool
-from agent.credential_pool import CredentialPool, PooledCredential
+from agent.credential_pool import DEAD_MANUAL_PRUNE_TTL_SECONDS, STATUS_DEAD, CredentialPool, PooledCredential
+from hermes_constants import get_hermes_home
 
 _AZURE = "https://res.cognitiveservices.azure.com/openai/v1"
 _PUBLIC = "https://api.openai.com/v1"
@@ -40,6 +46,37 @@ class _AzureChild:
 
     def _is_entitlement_failure(self, error_context, status_code):
         return False
+
+
+@pytest.mark.parametrize("sibling", [
+    pytest.param(_entry("pub", _PUBLIC), id="other-endpoint"),
+    pytest.param(replace(_entry("empty", _AZURE), access_token=""), id="empty-key"),
+    pytest.param(replace(_entry("blank", _AZURE), auth_type="oauth", access_token=" "), id="blank-oauth"),
+    pytest.param(replace(_entry("alias", _AZURE), access_token="key-az"), id="same-key"),
+])
+def test_first_long_429_keeps_the_only_usable_endpoint_key_selectable(sibling):
+    pool = CredentialPool("openai", [_entry("az", _AZURE), sibling])
+    agent = _AzureChild(pool)
+
+    recover_with_credential_pool(
+        agent, status_code=429, has_retried_429=False, error_context={"reset_at": time.time() + 600},
+    )
+
+    selected = pool.select(model=agent.model, endpoint_url=_AZURE)
+    assert selected is not None and selected.id == "az"
+
+
+def test_first_long_429_does_not_write_the_store_to_prune_a_dead_sibling():
+    now = time.time()
+    dead = replace(_entry("old", _AZURE), source="manual", last_status=STATUS_DEAD,
+                   last_status_at=now - DEAD_MANUAL_PRUNE_TTL_SECONDS - 1)
+    agent = _AzureChild(CredentialPool("openai", [_entry("az", _AZURE), dead]))
+
+    recover_with_credential_pool(
+        agent, status_code=429, has_retried_429=False, error_context={"reset_at": now + 600},
+    )
+
+    assert not (get_hermes_home() / "auth.json").exists()
 
 
 def test_rotation_on_mixed_pool_never_rebinds_to_an_entry_for_another_endpoint():

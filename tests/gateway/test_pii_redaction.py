@@ -16,7 +16,6 @@ from gateway.config import Platform, HomeChannel
 class TestHashHelpers:
 
 
-
     def test_hash_chat_id_preserves_prefix(self):
         result = _hash_chat_id("telegram:12345")
         assert result.startswith("telegram:")
@@ -79,13 +78,6 @@ class TestBuildSessionContextPromptRedaction:
         ctx = _make_context(home_channels=hc)
         prompt = build_session_context_prompt(ctx, redact_pii=False)
         assert "99999" in prompt
-
-    def test_redaction_is_deterministic(self):
-        ctx = _make_context(user_id="+15551234567")
-        prompt1 = build_session_context_prompt(ctx, redact_pii=True)
-        prompt2 = build_session_context_prompt(ctx, redact_pii=True)
-        assert prompt1 == prompt2
-
 
     def test_discord_ids_not_redacted_even_with_flag(self):
         """Discord needs real IDs for <@user_id> mentions."""

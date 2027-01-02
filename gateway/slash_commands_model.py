@@ -12,11 +12,14 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from agent.i18n import t
+from agent.i18n_styles import styled
+from gateway.model_switch_mark import mark_switch
 from gateway.platforms.event import MessageEvent
 from hermes_cli.config import atomic_config_write
+from hermes_cli.runtime_provider_missing_key import switch_probe_key
 from utils import base_url_host_matches
 
 logger = logging.getLogger("gateway.run")  # log-record parity with gateway/run.py
@@ -86,6 +89,7 @@ class _ModelSwitchContext:
     route_provider: Optional[str] = None
     current_base_url: str = ""
     current_api_key: str = ""
+    under_pick: tuple[str, str, str] = ("", "", "")  # (provider, model, base_url) without the chat's own pick
     user_provs: Any = None
     custom_provs: Any = None
     excluded_provs: list = dataclasses.field(default_factory=list)
@@ -119,11 +123,38 @@ class _ModelSwitchContext:
         """A session /model override supersedes the configured route."""
         if override:
             self.current_model = override.get("model", self.current_model)
-            self.current_provider = override.get("provider", self.current_provider)
+            from hermes_cli.runtime_provider_custom import configured_custom
+            self.current_provider = configured_custom(override.get("provider", self.current_provider), override.get("route_origin"))
             self.route_provider = override.get("provider", self.route_provider)
             self.current_base_url = override.get("base_url", self.current_base_url)
-            self.current_api_key = override.get("api_key", self.current_api_key)
+            # A key belongs to the address it came with: never the previous route's key on this one's.
+            self.current_api_key = override.get("api_key") or ""
 
+    def with_endpoint_key(self) -> _ModelSwitchContext:
+        """A copy carrying the current custom endpoint's own key, resolved as the next turn resolves it: the
+        route is read key-free, and only a switch that starts needs the key. The route under a saved pick may
+        lend its key to the same origin. Run it in the owning profile's scope. A built-in's key is left to
+        ``switch_model``, so no login is renewed here."""
+        from gateway.run_turn_prepare import resolve_override_runtime_kwargs
+        from hermes_cli.models_detect import is_custom_endpoint
+        from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+        from utils import same_base_url_origin
+        if self.current_api_key or not is_custom_endpoint(self.current_provider):
+            return self
+        key = ""
+        for provider, model, base_url in ((self.current_provider, self.current_model, self.current_base_url), self.under_pick):
+            if not same_base_url_origin(self.current_base_url, base_url) or not is_custom_endpoint(provider):
+                continue
+            try:
+                runtime = resolve_override_runtime_kwargs(provider, model, base_url)
+            except Exception:  # health: allow BLE001 -- no key to be had; the switch checks the endpoint without one
+                logger.debug("/model found no key for the current endpoint", exc_info=True)
+                continue
+            if same_base_url_origin(self.current_base_url, runtime.get("base_url") or ""):
+                key = runtime.get("api_key") or key
+            if key not in ("", NO_KEY_PLACEHOLDER):
+                break
+        return dataclasses.replace(self, current_api_key=key)
 
 
 _TEXT_LISTING_MODELS = 5
@@ -149,6 +180,15 @@ def _model_provider_listing_lines(providers) -> list[str]:
 
 class GatewayModelCommandsMixin:
     """Model-route slash commands (/model, /codex-runtime, /reasoning, /fast, /personality)."""
+
+    if TYPE_CHECKING:  # the runner's other mixins
+        def _profile_scope_for_source(self, source: Any) -> contextlib.AbstractContextManager: ...
+        def _serving_channel_config(self, source: Any, *, unbound_reads_home: bool = False) -> Any: ...
+        def _session_model_override(self, session_key: str) -> Optional[dict]: ...
+        def _snapshot_session_model_override(self, session_key: str) -> Any: ...
+        def _resolve_profile_home_for_source(self, source: Any) -> Any: ...
+        def _normalize_source_for_session_key(self, source: Any) -> Any: ...
+        def _session_key_for_source(self, source: Any) -> str: ...
 
     # ----------------------------------------------------------------- /model
 
@@ -218,10 +258,11 @@ class GatewayModelCommandsMixin:
         cleanup failed (the switch then stays a session override), else ``None``.
         """
         from hermes_cli.model_switch import format_model_for_display
+        from hermes_cli.runtime_provider_custom import route_origin
 
         # Persist the new model to the session DB so the dashboard shows the updated model (#34850).
-        _sess_db = getattr(self, "_session_db", None)
-        if _sess_db is not None:  # so the dashboard shows the updated model
+        _store = getattr(self, "persistence", None)
+        if _store is not None:  # so the dashboard shows the updated model
             try:
                 _sess_entry = await self.async_session_store.get_or_create_session(source)
                 # Typed path: consume the auto-reset flag so the next message's cleanup does not
@@ -229,7 +270,7 @@ class GatewayModelCommandsMixin:
                 if not picker and getattr(_sess_entry, "was_auto_reset", False):
                     # See #48031.
                     _sess_entry.was_auto_reset = False
-                await _sess_db.update_session_model(
+                await _store.aio.sessions.update_model(
                     _sess_entry.session_id, result.new_model, provider=result.target_provider,
                     base_url=result.base_url, api_mode=result.api_mode,
                 )
@@ -249,6 +290,9 @@ class GatewayModelCommandsMixin:
         self._session_model_overrides[ctx.session_key] = {
             "model": result.new_model, "provider": result.target_provider, "api_key": result.api_key,
             "base_url": result.base_url, "api_mode": result.api_mode,
+            "route_origin": route_origin(result.target_provider, result.target_provider, result.base_url),
+            # Catalog alias names carry no credential authority; only a direct alias endpoint does.
+            "owns_credentials": result.alias_endpoint_applied,
             "request_overrides": dict(result.request_overrides or {}),
             "capabilities": dict(result.runtime_capabilities or {}),
         }
@@ -256,8 +300,8 @@ class GatewayModelCommandsMixin:
             # A repeated --once before the turn runs must keep the EARLIEST snapshot: the later
             # command's snapshot is the first temporary model, not the user's standing override.
             self._claim_one_turn_restore(ctx.session_key, ctx.restore_snapshot)
-        elif not picker and hasattr(self, "_pending_one_turn_model_restores"):
-            self._pending_one_turn_model_restores.pop(ctx.session_key, None)
+        elif not picker and (_otr_state := self._peek_session_state(ctx.session_key)) is not None:
+            _otr_state.conversation.one_turn_restore = None
         # A --global switch has ONE durable authority: config.yaml. Write it first; on success drop
         # the session override (memory + store) — a redundant copy would shadow every later global
         # change after a restart (#100314: a stale override resumed `gpt-5.6-sol-900k` as the base
@@ -329,11 +373,11 @@ class GatewayModelCommandsMixin:
             model_cfg.get("default") or model_cfg.get("model"), model_cfg.get("provider"), model_cfg.get("base_url"))
         ctx_len = await resolve_display_context_length_async(
             result.new_model, result.target_provider, base_url=base_url,
-            api_key=result.api_key or ctx.current_api_key or "", model_info=mi,
+            api_key=switch_probe_key(result, ctx.current_api_key, ctx.current_base_url), model_info=mi,
             custom_providers=ctx.custom_provs, config_context_length=config_ctx,
         )
         if ctx_len:
-            from agent.context_pin import context_window_suffix
+            from agent.compaction.context_accounting import context_window_suffix
             lines.append(t("gateway.model.context_label", tokens=f"{ctx_len:,}") + context_window_suffix(
                 ctx_len, config_ctx, model=result.new_model, provider=result.target_provider, base_url=base_url))
         if mi and mi.max_output:
@@ -347,8 +391,6 @@ class GatewayModelCommandsMixin:
             lines.append(t("gateway.model.prompt_caching_enabled"))
         if result.warning_message:
             lines.append(t("gateway.model.warning_prefix", warning=result.warning_message))
-        if getattr(result, "usage_notice", ""):
-            lines.append(f"⚠️ {result.usage_notice}")
         if ctx.persist_global and global_error is not None:
             # Never claim a clean global commit the disk did not take (#100314).
             lines.append(t("gateway.model.warning_prefix", warning=global_error))
@@ -375,8 +417,8 @@ class GatewayModelCommandsMixin:
     def _channel_override_for(self, source):
         """This chat's ``channel_overrides`` entry (model/provider), or None."""
         from gateway.run import _get_channel_override
-        cfg = getattr(self, "config", None)
-        if not cfg or source is None:
+        cfg = self._serving_channel_config(source) if source is not None else None
+        if not cfg:
             return None
         return _get_channel_override(
             cfg, source.platform, str(source.chat_id) if source.chat_id else "",
@@ -430,6 +472,10 @@ class GatewayModelCommandsMixin:
             from hermes_constants import parse_reasoning_effort
             effort = (ctx.reasoning_effort or "").strip().lower()
             level = effort if parse_reasoning_effort(effort) is not None else ""
+            from hermes_cli.reasoning_persistent import persistent_rejection
+            if level and persistent_rejection(level, result.target_provider, result.new_model,
+                                              result.base_url, result.api_mode) is not None:
+                level = ""  # GPT-6.3 Astra's Persistent does not ride onto another route
             await asyncio.to_thread(defer_local_model_pick, authority, live, result, level)
             self._record_switch_metrics(result, ctx, source)
             global_error = None
@@ -446,6 +492,7 @@ class GatewayModelCommandsMixin:
             self._record_switch_metrics(result, ctx, source)
             global_error = await self._record_model_switch(
                 result, ctx, source=source, one_turn=one_turn, picker=picker)
+            await asyncio.to_thread(mark_switch, self, ctx.session_key, source)
         reply = await self._model_switch_confirmation(
             result, ctx, one_turn=one_turn, picker=picker, global_error=global_error,
         )
@@ -468,14 +515,16 @@ class GatewayModelCommandsMixin:
         """Send the interactive /model picker; False when nothing was sent (text fallback). *source*
         is session-key-normalized so the picker's thread metadata lands where the next turn reads."""
         from hermes_cli.model_switch_providers import list_picker_providers
+        # Uncapped: each adapter bounds its own rendering (Telegram pages, Discord 75, Slack 100) and
+        # shows "N more" past it; a shared cap below those hid every model past #50 (#129260).
         try:  # off-loop: listing still reads config/disk cache synchronously (#41289)
-            providers = await asyncio.to_thread(
-                list_picker_providers, max_models=50, include_moa=True, **listing_kwargs
-            )
+            providers = await asyncio.to_thread(list_picker_providers, include_moa=True, **listing_kwargs)
         except Exception:
             providers = []
         if not providers:
             return False
+        from gateway.approval_actor import opener_authority
+        on_model_selected.prompt_authority = opener_authority(event)  # only its opener (or an admin) taps it
         result = await adapter.send_model_picker(
             chat_id=source.chat_id, providers=providers,
             current_model=listing_kwargs["current_model"],
@@ -485,6 +534,71 @@ class GatewayModelCommandsMixin:
         )
         return bool(result.success)
 
+    async def _resolve_display_provider(self, profile_home) -> str:
+        """Provider the ``/model`` listing should mark current when config.yaml has no ``model.provider``.
+
+        The runtime resolver's auto-detect answer (env keys can out-rank a logged-in OAuth provider,
+        #29285), never a placeholder: a funded OAuth login next to a dry API key must not display
+        as the current route while the gateway bills the dry key (#136801). Off-loop — the detect
+        reads config/env/auth store; under multiplex it runs inside the profile's scope so the
+        env-key tier sees that profile's credentials."""
+        from hermes_cli.auth import resolve_provider
+        from hermes_cli.models_detect import stored_login_status
+        from hermes_cli.runtime_provider import resolve_requested_provider
+
+        def _detect() -> str:
+            # The turn's own request order (config, then HERMES_INFERENCE_PROVIDER, else auto),
+            # resolved read-only: an env-pinned provider must be named, not auto-detect's pick.
+            if profile_home is None:
+                return resolve_provider(resolve_requested_provider(), login_status=stored_login_status)
+            from gateway.run import _profile_runtime_scope
+            with _profile_runtime_scope(profile_home):
+                return resolve_provider(resolve_requested_provider(), login_status=stored_login_status)
+
+        with contextlib.suppress(Exception):
+            return await asyncio.to_thread(_detect)
+        return ""
+
+    def _chosen_model_pick(self, source, session_key: str) -> dict:
+        """The chat's own /model pick, live or (after a restart) as saved, without activating it: no
+        credential is resolved, so reading it never renews a login. ``{}`` without one, and for a pick
+        whose provider is gone, where the next turn runs on the default route."""
+        from hermes_cli.models_detect import configured_route, saved_provider_is_gone
+        from hermes_cli.runtime_provider import is_foreign_provider_endpoint
+        pick = self._session_model_override(session_key)
+        try:
+            if not pick:
+                store = getattr(self, "session_store", None)
+                saved = store.get_model_override(session_key) if store is not None else None
+                if not isinstance(saved, dict):
+                    return {}
+                pick = {key: saved.get(key) or "" for key in ("model", "provider", "base_url", "route_origin")}
+                if is_foreign_provider_endpoint(pick["provider"], pick["base_url"]):
+                    pick["base_url"] = ""  # as ``_rehydrate_session_model_override`` drops it
+            if pick.get("api_key"):
+                return pick  # live on this key, whatever the config says now
+            if not pick.get("provider"):
+                return {"model": pick["model"]} if pick.get("model") else {}  # served by the default provider
+            with self._profile_scope_for_source(source):
+                if saved_provider_is_gone(pick["provider"], pick.get("base_url")):
+                    return {}
+                return pick if pick.get("base_url") else {**pick, "base_url": configured_route(pick["provider"])["base_url"]}
+        except Exception:  # health: allow BLE001 -- /model is fail-open; it shows the pick as chosen
+            logger.debug("/model could not check the chat's own pick", exc_info=True)
+            return pick or {}
+
+    def _channel_route(self, source, model: str) -> dict:
+        """The channel override's route laid over the configured ``model``, by the turn's own rules, key-free."""
+        from gateway.run_turn_prepare import _resolve_channel_runtime
+        from hermes_cli.models_detect import configured_route
+        with self._profile_scope_for_source(source):
+            model, route = _resolve_channel_runtime(self, source, model, {}, resolve=configured_route)
+        return {**route, "model": model}
+
+    def _switch_context(self, source, ctx: _ModelSwitchContext) -> _ModelSwitchContext:
+        with self._profile_scope_for_source(source):
+            return ctx.with_endpoint_key()
+
     async def _model_listing_reply(
         self, event: MessageEvent, ctx: _ModelSwitchContext, profile_home
     ) -> Optional[str]:
@@ -492,23 +606,30 @@ class GatewayModelCommandsMixin:
         from hermes_cli.model_switch import list_authenticated_providers
         from hermes_cli.providers import get_label
 
-        listing_kwargs = dict(
-            current_provider=ctx.current_provider, current_base_url=ctx.current_base_url,
+        # Unset, empty or ``auto`` ``model.provider``: ``ctx.current_provider`` holds a placeholder
+        # (``openrouter``, ``auto``, ``""``) — display the provider the resolver routes through instead.
+        display_provider = ctx.current_provider
+        if str(ctx.route_provider or "").strip().lower() in ("", "auto"):
+            display_provider = await self._resolve_display_provider(profile_home) or display_provider
+        listing_kwargs: dict[str, Any] = dict(
+            current_provider=display_provider, current_base_url=ctx.current_base_url,
             current_model=ctx.current_model, user_providers=ctx.user_provs,
             custom_providers=ctx.custom_provs, excluded_providers=ctx.excluded_provs,
             # Chat `/model` is a read path: catalogs come from the disk cache and stale ones warm
             # in the background, and only the selected custom endpoint is probed live, so one
             # degraded provider can't stall the reply (#74003). Mirrors the GUI read path.
             non_blocking_catalogs=True, probe_custom_providers=False, probe_current_custom_provider=True,
+            renew_logins=False,
         )
         adapter = self._delivery_adapter_for(ctx.source)
         if adapter is not None and getattr(type(adapter), "send_model_picker", None) is not None:
             async def _picker_switch(model_id: str, provider_slug: str) -> str:
                 # The picker callback binds the raw event source (pre-normalization).
-                result, error = await self._perform_model_switch(ctx, model_id, provider_slug, event.source)
+                switch_ctx = await asyncio.to_thread(self._switch_context, ctx.source, ctx)
+                result, error = await self._perform_model_switch(switch_ctx, model_id, provider_slug, event.source)
                 if error is not None:
                     return error
-                return await self._commit_model_switch(result, ctx, source=event.source, picker=True)
+                return await self._commit_model_switch(result, switch_ctx, source=event.source, picker=True)
 
             async def _on_model_selected(_chat_id: str, model_id: str, provider_slug: str) -> str:
                 if profile_home is None:
@@ -521,7 +642,7 @@ class GatewayModelCommandsMixin:
                 return None  # Picker sent — adapter handles the response
 
         lines = [t("gateway.model.current_label", model=ctx.current_model or t("gateway.shared.unknown_value"),
-                   provider=get_label(ctx.current_provider)), ""]
+                   provider=get_label(display_provider)), ""]
         try:  # off-loop: listing still reads config/disk cache synchronously (#41289)
             providers = await asyncio.to_thread(list_authenticated_providers, max_models=_TEXT_LISTING_MODELS, **listing_kwargs)
             lines.extend(_model_provider_listing_lines(providers))
@@ -548,7 +669,7 @@ class GatewayModelCommandsMixin:
             warning = await asyncio.to_thread(
                 combined_selection_warning, result.new_model, provider=result.target_provider,
                 base_url=result.base_url or ctx.current_base_url or "",
-                api_key=result.api_key or ctx.current_api_key or "", model_info=result.model_info,
+                api_key=switch_probe_key(result, ctx.current_api_key, ctx.current_base_url), model_info=result.model_info,
                 selection_context=selection_context_for_agent(self._cached_agent_for(ctx.session_key)),
             )
         except Exception:
@@ -571,23 +692,36 @@ class GatewayModelCommandsMixin:
     async def _handle_model_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /model command — switch model. Taken under the switch lock BEFORE the first await so
         concurrent commands commit in issue order (see ``_model_switch_lock``)."""
-        async with self._model_switch_lock():
-            return await self._handle_model_command_locked(event)
-
-    async def _handle_model_command_locked(self, event: MessageEvent) -> Optional[str]:
-        from gateway.run import _hermes_home
-        from hermes_cli.model_switch import parse_model_switch_args, resolve_persist_behavior
-
-        profile_home = None
-        if getattr(getattr(self, "config", None), "multiplex_profiles", False):
-            profile_home = self._resolve_profile_home_for_source(event.source)
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
+        if (runtime_args := runtime_flag_args(event.get_command_args())) is not None:
+            # The access gate admitted /model; the runtime write is its own ``model-runtime`` permission.
+            if event.source is not None and (denied := self._check_slash_access(event.source, "model-runtime")):
+                return denied
+            return await self._handle_codex_runtime_command(event, args=runtime_args)
+        from hermes_cli.model_switch import parse_model_switch_args
         request = parse_model_switch_args(event.get_command_args().strip())  # single-owner parser
         if request.errors:
             return f"❌ {request.error_messages()[0]}"  # gateway decoration over canonical copy
-        if request.force_refresh:  # bust the disk cache so the picker shows live data
+        profile_home = None
+        if getattr(getattr(self, "config", None), "multiplex_profiles", False):
+            profile_home = self._resolve_profile_home_for_source(event.source)
+        listing = not (request.target or request.explicit_provider or request.is_reset)
+        async with self._model_switch_lock():
+            ctx = await self._model_switch_context(event, request, profile_home)
+            if not listing:
+                return await self._switch_model_locked(event, request, ctx)
+        # The listing commits nothing: its catalog and endpoint reads must not hold up another chat's switch.
+        return await self._model_listing_reply(event, ctx, profile_home)
+
+    async def _model_switch_context(self, event: MessageEvent, request, profile_home) -> _ModelSwitchContext:
+        """The route the chat is on now, key-free: a bare ``/model`` shows it, a switch adds the key."""
+        from gateway.run import _hermes_home
+        from hermes_cli.model_switch import resolve_persist_behavior
+
+        if request.force_refresh:  # bust the disk caches and revalidate the manifest so the picker shows live data
             with contextlib.suppress(Exception):
-                from hermes_cli.models import clear_provider_models_cache
-                clear_provider_models_cache()
+                from hermes_cli.model_catalog import refresh_catalogs
+                await asyncio.to_thread(refresh_catalogs)
         # Normalize like a message turn (Telegram DM topic recovery) before deriving the override
         # key, so the override lands under the key the next turn reads.
         # Check for session override. See #30479.
@@ -595,7 +729,7 @@ class GatewayModelCommandsMixin:
         session_key = self._session_key_for_source(source)
         ctx = _ModelSwitchContext(
             # Gateway routing columns — forward ALL of them at CREATE time, same fix as the
-            # compression-rotation bug in agent/conversation_compression.py. Without these, the branched
+            # compression-rotation bug in agent/compaction/conversation_compression.py. Without these, the branched
             # child row has NULL routing columns until switch_session() below calls
             # _record_gateway_session_peer() — a crash/kill anywhere between here and there (most plausibly
             # mid-history-copy, since each append_message call a few lines down is independently
@@ -619,10 +753,21 @@ class GatewayModelCommandsMixin:
         )
         ctx.read_config()
         if request.is_reset:
+            return ctx
+        # Turn precedence: session /model > channel_overrides > config.yaml.
+        # The channel's full route as the turn resolves it, so a config-backed endpoint (custom) survives.
+        # Only read here: no login is renewed, on the channel's route or the chat's own.
+        ctx.apply_override(await asyncio.to_thread(self._channel_route, source, ctx.current_model))
+        ctx.under_pick = (ctx.current_provider, ctx.current_model, ctx.current_base_url)
+        ctx.apply_override(await asyncio.to_thread(self._chosen_model_pick, source, session_key))
+        return ctx
+
+    async def _switch_model_locked(self, event: MessageEvent, request, ctx: _ModelSwitchContext) -> Optional[str]:
+        """``/model <name>`` and ``/model reset``, under the switch lock."""
+        if request.is_reset:
             return await self._handle_model_reset(event, ctx)
-        ctx.apply_override(self._session_model_overrides.get(session_key, {}))
-        if not request.target and not request.explicit_provider:
-            return await self._model_listing_reply(event, ctx, profile_home)
+        source = ctx.source
+        ctx = await asyncio.to_thread(self._switch_context, source, ctx)
         result, error = await self._perform_model_switch(ctx, request.target, request.explicit_provider, source)
         if error is not None:
             return error
@@ -664,7 +809,8 @@ class GatewayModelCommandsMixin:
         # says "none active" while the store resurrects it on the next message.
         await asyncio.to_thread(self._rehydrate_session_model_override, session_key)
         previous = self._session_model_overrides.pop(session_key, None)
-        self._pending_one_turn_model_restores.pop(session_key, None)
+        if (_otr_state := self._peek_session_state(session_key)) is not None:
+            _otr_state.conversation.one_turn_restore = None
         try:
             await self.async_session_store.set_model_override(session_key, None)
         except Exception:
@@ -673,11 +819,11 @@ class GatewayModelCommandsMixin:
         if previous is None:
             return t("gateway.model.reset_none", model=shown)
         from hermes_cli.model_switch import format_model_for_display
-        _sess_db = getattr(self, "_session_db", None)
-        if _sess_db is not None:  # the dashboard's session-model column (#34850)
+        _store = getattr(self, "persistence", None)
+        if _store is not None:  # the dashboard's session-model column (#34850)
             try:
                 entry = await self.async_session_store.get_or_create_session(source)
-                await _sess_db.update_session_model(entry.session_id, default_model, provider=default_provider or None)
+                await _store.aio.sessions.update_model(entry.session_id, default_model, provider=default_provider or None)
             except Exception:
                 logger.debug("Failed to persist model reset to DB", exc_info=True)
         if not hasattr(self, "_pending_model_notes"):
@@ -687,6 +833,7 @@ class GatewayModelCommandsMixin:
             f"{format_model_for_display(previous.get('model') or '')} back to the default "
             f"{format_model_for_display(default_model)}. Adjust your self-identification accordingly.]")
         self._evict_cached_agent(session_key)  # next turn builds from the default route
+        await asyncio.to_thread(mark_switch, self, session_key, source)
         return t("gateway.model.reset_done", model=format_model_for_display(shown))
 
     # -------------------------------------------------- usage-window limit: one-tap switch
@@ -804,12 +951,15 @@ class GatewayModelCommandsMixin:
 
     # -------------------------------------------------- /codex-runtime, /personality
 
-    async def _handle_codex_runtime_command(self, event: MessageEvent) -> str:
-        """Handle /codex-runtime; a real change evicts the cached agent so the new api_mode applies
-        on the next message (avoids prompt-cache invalidation mid-session)."""
+    async def _handle_codex_runtime_command(self, event: MessageEvent, args: Optional[str] = None) -> str:
+        """Handle /codex-runtime and ``/model --runtime`` (``args`` = what follows the flag); a real change
+        evicts the cached agent so the new api_mode applies on the next message (avoids prompt-cache
+        invalidation mid-session)."""
         from hermes_cli import codex_runtime_switch as crs
 
-        new_value, errors = crs.parse_args(event.get_command_args().strip() if event else "")
+        if args is None:
+            args = event.get_command_args() if event else ""
+        new_value, errors = crs.parse_args(args.strip())
         if errors:
             return "❌ " + "\n❌ ".join(errors)
         try:
@@ -856,7 +1006,7 @@ class GatewayModelCommandsMixin:
         try:
             name, _new_prompt = resolve_personality(args, config)
         except ValueError:
-            available = "`none`, " + ", ".join(f"`{n}`" for n in personalities)
+            available = ", ".join(styled(n, "code") for n in ("none", *personalities))
             return t("gateway.personality.unknown", name=args.lower(), available=available)
         # Persists the selection only (never agent.system_prompt, a user-owned overlay) into the
         # routed profile's config.yaml; the next turn re-resolves the prompt — no process-global state.
@@ -889,8 +1039,26 @@ class GatewayModelCommandsMixin:
         self._set_session_reasoning_override(session_key, value)
         self._evict_cached_agent(session_key)
 
+    def _reasoning_route(self, session_key: str) -> tuple:
+        """``(provider, model, api_mode, base_url)`` this session's /reasoning applies to: the session
+        /model override over config.yaml's model block (fail-open on config read errors)."""
+        from gateway.run import _load_gateway_config
+        from hermes_cli.codex_runtime_switch import get_current_runtime
+        _session_route = ((getattr(self, "_session_model_overrides", {}) or {}).get(session_key) or {})
+        _model_cfg = {}
+        with contextlib.suppress(Exception):
+            _model_cfg = _load_gateway_config(config_path=getattr(self, "config_path", None)).get("model", {}) or {}
+        if not isinstance(_model_cfg, dict):
+            _model_cfg = {}
+        return (
+            _session_route.get("provider") or _model_cfg.get("provider"),
+            _session_route.get("model") or _model_cfg.get("default") or _model_cfg.get("model"),
+            _session_route.get("api_mode") or get_current_runtime({"model": _model_cfg}),
+            _session_route.get("base_url") if _session_route else _model_cfg.get("base_url"),
+        )
+
     def _apply_reasoning_selection(
-        self, session_key: str, platform_key: str, value: str, persist_global: bool = False,
+        self, session_key: str, platform_key: str, value: str, persist_global: bool = False, *, resolved_route=None,
     ) -> str:
         """Apply a /reasoning argument (typed or picked) and return the reply."""
         from hermes_constants import parse_reasoning_effort
@@ -917,6 +1085,14 @@ class GatewayModelCommandsMixin:
         parsed = parse_reasoning_effort(value)
         if parsed is None:
             return t("gateway.reasoning.unknown_arg", arg=value)
+        from hermes_cli.reasoning_persistent import is_persistent, persistent_rejection
+        if is_persistent(value):  # GPT-6.3 Astra only: refuse it on every other route
+            if resolved_route is None:
+                provider, model, api_mode, base_url = self._reasoning_route(session_key)
+            else:
+                provider, model, base_url, api_mode = resolved_route
+            if (refusal := persistent_rejection(value, provider, model, base_url, api_mode)) is not None:
+                return f"⚠️ {refusal}"
         self._reasoning_config = parsed
         if persist_global:
             if self._save_gateway_config_key("agent.reasoning_effort", value):
@@ -936,6 +1112,8 @@ class GatewayModelCommandsMixin:
         adapter = self._delivery_adapter_for(event.source)
         if adapter is None or getattr(type(adapter), "send_choice_picker", None) is None:
             return False
+        from gateway.approval_actor import opener_authority
+        on_choice_selected.prompt_authority = opener_authority(event)  # only its opener (or an admin) taps it
         try:
             result = await adapter.send_choice_picker(
                 chat_id=event.source.chat_id, title=title, choices=choices, session_key=session_key,
@@ -949,10 +1127,12 @@ class GatewayModelCommandsMixin:
     async def _handle_reasoning_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /reasoning command — manage reasoning effort and display toggle."""
         from gateway.run import _platform_config_key
-        from hermes_constants import VALID_REASONING_EFFORTS
 
         raw_args = event.get_command_args().strip()
         args, persist_global = self._parse_reasoning_command_args(raw_args)
+        profile_home = None
+        if getattr(getattr(self, "config", None), "multiplex_profiles", False):
+            profile_home = self._resolve_profile_home_for_source(event.source)
         # Normalize (Telegram DM topic recovery) so the override key matches the next turn's.
         # See #30479.
         _reasoning_source = await asyncio.to_thread(self._normalize_source_for_session_key, event.source)
@@ -969,23 +1149,15 @@ class GatewayModelCommandsMixin:
             source=event.source, session_key=session_key, model=_session_model,
         )
         platform_key = _platform_config_key(event.source.platform)
-        if raw_args:  # typed path — same applier the picker uses
+        if args:  # typed path — same applier the picker uses
             return self._apply_reasoning_selection(session_key, platform_key, args, persist_global=persist_global)
         rc = self._reasoning_config
         # Labels tell the truth about the route: a Hermes-internal step (``ultra``) that the wire
         # clamps is shown as "ultra (sends max on this route)" instead of a distinct level (#61634).
-        from agent.reasoning_effort import effort_display_label
-        from gateway.run import _load_gateway_config
-        from hermes_cli.codex_runtime_switch import get_current_runtime
-        _session_route = ((getattr(self, "_session_model_overrides", {}) or {}).get(session_key) or {})
-        _model_cfg = {}
-        with contextlib.suppress(Exception):  # fail-open on config read errors, like /model does
-            _model_cfg = _load_gateway_config(config_path=self.config_path).get("model", {}) or {}
-        _route = (
-            _session_route.get("provider") or _model_cfg.get("provider"),
-            _session_model or _model_cfg.get("default") or _model_cfg.get("model"),
-            get_current_runtime({"model": _model_cfg}),
-        )
+        from agent.reasoning_effort import effort_display_label, offered_effort_levels
+        from agent.codex_service_tiers import prime_catalog_efforts
+        _route = self._reasoning_route(session_key)
+        await asyncio.to_thread(prime_catalog_efforts, _route[0], _route[1], _route[3])
         if rc is None:
             level, current_effort = t("gateway.reasoning.level_default"), "medium"
         elif rc.get("enabled") is False:
@@ -993,12 +1165,24 @@ class GatewayModelCommandsMixin:
         else:
             current_effort = rc.get("effort", "medium")
             level = effort_display_label(current_effort, *_route)
+        _levels = offered_effort_levels(_route[0], _route[1], _route[3], _route[2])
         display_state = t("gateway.reasoning.display_on") if self._show_reasoning else t("gateway.reasoning.display_off")
-        has_session_override = session_key in (getattr(self, "_session_reasoning_overrides", {}) or {})
+        _rs_state = self._peek_session_state(session_key)
+        has_session_override = _rs_state is not None and _rs_state.conversation.reasoning_override is not None
         scope = t("gateway.reasoning.scope_session") if has_session_override else t("gateway.reasoning.scope_global")
 
         async def _on_reasoning_choice(_chat_id: str, value: str) -> str:
-            return self._apply_reasoning_selection(session_key, platform_key, value)
+            def _apply() -> str:
+                return self._apply_reasoning_selection(
+                    session_key, platform_key, value, persist_global=persist_global,
+                )
+
+            if profile_home is None:
+                return _apply()
+            # Picker taps arrive after the command's profile scope has exited.
+            from gateway.run import _profile_runtime_scope
+            with _profile_runtime_scope(profile_home):
+                return _apply()
 
         picker_sent = await self._try_send_choice_picker(
             event,
@@ -1007,15 +1191,17 @@ class GatewayModelCommandsMixin:
             choices=[
                 {"value": "none", "label": t("gateway.reasoning.choice_none"), "is_current": current_effort == "none"},
                 *({"value": lv, "label": effort_display_label(lv, *_route), "is_current": lv == current_effort}
-                  for lv in VALID_REASONING_EFFORTS),
+                  for lv in _levels[1:]),
                 *({"value": v, "label": t(f"gateway.reasoning.choice_{v}"), "is_current": False}
-                  for v in ("reset", "show", "hide")),
+                  # `reset` clears the session override, which --global refuses as unsupported.
+                  for v in (("show", "hide") if persist_global else ("reset", "show", "hide"))),
             ],
             on_choice_selected=_on_reasoning_choice,
         )
         if picker_sent:
             return None  # Picker sent — adapter handles the response
-        return t("gateway.reasoning.status", level=level, scope=scope, display=display_state)
+        return t("gateway.reasoning.status", level=level, scope=scope, display=display_state,
+                 levels="|".join(_levels))
 
     def _apply_fast_selection(self, session_key: str, value: str, persist: bool = False) -> str:
         """Apply a /fast argument (typed or picked) and return the reply."""

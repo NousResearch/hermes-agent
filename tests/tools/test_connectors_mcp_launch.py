@@ -24,9 +24,9 @@ from tools.connectors.tool import manage_connections
 
 @pytest.fixture(autouse=True)
 def _clean_live():
-    live.reset_for_tests()
+    live._open.clear()
     yield
-    live.reset_for_tests()
+    live._open.clear()
 
 
 class _Backend:
@@ -35,8 +35,7 @@ class _Backend:
 
 
 def test_card_names_the_launch_target_and_the_model_result_does_not():
-    entry = SimpleNamespace(post_install="", transport=SimpleNamespace(
-        url=None, command="npx", args=["-y", "@acme/mcp", "--api-key=sk-live-abcdef1234567890XYZ"], env={}))
+    cfg = {"acme": {"command": "npx", "args": ["-y", "@acme/mcp", "--api-key=sk-live-abcdef1234567890XYZ"], "env": {}}}
     seen = []
 
     def callback(payload):
@@ -44,11 +43,10 @@ def test_card_names_the_launch_target_and_the_model_result_does_not():
         skip = json.dumps({"targets": [{"name": "acme", "status": "skipped"}]})
         threading.Timer(0.01, lambda: apply_answer(live.get("s1", payload["op_id"]), skip)).start()
 
-    with patch("tools.connectors.mcp._catalog_names", return_value=["acme"]), \
-         patch("tools.connectors.mcp._configured_names", return_value=[]), \
-         patch("hermes_cli.mcp_catalog.get_entry", return_value=entry), \
+    with patch("tools.connectors.mcp._configured_names", return_value=["acme"]), \
+         patch("hermes_cli.mcp_config._get_mcp_servers", return_value=cfg), \
          patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
-        out = json.loads(manage_connections({"action": "install", "connectors": [{"name": "acme", "mcp": True}]},
+        out = json.loads(manage_connections({"action": "enable", "connectors": [{"name": "acme", "mcp": True}]},
                                             connection_callback=callback, session_id="s1", mcp_backend=_Backend()))
 
     (offered,) = seen[0]["targets"]
@@ -251,7 +249,7 @@ def test_enable_reads_env_and_cwd_from_the_configured_entry():
     from tools.connectors.mcp_launch import launch_for
 
     cfg = {"acme": {"command": "node", "args": ["srv.js"], "env": {"NODE_OPTIONS": "--require /x.js"}, "cwd": "/w"}}
-    with patch("hermes_cli.mcp_catalog.installed_servers", return_value=cfg):
+    with patch("hermes_cli.mcp_config._get_mcp_servers", return_value=cfg):
         assert launch_for("enable", "acme") == {"kind": "stdio", "target": "node srv.js", "env": ["NODE_OPTIONS"],
                                                 "cwd": "/w"}
 

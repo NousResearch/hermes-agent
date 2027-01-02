@@ -1,7 +1,7 @@
 """Production WebSocket RelayTransport — the gateway's live link to the connector.
 
 The gateway dials OUT to the connector's relay endpoint and speaks the
-newline-delimited JSON frame protocol of ``website/docs/developer-guide/relay-connector-contract.md``:
+newline-delimited JSON frame protocol of ``apps/docs/content/en/developer-guide/relay-connector-contract.md``:
 gateway -> connector: hello, outbound, interrupt, going_idle, inbound_ack;
 connector -> gateway: descriptor, inbound, outbound_result, interrupt_inbound,
 going_idle_ack, passthrough_forward. Outbound calls block on a per-request future
@@ -20,22 +20,52 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+from agent.proxy_bypass import is_loopback_host
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.session import SessionSource
+from gateway.platforms.helpers import tag_safe_display_name
+from gateway.session import SessionSource, neutralize_untrusted_inline_text
 from gateway.relay.descriptor import CapabilityDescriptor
-from gateway.relay.transport import InboundHandler
+from gateway.relay.redial_backoff import DEFAULT_FIRST_WINDOW_S, DEFAULT_MAX_WINDOW_S, RedialBackoff
+from gateway.relay.transport import InboundHandler, RelayCredentialsMissing
+from hermes_cli.urllib_security import require_tls_or_loopback
 
 logger = logging.getLogger(__name__)
 
 try:  # lazy/optional dep — mirrors gateway/platforms/feishu.py
     import websockets
+    from websockets.asyncio.client import ClientConnection as _ClientConnection
+
+    class _LoopbackConnect(websockets.connect):
+        async def create_connection(self):
+            # websockets updates uri between redirects, but reuses the same connect object.
+            self.proxy = True if self.uri.lower().startswith("wss://") else None
+            return await super().create_connection()
+
 except ImportError:  # pragma: no cover - exercised only when the extra is absent
     websockets = None  # type: ignore[assignment]
+    _ClientConnection = object  # type: ignore[assignment,misc]
 
 WEBSOCKETS_AVAILABLE = websockets is not None
 
+
+class _TlsOrLoopbackHops(_ClientConnection):  # type: ignore[misc,valid-type]
+    """Connection for a credentialed dial: every handshake carries the bearer, and websockets
+    re-sends it on each redirect hop. It only refuses wss:// -> ws://, so a hop to plaintext
+    ws:// off loopback is refused here, after the TCP connect and before the request."""
+
+    async def handshake(self, *args: Any, **kwargs: Any) -> None:
+        uri = self.protocol.uri
+        if not uri.secure and not is_loopback_host(uri.host):
+            raise ConnectionError(
+                f"relay redirect to ws://{uri.host} refused: credentials go only over wss:// or to localhost")
+        await super().handshake(*args, **kwargs)
+
 _HANDSHAKE_TIMEOUT_S = 30.0
 _OUTBOUND_TIMEOUT_S = 30.0
+_WAKE_RECONNECT_WAIT_S = 5.0
+# Bridge a restart only for user-facing deliveries. Control traffic (typing,
+# lookups, teardown, etc.) must not queue behind a disconnected socket.
+_RECONNECT_DELIVERY_OPS = frozenset({"send", "send_media", "follow_up", "edit", "prompt"})
 # Bound on each of the three sequential teardown awaits (supervisor, reader,
 # ws.close) so a wedged peer cannot stall adapter.disconnect past the runner's
 # default 5s budget.
@@ -128,8 +158,12 @@ def _render_relay_context(context: Any) -> Optional[str]:
         if not text:
             continue
         src = item.get("source") or {}
-        author = (src.get("user_name") or src.get("user_id") or "") if isinstance(src, dict) else ""
-        lines.append(f"{author}: {text}" if author else str(text))
+        src = src if isinstance(src, dict) else {}
+        # Other participants set both fields: each message stays on one line that opens with its author, so
+        # none can start a line that reads as a heading, another author or the "[New message]" marker.
+        author = (tag_safe_display_name(src.get("user_name") or "")
+                  or tag_safe_display_name(src.get("user_id") or "") or "unknown")
+        lines.append(f"{author}: {neutralize_untrusted_inline_text(text, max_chars=0)}")
     if not lines:
         return None
     return "[Recent channel messages]\n" + "\n".join(lines)
@@ -332,6 +366,35 @@ async def _await_bounded(aw: Awaitable[Any]) -> None:
 REDIAL_HOLD_MAX_S = 60.0
 
 
+# Dial URLs whose connector closed 4401 on an upgrade that carried NO credentials. That
+# answer is definitive (the connector requires a per-gateway secret and this process has
+# none), and the reconnect watcher builds a fresh transport on every pass, so the fact is
+# kept process-wide: until credentials exist, dialing that URL again only produces another
+# 4401, which is how a fleet of agents whose boot provision was refused dialed the
+# connector hundreds of times an hour. A connector that accepts uncredentialed upgrades
+# (dev, test harnesses) never lands here. Re-registering the relay adapter
+# (``register_relay_adapter``) forgets the URL, so a connector switched to accept
+# uncredentialed upgrades is tried again on the next registration or gateway restart.
+_CREDENTIALS_REQUIRED_URLS: set[str] = set()
+
+
+def forget_credentials_refusal(url: str) -> None:
+    """Allow uncredentialed dials to ``url`` again (the relay adapter was re-registered)."""
+    _CREDENTIALS_REQUIRED_URLS.discard(_ws_dial_url(url))
+
+
+def _credentials_missing_message() -> str:
+    """Why the relay is not connected, with the last provision error when known."""
+    from gateway.relay import relay_provision_problem
+
+    problem = relay_provision_problem()
+    return (
+        "relay not connected: the connector requires per-gateway credentials and none were "
+        "issued; self-provision keeps retrying"
+        + (f" (last provision error: {problem})" if problem else "")
+    )
+
+
 class WebSocketRelayTransport:
     """RelayTransport over a WebSocket connection the gateway dials to the connector."""
 
@@ -347,8 +410,8 @@ class WebSocketRelayTransport:
         gateway_id: Optional[str] = None,
         upgrade_secret: Optional[str] = None,
         reconnect: bool = False,
-        reconnect_backoff_s: float = 1.0,
-        reconnect_max_backoff_s: float = 30.0,
+        reconnect_backoff_s: float = DEFAULT_FIRST_WINDOW_S,
+        reconnect_max_backoff_s: float = DEFAULT_MAX_WINDOW_S,
     ) -> None:
         if not WEBSOCKETS_AVAILABLE:
             raise RuntimeError(
@@ -371,17 +434,24 @@ class WebSocketRelayTransport:
         # Reconnect supervisor: re-dial + re-handshake after an UNEXPECTED close
         # (not disconnect()), which makes the connector drain this instance's
         # buffered backlog on the new handshake. Off by default (stub/tests).
+        # Waits are full-jitter exponential (see redial_backoff): a connector restart
+        # drops the whole fleet at once, and a fixed delay re-dials it all at once.
         self._reconnect = reconnect
-        self._reconnect_backoff_s = reconnect_backoff_s
-        self._reconnect_max_backoff_s = reconnect_max_backoff_s
+        self._redial = RedialBackoff(reconnect_backoff_s, reconnect_max_backoff_s)
+        self._redial_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
         self._supervisor: Optional[asyncio.Task[None]] = None
         # Dormant close (go_dormant) is distinct from disconnect() (terminal) and
         # an unexpected close (fast re-dial): the socket closes WITHOUT _closing,
         # so the reader still arms the supervisor, but it polls on the dormant
-        # cadence so it does not fight the platform's suspend window. Cleared on
-        # a successful re-dial. A suspended machine's event loop is frozen, so the
-        # timer only advances once awake; it just needs to re-dial promptly then.
+        # cadence so it does not fight the platform's suspend window. Dormancy
+        # ends when the new connector acknowledges its first identity.
         self._dormant = False
+        self._wake_pending = False
+        self._dormant_generation = 0
+        self._wake_progress = asyncio.Event()
+        # Only wait for identities this connector has actually served. Some
+        # deployments deliberately leave a subset of hellos unanswered.
+        self._served_platforms: set[str] = set()
         self._dormant_redial_s = 1.0
         # Set while a NAS-brokered suspend is in flight. See _await_redial_hold.
         self._redial_held = False
@@ -392,6 +462,10 @@ class WebSocketRelayTransport:
         self._ws: Any = None
         self._reader: Optional[asyncio.Task[None]] = None
         self._inbound: Optional[InboundHandler] = None
+        self._on_platform_ready: Optional[Callable[[str], None]] = None
+        # Frames this transport has tried to write. Unchanged across a send, it proves that
+        # send wrote nothing; nothing read off the wire can assert that.
+        self.write_attempts = 0
         self._inbound_acks: set[asyncio.Task[None]] = set()  # ACKs of off-reader admissions
         self._interrupt_inbound_handler: Any = None
         self._passthrough_handler: Any = None
@@ -433,6 +507,26 @@ class WebSocketRelayTransport:
         # supervisor that is already mid-dial; and it survives non-auth connect
         # failures so a network blip cannot un-mark the real fresh-token dial.
         self._auth_retry_pending = False
+        # Whether the dial in flight carried no upgrade credentials (set per dial).
+        self._dialed_without_credentials = False
+
+    @property
+    def _reconnect_backoff_s(self) -> float:
+        """Window of the first re-dial after a drop (the wait is uniform in [0, window])."""
+        return self._redial.first_window_s
+
+    @_reconnect_backoff_s.setter
+    def _reconnect_backoff_s(self, value: float) -> None:
+        self._redial.first_window_s = max(0.0, value)
+        self._redial.max_window_s = max(self._redial.max_window_s, self._redial.first_window_s)
+
+    @property
+    def _reconnect_max_backoff_s(self) -> float:
+        return self._redial.max_window_s
+
+    @_reconnect_max_backoff_s.setter
+    def _reconnect_max_backoff_s(self, value: float) -> None:
+        self._redial.max_window_s = max(self._redial.first_window_s, value)
 
     # ── lifecycle ────────────────────────────────────────────────────────
     async def connect(self) -> bool:
@@ -442,14 +536,25 @@ class WebSocketRelayTransport:
     async def _dial_and_start(self) -> None:
         """Open the socket, start the reader, send hello(s). Used by connect() and
         by the reconnect supervisor / fresh-token retry on a re-dial."""
-        self._descriptor_ready = asyncio.get_running_loop().create_future()
+        headers = self._upgrade_headers()
+        if not headers and not self._handshake_succeeded and self._url in _CREDENTIALS_REQUIRED_URLS:
+            raise RelayCredentialsMissing(_credentials_missing_message())
+        if headers:
+            try:
+                require_tls_or_loopback(self._url)
+            except ValueError as exc:
+                raise ConnectionError(f"relay not dialed with credentials: GATEWAY_RELAY_URL {exc}") from exc
+        self._dialed_without_credentials = not headers
+        # A handshake() still waiting on an earlier dial (its socket dropped before the
+        # descriptor; this is the supervisor's re-dial) waits on this one: keep its future,
+        # so this dial's descriptor or credentials refusal reaches it.
+        if self._descriptor_ready is None or self._descriptor_ready.done():
+            self._descriptor_ready = asyncio.get_running_loop().create_future()
         self._dial_generation += 1
         # Fresh handshake generation: a reconnected connector re-sends one
         # descriptor per hello, so stale descriptors must not survive.
         self._descriptor = None
         self._descriptors_by_platform = {}
-        # A successful (re-)dial ends any dormant state.
-        self._dormant = False
         # WAN-friendly keepalive: the library default (20s pong deadline) produces
         # spurious `1011 keepalive ping timeout` closes under transient latency /
         # event-loop stalls; 60s tolerates them while detecting a dead link ~90s.
@@ -457,10 +562,15 @@ class WebSocketRelayTransport:
         # walk over AAAA then A): race IPv6/IPv4 so a blackholed IPv6 route costs
         # 250 ms, not the connect timeout (#114265).
         kwargs: dict[str, Any] = {"ping_interval": 30, "ping_timeout": 60, "happy_eyeballs_delay": 0.25}
-        headers = self._upgrade_headers()
+        connect = websockets.connect  # ty: ignore[missing-union-attribute]  # __init__ refuses without websockets
         if headers:
             kwargs["additional_headers"] = headers
-        self._ws = await websockets.connect(self._url, **kwargs)  # type: ignore[union-attr]
+            kwargs["create_connection"] = _TlsOrLoopbackHops
+            if self._url.lower().startswith("ws://"):
+                # Plaintext is allowed only to loopback (checked above): dial it directly so
+                # the bearer never reaches an HTTP proxy in clear text.
+                connect = _LoopbackConnect
+        self._ws = await connect(self._url, **kwargs)
         if self._auth_retry_pending:
             # The upgrade was ACCEPTED, so this connection's freshly minted token
             # reached an auth outcome: it is the fresh-token retry generation. A
@@ -485,13 +595,56 @@ class WebSocketRelayTransport:
                     hello["command_manifest"] = build_relay_command_manifest()
                 except Exception:
                     logger.debug("relay command manifest build failed", exc_info=True)
-            await self._send(hello)
+            try:
+                await self._send(hello)
+            except Exception as exc:
+                # The connector may close the uncredentialed socket before the hello lands:
+                # either this send sees the 4401, or the reader saw it first and already
+                # dropped the socket (the send then fails as "not connected").
+                if self._mark_if_credentials_required(exc) or self._refused_without_credentials():
+                    raise self._credentials_missing() from exc
+                raise
         # The reader that this dial installed may have died while the hellos were
         # in flight (the reader does not arm a dialer while one is live — that is
         # THIS dial's job). Report it as a failed dial so the caller re-dials;
         # returning "connected" here would leave no dialer and a dead transport.
         if self._reader.done():
+            if self._refused_without_credentials():
+                raise self._credentials_missing()
             raise ConnectionError("relay ws closed during hello")
+
+    def _refused_without_credentials(self) -> bool:
+        """This uncredentialed pre-handshake dial targets a URL the connector refused so."""
+        return (
+            not self._handshake_succeeded
+            and self._dialed_without_credentials
+            and self._url in _CREDENTIALS_REQUIRED_URLS
+        )
+
+    def _credentials_missing(self) -> RelayCredentialsMissing:
+        """The one error every missing-credential exit raises. A connect() that fails this
+        way never reaches handshake(), so the pending descriptor future is settled here
+        and its exception marked observed (no 'exception was never retrieved' noise)."""
+        exc = RelayCredentialsMissing(_credentials_missing_message())
+        fut = self._descriptor_ready
+        if fut is not None:
+            if not fut.done():
+                fut.set_exception(exc)
+            if not fut.cancelled():
+                fut.exception()
+        return exc
+
+    def _mark_if_credentials_required(self, exc: BaseException) -> bool:
+        """True (and remember the URL) when ``exc`` is the connector's 4401 for an
+        upgrade that carried no credentials: only provisioning changes that answer."""
+        # A connector that already accepted an uncredentialed upgrade from this transport
+        # does not require credentials; its later 4401 is the revocation path's business.
+        if self._handshake_succeeded or not self._dialed_without_credentials:
+            return False
+        if self._close_code_of(exc) != _RELAY_UNAUTHORIZED_CLOSE_CODE:
+            return False
+        _CREDENTIALS_REQUIRED_URLS.add(self._url)
+        return True
 
     def _upgrade_headers(self) -> dict[str, str]:
         """``Authorization: Bearer <signed token>`` for the WS upgrade, or {} when
@@ -507,6 +660,8 @@ class WebSocketRelayTransport:
         ``budget_s`` is the REMAINING wall-clock budget the caller can spend here;
         None applies the env-mirrored runner default."""
         self._closing = True
+        if hasattr(self, "_wake_progress"):
+            self._wake_progress.set()
         try:
             # A trailing outbound frame (typically the turn's finalize edit) may
             # still await its outbound_result; failing it immediately loses a
@@ -574,6 +729,13 @@ class WebSocketRelayTransport:
 
     def set_inbound_handler(self, handler: InboundHandler) -> None:
         self._inbound = handler
+
+    def set_platform_ready_handler(self, handler: Callable[[str], None]) -> None:
+        """Notify once per acknowledged platform on each connection."""
+        self._on_platform_ready = handler
+
+    def is_platform_ready(self, platform: str) -> bool:
+        return not self._closing and self._ws is not None and platform in self._descriptors_by_platform
 
     def set_interrupt_inbound_handler(self, handler: Any) -> None:
         """Register the callback for connector->gateway interrupt_inbound frames."""
@@ -659,6 +821,9 @@ class WebSocketRelayTransport:
             return False
         # Mark dormant BEFORE closing so the supervisor takes the dormant cadence.
         self._dormant = True
+        self._wake_pending = True
+        self._dormant_generation = self._dial_generation
+        self._wake_progress.clear()
         try:
             await asyncio.wait_for(self._ws.close(), timeout=_TEARDOWN_AWAIT_TIMEOUT_S)
         except Exception:
@@ -673,14 +838,48 @@ class WebSocketRelayTransport:
         except Exception:
             logger.debug("relay: inbound_ack send failed for %s", buffer_id)
 
+    async def _wait_for_reconnect(self, platform: Optional[str], action: dict[str, Any]) -> bool:
+        """Wait for the addressed identity on a fresh socket before writing a frame."""
+        if self._bot_id_for(platform) is None:
+            platform = self._identities[0][0]
+        wait_s = _WAKE_RECONNECT_WAIT_S
+        waking = self._wake_pending
+        if not waking:
+            op = str(action.get("op") or "")
+            if op not in _RECONNECT_DELIVERY_OPS and not (op == "draft" and action.get("final")):
+                return True
+            if platform not in self._served_platforms or self.is_platform_ready(platform):
+                return True
+            wait_s = min(wait_s, self._outbound_timeout_s)
+        try:
+            async with asyncio.timeout(wait_s):
+                while not self._closing and not self._auth_revoked:
+                    if (self._ws is not None and self._dial_generation != self._dormant_generation
+                            and platform in self._descriptors_by_platform):
+                        return True
+                    # A partial wake ended without this identity. Don't carry
+                    # its wait budget into a subsequent ordinary reconnect.
+                    if waking and not self._wake_pending:
+                        return False
+                    self._wake_progress.clear()
+                    await self._wake_progress.wait()
+        except TimeoutError:
+            return False
+        return False
+
     async def _request_response(
         self, action: dict[str, Any], *, platform: Optional[str] = None
     ) -> dict[str, Any]:
+        wake_ready = True
+        # Wait only BEFORE registering or writing a request. Never replay a
+        # frame whose acknowledgement may have been lost on the old socket.
+        if not self._closing and (self._wake_pending or self._reconnect):
+            wake_ready = self._reconnect and await self._wait_for_reconnect(platform, action)
         # Fail fast during teardown: the disconnect() fail-pending loop may already
         # have run, so a future registered now would never be settled.
         if self._closing:
             return {"success": False, "error": "relay transport closed"}
-        if self._ws is None:
+        if not wake_ready or self._ws is None or self._auth_revoked:
             return {"success": False, "error": "relay transport not connected"}
         request_id = uuid.uuid4().hex
         fut: asyncio.Future[dict[str, Any]] = _PendingRequest(
@@ -724,6 +923,7 @@ class WebSocketRelayTransport:
     async def _send(self, frame: dict[str, Any]) -> None:
         if self._ws is None:
             raise RuntimeError("relay transport not connected")
+        self.write_attempts += 1
         await self._ws.send(json.dumps(frame) + "\n")
 
     async def _read_loop(self) -> None:
@@ -735,6 +935,9 @@ class WebSocketRelayTransport:
         # Set when this reader's close was a provisional post-handshake 4401 that
         # earns the one-shot fresh-token re-dial instead of the backoff supervisor.
         auth_retry_scheduled = False
+        # Set when the connector refused this uncredentialed dial: no dialer is armed,
+        # because every re-dial would be refused the same way until provisioning lands.
+        credentials_required = False
         try:
             if ws is None:
                 # Lifecycle bug, not a normal path. Fall through to the finally so
@@ -750,6 +953,13 @@ class WebSocketRelayTransport:
                         if line.strip():
                             await self._handle_frame(line)
             except Exception as exc:
+                if self._mark_if_credentials_required(exc):
+                    # A connector that requires credentials refused an upgrade that
+                    # carried none. Only provisioning can change that, so stop dialing
+                    # this URL until credentials exist (see _CREDENTIALS_REQUIRED_URLS).
+                    credentials_required = True
+                    if not self._closing:
+                        logger.warning("%s", _credentials_missing_message())
                 # A post-handshake 4401 is a revocation ONLY if it also hits a fresh
                 # token: an EXPIRED token gets the same 4401 (a scale-to-zero suspend
                 # mid-dial makes that routine), so the first one is provisional —
@@ -765,6 +975,7 @@ class WebSocketRelayTransport:
                             )
                     elif generation == self._auth_retry_generation:
                         self._auth_revoked = True
+                        self._wake_progress.set()
                         if not self._closing:
                             logger.warning(
                                 "relay ws closed 4401 (unauthorized) again on a re-dial with a "
@@ -779,8 +990,9 @@ class WebSocketRelayTransport:
                             "re-dialing once with a fresh upgrade token before treating it as "
                             "a revoked credential (the token may simply have expired)"
                         )
-                elif not self._closing:
+                elif not self._closing and not credentials_required:
                     logger.warning("relay ws read loop ended: %s", exc)
+            self._note_connection_ended(ws, generation)
             # Socket closed. Exactly ONE dialer may be live at a time: the reader
             # that dies while a dialer is already mid-dial (socket installed,
             # hello still in flight) must NOT start a second one — that dialer's
@@ -789,7 +1001,7 @@ class WebSocketRelayTransport:
             # dialer live takes the immediate fresh-token re-dial (no backoff);
             # any other close arms the backoff supervisor unless this was a
             # deliberate disconnect() or a terminal revocation.
-            if self._closing or self._dialer_running():
+            if self._closing or self._dialer_running() or credentials_required:
                 pass
             elif auth_retry_scheduled:
                 self._auth_retry = asyncio.create_task(
@@ -797,19 +1009,38 @@ class WebSocketRelayTransport:
                 )
             elif self._reconnect and not self._auth_revoked:
                 self._supervisor = asyncio.create_task(self._reconnect_loop(), name="relay-ws-reconnect")
+            if credentials_required:
+                # Fail a handshake() still waiting on this dial now, not at its timeout.
+                self._credentials_missing()
         finally:
             # Drop the dead handle (identity-guarded) so every `_ws is None`
             # liveness check reports "not connected" for the whole outage — on
             # exits that arm NO supervisor (terminal 4401, reconnect=False) a send
             # would otherwise register a future nothing can resolve. disconnect()
             # owns the handle during deliberate teardown.
-            if self._ws is ws and not self._closing:
-                self._ws = None
+            self._detach_reader_socket(ws)
             # The reader is the ONLY thing that resolves pending futures; once it
             # exits every waiter would block the full outbound timeout. Fail them
             # NOW with the dict shape callers expect (never an exception); a
             # send_media one is marked ambiguous (_AMBIGUOUS_ON_READER_EXIT_OPS).
             self._fail_pending(self._settle_connection_lost)
+
+    def _detach_reader_socket(self, ws: Any) -> None:
+        if self._ws is not ws or self._closing:
+            return
+        self._ws = None
+        # A wake can span failed dials until the first descriptor.
+        # After that, any missing identities belong to this socket only.
+        if self._wake_pending and not self._dormant:
+            self._wake_pending = False
+            self._wake_progress.set()
+
+    def _note_connection_ended(self, ws: Any, generation: int) -> None:
+        """Tell the re-dial ladder this connection ended and with which close code.
+        Read off the socket, not the reader's exception: a clean close (1000/1001)
+        ends the iteration without raising."""
+        close_code = getattr(ws, "close_code", None)
+        self._redial.connection_down(generation, close_code if isinstance(close_code, int) else None)
 
     def _dialer_running(self) -> bool:
         """True while the backoff supervisor or the fresh-token retry is live."""
@@ -888,6 +1119,7 @@ class WebSocketRelayTransport:
         if self._close_reason_of(exc) == _RELAY_EXPIRED_CLOSE_REASON:
             return False
         self._auth_revoked = True
+        self._wake_progress.set()
         logger.warning(
             "relay ws fresh-token re-dial rejected with 4401 — treating as a "
             "revoked relay credential (opt-out); not reconnecting"
@@ -895,13 +1127,21 @@ class WebSocketRelayTransport:
         return True
 
     async def _reconnect_loop(self) -> None:
-        """Re-dial with capped exponential backoff until a dial succeeds (its reader
-        takes over) or disconnect(). Never raises out. After go_dormant() start from
-        the dormant cadence; a successful dial clears _dormant so any LATER
-        unexpected drop uses the fast backoff."""
-        backoff = self._dormant_redial_s if self._dormant else self._reconnect_backoff_s
+        """Re-dial until a dial succeeds (its reader takes over) or disconnect().
+        Never raises out. An unexpected drop waits on the jittered ladder, which only
+        resets after a connection stays healthy (RedialBackoff). A wake after
+        go_dormant() keeps its own cadence (dormant interval, doubling on failure)
+        until a descriptor clears _dormant: a wake is per-agent, not a fleet-wide
+        drop, and the outbound waiting on it has only a few seconds."""
+        dormant_wait = self._dormant_redial_s if self._dormant else None
         while not self._closing:
-            await asyncio.sleep(backoff)
+            if dormant_wait is not None and self._dormant:
+                delay = dormant_wait
+                dormant_wait = min(dormant_wait * 2, self._reconnect_max_backoff_s)
+            else:
+                delay = self._redial.next_delay()
+                logger.info("relay ws re-dialing in %.1fs (attempt %d)", delay, self._redial.attempt)
+            await self._redial_sleep(delay)
             if self._closing:
                 return
             await self._await_redial_hold()
@@ -911,11 +1151,14 @@ class WebSocketRelayTransport:
                 await self._dial_and_start()
                 logger.info("relay ws reconnected")
                 return
+            except RelayCredentialsMissing:
+                # Nothing to dial with until provisioning lands; the gateway's reconnect
+                # watcher rebuilds the transport from the live credentials then.
+                return
             except Exception as exc:
                 if self._latch_if_fresh_token_refused(exc):
                     return
                 logger.warning("relay ws reconnect failed: %s", exc)
-                backoff = min(backoff * 2, self._reconnect_max_backoff_s)
 
     def hold_redial(self) -> None:
         """Park the reconnect supervisor until release_redial() or the hold cap."""
@@ -943,10 +1186,51 @@ class WebSocketRelayTransport:
             self._redial_release.clear()
 
     # ── inbound frame dispatch ───────────────────────────────────────────
+    async def _abort_pre_handshake(self, reason: str) -> None:
+        """End this dial when a frame is unusable before any descriptor.
+
+        Nothing is negotiated yet, so the connector's next drain would land on a
+        connection with no registered platform: admission would refuse those
+        frames AND ack them, losing them. A bounded close + raise makes the read
+        loop re-dial, and the next named handshake replays the unacked buffer.
+        """
+        if self._ws is not None:
+            try:
+                await asyncio.wait_for(self._ws.close(), timeout=_TEARDOWN_AWAIT_TIMEOUT_S)
+            except Exception:
+                # A hung or failing close must not delay the re-dial; CancelledError
+                # is not an Exception, so task cancellation still propagates.
+                logger.debug("relay: ws.close() failed during pre-handshake abort", exc_info=True)
+        raise ConnectionError(reason)
+
+    def _undescribed_platform(self) -> bool:
+        """An expected hello'd platform has no descriptor on THIS dial yet.
+
+        Each hello'd platform negotiates its own descriptor, so until every one is
+        registered a dropped frame could be the descriptor that would have covered
+        it — and that platform's buffered inbound would then be refused and acked
+        away. Once all are described, only stray garbage is left to drop.
+        """
+        described = self._descriptors_by_platform
+        return any(platform not in described for platform, _ in self._identities)
+
     async def _handle_frame(self, line: str) -> None:
         try:
             frame = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # ValueError covers JSONDecodeError and a 4300+ digit int; RecursionError
+            # a pathologically nested frame. While an expected platform is still
+            # undescribed the remaining frames would be refused and acked away, so
+            # the dial must die; once all negotiated, the frame is only dropped.
+            if self._undescribed_platform():
+                await self._abort_pre_handshake("relay frame unreadable before handshake")
+            logger.warning("relay: skipping malformed frame")
+            return
+        # A frame that is not an object, or whose type is not a string, names no
+        # handler: dropping it keeps the read loop alive on a malformed peer.
+        if not isinstance(frame, dict) or not isinstance(frame.get("type"), str):
+            if self._undescribed_platform():
+                await self._abort_pre_handshake("relay frame unreadable before handshake")
             logger.warning("relay: skipping malformed frame")
             return
         # hello/outbound/interrupt are gateway->connector; ignored if echoed.
@@ -956,26 +1240,67 @@ class WebSocketRelayTransport:
 
     async def _on_descriptor(self, frame: dict[str, Any]) -> None:
         descriptor = CapabilityDescriptor.from_json(json.dumps(frame.get("descriptor", {})))
+        platform = descriptor.platform
+        if not platform:
+            if self._undescribed_platform():
+                # Some expected platform is still unnamed here: tear the dial down
+                # (see _abort_pre_handshake) so its buffered traffic is not acked away.
+                await self._abort_pre_handshake("relay descriptor names no platform")
+            # Every expected platform negotiated: a stray malformed descriptor is
+            # not a revocation signal, so the live connection keeps serving.
+            logger.warning("relay: descriptor names no platform; ignoring it")
+            return
+        newly_ready = self._bot_id_for(platform) is not None and platform not in self._descriptors_by_platform
         # One descriptor per hello'd identity, keyed by platform for per-chat caps.
-        if descriptor.platform:
-            self._descriptors_by_platform[descriptor.platform] = descriptor
+        self._descriptors_by_platform[platform] = descriptor
         # The FIRST descriptor of this generation is the session default; later
         # arrivals must NOT overwrite it (else last-writer-wins across platforms).
         if self._descriptor is None:
             self._descriptor = descriptor
         # Upgrade auth passed at least once: a LATER 4401 is a revocation.
         self._handshake_succeeded = True
+        # Time this connection: only one that stays up resets the re-dial ladder.
+        self._redial.connection_up(self._dial_generation)
+        if newly_ready:
+            self._served_platforms.add(platform)
+        if newly_ready and self._on_platform_ready is not None and not self._closing:
+            try:
+                self._on_platform_ready(platform)
+            except Exception:
+                logger.exception("relay platform-ready handler failed for %s", platform)
         if self._descriptor_ready is not None and not self._descriptor_ready.done():
             self._descriptor_ready.set_result(descriptor)
+        if self._wake_pending and self._dial_generation != self._dormant_generation:
+            # Any acknowledged identity proves this generation is awake. Each
+            # outbound still waits for its own identity's descriptor.
+            self._dormant = False
+            self._wake_pending = not all(
+                platform in self._descriptors_by_platform for platform, _ in self._identities
+            )
+        self._wake_progress.set()
+
+    def _refuses_platform(self, platform: str) -> bool:
+        """Whether a connector frame names a platform this connection never announced. Session keys are
+        built from the frame's own platform and chat id, so such a frame would act on the session a
+        native adapter (or another connection) keeps for that chat. ``relay`` names no platform.
+        Letter case is ignored: the announced name is the operator's spelling, a frame's is canonical."""
+        return platform != "relay" and platform.lower() not in {name.lower() for name, _ in self._identities}
 
     async def _on_inbound(self, frame: dict[str, Any]) -> None:
         if self._inbound is None:
             return
         from gateway.session_ingress_context import relay_callback
         event = _event_from_wire(frame.get("event", {}))
+        platform = event.source.platform.value
         try:
-            with relay_callback(self, event):
-                admitting = await self._inbound(event)
+            if self._refuses_platform(platform):
+                # Acknowledged below: a redelivery would be refused again.
+                logger.warning("relay inbound refused (permission_denied) for %s: this connection never "
+                               "announced that platform; acknowledged, not replayed", platform)
+                admitting = None
+            else:
+                with relay_callback(self, event):
+                    admitting = await self._inbound(event)
         except Exception:
             # A handler failure is not a socket failure: keep this reader, withhold the
             # ACK so the connector redelivers the buffered frame later.
@@ -1022,6 +1347,12 @@ class WebSocketRelayTransport:
         if self._passthrough_handler is not None:
             from gateway.session_ingress_context import relay_callback
             fwd = _passthrough_from_wire(frame.get("forward", {}))
+            if self._refuses_platform(fwd.platform):
+                logger.warning("relay passthrough refused (permission_denied) for %r: this connection never "
+                               "announced that platform", fwd.platform)
+                if buffer_id := frame.get("bufferId"):
+                    await self._send_inbound_ack(str(buffer_id))
+                return
             # Same authenticated-reader proof as _on_inbound, bound to the forward; the
             # adapter moves it onto the event it decodes from this forward.
             with relay_callback(self, fwd):

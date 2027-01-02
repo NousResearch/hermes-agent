@@ -1,0 +1,19 @@
+name: zettelforge-review
+title: ZettelForge case review
+repo: https://github.com/ThreatRecall/zettelforge
+sha: bbd69361ee0ea664a81dc7715b4d6fa93a99e69d
+subdir: integrations/hermes
+version: "0.1.0"
+description: "Compare pinned and currently applicable evidence for one reviewed case with /zfreview in the local CLI. Disclosure — /zfreview launches your configured Python interpreter and separately installed ZettelForge reader with a temporary home. It sends the case ID to that local process, which reads the configured journal and related evidence. Review status, identifiers and reasons appear in the terminal."
+maintainer: rolandpg
+tier: community
+category: memory
+requires_hermes: ">=1.0.6"
+docs_url: https://github.com/ThreatRecall/zettelforge/blob/bbd69361ee0ea664a81dc7715b4d6fa93a99e69d/integrations/hermes/README.md
+known_issues:
+  - "Classic local CLI only. Requires a separate Python environment with ZettelForge 2.13.1 and an existing decision journal."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

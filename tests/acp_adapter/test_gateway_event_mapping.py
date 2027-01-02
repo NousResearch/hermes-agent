@@ -88,20 +88,29 @@ async def test_a_tool_call_left_open_is_closed_when_the_turn_completes():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('choice, status', [('allow_once', 'completed'), ('deny', 'failed'), (None, 'failed')])
-async def test_an_answered_permission_card_is_closed(choice, status):
-    """The editor materialises a permission request's ``tool_call`` as a pending bubble; the in-process
-    agent closed it once answered (``completed`` for an allow, ``failed`` otherwise)."""
+async def test_a_permission_card_is_announced_then_asked_then_closed(choice, status):
+    """The protocol's order: ``tool_call`` (pending), the request, ``tool_call_update`` with the outcome. An editor
+    that only tracks calls it saw created shows neither the card nor its close without the first."""
     editor = agent()
     outcome = (AllowedOutcome(outcome='selected', option_id=choice) if choice
                else DeniedOutcome(outcome='cancelled'))
-    editor._conn.request_permission.return_value = SimpleNamespace(outcome=outcome)
+    before_request = []
+
+    async def request_permission(**_kwargs):
+        before_request.extend(updates(editor))
+        return SimpleNamespace(outcome=outcome)
+    editor._conn.request_permission.side_effect = request_permission
     editor._gateway.rpc.return_value = {'status': 'resolved'}
     prompt = {'kind': 'approval', 'prompt_id': 'p', 'execution_generation': 1, 'command': 'rm -r x',
               'description': 'recursive delete', 'choices': ['once', 'deny']}
     await editor._answer_permission('s', prompt)
     card = editor._conn.request_permission.await_args.kwargs['tool_call']
-    (closed,) = updates(editor)
-    assert (closed.tool_call_id, closed.status) == (card.tool_call_id, status)
+    announced, closed = updates(editor)
+    assert before_request == [announced]
+    shown = ('tool_call_id', 'title', 'kind', 'content', 'raw_input')
+    assert [getattr(announced, name) for name in shown] == [getattr(card, name) for name in shown]
+    assert (announced.session_update, announced.status) == ('tool_call', 'pending')
+    assert (closed.session_update, closed.tool_call_id, closed.status) == ('tool_call_update', card.tool_call_id, status)
 
 
 @pytest.mark.asyncio
@@ -112,8 +121,34 @@ async def test_an_answered_clarify_card_is_closed():
     editor._gateway.rpc.return_value = {'status': 'resolved'}
     await editor._answer_clarify('s', {'kind': 'clarify', 'prompt_id': 'q', 'execution_generation': 1,
                                        'question': 'Which?', 'choices': ['A', 'B']})
-    (closed,) = updates(editor)
+    _announced, closed = updates(editor)
     assert (closed.tool_call_id, closed.status) == ('clarify-q', 'completed')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind, prompt', [
+    ('approval', {'command': 'rm -r x', 'description': 'recursive delete', 'choices': ['once', 'deny']}),
+    ('clarify', {'question': 'Which?', 'choices': ['A', 'B']}),
+])
+async def test_a_card_settled_elsewhere_is_closed(kind, prompt):
+    """A prompt answered by another viewer or by Hermes's timeout settles while the editor's card is
+    still waiting: the card closes as ``failed`` instead of staying pending with dead buttons."""
+    editor = agent()
+    shown = asyncio.Event()
+
+    async def never_answered(**_kwargs):
+        shown.set()
+        await asyncio.Event().wait()
+    editor._conn.request_permission.side_effect = never_answered
+    prompt = {'kind': kind, 'prompt_id': 'p', 'execution_generation': 1, **prompt}
+    await project(editor, f'{kind}.request', prompt)
+    await asyncio.wait_for(shown.wait(), 2)
+    await project(editor, f'{kind}.settled', {'prompt_id': 'p', 'execution_generation': 1})
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    card = editor._conn.request_permission.await_args.kwargs['tool_call']
+    _announced, closed = updates(editor)
+    assert (closed.tool_call_id, closed.status) == (card.tool_call_id, 'failed')
 
 
 @pytest.mark.asyncio

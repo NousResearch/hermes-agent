@@ -7,6 +7,7 @@ Ink TUI, Desktop) and ``command.dispatch`` (Ink TUI). The classic CLI runs in th
 any plugin-manager read fails the test.
 """
 from contextlib import contextmanager
+import io
 import json
 import os
 from http.server import ThreadingHTTPServer
@@ -71,7 +72,7 @@ def _probe_plugin(home, log):
 
 
 @contextmanager
-def _gateway(tmp_path, *, isolation=None, beta=False, project=False):
+def _gateway(tmp_path, *, isolation=None, beta=False, project=False, model=None):
     """A real daemon whose profile loads the probe plugin: ``(proc, desc, home, work, env, log)``.
     ``isolation`` sets ``plugins.isolation``; ``beta`` also serves profile ``beta`` (multiplexed), whose
     own copy of the plugin logs to ``beta.jsonl``; ``project`` makes ``work`` a trusted repo with its own
@@ -83,7 +84,7 @@ def _gateway(tmp_path, *, isolation=None, beta=False, project=False):
     work.mkdir()
     log = tmp_path / 'pre_command.jsonl'
     _probe_plugin(home, log)
-    peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+    peer = ThreadingHTTPServer(('127.0.0.1', 0), model or Model)  # Model read at call time: callers patch it
     peer.requests = []
     peer.blocked, peer.release = threading.Event(), threading.Event()
     thread = threading.Thread(target=peer.serve_forever, daemon=True)
@@ -123,7 +124,7 @@ def _gateway(tmp_path, *, isolation=None, beta=False, project=False):
 def test_real_cli_startup_and_commands_run_no_plugin_code_in_the_cli(tmp_path, mode, flags):
     """Real startup (launch discovery, toolset validation, deferred startup, agent init) and real
     ``process_command`` dispatch in a fresh CLI process: no plugin entry point is reached there, not even
-    for ``-s``/``skills.auto_load`` naming a plugin skill, ``/help``, a plugin skill, ``/reload-skills``,
+    for ``-s``/``skills.auto_load`` naming a plugin skill, ``/help``, a plugin skill, ``/reload skills``,
     ``/tools`` (and its toolset validation) or completion, which read the gateway's lists, refreshed
     after a rescan here or by another client; each recognized command fires ``pre_command`` once, in the gateway, in typed order,
     with main's values. The CLI starts in a trusted repo the gateway does not run from: its project skill
@@ -138,14 +139,14 @@ def test_real_cli_startup_and_commands_run_no_plugin_code_in_the_cli(tmp_path, m
         fired = _wait_hooks(log, 9)
         config = (home / 'config.yaml').read_text()
     assert result['calls'] == [], result['calls']
-    assert result['plugin_modules'] == [] and result['model_tools'] is False
+    assert result['plugin_modules'] == [] and result['tools_loaded'] is False
     assert result['errors'] == [], result['errors']
     assert result['agent'] is True, result['output']
     first = fired[0]['session_key']
     assert [(r['pid'], r['surface'], r['platform'], r['command'], r['args_raw']) for r in fired] == [
         (proc.pid, 'cli', 'cli', 'plugins', ''), (proc.pid, 'cli', 'cli', 'history', ''),
         (proc.pid, 'cli', 'cli', 'busy', 'queue'), (proc.pid, 'cli', 'cli', 'help', ''),
-        (proc.pid, 'cli', 'cli', 'help', 'skills'), (proc.pid, 'cli', 'cli', 'reload-skills', ''),
+        (proc.pid, 'cli', 'cli', 'help', 'skills'), (proc.pid, 'cli', 'cli', 'reload', 'skills'),
         (proc.pid, 'cli', 'cli', 'help', 'skills'), (proc.pid, 'cli', 'cli', 'tools', ''),
         (proc.pid, 'cli', 'cli', 'tools', 'disable probe_tools'),
     ], fired
@@ -160,7 +161,7 @@ def test_real_cli_startup_and_commands_run_no_plugin_code_in_the_cli(tmp_path, m
     plugin_skill, repo_skill, *later = result['queued']
     assert 'PROBE_SKILL_BODY' in plugin_skill and 'check it' in plugin_skill
     assert 'REPO_SKILL_BODY' in repo_skill and 'from the repo' in repo_skill, outputs['/repo-skill from the repo']
-    assert 'fresh-skill' in outputs['/reload-skills'], outputs['/reload-skills']  # the gateway's rescan
+    assert 'fresh-skill' in outputs['/reload skills'], outputs['/reload skills']  # the gateway's rescan
     assert '/fresh-skill' in outputs['/help skills #2'], outputs['/help skills #2']  # not the list /help cached
     # Rescanned by another client: the first invocation already resolves it
     assert len(later) == 1 and 'OTHER-SKILL_BODY' in later[0] and 'go now' in later[0], outputs['/other-skill go now']
@@ -403,8 +404,8 @@ def test_a_command_ink_answers_itself_fires_once_in_the_gateway_when_observed(tm
 def test_commands_refused_during_a_turn_fire_nothing(tmp_path):
     """``/reasoning`` is a settings control the busy dispatcher rejects during a turn (default
     ``busy_policy``): through ``slash.exec`` and ``command.dispatch`` it is refused and fires nothing.
-    A mid-run variant that refuses its arguments (``/goal <new text>``, ``/loop <new loop>``) fires
-    nothing either; the same variant accepting a control verb (``/goal status``) fires once."""
+    A mid-run variant that refuses its arguments (``/loop <new loop>``) fires nothing either; a
+    variant accepting a control verb (``/goal status``) fires once."""
     from agent.i18n import t
     with _gateway(tmp_path) as (_proc, desc, home, work, _env, log, peer):
         wire = _Wire(home, desc)
@@ -414,8 +415,7 @@ def test_commands_refused_during_a_turn_fire_nothing(tmp_path):
             assert peer.blocked.wait(30)
             replies = [wire.call('slash.exec', session_id=sid, command='/reasoning high'),
                        wire.call('command.dispatch', session_id=sid, name='reasoning', arg='high')]
-            variants = [wire.call('slash.exec', session_id=sid, command='/goal ship the release'),
-                        wire.call('command.dispatch', session_id=sid, name='loop', arg='every 5m check ci')]
+            variants = [wire.call('command.dispatch', session_id=sid, name='loop', arg='every 5m check ci')]
             wire.call('slash.exec', session_id=sid, command='/goal status')
             assert wire.call('command.observe', session_id=sid, name='history', arg='') == {'queued': True}
             fired = _hooks_through(log, 'history')
@@ -423,13 +423,93 @@ def test_commands_refused_during_a_turn_fire_nothing(tmp_path):
         finally:
             wire.close()
     assert [r['output'] for r in replies] == [t('gateway.busy.slash_rejected', command='reasoning')] * 2
-    assert [r['output'] for r in variants] == [t('gateway.busy.reject_goal'), t('gateway.busy.reject_loop')]
+    assert [r['output'] for r in variants] == [t('gateway.busy.reject_loop')]
     assert [(r['command'], r['args_raw']) for r in fired] == [('goal', 'status'), ('history', '')], fired
 
 
-def test_commands_the_cli_refuses_on_the_gateway_fire_nothing(monkeypatch, capsys):
-    """A named refusal (``/handoff``) and a registry command with no classic CLI handler run nothing in
-    the CLI, so no ``command.observe`` goes out; a command the CLI runs is still reported."""
+
+@pytest.mark.platforms("linux")
+def test_new_goal_during_a_turn_returns_its_kickoff_and_is_not_judged_by_that_turn(tmp_path):
+    """#165903: a local ``/goal <text>`` mid-turn sets the goal and returns its kickoff for the client
+    to queue behind the turn, as before the gateway migration. The running turn never saw the goal,
+    so it is not judged against it: no continuation races the queued kickoff."""
+    import sqlite3
+    with _gateway(tmp_path) as (_proc, desc, home, work, _env, log, peer):
+        wire = _Wire(home, desc)
+        try:
+            sid = wire.call('session.create', request_id='busy-goal', source='cli', toolsets=[], cwd=str(work))['session_id']
+            wire.call('prompt.submit', session_id=sid, input_id='busy-goal-turn', text='BLOCK_STARTED')
+            assert peer.blocked.wait(30)
+            reply = wire.call('slash.exec', session_id=sid, command='/goal ship the release')
+            peer.release.set()
+            def settled():
+                snap = wire.call('session.resume', session_id=sid)
+                return not snap['running'] and not snap['pending']
+            wait_until(settled, timeout=60, what='the turn to settle')
+            row = wire.call('session.info', session_id=sid).get('stored_session_id') or sid
+        finally:
+            wire.close()
+    assert reply['type'] == 'send' and 'ship the release' in reply['message'], reply
+    assert [(r['command'], r['args_raw']) for r in _hook_lines(log)] == [('goal', 'ship the release')]
+    with sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True) as db:
+        goal = json.loads(db.execute('SELECT value FROM state_meta WHERE key = ?', ('goal:' + row,)).fetchone()[0])
+        wakes = [r[0] for r in db.execute('SELECT request_id FROM session_admissions') if 'goal-continuation' in r[0]]
+    assert (goal['status'], goal['turns_used'], wakes) == ('active', 0, []), (goal, wakes)
+
+
+class _HeldJudge(Model):
+    """The probe model, except a goal judge call waits for ``verdict`` and then answers ``done``."""
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers['Content-Length']))
+        if 'strict judge' not in raw.decode():
+            self.rfile = io.BytesIO(raw)
+            return super().do_POST()
+        self.server.judging.set()
+        self.server.verdict.wait(60)
+        content = json.dumps({'verdict': 'done', 'reason': 'old goal finished'})
+        payload = json.dumps({'id': 'judge', 'choices': [{'index': 0, 'finish_reason': 'stop',
+                              'message': {'role': 'assistant', 'content': content}}]}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+@pytest.mark.platforms("linux")
+def test_goal_replaced_while_its_judge_runs_keeps_the_replacement(tmp_path):
+    """#165903 review: a local ``/goal <text>`` accepted while the old goal's judge is still out is
+    not overwritten by that judge's stale verdict, and no continuation is queued for the old goal."""
+    import sqlite3
+    with _gateway(tmp_path, model=_HeldJudge) as (_proc, desc, home, work, _env, _log, peer):
+        peer.judging, peer.verdict = threading.Event(), threading.Event()
+        wire = _Wire(home, desc)
+        try:
+            sid = wire.call('session.create', request_id='judged-goal', source='cli', toolsets=[], cwd=str(work))['session_id']
+            kickoff = wire.call('slash.exec', session_id=sid, command='/goal old objective')
+            wire.call('prompt.submit', session_id=sid, input_id='old-kickoff', text=kickoff['message'])
+            assert peer.judging.wait(60)
+            reply = wire.call('slash.exec', session_id=sid, command='/goal new objective')
+            peer.verdict.set()
+
+            def settled():
+                snap = wire.call('session.resume', session_id=sid)
+                return not snap['running'] and not snap['pending']
+            wait_until(settled, timeout=60, what='the judged turn to settle')
+            row = wire.call('session.info', session_id=sid).get('stored_session_id') or sid
+        finally:
+            peer.verdict.set()
+            wire.close()
+    assert reply['type'] == 'send' and 'new objective' in reply['message'], reply
+    with sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True) as db:
+        goal = json.loads(db.execute('SELECT value FROM state_meta WHERE key = ?', ('goal:' + row,)).fetchone()[0])
+        wakes = [r[0] for r in db.execute('SELECT request_id FROM session_admissions') if 'goal-continuation' in r[0]]
+    assert (goal['goal'], goal['status'], goal['turns_used'], wakes) == ('new objective', 'active', 0, []), (goal, wakes)
+
+def test_commands_the_cli_does_not_run_on_the_gateway_fire_nothing(monkeypatch, capsys):
+    """A registry command with no classic CLI handler runs nothing in the CLI, so no
+    ``command.observe`` goes out; a command the CLI runs (``/reload``, ``/handoff`` through the
+    owner's handoff verbs, #143608) is reported before it runs."""
     from cli import HermesCLI
     from hermes_cli.commands import COMMAND_REGISTRY
 
@@ -439,22 +519,22 @@ def test_commands_the_cli_refuses_on_the_gateway_fire_nothing(monkeypatch, capsy
 
         def call(self, method, **params):
             self.calls.append((method, params.get('name')))
-            return {}
+            return {'state': 'failed'} if method == 'handoff.state' else {}
 
         def call_tagged(self, method, **params):
             return self.call(method, **params), self.epoch
     connection = Connection()
     monkeypatch.setattr('hermes_cli.gateway_side.connection_for', lambda _cli: connection)
     monkeypatch.setattr('hermes_cli.plugins.fire_pre_command_hook', lambda **_k: pytest.fail('fired locally'))
-    unhandled = next(cmd.name for cmd in COMMAND_REGISTRY
-                     if HermesCLI._slash_handler(cmd.name) is None and cmd.name != 'handoff')
+    unhandled = next(cmd.name for cmd in COMMAND_REGISTRY if HermesCLI._slash_handler(cmd.name) is None)
     c = HermesCLI.__new__(HermesCLI)
-    c.config, c.session_id = {}, 's1'
-    c.process_command('/handoff telegram')
+    c.config, c.session_id, c._agent_running = {}, 's1', False
     c.process_command('/' + unhandled)
     assert [call for call in connection.calls if call[0] == 'command.observe'] == []
     c.process_command('/reload')
     assert ('command.observe', 'reload') in connection.calls
+    c.process_command('/handoff telegram')
+    assert ('command.observe', 'handoff') in connection.calls
 
 
 def _authority(state):

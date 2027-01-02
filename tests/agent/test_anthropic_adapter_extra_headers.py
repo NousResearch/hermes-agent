@@ -5,6 +5,8 @@ them, so a relay behind a WAF that rejects the SDK User-Agent kept 403ing in ant
 """
 from unittest.mock import patch
 
+import pytest
+
 from agent.anthropic_adapter import build_anthropic_client
 
 _ROUTE = "https://proxy.example.com/v1"
@@ -30,3 +32,12 @@ def test_matching_route_merges_extra_headers_after_betas():
 def test_other_route_does_not_inherit_extra_headers():
     headers = _build("https://other.example.com/v1")
     assert "User-Agent" not in headers and "X-Privacy-Tier" not in headers
+
+
+@pytest.mark.parametrize("spelling, keeps_built_in", [("Anthropic-Beta", True), ("anthropic-beta", False)])
+def test_a_configured_beta_goes_out_in_one_header(monkeypatch, spelling, keeps_built_in):
+    built_in = _build(_ROUTE)["anthropic-beta"].split(",")
+    monkeypatch.setitem(_CONFIG["custom_providers"][0], "extra_headers", {spelling: f"mine-1,{built_in[0]}"})
+    headers = _build(_ROUTE)
+    assert [name for name in headers if name.lower() == "anthropic-beta"] == [spelling]
+    assert headers[spelling].split(",") == ([*built_in, "mine-1"] if keeps_built_in else ["mine-1", built_in[0]])

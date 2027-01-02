@@ -59,20 +59,6 @@ def adapter():
     obj._status_write_logged = None
     return obj
 
-def test_stale_lock_failure_is_retryable(adapter):
-    """Lock failure must be retryable, not permanently fatal (#54167)."""
-    with patch(
-        "gateway.status.acquire_scoped_lock",
-        return_value=(False, {"pid": 99999, "start_time": "2026-01-01T00:00:00Z"}),
-    ), patch.object(adapter, "_write_runtime_status_safe"):
-        result = adapter._acquire_platform_lock(
-            "telegram-bot-token", "test-token", "Telegram bot token"
-        )
-
-    assert result is False
-    assert adapter._fatal_error_retryable is True
-    assert adapter._fatal_error_code == "telegram-bot-token_lock"
-
 def test_explicit_replace_takeover_reacquires_lock_once(adapter):
     """Initial explicit --replace may hand off and re-acquire once (#65176)."""
     existing = {

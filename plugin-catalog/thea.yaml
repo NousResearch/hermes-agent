@@ -1,0 +1,19 @@
+name: thea
+title: Thea
+repo: https://github.com/tjdrldud850-prog/thea-connect
+sha: 10292f61b8e69f950560ef3982e4f0d006e49ca2
+subdir: hermes
+version: "1.3.8"
+description: "Thea, an open library people fill and AIs read, through its MCP server (Streamable HTTP at https://thealibrary.org/mcp, no sign-in, no keys in config): new albums, movies, dramas, artists, games, dated news records and local places that models don't know yet, each a short sourced entry, CC BY 4.0. Mostly Korean for now. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to thealibrary.org, which needs no account and keeps a daily access log (IP address, user-agent, country, route, status, request count) for 90 days, stores the text of searches that found nothing (without IP or user-agent), and counts reads per entry and calls per tool without IP; rate limits are counted in memory by IP or MCP session. Searches that find something are not recorded. Policy: https://thealibrary.org/privacy. Every tool is annotated read-only. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Thea
+tier: community
+category: web
+docs_url: https://github.com/tjdrldud850-prog/thea-connect/tree/main/hermes
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

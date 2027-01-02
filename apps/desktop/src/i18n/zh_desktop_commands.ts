@@ -27,6 +27,7 @@ export const zhDesktopCommands = {
   historyYou: '你',
   historyHermes: 'Hermes',
   saveUsage: '用法：/save [json|md|html] [filename] [redact]',
+  backupUsage: '用法：/backup export [profile] | /backup import — /backup snapshot 需在终端中运行',
   saveLegacyRefused:
     '未保存：此网关无法导出脱敏、指定文件名或非 JSON 的副本。请更新网关，或不带选项运行 /save，在网关主机上写入原始 JSON。',
   savedOnHost: (path: string) => `已保存到网关主机：${path}`,
@@ -40,5 +41,12 @@ export const zhDesktopCommands = {
     '/import 在网关主机上安装配置文件，而网关主机不是这台电脑。请在该主机上运行 `hermes profile import <archive>`。',
   timestampsUsage: '用法：/timestamps [on|off|status]',
   timestampsOn: '时间戳：开（仅此窗口；在 config.yaml 中设置 display.timestamps 以保留）',
-  timestampsOff: '时间戳：关（仅此窗口；在 config.yaml 中设置 display.timestamps 以保留）'
+  timestampsOff: '时间戳：关（仅此窗口；在 config.yaml 中设置 display.timestamps 以保留）',
+  voiceChat: (button: string, shortcuts: string) =>
+    `要开始语音聊天，请点击空白消息框末端的“${button}”，或使用“设置 → ${shortcuts}”中的语音快捷键。`,
+  restartNotTyped: '只有当你亲自把 /restart 作为整条消息输入且不带文件时，它才有效。没有重启任何内容。',
+  restartOtherMachine: (machine: string) =>
+    `此对话运行在 ${machine} 上，但此窗口连接到了别处。没有重启任何内容。请先切换到 ${machine}，然后再次发送。`,
+  restartUnknownMachine: (entry: string) =>
+    `Hermes 无法确定此对话在哪里运行，因此没有重启任何内容。请切换到它运行的位置，然后在那里的菜单中选择“${entry}”。`
 }
